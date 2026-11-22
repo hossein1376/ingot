@@ -30,12 +30,15 @@ warnings.
   never`, and the vector types of section 26 (`f32x4`, `u8x16`, `boolx8`, ...).
 * Keywords: `as bench break catch const continue copy defer dispatch dyn else enum
   errdefer export extern fail false fn for from if impl import in inline interface into
-  kernel let linear loop match mut noinline orelse pub return scope select spawn
-  static struct test true try type unsafe var waitable when while`. Seven more words
-  (`par`, `step`, `over`, `on`, `reduce`, `grain`, `align`) are keywords only in one
-  position each and are ordinary identifiers elsewhere: `par` only where it begins a
-  parallel loop (`par for`, `par(grain: n) for`, section 19), so `exec.par` is an
-  ordinary name; `align` only where `align(n)` follows the name and generic parameters
+  kernel let linear loop match mut noinline orelse pub return select static struct
+  test true try type unsafe var waitable when while`. Nine more words (`par`, `step`,
+  `over`, `on`, `reduce`, `grain`, `align`, `scope`, `spawn`) are keywords only in one
+  position each and are ordinary identifiers elsewhere: `scope` only where it begins a
+  statement and a value name follows it (`scope s { ... }`), and `spawn` only where it
+  begins a statement or an expression and a name or a type follows it (`spawn f(x) in
+  s`), so `thread.spawn`, `let scope = ...` and `spawn(s, f)` use ordinary names;
+  `par` only where it begins a parallel loop (`par for`, `par(grain: n) for`, section
+  19), so `exec.par` is an ordinary name; `align` only where `align(n)` follows the name and generic parameters
   of a struct, or the type of a field or a `static`, so `size, align` is an ordinary
   pair of parameters.
 * Builtins are spelled `@name`. They are in their own namespace and are part of the

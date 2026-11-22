@@ -41,9 +41,7 @@ pub enum Kw {
     Orelse,
     Pub,
     Return,
-    Scope,
     Select,
-    Spawn,
     Static,
     Struct,
     Test,
@@ -99,9 +97,7 @@ impl Kw {
         Kw::Orelse,
         Kw::Pub,
         Kw::Return,
-        Kw::Scope,
         Kw::Select,
-        Kw::Spawn,
         Kw::Static,
         Kw::Struct,
         Kw::Test,
@@ -154,9 +150,7 @@ impl Kw {
             Kw::Orelse => "orelse",
             Kw::Pub => "pub",
             Kw::Return => "return",
-            Kw::Scope => "scope",
             Kw::Select => "select",
-            Kw::Spawn => "spawn",
             Kw::Static => "static",
             Kw::Struct => "struct",
             Kw::Test => "test",
@@ -210,9 +204,7 @@ impl Kw {
             "orelse" => Kw::Orelse,
             "pub" => Kw::Pub,
             "return" => Kw::Return,
-            "scope" => Kw::Scope,
             "select" => Kw::Select,
-            "spawn" => Kw::Spawn,
             "static" => Kw::Static,
             "struct" => Kw::Struct,
             "test" => Kw::Test,
@@ -569,26 +561,27 @@ mod tests {
                 Kw::Orelse => 34,
                 Kw::Pub => 35,
                 Kw::Return => 36,
-                Kw::Scope => 37,
-                Kw::Select => 38,
-                Kw::Spawn => 39,
-                Kw::Static => 40,
-                Kw::Struct => 41,
-                Kw::Test => 42,
-                Kw::True => 43,
-                Kw::Try => 44,
-                Kw::Type => 45,
-                Kw::Unsafe => 46,
-                Kw::Var => 47,
-                Kw::Waitable => 48,
-                Kw::When => 49,
-                Kw::While => 50,
+                Kw::Select => 37,
+                Kw::Static => 38,
+                Kw::Struct => 39,
+                Kw::Test => 40,
+                Kw::True => 41,
+                Kw::Try => 42,
+                Kw::Type => 43,
+                Kw::Unsafe => 44,
+                Kw::Var => 45,
+                Kw::Waitable => 46,
+                Kw::When => 47,
+                Kw::While => 48,
             }
         }
         for (index, keyword) in Kw::ALL.iter().enumerate() {
             assert_eq!(position(*keyword), index, "{keyword:?}");
             assert_eq!(Kw::from_spelling(keyword.as_str()), Some(*keyword));
         }
-        assert_eq!(Kw::ALL.len(), 51);
+        assert_eq!(Kw::ALL.len(), 49);
+        // `scope` and `spawn` are contextual (section 1): ordinary identifiers to the lexer.
+        assert_eq!(Kw::from_spelling("scope"), None);
+        assert_eq!(Kw::from_spelling("spawn"), None);
     }
 }

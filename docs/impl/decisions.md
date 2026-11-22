@@ -66,6 +66,13 @@ code alone.
   `std.mem`, which is the whole point of the `_or_return` forms. *Rejected:* an
   `into_parts` method in `std.mem` (every plain-data generic with a linear parameter
   would need one).
+* **`scope` and `spawn` are contextual keywords** (*user*, 2026-11-21, found in R2b; 01
+  §1, grammar): `scope` only at the start of a statement before a value name, `spawn`
+  only at the start of a statement or an expression before a name or a type. Elsewhere
+  both are ordinary names, so `std.thread.spawn` (task.md §4) can be declared and a
+  local can be called `scope`. *Why:* R2b had to rename `rt.spawn`, `Task.scope` and
+  `TaskRecord.scope` around them (the new names, `task_spawn`, `owner` and `home`,
+  stay). *Rejected:* keeping them reserved and renaming `thread.spawn`.
 
 ## 2. Types, interfaces and generics
 

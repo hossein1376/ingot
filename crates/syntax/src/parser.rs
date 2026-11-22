@@ -369,8 +369,6 @@ impl<'a> Parser<'a> {
                     | Kw::Continue
                     | Kw::Defer
                     | Kw::Errdefer
-                    | Kw::Scope
-                    | Kw::Spawn
                     | Kw::Dispatch
                     | Kw::Unsafe
                     | Kw::Select
@@ -1789,7 +1787,7 @@ impl<'a> Parser<'a> {
                     span: Span::new(start, end),
                 }
             }
-            TokenKind::Keyword(Kw::Scope) => {
+            TokenKind::Ident(_) if self.scope_stmt_at(0) => {
                 self.bump();
                 let (name, name_span) = self.expect_ident();
                 let body = self.block();
@@ -1801,7 +1799,7 @@ impl<'a> Parser<'a> {
                     span: Span::new(start, end),
                 }
             }
-            TokenKind::Keyword(Kw::Spawn) => {
+            TokenKind::Ident(_) if self.spawn_at(0) => {
                 self.bump();
                 let call = self.call_expr_after_keyword();
                 if !self.eat_kw(Kw::In) {
@@ -2340,6 +2338,26 @@ impl<'a> Parser<'a> {
         next.kind.is_punct(LParen)
             && matches!(&self.peek_at(n + 2).kind, TokenKind::Ident(s) if s == "grain")
             && self.peek_at(n + 3).kind.is_punct(Colon)
+    }
+
+    /// Whether `scope` begins a scope block `n` tokens ahead: `scope` directly before a
+    /// value name, as in `scope s { .. }` (section 1). Elsewhere `scope` is an ordinary
+    /// name, as in `let scope = 1;` or `scope.cancel();`.
+    fn scope_stmt_at(&self, n: usize) -> bool {
+        matches!(&self.peek_at(n).kind, TokenKind::Ident(s) if s == "scope")
+            && matches!(self.peek_at(n + 1).kind, TokenKind::Ident(_))
+    }
+
+    /// Whether `spawn` begins a spawn `n` tokens ahead, as a statement or an expression:
+    /// `spawn` directly before a value name or a type name, as in `spawn f(x) in s;` or
+    /// `let t = spawn T.make(x) in s;` (section 1). Elsewhere `spawn` is an ordinary name,
+    /// as in `spawn(s, f);` or `thread.spawn(s, f);`.
+    fn spawn_at(&self, n: usize) -> bool {
+        matches!(&self.peek_at(n).kind, TokenKind::Ident(s) if s == "spawn")
+            && matches!(
+                self.peek_at(n + 1).kind,
+                TokenKind::Ident(_) | TokenKind::TypeIdent(_)
+            )
     }
 
     fn call_expr_after_keyword(&mut self) -> Expr {
@@ -3172,6 +3190,22 @@ impl<'a> Parser<'a> {
                 let span = self.bump().span;
                 Expr::new(ExprKind::Ident("copy".to_string()), span)
             }
+            // The expression form of `spawn` comes before the general name arm below.
+            TokenKind::Ident(_) if self.spawn_at(0) => {
+                self.bump();
+                let call = self.call_expr_after_keyword();
+                self.expect_kw_any(vec![Kw::In]);
+                let scope = self.expr();
+                let span = Span::new(start, scope.span.end);
+                Expr::new(
+                    ExprKind::Spawn {
+                        call: Box::new(call),
+                        scope: Box::new(scope),
+                        span,
+                    },
+                    span,
+                )
+            }
             TokenKind::Ident(name) => {
                 if matches!(self.peek_at(1).kind, TokenKind::Punct(Dot))
                     && matches!(self.peek_at(2).kind, TokenKind::TypeIdent(_))
@@ -3328,21 +3362,6 @@ impl<'a> Parser<'a> {
             TokenKind::Keyword(Kw::Fn) if !self.ends_skipped_unit() => self.closure(start),
             TokenKind::Keyword(Kw::If) => self.if_expr(start),
             TokenKind::Keyword(Kw::Match) => self.match_expr(start),
-            TokenKind::Keyword(Kw::Spawn) => {
-                self.bump();
-                let call = self.call_expr_after_keyword();
-                self.expect_kw_any(vec![Kw::In]);
-                let scope = self.expr();
-                let span = Span::new(start, scope.span.end);
-                Expr::new(
-                    ExprKind::Spawn {
-                        call: Box::new(call),
-                        scope: Box::new(scope),
-                        span,
-                    },
-                    span,
-                )
-            }
             TokenKind::Keyword(Kw::Dispatch) => {
                 self.bump();
                 let call = self.call_expr_after_keyword();
@@ -3565,6 +3584,7 @@ impl<'a> Parser<'a> {
             );
             return Expr::poison(open.join(close));
         }
+        // A branch that starts with a `scope` block is a block, not an expression.
         let can_expr = !matches!(
             self.kind(),
             TokenKind::Keyword(
@@ -3576,7 +3596,6 @@ impl<'a> Parser<'a> {
                     | Kw::Continue
                     | Kw::Defer
                     | Kw::Errdefer
-                    | Kw::Scope
                     | Kw::For
                     | Kw::While
                     | Kw::Loop
@@ -3584,7 +3603,7 @@ impl<'a> Parser<'a> {
                     | Kw::When
                     | Kw::Fn
             ) | TokenKind::Punct(LBrace)
-        );
+        ) && !self.scope_stmt_at(0);
         if can_expr {
             // Speculation: if the branch is not a single expression, undo what it reported.
             let saved = (self.pos, self.unit, self.diagnostics.len());
@@ -4367,6 +4386,73 @@ mod tests {
         assert!(matches!(
             &stmts[1],
             Stmt::Let { pattern: Pattern::Bind { name, .. }, .. } if name == "par"
+        ));
+    }
+
+    /// The statement and expression forms of `scope` and `spawn` parse to the same nodes
+    /// as before they became contextual (section 1).
+    #[test]
+    fn scope_and_spawn_keyword_forms_parse_to_their_nodes() {
+        let stmts = fn_body("fn f(s: i64) { scope s { } }");
+        assert!(matches!(&stmts[0], Stmt::Scope { name, .. } if name == "s"));
+
+        let stmts = fn_body("fn f(s: i64) { spawn work(s) in s; }");
+        assert!(matches!(&stmts[0], Stmt::Spawn { .. }));
+
+        let stmts = fn_body("fn f(s: i64) { spawn obj.method() in s; }");
+        assert!(matches!(&stmts[0], Stmt::Spawn { .. }));
+
+        let stmts = fn_body("fn f(s: i64) { let t = spawn T.make(s) in s; }");
+        let Stmt::Let { init, .. } = &stmts[0] else {
+            panic!("expected a let");
+        };
+        assert!(matches!(&init.kind, ExprKind::Spawn { .. }));
+    }
+
+    /// Without a value name or a type name after them, `scope` and `spawn` are ordinary
+    /// names: a local, a parameter, a struct field, a field access, a method and a call.
+    #[test]
+    fn scope_and_spawn_elsewhere_are_ordinary_names() {
+        let text = "fn body(s: i64, spawn: i64) -> i64 {\n\
+            let scope = 1;\n\
+            scope.cancel();\n\
+            let n = s.scope;\n\
+            thread.spawn(s, spawn);\n\
+            spawn(s, spawn);\n\
+            return scope;\n\
+        }\n\
+        struct Gate { scope: i64, spawn: i64 }\n\
+        fn spawn(s: i64) {}\n";
+        let (_, diagnostics) = parse_text(text);
+        assert!(
+            diagnostics.is_empty(),
+            "unexpected diagnostics: {diagnostics:?}"
+        );
+        let stmts = fn_stmts(text);
+        assert!(matches!(
+            &stmts[0],
+            Stmt::Let { pattern: Pattern::Bind { name, .. }, .. } if name == "scope"
+        ));
+        assert!(matches!(&stmts[1], Stmt::Expr { .. }));
+        let Stmt::Let { init, .. } = &stmts[2] else {
+            panic!("expected a let");
+        };
+        assert!(matches!(&init.kind, ExprKind::Field { name, .. } if name == "scope"));
+        let Stmt::Expr { expr, .. } = &stmts[3] else {
+            panic!("expected a call statement");
+        };
+        assert!(matches!(
+            &expr.kind,
+            ExprKind::Call { callee, .. }
+                if matches!(&callee.kind, ExprKind::Field { name, .. } if name == "spawn")
+        ));
+        let Stmt::Expr { expr, .. } = &stmts[4] else {
+            panic!("expected a call statement");
+        };
+        assert!(matches!(
+            &expr.kind,
+            ExprKind::Call { callee, .. }
+                if matches!(&callee.kind, ExprKind::Ident(name) if name == "spawn")
         ));
     }
 

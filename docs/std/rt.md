@@ -117,9 +117,8 @@ pub fn scope_enter(state: *mut ScopeState) -> void
 /// Starts `start(args)` as a task in `state`. Arguments are copied into scope memory
 /// now; the result slot begins at the first suitably aligned offset after them.
 /// `detached` is true for a statement-form `spawn`, which has no handle: its record is
-/// recycled when the task finishes. (`spawn` and `scope` are keywords, so no function
-/// or field of `rt` can have either name; the runtime's spawn entry is `task_spawn`, in
-/// the family of `task_wait` and `task_join`.)
+/// recycled when the task finishes. (The name is `task_spawn`, in the family of
+/// `task_wait` and `task_join`, from when `spawn` was a reserved keyword.)
 pub fn task_spawn(
     state: *mut ScopeState,
     start: fn(*mut u8),

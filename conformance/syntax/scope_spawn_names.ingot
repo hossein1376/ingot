@@ -1,0 +1,21 @@
+//! expect: accept
+//! section: 1
+
+// `scope` and `spawn` are keywords only where they begin a scope block or a spawn
+// statement or expression. Everywhere else they are ordinary names: a function, a
+// struct field, a parameter and a field access.
+
+struct Gate {
+    scope: i64,
+    spawn: i64,
+}
+
+fn spawn(n: i64) -> i64 {
+    return n * 2;
+}
+
+fn weigh(scope: i64, gate: Gate) -> i64 {
+    var total = gate.scope;
+    total += spawn(scope) + gate.spawn;
+    return total;
+}

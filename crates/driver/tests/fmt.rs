@@ -570,6 +570,43 @@ fn f() -> void { }
     assert_eq!(format_text(&formatted).unwrap(), formatted);
 }
 
+#[test]
+fn scope_and_spawn_keep_their_forms_and_are_names_elsewhere() {
+    // section 1: `scope` and `spawn` begin a statement or an expression only before a
+    // value name or a type name. Everywhere else they are ordinary names, and the
+    // formatter prints the forms and the names unchanged.
+    let source = r#"struct Gate { scope: i64, spawn: i64 }
+
+fn spawn(n: i64) -> i64 { return n; }
+
+fn run(scope: i64, gate: Gate) -> i64 {
+    let total = gate.scope + gate.spawn;
+    let scope_copy = scope;
+    spawn(total);
+    thread.spawn(total, scope_copy);
+    scope s { spawn spawn(total) in s; }
+    let t = spawn make(scope_copy) in s;
+    return total;
+}
+"#;
+    let formatted = format_text(source).unwrap_or_else(|error| panic!("{error:?}"));
+    verify(source, &formatted).unwrap();
+    for line in [
+        "scope s {",
+        "spawn spawn(total) in s;",
+        "let t = spawn make(scope_copy) in s;",
+        "spawn(total);",
+        "thread.spawn(total, scope_copy);",
+        "let total = gate.scope + gate.spawn;",
+    ] {
+        assert!(
+            formatted.contains(line),
+            "missing `{line}` in:\n{formatted}"
+        );
+    }
+    assert_eq!(format_text(&formatted).unwrap(), formatted);
+}
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }

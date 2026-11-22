@@ -4,9 +4,11 @@ The grammar is LL(1) apart from three places that need more lookahead, all noted
 below. Terminals in capitals are tokens from section 1: `IDENT` (lowercase
 initial), `TYPE` (uppercase initial), `INT`, `FLOAT`, `STRING`, `CSTRING`, `BUILTIN`
 (`@name`), `SCALAR` (`i8` ... `f64`, `bool`, `void`, `never`) and `VECTOR` (`f32x4`,
-`boolx8`, ...). The words `par`, `step`, `over`, `on`, `reduce`, `grain` and `align`
-are contextual: they are keywords only in the positions shown and are ordinary
-identifiers elsewhere.
+`boolx8`, ...). The words `par`, `step`, `over`, `on`, `reduce`, `grain`, `align`,
+`scope` and `spawn` are contextual: they are keywords only in the positions shown and
+are ordinary identifiers elsewhere. `scope` is the keyword only when an `IDENT` follows
+it, and `spawn` only when an `IDENT` or a `TYPE` follows it; neither sequence can start
+an expression that uses the word as a name, so one token of lookahead decides.
 
 ```ebnf
 file         = { import } { item } ;

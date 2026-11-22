@@ -454,6 +454,9 @@ fn a_file_with_no_manifest_is_named_after_its_stem_made_an_identifier() {
         ("2d.ingot", "_2d"),
         ("test.ingot", "test_"),
         ("match.ingot", "match_"),
+        // `scope` and `spawn` are contextual, so as a stem they are ordinary names.
+        ("scope.ingot", "scope"),
+        ("spawn.ingot", "spawn"),
         ("i64.ingot", "i64_"),
         ("caf\u{e9}.ingot", "caf_"),
     ] {
