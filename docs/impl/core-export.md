@@ -1,8 +1,10 @@
 # Typed graph export for the guarded read
 
 This is the compiler side of the [first handoff](verification-plan.md).
-It records what phase 10 did. Whether either body implements the stated
-contract remains open. No compiler pass reads these files.
+It records what phase 10 did. The [Rocq replay](../../proofs/core/replay.md)
+now proves the stated contract for all four bodies, including the actual
+split deletion and the unchanged combined pair. No compiler pass reads
+these files.
 
 From the repository root, regenerate both pairs with one command.
 
@@ -174,7 +176,7 @@ statement or terminator. The T01 span also gives the reporting location.
 Both files keep the original table, including a deleted check. Spans can
 repeat and can cover a whole statement. Scope identifiers to one pair.
 
-## Observations and next proof questions
+## Observations and replay
 
 Both examples have seven blocks and sixteen locals. T01 at `[6,7]` checks
 slice %0 and a copy of %14. The load at `[6,9]` uses the same operands.
@@ -192,20 +194,12 @@ retains T01 here and deletes it in the split form. This precision
 difference alone establishes no violation of [§31](../05-tooling.md#31-cost-reports-and-guaranteed-check-removal).
 Review any proposal to require reasoning across that join separately.
 
-1. Can a checked decoder and evaluator validate the split body, including
-   initialization, targets, operand types, exit cleanup and termination?
-   Which translation steps from JSON into Rocq remain trusted?
-2. For every represented stable input, does each original body satisfy
-   the contract? In the combined case, can replay derive the value of %11
-   from **both** predecessors instead of assuming `ReadAt.same_core`?
-3. Can replay confirm the exact pair difference and prove that every
-   path reaching the split load preserves the slice and index and gives
-   both signed bounds? How does that justify applying
-   `Slices.execution_refines`? Check the unchanged combined pair separately.
-4. Does replay refuse stale evidence, an invalidating call, a weakened
-   guard, a substituted slice or index and a redirected failure edge,
-   or produce a counterexample where appropriate? A retained check can
-   still be correct for a weaker body.
+The [data translator](../../proofs/core/import_graphs.py) is trusted.
+[Rocq](../../proofs/core/ExportResults.v) checks the bodies separately.
+The [pair proof](../../proofs/core/ExportPair.v) compares every retained
+operation and proves preservation given a completed original and in-range
+probes. The [mutation tests](../../proofs/core/replay.md#controls) illustrate
+why matching site numbers and structural equality alone are insufficient.
 
 The source elaboration, Rust projection and native compiler remain outside
 the proof. Any future claim about deleting the combined check needs its

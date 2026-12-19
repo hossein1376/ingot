@@ -1,17 +1,16 @@
 # Moving Ingot Core into the compiler
 
-**Decision after `d471420`. Start compiler integration now.** No further
-standalone semantics proof is a prerequisite. Pause expansion of the
-model and use the next proof effort to validate the first compiler
-artifact. Keep the bootstrap compiler as the reference for measurements
+**First compiler replay complete.** The [verification record](../../proofs/core/replay.md)
+covers both guarded reads exported at `520fd39`. Continue to prioritize
+compiler integration over independent expansion of the model. Keep the
+bootstrap compiler as the reference for measurements
 and the [specification](../README.md) as the authority for language
 behavior. This decision changes no language rule or build requirement.
 
 ## Handoff for the first change
 
 The [compiler export and replay guide](core-export.md) links the four
-generated graphs, defines their wire format and records the remaining
-proof questions. The export covers the compiler side of this handoff.
+generated graphs and defines their wire format.
 
 The [driver test](../../crates/driver/tests/core_export/main.rs) runs
 `pipeline::analyze_path` on [read_split.ingot](../../proofs/core/read_split.ingot)
@@ -21,39 +20,20 @@ preserve the actual control flow, including the combined guard's
 Boolean join. The test reads the typed graphs directly. Acceptance,
 diagnostics, optimization and generated code remain unchanged.
 
-The first handoff is complete when one documented test command regenerates
-all four graphs deterministically, identifies each retained or removed
-check and its operands, and reports unsupported operations explicitly.
-Share the schema, the generated examples and the regeneration command
-with the proof work. A stable identifier connects sites across the two
-graphs. The validator still has to inspect their contents.
+The [replay command](../../proofs/core/replay.md#replay-and-identity)
+checks the compiler output against the snapshots, imports their data and
+kernel-checks the following claims.
 
-**Proof work starts with that schema and the first split graph.** The
-combined example can follow while the split case is being proved.
-There are three immediate obligations.
+1. **Execution.** All four graphs validate and terminate on permitted
+   inputs, including both incoming paths of the combined Boolean join.
+2. **Contract.** Each graph implements [ReadAt.contract](../../proofs/core/ReadAt.v)
+   for every signed index and stable [represented slice](../../proofs/core/Slices.v).
+3. **Transformation.** The split pair differs only by deletion of T01 at
+   [6,7]. The same descriptor and signed index reach the indexed copy
+   within the view. The combined pair retains T01 unchanged.
 
-1. **Execution.** Give the exported subset an executable semantics.
-   Validate types, initialized locals, storage lifetimes and branch
-   targets. Distinguish a typed failure, a bounds trap and a stuck
-   execution. Cover the actual temporary copies and control-flow join.
-2. **Contract.** Show that the original graph implements
-   [`ReadAt.contract`](../../proofs/core/ReadAt.v) for every signed
-   64-bit index and every stable slice satisfying
-   [`Slices.represents`](../../proofs/core/Slices.v). Prove it produces
-   a result on every such input. Equal failures of two stuck evaluators
-   would establish nothing about this contract.
-3. **Transformation.** Prove that accepting a particular body pair
-   preserves that result. For deletion, establish that every path to
-   the load proves the bounds of the same slice and index used there.
-   Reuse [`execution_refines`](../../proofs/core/Slices.v) after proving
-   the correspondence to its input language. Keep export fidelity and
-   source elaboration explicit wherever they remain trusted.
-
-The implementation can collect evidence before these proofs finish.
-Require successful replay on the actual artifacts before using that
-evidence to justify a new optimization. The existing split deletion
-is the first test. Agreement on the unchanged combined graph alone
-would leave the safety of deleting its check open.
+Source elaboration and export fidelity remain separate obligations. A new
+optimization would need a separate replay against its actual output.
 
 **Defer further concepts until a consumer needs them.** Shared length
 reads and two-phase activation come first when comparing borrow
@@ -67,18 +47,15 @@ if an example exposes a safety violation.
 
 | Area | Result we can reuse | Evidence still needed |
 |---|---|---|
-| [Guarded reads](../../proofs/core/README.md) | For a valid stable slice, the two modeled guards return the right word or typed failure. The inner check is redundant. | Relate the actual blocks, temporaries, error exits and check sites to those semantics. |
+| [Guarded reads](../../proofs/core/README.md) | All four imported graphs return the right word or typed failure. | Reduce trust in translation and check any new pair independently. |
 | [Moves, origins and loans](../../proofs/core/automatic.md) | Backward use and forward facts can justify access across joins and loop iterations. | Match the compiler's places, temporary lifetimes and two-phase call borrows. Different fragments currently use different abstractions. |
 | [Ownership](../../proofs/core/linear.md), [calls](../../proofs/core/borrowed-calls.md) and [aggregates](../../proofs/core/aggregates.md) | Check resource disposition per exit and account for retained loans. | Relate these contracts to real signatures, aliases, enum paths, deferred cleanup and calls inside loops. |
 | [Lists](../../proofs/core/list-dynamic.md) | A numeric bound may survive relocation. Receiver handles expire. A shorter view can still trap. | Connect the typed slots and receiver model to [the library](../../std/list.ingot), including raw slices, allocator calls and callbacks. |
 
-The 116 Rocq modules at this revision passed kernel rechecking with
-no axioms. They establish conditional theorems about several fragments.
-They do not compose into a proof of the Rust checker. At the
-[Level 2 boundary](core.md#what-a-guarantee-covers), the missing evidence
-is the connection between a particular compiler body and the theorem
-being applied to it. Source elaboration and native execution remain
-separate claims.
+The [Level 2 result](core.md#what-a-guarantee-covers) connects these
+particular typed bodies to a stated contract. The separate fragment
+proofs do not compose into a proof of the Rust checker. Source elaboration
+and native execution remain separate claims.
 
 ## First milestone — validate one real bounds-check decision
 

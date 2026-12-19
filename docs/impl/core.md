@@ -27,9 +27,9 @@ checked independently.
 
 | Claim | Evidence today | What remains |
 |---|---|---|
-| Source and contract elaborate to the intended Core | Two guard forms transcribed by hand and proved equivalent in the model | Specify elaboration and validate the actual body, contract and source map |
-| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, ownership and borrowing across calls, aggregates, list growth, removal, destruction and nested list views | Extend the checker proof to the full language and validate the Rust implementation |
-| The linked program implements Core | Native examples and a model of one bounds-check transformation | Validate actual passes and establish preservation through code generation, linking and runtime operations for a defined machine interface |
+| Source and contract elaborate to the intended Core | Two guard forms exported from the compiler and related to the model under trusted translation | Specify elaboration and validate its relationship to the body, contract and source map |
+| Core satisfies the contract | Rocq proofs for the [four exported guarded reads](../../proofs/core/replay.md), the loan machine, last uses, authorization through branches and loops, ownership and borrowing across calls, aggregates, list growth, removal, destruction and nested list views | Extend the checker proof to the full language and validate the Rust implementation |
+| The linked program implements Core | Native examples and validation of one actual CFG check deletion | Validate actual passes and establish preservation through code generation, linking and runtime operations for a defined machine interface |
 
 This split follows the questions raised by [Rattle's trust analysis](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)
 and [CompCert's semantic preservation theorem](https://compcert.org/man/manual001.html).
@@ -296,12 +296,11 @@ can propose evidence if the checker validates the result.
 
 ## Next obligations
 
-Start with the [compiler handoff](verification-plan.md#handoff-for-the-first-change).
-Export both `read_at` examples before and after phase 10. Establish correspondence with Core,
-check an actual bounds-check deletion and reject stale evidence. Then
-compare borrowing decisions, starting with a shared length read while
-a view is live. Keep this work observational until the comparison is
-reproducible and its trusted assumptions are explicit.
+The [first compiler replay](../../proofs/core/replay.md) covers both
+`read_at` examples before and after phase 10. The [next comparison](verification-plan.md#second-milestone--compare-borrow-decisions)
+starts with a shared length read while a view is live. Keep this work
+observational until the comparison is reproducible and its trusted
+assumptions are explicit.
 
 Choose further obligations using examples the comparison cannot cover.
 

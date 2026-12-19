@@ -2,12 +2,12 @@
 
 ## Next milestone
 
-Start [compiler validation against Ingot Core](docs/impl/verification-plan.md#handoff-for-the-first-change)
-now with the two `read_at` examples. Export the actual graphs before and after
-check removal and replay the result in Rocq. Keep compiler behavior unchanged
-during this comparison. Use disagreements to choose further proofs and
-identify language rules that need review. The next comparison covers
-shared views, last uses and exclusive receiver activation.
+The [first compiler replay](proofs/core/replay.md) verifies both exported
+`read_at` pairs, including the split bounds-check deletion. The
+[next comparison](docs/impl/verification-plan.md#second-milestone--compare-borrow-decisions)
+covers shared views, last uses and exclusive receiver activation. Keep
+compiler behavior unchanged during verification and use disagreements to
+identify language rules that need review.
 
 ## Baseline before the redesign
 

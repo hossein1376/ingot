@@ -50,15 +50,24 @@ fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {
 
 ## Replay
 
-With Rocq 9.3.1 and its standard library on the path, run the following from
-the repository root.
+The [compiler replay record](replay.md) gives the four artifact identities,
+theorems, trust boundary and negative controls. From the repository root,
+with Python 3.10+, Rocq 9.3.1 and its standard library on the path, compare
+fresh exports and check the proofs together.
+
+```sh
+(unset INGOT_BLESS && cargo test -p ingot-driver --test core_export && sh proofs/core/verify.sh)
+```
+
+To replay just the proofs against the committed snapshots, run
 
 ```sh
 sh proofs/core/verify.sh
 ```
 
-The [script](verify.sh) copies the source modules to a fresh temporary
-directory. It compiles them, prints theorem statements and assumptions from
+The [script](verify.sh) translates the JSON and copies the source modules
+to a fresh temporary directory. It compiles them, prints theorem
+statements and assumptions from
 [Audit.v](Audit.v), rechecks the compiled modules with `rocq check -silent -o`
 and requires an empty axiom list in the 9.3.1 report. Rocq is independent of
 the Rust build. An empty axiom list still leaves the hypotheses below and
@@ -153,9 +162,12 @@ grant, misalignment, signed extremes, an interior view and an empty sentinel.
 [read_at.ingot](read_at.ingot) and [read_split.ingot](read_split.ingot)
 exercise the combined and split guards. Rocq proves `same_core` for the
 two hand translations. The [exported graphs](graphs/) preserve the
-compiler's actual temporaries, branches and check decisions. See the
-[schema and replay questions](../../docs/impl/core-export.md). The
-existing proofs do not yet validate these graphs.
+compiler's actual temporaries, branches and check decisions.
+[ExportResults.v](ExportResults.v) establishes the contract on all four
+imported bodies. [ExportDeletion.v](ExportDeletion.v) validates the exact
+split deletion. [ExportCombined.v](ExportCombined.v) verifies the Boolean
+join and the retained check. See the [schema](../../docs/impl/core-export.md)
+and [verification record](replay.md).
 
 Regenerate all four snapshots from the repository root with
 `INGOT_BLESS=1 cargo test -p ingot-driver --test core_export`. Omit
