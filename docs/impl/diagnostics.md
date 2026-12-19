@@ -377,8 +377,8 @@ fixed as below, with the bracketed parts filled in.
 | T11 | `stack_exhausted` | function entry | `stack exhausted` |
 | T12 | `task_memory_exhausted` | `spawn`, `par for`, parking, and `rt.start` when the operating system refuses the `Env.args` table | `no memory for a task` |
 | T13 | `deadlock` | the scheduler | `deadlock: all {n} tasks are waiting`, followed on the same line by nothing else. The list of tasks follows on further lines |
-| T14 | `vector_access_out_of_bounds` | `@load`, `@store`, `@load_tail`, `@store_tail`, `@gather`, `@scatter` | `vector access at {i} out of bounds for length {len}` |
-| T15 | `scatter_index_repeated` | `@scatter` | `scatter index {i} occurs twice` |
+| T14 | `vector_access_out_of_bounds` | `@load`, `@store`, `@load_tail`, `@store_tail`, `@gather`, `@scatter` | `vector access at {i} out of bounds for length {len}` (`{i}`: the start index; for `@gather` and `@scatter`, the index in the lowest lane that is out of range) |
+| T15 | `scatter_index_repeated` | `@scatter` | `scatter index {i} occurs twice` (`{i}`: the index of the lowest lane that repeats an earlier lane's) |
 | T16 | `dispatch_out_of_bounds` | `dispatch` | `dispatch range {lo}..{hi} exceeds a buffer of length {len}`, or `dispatch range {lo}..{hi} is outside 0..2147483647` |
 | T17 | `not_on_a_task` | entering a `scope`, `spawn`, `par for`, `select` or an operation that would park, outside a task: in the body of an `export fn`, on any thread (§23) | `blocking operation outside a task` |
 
