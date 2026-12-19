@@ -301,7 +301,8 @@ code alone.
   generic parameters (H5 of review 1: a generic `+` could trap per instance).
 * **`@min`/`@max` on floats return the other operand when one is NaN and order `-0.0`
   below `0.0`** (review 1, D41), so a reduction's result does not depend on its order.
-  The x86 cost was never measured.
+  The [back-end notes](../../COMPILER.md) record LLVM 22 instruction counts for
+  the M4 and znver4 from the B4 investigation.
 * **`offset` on an index saturates at the `i32` limits** (review 1, D37).
 * **Grid kernels are deferred** (review 1, Q8) until 1-D kernels run on `exec.simd`;
   grid layout and GPU buffers and textures are to be decided together. Small integer
@@ -541,12 +542,10 @@ code alone.
   operation's origins when the lowering changed shape; `AtomicValue` was satisfied by
   types its own implications excluded; a closure type did not carry its owner's
   arguments, so instances of different owners merged.
-* **To confirm, before they are relied on** (review 2): that LLVM no longer requires a
-  compare-exchange's failure order to be no stronger than its success order;
-  `alwaysinline` at `-O0`; inline stack probes on aarch64 and Windows; the
-  `minimumNumber`/`maximumNumber` intrinsics in the pinned LLVM; which linker flags make a Mach-O byte-identical;
-  the x86 cost of the float `@min`/`@max` rule. COMPILER.md's back-end section assigns
-  each to a step.
+* **Toolchain checks from review 2.** [COMPILER.md](../../COMPILER.md) records the
+  LLVM 22 results for compare-exchange orders, `alwaysinline` at `-O0`, aarch64 stack
+  probes, Mach-O reproducibility and floating-point min/max. Windows stack probes
+  still need verification.
 * **Still unspecified** (pipeline §11): the builtin reference, `@format`'s type (with
   `std.io`, which also decides whether `Reader` and `Writer` are interfaces), the kernel
   IR, the scheduler's algorithms beyond `docs/std/sched.md`, debug information beyond

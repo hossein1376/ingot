@@ -4,15 +4,33 @@ Small programs, each with an expected outcome. A compiler conforms if every test
 behaves as its header says. The suite is the shared reference for anyone implementing
 Ingot: two implementations that pass it agree on everything it covers.
 
-**These tests were written by hand before any compiler existed.** None has been run.
-When a test disagrees with the specification, the specification is right and the test
-is fixed.
+The first cases predate the compiler. When a test disagrees with the
+[specification](../docs/README.md), the specification wins and the test is fixed.
+
+## Baseline before the redesign
+
+On `aarch64-macos-m4` with LLVM 22.1.8, the R2 compiler with contextual `scope`
+and `spawn` (`cd6052d`) passes **748 of 753 cases**, with five failures and no skips.
+
+| Failing cases | Missing behavior |
+|---|---|
+| [dot](simd/dot.ingot), [mask_count](simd/mask_count.ingot), [load_out_of_bounds](simd/load_out_of_bounds.ingot) | B4 vector and mask code generation, including the T14 bounds trap |
+| [saxpy](kernels/saxpy.ingot) | The back end stops at a check marked B4. Executing the dispatch also needs B5 kernel lowering and `exec.simd`. |
+| [format_specs](format/format_specs.ingot) | The writer and error types of `@format` remain open in the [library design](../docs/std/plan.md). |
+
+`ingot conformance` exits 1 while any case fails. [The verification script](../scripts/verify.sh)
+prints this result for information. The [ratchet test](../crates/driver/tests/conformance.rs)
+compares the passing cases with [expected_pass.txt](../crates/driver/tests/expected_pass.txt).
+A lost pass, a new pass absent from the list or a skipped case fails verification.
+The separate determinism check runs `ingot check --json` three times on 710 entries,
+excluding standalone fix results.
 
 ## Layout
 
 A test is a single `name.ingot` file, or a directory with a `main.ingot` in it (for
-tests that need more than one module). A single file is compiled as the root module of a
-package named `t`. A directory is compiled as a package named after the directory, unless
+tests that need more than one module). A single file is the root module of a package
+named after its file stem, converted to an identifier as in [tools §1](../docs/impl/tools.md).
+A directory is compiled as a package named after the directory, unless
 it has an `ingot.toml`, which then names the package and is itself under test (it is the
 only way to test E17xx). `main.ingot` is the package's root module (spec section 2), so
 a test that imports its own modules writes `import dirname.lib;`. Only the header of
@@ -91,15 +109,20 @@ expects `accept`.
 
 ## What is covered
 
-729 test files: 168 `accept` (44 of them `.fixed.ingot` tests; 44 fix results in
-all), 429 `reject`, 69 `run`, 6 `trap`, 57 `cost`.
+The 753 cases comprise 169 `accept`, 432 `reject`, 86 `run`, 6 `trap` and 60 `cost`.
+Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
+belongs to a directory test.
+
+The table counts explicit diagnostic and trap markers, including those in cases
+that still fail. A `run` case can also check a trap through its expected stderr,
+as [mutex_deadlock](concurrency/mutex_deadlock.ingot) does for T13.
 
 | Group | Codes with a test | Codes without one |
 |---|---|---|
 | E01xx | 2 of 11 | E0101, E0102, E0103, E0106, E0107, E0108, E0109, E0110, E0111 |
 | E02xx | 7 of 13 | E0202, E0203, E0208, E0211, E0212, E0213 |
 | E03xx | 17 of 17 | |
-| E04xx | 22 of 22 | |
+| E04xx | 23 of 23 | |
 | E05xx | 23 of 23 | |
 | E06xx | 13 of 13 | |
 | E07xx | 10 of 10 | |
@@ -114,10 +137,8 @@ all), 429 `reject`, 69 `run`, 6 `trap`, 57 `cost`.
 | E17xx | 11 of 12 | E1704 |
 | traps | 6 of 17 | T02, T05, T08, T09, T10, T11, T12, T13, T15, T16, T17 |
 
-Retired codes are not counted: the catalog marks E0512 and E0513 as retired, so they
-appear in no row and in no total below.
-
-173 of 199 catalog codes have a test.
+Markers cover 174 of the 205 active catalog codes. The totals exclude retired
+codes E0512 and E0513.
 
 E1701 for a *missing* `ingot.toml` has no conformance test, because the harness supplies
 a manifest by convention; `crates/driver/tests/cli.rs` covers it. The other cases of

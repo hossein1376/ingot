@@ -1,11 +1,13 @@
 # zed-ingot
 
 Zed extension for the Ingot language: tree-sitter highlighting, brackets, code outline,
-indentation, and the `ingot-lsp` language server (`crates/lsp`: diagnostics and quick
-fixes).
+indentation, and the [Ingot language server](../../LSP.md#status) for diagnostics,
+quick fixes, navigation, symbols and completion.
 
 The grammar is `editors/tree-sitter-ingot/` in this repository: Zed clones the repository
-at the pinned `rev` and builds the grammar from that `path`.
+at the pinned `rev` and builds the grammar from that `path`. The current
+`[grammars.ingot]` repository is a local `file://` URL. For development in a
+different checkout, point it at the local repository containing that revision.
 
 ## Build `ingot-lsp`
 

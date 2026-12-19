@@ -5,10 +5,14 @@ what trips up someone who already knows Rust, Zig, Go or Swift. No model was tra
 Ingot, so do not guess from a similar language: where this primer is silent, check the
 [specification](README.md) or run `ingot explain CODE`.
 
-Status: the language is specified, and a compiler is being built. It checks names, types
-and function bodies today; ownership checking and code generation come next.
+The compiler checks ownership on all three targets and builds native programs on
+the M4. For code that runs today, see [the example programs](../conformance/programs/).
+The [roadmap](../ROADMAP.md) lists the remaining gaps.
 
 ## 1. One complete program
+
+This example illustrates the language design. It needs file reading, `std.simd`,
+`chunks` and `@format`, which the bootstrap compiler and library still lack.
 
 ```ingot
 import std.Env;
@@ -43,7 +47,7 @@ pub fn main(env: &Env) -> void ! AppErr {
 
     let total = Atomic[i64].init(0);
     par for chunk in data.chunks(1 << 20) {
-        total.add(count_lines(chunk), .relaxed);
+        _ = total.add(count_lines(chunk), .relaxed);
     }
     @format(env.stdout, "{}\n", total.load(.relaxed)) catch _ => {};
 }

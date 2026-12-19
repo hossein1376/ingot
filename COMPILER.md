@@ -5,6 +5,18 @@ defines the language; `docs/impl/` says how a compiler is organised; this file r
 how *this* compiler is built and in what order. Where this file and `docs/` disagree,
 `docs/` wins and this file is fixed.
 
+## Implementation status
+
+The [baseline before the redesign](ROADMAP.md#baseline-before-the-redesign)
+includes the front end through instance discovery, the M4 back end through B3,
+the R1 allocators and containers, and the R2 inline scheduler. The parser accepts
+`scope` and `spawn` as names outside their keyword positions. The [steps](#steps)
+record the original implementation plan and completed work.
+
+The compiler checks all three targets. Only `aarch64-macos-m4` builds and runs
+programs. The [conformance results](conformance/README.md) distinguish the cases
+that pass from those that still need B4, B5 or the `@format` design.
+
 ## History
 
 An MVP (tag `mvp-reference`) passed the 99 conformance tests but left most of the
@@ -12,8 +24,8 @@ language unimplemented: `const` items did not resolve, bounded generics and inte
 methods did not type-check, unknown names became an opaque "external" type that
 silenced every check, and the ownership checker had soundness holes (an undeclared
 `from` origin, loop-carried loans, `return` inside `par for`). Its lexer, parser,
-diagnostics, fix engine and conformance runner were kept; the semantic layer is being
-rebuilt here from the specification.
+diagnostics, fix engine and conformance runner were kept. The semantic layer was
+rebuilt from the specification.
 
 ## Rules for everyone working on it
 
@@ -339,10 +351,10 @@ the body, the body's deferred code and storage ends, `cancel(σ)` on an error ex
 
 ## The back end (phases 11–14): design
 
-Not built yet. This is the design the language's second review settled (the decisions
-and their reasons are in `docs/impl/decisions.md`); the normative parts are in
-pipeline.md §6a, §7 and §8. The steps that build it are B1 to B7 below. Where the spec
-and this section disagree, the spec wins and this section is fixed.
+B1–B3 implement the first native back end. R2 adds atomics and task lowering.
+This section also describes planned work, including SIMD, kernels, other targets
+and debug information. See [design decisions](docs/impl/decisions.md) for the
+rationale and [pipeline](docs/impl/pipeline.md) §6a, §7 and §8 for the rules.
 
 **Instantiation.** 11a (discovery, depth, the per-instance codes) is pipeline §6a and
 step P2. 11b (specialization) is one CFG per instance by substitution, with a layout
@@ -423,7 +435,11 @@ absent from a program that never reaches it, and the entry calls `rt.start` or
   between raw pointers and `extern fn` pointers (`dlsym`, the Objective-C runtime,
   Vulkan's function tables); it is deferred to step G1 (rationale §12).
 
-**Linking.**
+**Linking.** The macOS build passes the generated IR to `clang`. The driver
+collects the manifest's `[link]` entries and prints them in the JSON build summary.
+The [build options](crates/driver/src/build.rs) do not yet carry those libraries,
+frameworks or assembly sources to [the linker](crates/codegen/src/llvm.rs).
+R3's stack switch depends on linking the assembly sources from `std`.
 
 | | macOS | Linux | Windows |
 |---|---|---|---|
@@ -495,7 +511,8 @@ byte-identical lines:
 3. **A generic sort and a binary heap over arrays**, used at two element types with a
    closure comparator and with `Ord`: instances, calls through bounds, closures.
 
-Then an arena-backed tree at R1, and a pipeline of tasks over a channel at R3.
+R1 added [an arena-backed word counter](conformance/programs/arena_list.ingot)
+using `List` and `Str`. A pipeline of tasks over a channel was planned for R3.
 
 ## Steps
 
@@ -533,10 +550,11 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R1a | Sonnet | What R1 needs from the compiler: a type parameter that reached the back end unsubstituted, `@offset` in the checker and the back end, no E1004 through a raw pointer, `align` as a contextual keyword | done (b471845) |
 | R1b | Sonnet | `std.mem` (`Heap` on the system allocator, `Vm`, `Arena`, `FixedBuf`, `Box`, `copy`, `fill`, `eq`) with `test` blocks; `ingot test std` in the gate | done (73bb77d) |
 | R1c | Sonnet | `std.list` and `std.str` (`docs/std/list.md`, `str.md`) with `test` blocks | done (b5a9da4) |
-| B4, B5 | — | Vectors, masks and the §26 builtins; the kernel IR, `exec.seq`, `exec.simd` | `simd/*`, `kernels/saxpy` |
+| B4 | — | Vectors, masks, the §26 builtins and T14/T15 checks | Specification and LLVM investigation started. Code generation pending for `simd/dot`, `simd/mask_count` and `simd/load_out_of_bounds` |
+| B5 | — | Kernel IR, `exec.seq` and `exec.simd` | Pending, including `kernels/saxpy` |
 | R2a | Sonnet | Atomics in the back end: every `@atomic_*` builtin and `@fence`, typed orders (a constant order is one instruction, a variable one a branch over its values); a `static` whose type contains a `Cell` as a writable global | done (2983f3e) |
 | R2b | Sonnet | The inline scheduler (`sched.md` stage 1) and its compiler side: `rt`'s `scope_enter`, `task_spawn`, `task_join`, `scope_wait`, cancellation, `par_for_range` and `start_tasks`; `std.task`'s `Scope` and `Task.join`; spawn thunks and the `par for` chunk function (a range or a slice) in the back end | done (f34564f) |
-| R2c | Haiku | `Mutex` and `Guard` (a contended lock runs pending records, then traps T13); the `lock` and `Task.join` cost items, which never fired because a method's definition name runs through its `impl` (`std.sync.impl.lock`). `RwLock`, `Once` and `WaitGroup` wait for R3 (*user*) | done |
+| R2c | Haiku | `Mutex` and `Guard` (a contended lock runs pending records, then traps T13). Fixed cost reporting for locks and `Task.join`. `RwLock`, `Once` and `WaitGroup` wait for R3 (*user*) | done (9b74e43) |
 | R3, R4 | — | Parking (stacks, switch, wait queues, `select`, `Chan`, timers, `--seed`, T11, T13); workers and `exec.par` | new concurrency run tests |
 | B6, B7, R5 | — | The full C ABI; line tables and the optimizer cost items; `io`, `fmt`, `fs`, `net` | their tests |
 | T2, T3, G1 | — | The Linux and Windows targets; Metal, then Vulkan | the suite on each target |

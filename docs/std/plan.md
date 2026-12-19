@@ -1,18 +1,30 @@
-# The rest of `std`: plan and design order
+# Standard library status and design order
 
-The base documents beside this file cover `rt` (with `sched.md` for the scheduler),
-`task`, `sync`, `mem` and `Env`, and `list.md` and `str.md` the first containers
-(step R1).
-`time.md` is the first module from the remaining list and is now designed; this file
-lists the rest of section 35, what each needs from that base, and the order I recommend
-designing them. It does not repeat their APIs.
+## Implemented through R2
+
+The [library source](../../std/) contains the process and test entries, traps,
+the macOS system interface and the first [scheduler stage](sched.md).
+The following modules have implementations and `test` blocks.
+
+| Module | Available in the bootstrap compiler |
+|---|---|
+| [mem](../../std/mem.ingot) | `Heap`, `Vm`, `Arena`, `FixedBuf`, `Box`, `copy`, `fill` and `eq` |
+| [list](../../std/list.ingot) and [str](../../std/str.ingot) | Allocator-backed `List` and `Str` |
+| [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex` and `Guard` |
+| [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
+
+The design documents describe more than the available APIs. For example,
+`std.time`, `std.io`, `std.fs` and `std.net` expose capability types, while
+timers, stream operations, file access and sockets remain open. The following
+sections record the original plan and its dependencies.
 
 ## 1. Modules
 
 **`std.time`.** Designed in `time.md`: `Clock`, `Instant`, `Duration`, `Timestamp` and
 timers. Needs the monotonic clock and the park deadline from `rt`, and the manual clock
 from `@test_env`. Review 2 settled the test-clock step (`TestEnv.clock`) and the
-fallible waitable timer (`try` in a `select` arm). This module is first in the design order and is done.
+fallible waitable timer (`try` in a `select` arm). The design is complete.
+Implementing timers depends on parking.
 
 **`std.sys`.** The `unsafe` OS layer: `std.sys.macos`, `std.sys.linux`,
 `std.sys.windows` behind one internal interface. Needs `when @target.os`, `extern`,

@@ -28,13 +28,14 @@ codes, spans, order, algorithms, representation.
    agree.
 2. **A diagnostic code is never reused and never changes meaning.** A new condition gets
    a new code in [diagnostics.md](diagnostics.md) before it is emitted.
-3. **Every code has at least one conformance test that expects it,** and every fix has a
-   `.fixed.ingot` test. `conformance/README.md` lists the codes that still lack one.
+3. **Give every code a conformance test that expects it** and every fix a
+   `.fixed.ingot` test. The [coverage table](../../conformance/README.md#what-is-covered)
+   lists the remaining gaps.
 4. **Nothing here is proven.** [checker.md](checker.md) states the invariants the checker
    must keep. A program that the checker accepts and that reads freed memory or races is
    a soundness bug in the specification or the checker, and is the most important kind
    of bug to report.
-5. **The conformance suite was written by hand, before any compiler existed.** Expect
+5. **The earliest conformance tests predate the compiler.** Expect
    mistakes in it. When a test looks wrong, check it against the specification and fix
    whichever is wrong.
 
@@ -49,11 +50,14 @@ codes, spans, order, algorithms, representation.
 
 ## Status of this set
 
+These rows describe the documents. For implemented features and outstanding work,
+see the [roadmap](../../ROADMAP.md) and [compiler steps](../../COMPILER.md#steps).
+
 | Part | State |
 |---|---|
 | Glossary | complete for sections 1 to 35 |
 | Diagnostic catalog | covers every "error" and "trap" the specification names |
-| Pipeline | front end, ownership checker and lowering are specified. Runtime and GPU back ends have notes only |
+| Pipeline | covers the front end, ownership, lowering, code generation and runtime boundary. [Section 11](pipeline.md#11-known-gaps-in-this-document) lists open design questions. |
 | Checker algorithms | moves, linear values, loans, origins, scopes. Kernel checking is a list of rules, not an algorithm |
-| Tool protocol | every command's output is specified. The formatter's layout rules are not |
-| Conformance tests | a first set per area. Coverage is listed in `conformance/README.md` |
+| Tool protocol | command output and editor requests are specified in [tools.md](tools.md). The [tooling specification](../05-tooling.md) defines formatter layout in §34. |
+| Conformance tests | [Coverage and known failures](../../conformance/README.md) |

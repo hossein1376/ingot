@@ -1,11 +1,14 @@
 # The scheduler: how it is built
 
-Status: **plan**, from the language designer's second review (B5). 03-concurrency §23
-stays the norm: this document says how the runtime meets it and in which order it is
-built. `rt.md` is the boundary the compiler calls. The deque, wait-queue and timer
-algorithms are not chosen yet; they are written here when step R3 or R4 starts, and
-this document is accepted, like every std design, only when its declarations pass
-`ingot check` as stubs.
+**Stage 1 is implemented** in [the runtime](../../std/sys/rt.ingot) and
+[compiler](../../crates/codegen/src/concurrency.rs). The inline scheduler runs
+on one thread. Stages 2 and 3 remain plans. `ingot test` accepts and reports a
+seed, but the scheduler does not yet use it to choose which task runs.
+
+03-concurrency §23 defines the rules. `rt.md` is the boundary the compiler calls.
+The deque, wait-queue and timer algorithms remain open for R3 and R4. As with
+other library designs, the declarations must pass `ingot check` as stubs before
+the design is accepted.
 
 ## Three stages
 
@@ -15,9 +18,9 @@ steps R2, R3 and R4).
 1. **Inline** (R2). One thread and no stack switch. `spawn` pushes a task record; `join`
    and the scope wait run pending records on the current stack; `par for` runs its
    chunks in order. An operation that would have to park runs other pending records
-   instead, and traps T13 when there are none. This is enough for `scope`, `spawn`,
-   `join`, `par for`, uncontended locks and the three concurrency `run` tests
-   (`concurrency/spawn_join`, `par_for_disjoint`, `par_for_atomic`). A task record and
+   instead, and traps T13 when there are none. The [concurrency tests](../../conformance/concurrency/)
+   exercise scope exit, joining, cancellation, `par for`, atomics and mutexes.
+   A task record and
    its argument and result record come from a region the runtime reserves from the
    operating system (`Vm`), never from the general heap, and go back to a free list at
    `join` or, for a statement-form spawn, when the task finishes; a scope's pending

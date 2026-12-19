@@ -1,22 +1,35 @@
 # Roadmap
 
-The specification in [docs/](docs/README.md) is the definition of the language.
+## Baseline before the redesign
 
-**Where it stands.** The bootstrap compiler in `crates/` covers item 1 steps 1 to 4
-and 8: the front end, types and constant evaluation, the CFG and the whole ownership
-checker, check removal and `ingot cost`, and code generation through LLVM 22 for
-`aarch64-macos-m4`. `ingot build`, `run` and `test` produce byte-identical executables
-under both pipelines; packages with dependencies, `fmt`, the report tools, `query`,
-`serve` and an LSP adapter work. The standard library (step 5) is next.
-[COMPILER.md](COMPILER.md) has the step-by-step record.
+The last completed runtime milestone is **R2c** (`9b74e43`). The compiler then
+made `scope` and `spawn` contextual keywords (`cd6052d`). The B4 specification
+update (`afad4aa`) clarifies vector operations and traps and records LLVM
+measurements. SIMD code generation remains open.
 
-The standard library is being designed in [docs/std/](docs/std/) (`rt`, `task`, `sync`,
-`mem`, `env`, `time`), with the language features it needs specified first (raw pointer
-casts, `Cell`, atomics). In `std/`, the runtime core (`std.sys.rt`: the process entry,
-traps, the test entry) and `Cell` and `Atomic` have bodies; the rest are declaration
-stubs.
+The [specification](docs/README.md) defines the language. The
+[compiler steps](COMPILER.md#steps) record how the bootstrap compiler was built.
+The milestones below describe that architecture and its outstanding work.
+Their order may change during the redesign.
 
-## 0. Before writing the compiler
+### How to check the baseline
+
+Run `scripts/verify.sh` on the M4 with Homebrew LLVM 22. At this baseline it
+passes, including the standard library tests under both pipelines and the
+determinism check. The [conformance suite](conformance/README.md) reports
+748 passes, five known failures and no skips. All four [example programs](conformance/programs/)
+run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
+
+### Open dependencies in the current architecture
+
+| Area | What remains |
+|---|---|
+| SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document), emit vectors, masks and their checks, then lower kernels for `exec.seq` and `exec.simd`. Three SIMD cases and `kernels/saxpy` exercise this work. |
+| Runtime (R3–R4) | Pass the manifest's link inputs to the linker so the runtime can use stack-switch assembly. Add parking, wait queues, channels, timers, `select` and seeded scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
+| Library (R5) | Settle the writer and error types for `@format` with [the I/O design](docs/std/plan.md). This blocks `format/format_specs`. File and network I/O also need the runtime's parking support. |
+| Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
+
+## 0. Design questions to revisit
 
 Test the bets listed in section 13 of [docs/rationale.md](docs/rationale.md) on
 paper, by writing real programs in the language as specified and checking them by hand:
@@ -47,17 +60,22 @@ implemented.
 3. **Done.** A control-flow-graph IR, and on it the ownership checker: moves, linear
    consumption, borrows, origins, scopes and tasks. Everything in the standard library
    depends on this.
-4. **Done**, except the full C ABI for aggregates (COMPILER.md step B6). Code generation
-   through LLVM IR, linking for Mach-O, `extern` calls of scalars and pointers.
-5. **Next.** Standard library core: `sys.macos`, `mem` (arena, heap), `list`, `map`, `str`, `fmt`,
-   `fs`, `text`. The design of `rt`, `task`, `sync`, `mem`, `env` and `time` is drafted
-   in [docs/std/](docs/std/); bodies wait for code generation.
-6. SIMD types and builtins.
-7. Runtime: scheduler, task stacks, `scope`/`spawn`, `par for`, `sync`, kqueue I/O.
-8. **Done.** `ingot cost`, required check removal, `audit`, `layout`, `api`, `query`,
-   `serve`, `fmt` and `test`, as [docs/impl/tools.md](docs/impl/tools.md) defines them.
-   Open: the cost items that come from the optimizer (`not_inlined`, `loop`, `frame`,
-   COMPILER.md step B7) and `ingot bench`.
+4. **B1–B3 complete.** LLVM IR, Mach-O linking, scalar and pointer `extern` calls,
+   reproducible builds, `run` and `test`. The full C ABI for aggregates remains open (B6).
+5. **R1 complete.** The macOS layer supports `std.mem`, including `Heap`, `Vm`,
+   `Arena`, `FixedBuf` and `Box`. `std.list` and `std.str` use those allocators.
+   The [library plan](docs/std/plan.md) tracks the remaining modules.
+6. **B4 preparation.** The front end checks SIMD and kernel programs. Native
+   vector operations and kernel dispatch still need back-end support.
+7. **R2 complete.** Atomics, `Cell`, `Mutex`, `Guard`, scopes, spawning, joining,
+   cancellation and `par for` over ranges and slices work on one thread. Tasks
+   share a stack and chunks execute in order. Task stacks, workers and kqueue I/O
+   remain open.
+8. **Tools.** Packages, workspaces, dependencies, `check`, `fix`, `fmt`, reports,
+   cost analysis, queries and the language server work. The server implements a
+   subset of the [tool protocol](docs/impl/tools.md). Open work includes line
+   tables and optimizer cost items (`not_inlined`, `loop`, `frame`, B7),
+   `ingot bench` and `ingot asm`.
 
 ## 2. Second target: `x86_64-linux-znver4`
 
@@ -79,13 +97,10 @@ implemented.
 
 ## 5. Later
 
-Once the first target runs real programs: `ingot build --profile` and an
-`ingot profile` report for the author, then profile-guided optimization, under the
+The original plan calls for `ingot build --profile` and an `ingot profile`
+report for the author, then profile-guided optimization, under the
 constraints in section 10 of [docs/impl/pipeline.md](docs/impl/pipeline.md).
 Post-link layout optimization only if a measured program shows the need.
 
-A formatter specification. (The Tree-sitter grammar and the Language Server adapter
-over `ingot serve` exist: see [editors/](editors/README.md) and [LSP.md](LSP.md).)
-
-Features deferred past v1, with why each waits: [docs/later.md](docs/later.md).
-Self-hosting the compiler.
+See [docs/later.md](docs/later.md) for features deferred past v1 and the
+reasons for deferring them. Self-hosting the compiler is a longer-term goal.

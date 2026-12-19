@@ -1,10 +1,14 @@
 # The Ingot language specification
 
-Status: **design draft, revised by two design reviews (2026-11-14, 2026-11-16).**
-This directory defines Ingot. A compiler is being built ([../COMPILER.md](../COMPILER.md));
-it checks programs and does not generate code yet. [../ROADMAP.md](../ROADMAP.md) has
-the order of implementation, and [impl/decisions.md](impl/decisions.md) why the rules
-changed since the first draft.
+**Design draft.** This directory defines Ingot, including features that the
+bootstrap compiler does not yet implement. The two design reviews took place on
+2026-11-14 and 2026-11-16. [Design decisions](impl/decisions.md) records the
+changes since the first draft.
+
+The [bootstrap compiler](../COMPILER.md#steps) checks all three targets and
+generates native code for `aarch64-macos-m4` through LLVM 22. See the
+[roadmap](../ROADMAP.md) for the implementation baseline before the redesign
+and the [conformance suite](../conformance/README.md) for known failures.
 
 ## Files
 
@@ -92,7 +96,8 @@ each is in [rationale.md](rationale.md).
    sometimes stricter than Rust.
 4. **Stackful tasks.** They need a small runtime (scheduler, stacks), linked only into
    concurrent programs.
-5. **Backend.** Optimized builds emit LLVM IR on all three targets.
+5. **Backend.** The design uses LLVM IR for optimized builds on all three targets.
+   The bootstrap compiler currently emits it for the M4.
 6. **Bootstrap language.** The first compiler is written in Rust, in the subset that
    ports directly to Ingot, until the compiler can be written in Ingot itself.
 7. **Operating systems.** macOS on the M4 Pro; Linux and Windows on the 7800X3D.

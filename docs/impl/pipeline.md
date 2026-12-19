@@ -584,8 +584,8 @@ so that earlier work does not rule it out.
   SPIR-V) are not specified. The decisions so far (a structured IR, what is equal
   across executors) are in COMPILER.md's back-end section; `kernels.md` is written
   with that step.
-* The `lock` cost item names `std.sync`'s functions (section 8), which are designed but
-  not implemented.
+* R2 implements the `Mutex` operations named in §8 and reports their lock costs.
+  The `RwLock` operations and task parking remain open.
 * The debug-information format is the platform's; only line tables and function names
   are planned for the first back end (COMPILER.md).
 * **There is no builtin reference.** Builtins are named across eight sections. One

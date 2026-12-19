@@ -12,6 +12,10 @@ no undefined behavior: memory errors and data races are compile errors, and bugs
 an out-of-range index or an integer overflow are deterministic traps. Parallelism is
 part of the language.
 
+The example below shows the language design. It still needs `std.simd`, file
+reading, `chunks` and `@format`. For a runnable example that uses an arena, lists
+and strings, see [the word counter](conformance/programs/arena_list.ingot).
+
 ```ingot
 import std.Env;
 import std.fs;
@@ -51,7 +55,7 @@ pub fn main(env: &Env) -> void ! AppErr {
 }
 ```
 
-## What the language is built around
+## Design goals
 
 | For the agent writing it | For the machine running it |
 |---|---|
@@ -64,40 +68,31 @@ pub fn main(env: &Env) -> void ! AppErr {
 
 ## Targets
 
-| Target | Machine |
-|---|---|
-| `aarch64-macos-m4` | Apple M4 Pro, macOS |
-| `x86_64-linux-znver4` | AMD Ryzen 7 7800X3D, Linux |
-| `x86_64-windows-znver4` | AMD Ryzen 7 7800X3D, Windows |
+| Target | Machine | Bootstrap compiler |
+|---|---|---|
+| `aarch64-macos-m4` | Apple M4 Pro, macOS | Check, build, run and test |
+| `x86_64-linux-znver4` | AMD Ryzen 7 7800X3D, Linux | Check only |
+| `x86_64-windows-znver4` | AMD Ryzen 7 7800X3D, Windows | Check only |
 
 ## Status
 
-**Ingot builds, runs and tests small programs on the M4 Pro.** The bootstrap compiler,
-written in Rust, checks programs for all three targets, and compiles them to native code
-for `aarch64-macos-m4` through LLVM 22: generics, closures, `&dyn`, errors and `try`
-included. Tasks, vectors and most of the standard library are still missing.
+**The bootstrap compiler has reached R2.** The [roadmap](ROADMAP.md) records the
+working baseline before the redesign. The Rust compiler checks types, generics,
+interfaces, constants and ownership. Its LLVM 22 back end supports closures, `&dyn`,
+error returns, atomics and scoped tasks on the M4.
 
-| Works today | Not yet |
-|---|---|
-| Lexing, parsing and error recovery | Tasks, `spawn`, `par for` and `select` at run time (the scheduler) |
-| Names, types, generics, interfaces and constant evaluation | Vectors, masks and kernels in generated code |
-| Visibility (`pub(pkg)`), `unsafe`, raw pointers, atomics, waitable operations and `select` | Atomics, `Cell` and locks in generated code |
-| Lowering to a CFG, and the ownership checker: moves, origins, loans, tasks | The Linux and Windows targets |
-| Check removal, and every cost item `ingot cost` reports: checks, allocations, indirect calls, copies, spawns, locks, park points | Most of the standard library, `@format`, `Hash` and printing floats |
-| Instance discovery (phase 11a): every generic instance, its depth and its symbol name | |
-| `ingot build` and `ingot run` on `aarch64-macos-m4`: generic instances, closures, `&dyn`, `T ! E` with `try`/`catch`, constants and statics, every check with its trap line, and the `error:` line of a `main` that fails | |
-| `ingot test`: `test` blocks, `@test_env()`, each test in its own process, under either pipeline | |
-| Byte-identical executables from either pipeline, wherever the package sits | |
-| Packages: path and git dependencies pinned by hash, workspaces, `ingot deps` | |
-| `check`, `fix`, `fmt`, `query`, `serve`, the reports (`api`, `audit`, `layout`, `explain`, `targets`) and an LSP server for editors | |
+The runtime uses **one thread**. A join or scope exit runs pending tasks on the
+current stack. `par for` runs chunks in order. Parking, channels, `select` at run
+time and parallel workers remain open. The standard library includes allocators,
+`List`, `Str`, `Cell`, `Atomic`, `Mutex`, `Guard`, `Scope` and `Task`.
 
-The example above does not compile yet either: it needs `std.fs`, `std.simd` and the
-arena of `std.mem`, which are still being designed in [docs/std/](docs/std/). `Atomic`
-and `Cell` in `std.sync` and the runtime core in `std.sys.rt` are the first standard
-library code with real bodies. Most of the [conformance suite](conformance/README.md)
-passes, its `run` and `trap` tests under both build pipelines; the tests that still fail
-need the scheduler, vectors or `@format`. [COMPILER.md](COMPILER.md) lists the build
-steps and which are done, and [docs/later.md](docs/later.md) what waits until after v1.
+The compiler supports workspaces, path and pinned Git dependencies, formatting,
+diagnostics with fixes, cost and API reports, queries and an LSP adapter. See
+[COMPILER.md](COMPILER.md#steps) for the milestones and [LSP.md](LSP.md) for
+editor coverage.
+
+On the M4, **748 of 753 [conformance cases](conformance/README.md) pass**. The five
+remaining cases cover SIMD code generation, kernel dispatch and `@format`.
 
 ## Trying it
 
@@ -106,7 +101,7 @@ cargo build --release --bin ingot
 ```
 
 ```sh
-target/release/ingot check conformance/names/undefined_name.ingot
+target/release/ingot check --all-targets conformance/programs/arena_list.ingot
 ```
 
 ```sh
@@ -118,7 +113,7 @@ target/release/ingot build conformance/types/aggregate_arguments.ingot -o target
 ```
 
 ```sh
-target/release/ingot test conformance/names/testing_env.ingot
+target/release/ingot test std
 ```
 
 ```sh
@@ -132,9 +127,10 @@ target/release/ingot conformance
 `check` prints diagnostics (add `--json` for the machine form), `cost` lists the
 checks that survived check removal, `build` writes an executable, `test` builds and
 runs the `test` blocks, `fmt` puts source in the canonical layout, and `conformance`
-runs the whole suite. `build`, `test` and the suite's `run` tests need Homebrew's
-`llvm@22` (`brew install llvm@22`). Before a commit, `scripts/verify.sh` runs
-formatting, Clippy, the tests, the conformance ratchet and a determinism check.
+runs the whole suite. Native builds and tests need Homebrew's `llvm@22`
+(`brew install llvm@22`). The five known failures make `conformance` exit 1.
+Run `scripts/verify.sh` to check formatting, Clippy, the workspace tests, the
+exact set of passing cases and deterministic diagnostics.
 
 For editors, `cargo build --release --bin ingot-lsp` builds the language server, and
 [editors/](editors/README.md) has the Tree-sitter grammar and a Zed extension.
@@ -148,10 +144,10 @@ For editors, `cargo build --release --bin ingot-lsp` builds the language server,
 | [docs/std/](docs/std/) | Standard library design drafts, under review |
 | [conformance/](conformance/README.md) | The programs every implementation must agree on |
 | `crates/` | The compiler: `syntax`, `sema`, `cfg` (CFG, ownership, check removal), `codegen` (LLVM IR), `diag`, `driver` (the `ingot` command) and `lsp` |
-| `std/` | The standard library the compiler loads as `std`: the runtime core and `std.sync` have bodies, the rest are declaration stubs |
+| [std/](std/) | Runtime, memory, containers, synchronization, tasks and declarations for the remaining [library modules](docs/std/plan.md) |
 | [editors/](editors/README.md) | Tree-sitter grammar and Zed extension |
 | [COMPILER.md](COMPILER.md) | How this compiler is built, its rules and its step plan |
-| [LSP.md](LSP.md) | The language server plan |
+| [LSP.md](LSP.md) | The language server and its current limitations |
 | [ROADMAP.md](ROADMAP.md) | The longer-term plan; [docs/later.md](docs/later.md) has what waits until after v1 |
 
 ## Reading the specification
