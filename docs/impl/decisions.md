@@ -599,6 +599,14 @@ code alone.
   with its own endings and emits the loop body from the final invariant.
   A dead local can still own storage. Keep that obligation until an
   explicit transfer or destruction.
+* **Discharge each input owner exactly once on each exit path.** Trace
+  destruction, return and transfer back through moves. At a branch,
+  require both arms to account for the same incoming owners. Their
+  outcomes and recipients may differ. A back edge must restore the
+  required owner locals, even when the actual owners have swapped places.
+  The [linear proof](../../proofs/core/linear.md) checks syntactic paths
+  and counts concrete allocation IDs on execution. Both success and
+  failure must hand off only live, unborrowed owners.
 
 These decisions guide the redesign. The model's pointer and access rules are
 experimental. Adopting them in the language still requires a specification

@@ -139,6 +139,7 @@ and uses reachable only on exit. Its source programs need no `Close` or
 The proof covers one structured loop with acyclic blocks and nested
 loans on separate initialized words. The live-out set requests retention
 for a possible continuation. That continuation still has to check its
-uses against the exit facts. Storage destruction stays explicit. Proving
-consumption of all owners at every exit, generalizing to arbitrary graphs
-and verifying the Rust implementation remain open.
+uses against the exit facts. Storage destruction stays explicit. The
+[linear checker](linear.md) supplies terminal continuations, derives their
+live-in sets and checks the disposition of each input owner. Generalizing
+to arbitrary graphs and verifying the Rust implementation remain open.

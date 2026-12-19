@@ -28,7 +28,7 @@ checked independently.
 | Claim | Evidence today | What remains |
 |---|---|---|
 | Source and contract elaborate to the intended Core | Two guard forms transcribed by hand and proved equivalent in the model | Specify elaboration and validate the actual body, contract and source map |
-| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses on one word and authorization across joins and structured loops on multiple words | Extend the checker proof to the full language and validate the Rust implementation |
+| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, and linear ownership at exits | Extend the checker proof to the full language and validate the Rust implementation |
 | The linked program implements Core | Native examples and a model of one bounds-check transformation | Validate actual passes and establish preservation through code generation, linking and runtime operations for a defined machine interface |
 
 This split follows the questions raised by [Rattle's trust analysis](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)
@@ -130,6 +130,15 @@ schedule at the stable header. Erasing the inserted endings recovers
 the original program. Releasing storage still requires an explicit
 `Destroy`. These open fragments can finish with outstanding owners.
 
+The [linear checker](../../proofs/core/linear.md) closes a fragment with
+success and failure exits. Each path must account for every input owner
+exactly once through destruction, return to the caller or transfer to a
+named recipient. A local move changes who holds the obligation. Each
+branch can discharge it differently. The execution proof counts actual
+allocation IDs and proves that outgoing owners are live and unborrowed.
+At a loop pause, ownership can still reside in the function. A transfer
+ends at the modeled handoff. The recipient's behavior needs a contract.
+
 **One deliberate restriction to review** is that converting a bare integer
 to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
 which reconstructs argument and result pointers from integer addresses.
@@ -165,10 +174,9 @@ can propose evidence if the checker validates the result.
 
 ## Next obligations
 
-1. Track ownership obligations through every exit. Distinguish an owner
-   that was consumed from one that was returned or transferred. Generalize
-   the loop and liveness proofs to nested loops, block arguments and
-   arbitrary control-flow graphs.
+1. Extend ownership accounting to resources created during execution,
+   partial moves, calls and outcome-specific contracts. Generalize the
+   control-flow proofs to nested loops, early exits and block arguments.
 2. Export a restricted body from the compiler and validate its correspondence
    to Core. Check a proposed bounds-check deletion against that body. Reject
    evidence after changing either guard or inserting a call that may invalidate

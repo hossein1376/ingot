@@ -152,5 +152,6 @@ and its exit continuation. It gives live loans finite names and checks the
 back edge against an inferred invariant. The [automatic checker](automatic.md)
 uses backward liveness to insert loan endings on each incoming edge. These
 checkers accept open fragments, so success does not imply that every input
-is freed at exit. Checking all exit obligations, tracking partial moves and
-validating the Rust checker remain open.
+is freed at exit. The [linear checker](linear.md) adds a separate proof
+that each input is destroyed, returned or transferred exactly once.
+Partial moves and validation of the Rust checker remain open.

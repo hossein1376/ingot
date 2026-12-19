@@ -4,6 +4,7 @@ Require Import Frames CoreValues Checker Liveness Bodies CheckerExamples.
 Require Import JoinFacts JoinEffects JoinCheck JoinFlow JoinExamples.
 Require Import LoopFacts LoopSolver Loops LoopExamples.
 Require Import Backward Endings Scheduled AutoLoop AutoExamples.
+Require Import Obligations Receipts LinearLoop LinearExit Linear LinearPaths LinearExamples.
 
 Check element_load_correct.
 Check checked_load_refines.
@@ -175,3 +176,31 @@ Print Assumptions automatic_sound.
 Print Assumptions later_trip_blocks_store.
 Print Assumptions separate_edges.
 Print Assumptions growing_header_keeps_both.
+
+Check command_balance.
+Check account_plan.
+Check every_path_linear.
+Check direct_path_linear.
+Check direct_sound.
+Check linear_sound.
+Check every_exit_exactly_once.
+
+Print Assumptions different_spec.
+Print Assumptions agree_perm.
+Print Assumptions command_balance.
+Print Assumptions destroy_is_free.
+Print Assumptions account_block.
+Print Assumptions account_iterations.
+Print Assumptions account_plan.
+Print Assumptions dispatch_sound.
+Print Assumptions exits_erase.
+Print Assumptions exits_sound.
+Print Assumptions discharge_count.
+Print Assumptions every_path_linear.
+Print Assumptions direct_path_linear.
+Print Assumptions direct_sound.
+Print Assumptions linear_sound.
+Print Assumptions every_exit_exactly_once.
+Print Assumptions leak_only_on_failure.
+Print Assumptions identified_by_allocation.
+Print Assumptions both_arms_preserve_owners.

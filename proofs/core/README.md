@@ -13,6 +13,8 @@ different paths. The [loop proof](loops.md) infers a finite header
 invariant and proves authorization across any number of iterations.
 The [automatic checker](automatic.md) combines these facts with backward
 liveness to insert loan endings across branches and loop iterations.
+The [linear checker](linear.md) proves that every input owner is consumed,
+returned or transferred exactly once on each exit path.
 
 ```ingot
 fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {

@@ -145,5 +145,6 @@ This fragment covers one structured loop with acyclic branches, explicit
 loan endings and one initialized word per allocation. The chain argument
 depends on nested reborrows. Siblings at equal depth would collide.
 The [automatic checker](automatic.md) reuses this solver and observer to
-infer loan endings across iterations. General graphs, consumption of every
-owner at exit and correspondence to the Rust checker remain open.
+infer loan endings across iterations. The [linear checker](linear.md)
+tracks owner obligations across the back edge and checks every terminal
+branch. General graphs and correspondence to the Rust checker remain open.
