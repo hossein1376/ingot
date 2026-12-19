@@ -717,3 +717,50 @@ Print Assumptions update_then_shrink.
 Print Assumptions empty_uninhabited.
 Print Assumptions shrink_table.
 Print Assumptions shrink_to_cursor.
+
+(* Actual typed exports. Keep names qualified to avoid shadowing earlier models. *)
+Require ExportSyntax Imported ExportExec ExportProof ExportSplit ExportPair
+  ExportDeletion ExportExamples ExportCombined.
+Print ExportProof.implements.
+Print ExportProof.authorized.
+Check ExportSplit.split_before_valid.
+Check ExportSplit.split_before_correspondence.
+Check ExportProof.accesses_safe.
+Check ExportProof.from_memory.
+Check ExportSplit.split_before_correct.
+Check ExportPair.exact_change.
+Check ExportPair.validated_preservation.
+Check ExportDeletion.split_pair.
+Check ExportDeletion.split_probe_bounds.
+Check ExportDeletion.split_after_correspondence.
+Check ExportDeletion.split_after_correct.
+Check ExportDeletion.split_validated.
+Check ExportDeletion.split_preserved.
+Check ExportCombined.combined_before_valid.
+Check ExportCombined.combined_correspondence.
+Check ExportCombined.combined_join.
+Check ExportCombined.combined_before_correct.
+Check ExportCombined.combined_pair.
+Check ExportCombined.combined_after_correct.
+Check ExportCombined.combined_preserved.
+
+Print Assumptions ExportSplit.split_before_valid.
+Print Assumptions ExportSplit.split_before_correspondence.
+Print Assumptions ExportProof.accesses_safe.
+Print Assumptions ExportProof.from_memory.
+Print Assumptions ExportSplit.split_before_correct.
+Print Assumptions ExportPair.exact_change.
+Print Assumptions ExportPair.validated_preservation.
+Print Assumptions ExportDeletion.split_pair.
+Print Assumptions ExportDeletion.split_probe_bounds.
+Print Assumptions ExportDeletion.split_after_correspondence.
+Print Assumptions ExportDeletion.split_after_correct.
+Print Assumptions ExportDeletion.split_validated.
+Print Assumptions ExportDeletion.split_preserved.
+Print Assumptions ExportCombined.combined_before_valid.
+Print Assumptions ExportCombined.combined_correspondence.
+Print Assumptions ExportCombined.combined_join.
+Print Assumptions ExportCombined.combined_before_correct.
+Print Assumptions ExportCombined.combined_pair.
+Print Assumptions ExportCombined.combined_after_correct.
+Print Assumptions ExportCombined.combined_preserved.
