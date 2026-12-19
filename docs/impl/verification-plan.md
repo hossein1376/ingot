@@ -9,14 +9,17 @@ behavior. This decision changes no language rule or build requirement.
 
 ## Handoff for the first change
 
-**Compiler work can start immediately.** Deliver a test that runs
+The [compiler export and replay guide](core-export.md) links the four
+generated graphs, defines their wire format and records the remaining
+proof questions. The export covers the compiler side of this handoff.
+
+The [driver test](../../crates/driver/tests/core_export/main.rs) runs
 `pipeline::analyze_path` on [read_split.ingot](../../proofs/core/read_split.ingot)
 and [read_at.ingot](../../proofs/core/read_at.ingot) and exports the
 `read_at` function from both `cfgs` and `removed_cfgs`. The four outputs
-must preserve the actual control flow, including the combined guard's
-Boolean join. Use the typed graph directly. The human-readable dump
-can help review the result. Keep acceptance, diagnostics, optimization
-and generated code unchanged.
+preserve the actual control flow, including the combined guard's
+Boolean join. The test reads the typed graphs directly. Acceptance,
+diagnostics, optimization and generated code remain unchanged.
 
 The first handoff is complete when one documented test command regenerates
 all four graphs deterministically, identifies each retained or removed

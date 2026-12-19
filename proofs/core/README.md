@@ -151,9 +151,15 @@ grant, misalignment, signed extremes, an interior view and an empty sentinel.
 ## Compare with the bootstrap compiler
 
 [read_at.ingot](read_at.ingot) and [read_split.ingot](read_split.ingot)
-exercise the combined and split guards. Their bodies were transcribed by
-hand. Rocq proves `same_core` for the two encodings. It does not parse the
-files or validate the compiler's translation.
+exercise the combined and split guards. Rocq proves `same_core` for the
+two hand translations. The [exported graphs](graphs/) preserve the
+compiler's actual temporaries, branches and check decisions. See the
+[schema and replay questions](../../docs/impl/core-export.md). The
+existing proofs do not yet validate these graphs.
+
+Regenerate all four snapshots from the repository root with
+`INGOT_BLESS=1 cargo test -p ingot-driver --test core_export`. Omit
+`INGOT_BLESS` to check the committed files.
 
 ```sh
 cargo build --bin ingot
