@@ -296,18 +296,23 @@ can propose evidence if the checker validates the result.
 
 ## Next obligations
 
-1. Track aggregate paths through joins and loops, including changes to
-   the active variant. Extend the call rule to shared aliases, disjoint subranges,
-   recursion, calls in loop bodies and graphs with block arguments.
-2. Export a restricted body from the compiler and validate its correspondence
-   to Core. Check a proposed bounds-check deletion against that body. Reject
-   evidence after changing either guard or inserting a call that may invalidate
-   the slice.
-3. Extend list inference to several independent indices and receivers.
-   Track holders stored in aggregates or escaping through calls and
-   returns. Relate typed slot moves and views to byte operations.
-   Check replacement of owned fields through mutable views. Extend
-   callback contracts to account for resources captured across invocations.
+Start with the [compiler handoff](verification-plan.md#handoff-for-the-first-change).
+Export both `read_at` examples before and after phase 10. Establish correspondence with Core,
+check an actual bounds-check deletion and reject stale evidence. Then
+compare borrowing decisions, starting with a shared length read while
+a view is live. Keep this work observational until the comparison is
+reproducible and its trusted assumptions are explicit.
+
+Choose further obligations using examples the comparison cannot cover.
+
+* Track aggregate paths through joins and loops, including changes to
+  the active variant. Extend the call rule to shared aliases, disjoint
+  subranges, recursion, calls in loop bodies and graphs with block arguments.
+* Extend list inference to several independent indices and receivers.
+  Track holders stored in aggregates or escaping through calls and
+  returns. Relate typed slot moves and views to byte operations.
+  Check replacement of owned fields through mutable views. Extend
+  callback contracts to account for resources captured across invocations.
 
 ## Design references
 

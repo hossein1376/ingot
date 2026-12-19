@@ -1,5 +1,14 @@
 # Roadmap
 
+## Next milestone
+
+Start [compiler validation against Ingot Core](docs/impl/verification-plan.md#handoff-for-the-first-change)
+now with the two `read_at` examples. Export the actual graphs before and after
+check removal and replay the result in Rocq. Keep compiler behavior unchanged
+during this comparison. Use disagreements to choose further proofs and
+identify language rules that need review. The next comparison covers
+shared views, last uses and exclusive receiver activation.
+
 ## Baseline before the redesign
 
 The last completed runtime milestone is **R2c** (`9b74e43`). The compiler then

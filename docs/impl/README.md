@@ -14,6 +14,7 @@ written so that an agent can follow them without having been part of the design.
 | [checker.md](checker.md) | The ownership checker as algorithms over a control-flow graph | nothing: it must accept and reject exactly what sections 10 to 13 and 18 to 20 say |
 | [decisions.md](decisions.md) | Why the rules changed since the first draft: each decision of the design reviews, its reason, what was rejected, and the open risks | nothing: it only explains |
 | [core.md](core.md) | Design for the next compiler and the scope of the first machine-checked proofs | nothing in the current specification |
+| [verification-plan.md](verification-plan.md) | Compiler handoff, proof priorities and criteria for language changes | nothing in the current specification |
 | [tools.md](tools.md) | What every command prints in `--json` mode, the query commands, server mode, and how editor adapters map onto them | nothing in the specification |
 | [../../conformance/](../../conformance/README.md) | Programs with an expected outcome | nothing: a test that disagrees with the specification is a bug in the test |
 
