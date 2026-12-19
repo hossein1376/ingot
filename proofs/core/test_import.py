@@ -45,7 +45,7 @@ class ImportTests(unittest.TestCase):
     def test_stale_pair(self):
         for phase in ("before", "after"):
             g = json.loads((ROOT / f"graphs/read_split.{phase}.json").read_text())
-            g["body"]["blocks"][0][-1][1][2] = 2
+            g["body"]["blocks"][3][-1][1][1] = ["bool", False]
             with self.assertRaisesRegex(ValueError, "stale fingerprint"):
                 translate(g, "read_split", phase)
 
