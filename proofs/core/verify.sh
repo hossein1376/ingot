@@ -8,7 +8,8 @@ set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     Loans Mutation Machine LoanViews LoanExamples \
     Frames CoreValues Checker Liveness Bodies CheckerExamples \
     JoinFacts JoinEffects JoinCheck JoinFlow JoinExamples \
-    LoopFacts LoopSolver Loops LoopExamples Audit
+    LoopFacts LoopSolver Loops LoopExamples \
+    Backward Endings Scheduled AutoLoop AutoExamples Audit
 for module do
     cp "$module.v" "$work/"
 done

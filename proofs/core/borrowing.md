@@ -158,4 +158,5 @@ source lowering or native code.
 The [multi-allocation checker](joins.md) covers a join where a local can
 hold a borrow of either of two allocations. Its merged state covers both
 possibilities and blocks a read if either path moved the value. That
-fragment uses explicit loan endings.
+fragment uses explicit loan endings. The [automatic checker](automatic.md)
+extends last-use inference to multiple roots, joins and a structured loop.

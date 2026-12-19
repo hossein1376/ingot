@@ -3,6 +3,7 @@ Require Import Loans Mutation Machine LoanViews LoanExamples.
 Require Import Frames CoreValues Checker Liveness Bodies CheckerExamples.
 Require Import JoinFacts JoinEffects JoinCheck JoinFlow JoinExamples.
 Require Import LoopFacts LoopSolver Loops LoopExamples.
+Require Import Backward Endings Scheduled AutoLoop AutoExamples.
 
 Check element_load_correct.
 Check checked_load_refines.
@@ -142,3 +143,35 @@ Print Assumptions multi_loop_sound.
 Print Assumptions revoked_across_loop.
 Print Assumptions old_copy_stays_dead.
 Print Assumptions check_guard_after_stabilizing.
+
+Check before_exact.
+Check header_exact.
+Check header_fixed.
+Check header_least.
+Check protected_at_join.
+Check body_suffix_origins.
+Check endings_sound.
+Check automatic_sound.
+
+Print Assumptions before_exact.
+Print Assumptions header_exact.
+Print Assumptions header_fixed.
+Print Assumptions header_least.
+Print Assumptions protected_at_header.
+Print Assumptions protected_at_join.
+Print Assumptions keep_depth_spec.
+Print Assumptions future_alias_kept.
+Print Assumptions end_to_frame.
+Print Assumptions endings_preserve_holders.
+Print Assumptions endings_preserve_origins.
+Print Assumptions back_edge_origins.
+Print Assumptions body_suffix_origins.
+Print Assumptions endings_sound.
+Print Assumptions schedule_retained.
+Print Assumptions schedule_erases.
+Print Assumptions schedule_sound.
+Print Assumptions solve_live_terminates.
+Print Assumptions automatic_sound.
+Print Assumptions later_trip_blocks_store.
+Print Assumptions separate_edges.
+Print Assumptions growing_header_keeps_both.

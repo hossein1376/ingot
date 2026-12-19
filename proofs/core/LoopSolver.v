@@ -140,8 +140,13 @@ Proof.
   - intros b [<-|J]; apply in_union; auto.
 Qed.
 
-Definition back_edge b body h :=
-  option_map (collect b) (rank_flow (header b h) body).
+(* A pass checks a body from a candidate header. It may also synthesize
+   endings. Only its output facts enter the fixed-point computation. *)
+Section Solver.
+Variable pass : summary -> option summary.
+
+Definition back_edge b h :=
+  option_map (collect b) (pass (header b h)).
 
 Inductive solver_result :=
 | Converged (h : table)
@@ -149,31 +154,31 @@ Inductive solver_result :=
 | OverLimit
 | Exhausted.
 
-Fixpoint iterate b body fuel h :=
+Fixpoint iterate b fuel h :=
   match fuel with
   | 0 => Exhausted
   | S k =>
-      match back_edge b body h with
+      match back_edge b h with
       | None => Rejected
       | Some t =>
           if forallb (fits_entry b) t then
-            if subset t h then Converged h else iterate b body k (union h t)
+            if subset t h then Converged h else iterate b k (union h t)
           else OverLimit
       end
   end.
 
-Definition infer b (G : summary) body :=
+Definition infer_with b (G : summary) :=
   let seed := nodup entry_eq (collect b G) in
-  if forallb (fits_entry b) seed then iterate b body (S (capacity b)) seed
+  if forallb (fits_entry b) seed then iterate b (S (capacity b)) seed
   else OverLimit.
 
-Lemma iterate_bounded b body fuel h :
+Lemma iterate_bounded b fuel h :
   NoDup h -> incl h (universe b) -> capacity b < length h + fuel ->
-  iterate b body fuel h <> Exhausted.
+  iterate b fuel h <> Exhausted.
 Proof.
   revert h. induction fuel as [|k IH]; intros h N Sub Room.
   - pose proof (NoDup_incl_length N Sub). rewrite finite_capacity in *. lia.
-  - cbn [iterate]. destruct (back_edge b body h) as [t|]; [|discriminate].
+  - cbn [iterate]. destruct (back_edge b h) as [t|]; [|discriminate].
     destruct (forallb _ _) eqn:F; [|discriminate].
     destruct (subset t h) eqn:X; [discriminate|]. apply IH.
     + apply NoDup_nodup.
@@ -182,22 +187,22 @@ Proof.
     + pose proof (strict_growth _ _ N X). lia.
 Qed.
 
-Theorem infer_terminates b G body : infer b G body <> Exhausted.
+Theorem infer_with_terminates b G : infer_with b G <> Exhausted.
 Proof.
-  unfold infer. destruct (forallb _ _) eqn:F; [|discriminate].
+  unfold infer_with. destruct (forallb _ _) eqn:F; [|discriminate].
   apply iterate_bounded; [apply NoDup_nodup|now apply fits_in_universe|lia].
 Qed.
 
 (* Fixed point of H -> H union back_edge(H), up to set membership. *)
-Definition closed_header b body h :=
-  exists B, rank_flow (header b h) body = Some B /\ incl (collect b B) h.
+Definition closed_header b h :=
+  exists B, pass (header b h) = Some B /\ incl (collect b B) h.
 
-Lemma iterate_sound b body fuel seed h :
-  iterate b body fuel seed = Converged h ->
-  incl seed h /\ closed_header b body h.
+Lemma iterate_sound b fuel seed h :
+  iterate b fuel seed = Converged h ->
+  incl seed h /\ closed_header b h.
 Proof.
   revert seed. induction fuel as [|k IH]; intro seed; cbn [iterate]; [discriminate|].
-  unfold back_edge. destruct (rank_flow _ _) as [B|] eqn:E; [|discriminate].
+  unfold back_edge. destruct (pass _) as [B|] eqn:E; [|discriminate].
   cbn [option_map]. destruct (forallb _ _); [|discriminate].
   destruct (subset _ _) eqn:X.
   - intros C. injection C as ->. split; [apply incl_refl|].
@@ -206,11 +211,23 @@ Proof.
     intros a J. apply I. apply in_union. auto.
 Qed.
 
-Theorem infer_fixed b G body h :
-  infer b G body = Converged h ->
-  incl (collect b G) h /\ closed_header b body h.
+Theorem infer_with_fixed b G h :
+  infer_with b G = Converged h ->
+  incl (collect b G) h /\ closed_header b h.
 Proof.
-  unfold infer. destruct (forallb _ _); [|discriminate]. intro E.
-  destruct (iterate_sound _ _ _ _ _ E) as [I K]. split; [|exact K].
+  unfold infer_with. destruct (forallb _ _); [|discriminate]. intro E.
+  destruct (iterate_sound _ _ _ _ E) as [I K]. split; [|exact K].
   intros a J. apply I. now apply nodup_In.
 Qed.
+
+End Solver.
+
+Definition infer b G body := infer_with (fun A => rank_flow A body) b G.
+
+Theorem infer_terminates b G body : infer b G body <> Exhausted.
+Proof. apply infer_with_terminates. Qed.
+
+Theorem infer_fixed b G body h :
+  infer b G body = Converged h ->
+  incl (collect b G) h /\ closed_header (fun A => rank_flow A body) b h.
+Proof. apply infer_with_fixed. Qed.

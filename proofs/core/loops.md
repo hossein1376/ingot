@@ -144,5 +144,6 @@ that stays safe while invalidating its own next guard.
 This fragment covers one structured loop with acyclic branches, explicit
 loan endings and one initialized word per allocation. The chain argument
 depends on nested reborrows. Siblings at equal depth would collide.
-General graphs, last-use inference around cycles, consumption of every
+The [automatic checker](automatic.md) reuses this solver and observer to
+infer loan endings across iterations. General graphs, consumption of every
 owner at exit and correspondence to the Rust checker remain open.

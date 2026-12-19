@@ -11,6 +11,8 @@ The [join proof](joins.md) checks a common continuation for multiple
 allocations, including references that point to different words on
 different paths. The [loop proof](loops.md) infers a finite header
 invariant and proves authorization across any number of iterations.
+The [automatic checker](automatic.md) combines these facts with backward
+liveness to insert loan endings across branches and loop iterations.
 
 ```ingot
 fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {

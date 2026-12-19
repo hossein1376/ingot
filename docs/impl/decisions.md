@@ -591,6 +591,14 @@ code alone.
   bounds the depth represented at the header and declines to certify
   overflow. Sibling loans would need another way to distinguish live
   instances at the same depth.
+* **Infer loan endings on individual edges.** Compute which values can
+  reach a use before redefinition, including on a later trip or at exit.
+  Keep all origins of every such value. For each definite owner, end
+  loans down to the deepest potentially needed holder. The
+  [automatic checker](../../proofs/core/automatic.md) checks each branch
+  with its own endings and emits the loop body from the final invariant.
+  A dead local can still own storage. Keep that obligation until an
+  explicit transfer or destruction.
 
 These decisions guide the redesign. The model's pointer and access rules are
 experimental. Adopting them in the language still requires a specification

@@ -27,25 +27,6 @@ Definition test_word w (r : registers) x :=
 
 Inductive phase := AtHeader | Exited.
 
-(* Observe at most k tests. Pausing is a successful finite observation.
-   None means an illegal operation, including a denied guard read. *)
-Fixpoint run_loop k w r p : option (phase * world * registers) :=
-  match k with
-  | 0 => Some (AtHeader,w,r)
-  | S n =>
-      match test_word w r (guard p) with
-      | Some z =>
-          if Z.eqb z 0 then
-            option_map (fun '(t,v) => (Exited,t,v)) (run_flow w r (after p))
-          else
-            match run_flow w r (body p) with
-            | Some (t,v) => run_loop n t v p
-            | None => None
-            end
-      | None => None
-      end
-  end.
-
 Lemma guard_sound D A w r x :
   rank_models D A w r -> allowed (A x) (on_ref readable) = true ->
   exists z, test_word w r x = Some z /\ i64 z.
@@ -58,9 +39,73 @@ Proof.
   unfold test_word. rewrite V. exact (frame_read _ _ _ _ _ _ F U).
 Qed.
 
-Definition authorized D A q B :=
+Definition facts_at cert where_ :=
+  match where_ with AtHeader => invariant cert | Exited => exit_facts cert end.
+
+(* Explicit and synthesized loan endings share the same observer.
+   Neither evaluator reads a certificate or a liveness set. *)
+Section Runner.
+Context {Block : Type}.
+Variable exec : world -> registers -> Block -> option (world * registers).
+Variable test : local.
+Variables trip finish : Block.
+
+(* Observe at most k tests. Pausing is a successful finite observation.
+   None means an illegal operation, including a denied guard read. *)
+Fixpoint observe k w r : option (phase * world * registers) :=
+  match k with
+  | 0 => Some (AtHeader,w,r)
+  | S n =>
+      match test_word w r test with
+      | Some z =>
+          if Z.eqb z 0 then
+            option_map (fun '(t,v) => (Exited,t,v)) (exec w r finish)
+          else
+            match exec w r trip with
+            | Some (t,v) => observe n t v
+            | None => None
+            end
+      | None => None
+      end
+  end.
+
+Definition authorized_by D A q B :=
   forall w r, rank_models D A w r ->
-    exists t v, run_flow w r q = Some (t,v) /\ steps w t /\ rank_models D B t v.
+    exists t v, exec w r q = Some (t,v) /\ steps w t /\ rank_models D B t v.
+
+Definition observed D cert k w r :=
+  exists phase' t v,
+    observe k w r = Some (phase',t,v) /\ steps w t /\ safe t /\
+    rank_models D (facts_at cert phase') t v.
+
+Lemma rank_safe D A w r : rank_models D A w r -> safe w.
+Proof. intros (G & [S _] & _). exact S. Qed.
+
+Theorem observe_sound D cert :
+  authorized_by D (invariant cert) trip (invariant cert) ->
+  allowed (invariant cert test) (on_ref readable) = true ->
+  authorized_by D (invariant cert) finish (exit_facts cert) ->
+  forall k w r, rank_models D (invariant cert) w r -> observed D cert k w r.
+Proof.
+  intros Step Test Exit.
+  induction k as [|k IH]; intros w r A; unfold observed; cbn [observe].
+  - exists AtHeader,w,r. split; [reflexivity|]. split; [constructor|].
+    exact (conj (rank_safe _ _ _ _ A) A).
+  - destruct (guard_sound _ _ _ _ _ A Test) as (z & Z & _). rewrite Z.
+    destruct (Z.eqb z 0).
+    + destruct (Exit _ _ A) as (t & v & R & S & V). rewrite R.
+      exists Exited,t,v. exact (conj eq_refl (conj S (conj (rank_safe _ _ _ _ V) V))).
+    + destruct (Step _ _ A) as (t & v & R & S & V). rewrite R.
+      destruct (IH _ _ V) as (ph & u & a & Run & T & Safe).
+      exists ph,u,a. exact (conj Run (conj (steps_compose _ _ _ S T) Safe)).
+Qed.
+
+End Runner.
+
+Definition run_loop k w r p := observe run_flow (guard p) (body p) (after p) k w r.
+Definition authorized := authorized_by run_flow.
+Definition safe_observation D cert k w r p :=
+  observed run_flow (guard p) (body p) (after p) D cert k w r.
 
 (* Entry, preservation, safe test, and exit from the very same invariant.
    The body proof is independent of the test value. *)
@@ -86,33 +131,12 @@ Proof.
     + split; [exact C|]. intros w r M. exact (rank_flow_sound _ _ _ _ _ _ M E).
 Qed.
 
-Definition facts_at cert where_ :=
-  match where_ with AtHeader => invariant cert | Exited => exit_facts cert end.
-
-Definition safe_observation D cert k w r p :=
-  exists phase' t v,
-    run_loop k w r p = Some (phase',t,v) /\ steps w t /\ safe t /\
-    rank_models D (facts_at cert phase') t v.
-
-Lemma rank_safe D A w r : rank_models D A w r -> safe w.
-Proof. intros (G & [S _] & _). exact S. Qed.
-
 Theorem loop_sound D b G p cert :
   check_loop b G p = Some cert ->
   forall k w r, rank_models D G w r -> safe_observation D cert k w r p.
 Proof.
   intro E. destruct (loop_invariant D _ _ _ _ E) as (Enter & Step & Test & Exit).
-  intros k w r M. specialize (Enter w r M). clear M. revert w r Enter.
-  induction k as [|k IH]; intros w r A; unfold safe_observation; cbn [run_loop].
-  - exists AtHeader,w,r. split; [reflexivity|]. split; [constructor|].
-    exact (conj (rank_safe _ _ _ _ A) A).
-  - destruct (guard_sound _ _ _ _ _ A Test) as (z & Z & _). rewrite Z.
-    destruct (Z.eqb z 0).
-    + destruct (Exit _ _ A) as (t & v & R & S & V). rewrite R.
-      exists Exited,t,v. exact (conj eq_refl (conj S (conj (rank_safe _ _ _ _ V) V))).
-    + destruct (Step _ _ A) as (t & v & R & S & V). rewrite R.
-      destruct (IH _ _ V) as (ph & u & a & Run & T & Safe).
-      exists ph,u,a. exact (conj Run (conj (steps_compose _ _ _ S T) Safe)).
+  intros k w r M. exact (observe_sound _ _ _ _ _ _ Step Test Exit k w r (Enter w r M)).
 Qed.
 
 (* Start from ordinary owner inputs and an exact acyclic preheader.

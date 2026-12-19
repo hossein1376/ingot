@@ -121,10 +121,14 @@ and exit. Given finite sets of roots and locals, bounding the depth
 represented at the header makes the analysis finite. Exceeding that
 bound yields no certificate. Execution can take arbitrarily many trips.
 
-Both extensions use explicit operations to end loans and release storage.
-They check open sequences as well as complete examples. Synthesizing last
-uses across joins and loops and checking that every exit discharges every
-owner are separate obligations.
+The [automatic endings proof](../../proofs/core/automatic.md) combines
+backward liveness with these forward facts. A local can be needed by a
+later iteration or by the exit. Each live alias keeps its entire path
+to the owner. On each incoming edge, end only the loans deeper than
+every potentially needed holder of that allocation. Recompute the
+schedule at the stable header. Erasing the inserted endings recovers
+the original program. Releasing storage still requires an explicit
+`Destroy`. These open fragments can finish with outstanding owners.
 
 **One deliberate restriction to review** is that converting a bare integer
 to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
@@ -161,10 +165,9 @@ can propose evidence if the checker validates the result.
 
 ## Next obligations
 
-1. Combine last-use inference with the multi-allocation checker. Account
-   for uses on the next iteration when inserting loan endings. Validate
-   them on each incoming edge and track ownership obligations through
-   every exit. Generalize the structured loop proof to nested loops and
+1. Track ownership obligations through every exit. Distinguish an owner
+   that was consumed from one that was returned or transferred. Generalize
+   the loop and liveness proofs to nested loops, block arguments and
    arbitrary control-flow graphs.
 2. Export a restricted body from the compiler and validate its correspondence
    to Core. Check a proposed bounds-check deletion against that body. Reject

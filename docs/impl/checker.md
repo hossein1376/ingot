@@ -10,8 +10,9 @@ programs, and the conformance suite is the test of that. Where this file and the
 specification disagree, the specification is right and this file has a bug.
 
 The redesign includes Rocq proofs for [last uses on one owned word](../../proofs/core/borrowing.md),
-[control-flow joins across multiple words](../../proofs/core/joins.md) and
-[loop invariants for nested loans](../../proofs/core/loops.md).
+[control-flow joins across multiple words](../../proofs/core/joins.md),
+[loop invariants for nested loans](../../proofs/core/loops.md) and
+[backward liveness across iterations](../../proofs/core/automatic.md).
 The full algorithms below and their Rust implementation remain unproved.
 
 ## 1. What the checker guarantees
