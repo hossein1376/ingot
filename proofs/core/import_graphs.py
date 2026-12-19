@@ -2,9 +2,9 @@
 
 import hashlib
 import json
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 TYPES = {"i64": "Word", "bool": "Flag", "[]i64": "View", "error": "ErrorTy"}
@@ -41,6 +41,13 @@ def string(s):
     return f'"{s}"'
 
 
+def qualified(name):
+    require(type(name) is str and re.fullmatch(
+        r"[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)+", name),
+        "unsupported qualified name")
+    return string(name)
+
+
 def number(n, limit):
     require(type(n) is int and 0 <= n < limit, f"invalid reference or offset {n!r}")
     return n
@@ -75,6 +82,7 @@ def translate(g, name, stage):
     entry, decls, blocks = fields(body, "entry locals blocks")
     array(decls)
     array(blocks)
+
     def local(l):
         return number(l, len(decls))
 
@@ -90,8 +98,8 @@ def translate(g, name, stage):
         require(k == ("param" if i < 2 else "temp") and t in TYPES, "bad declaration")
         require(i >= 2 or t == params[i][1], "inconsistent parameter")
         declarations.append(f'({k.title()}, {TYPES[t]})')
-    signature = (f'Signature {string(fn)} [(0, View); (1, Word)] Word '
-                 f'{string(nominal)} {decimal(tag, 0, 256)}')
+    signature = (f'Signature {qualified(fn)} [(0, View); (1, Word)] Word '
+                 f'{qualified(nominal)} {decimal(tag, 0, 256)}')
 
     def arg(x):
         k, v = array(x, 2)
@@ -191,8 +199,8 @@ Definition {key}_meta := Metadata {string(target)} {string(stage)}
 
 
 def generate():
-    output = ["From Stdlib Require Import List ZArith String.\nRequire Import ExportSyntax.\n"
-              "Import ListNotations.\nOpen Scope string_scope.\nOpen Scope nat_scope.\n"]
+    output = [("From Stdlib Require Import List ZArith String.\nRequire Import ExportSyntax.\n"
+              "Import ListNotations.\nOpen Scope string_scope.\nOpen Scope nat_scope.\n")]
     for name in ("read_split", "read_at"):
         pair = []
         for phase in PHASES:

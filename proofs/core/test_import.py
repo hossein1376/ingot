@@ -13,6 +13,11 @@ class ImportTests(unittest.TestCase):
     def test_rejections(self):
         for path, replacement, reason in [
             (["schema"], "ingot.read_at.v2", "unsupported schema"),
+            (["interface", "function"], "..", "unsupported qualified name"),
+            (["interface", "error", "tag"], "256", "literal out of range"),
+            (["interface", "params", 0, 1], "i64", "unsupported parameters"),
+            (["interface", "contract"], "Other", "unknown goal"),
+            (["source_map", "function"], [3, 2], "invalid reference"),
             (["body", "entry"], -1, "invalid reference"),
             (["body", "blocks", 0, 1, 0], 0, "ambiguous site"),
             (["body", "blocks", 0, 0, 1], ["call", 0], "unsupported or misplaced"),

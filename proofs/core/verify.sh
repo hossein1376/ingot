@@ -8,7 +8,7 @@ python3 -B test_import.py
 python3 -B import_graphs.py "$work/Imported.v"
 set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     ExportSyntax Imported ExportExec ExportProof ExportSplit \
-    ExportPair ExportDeletion ExportExamples ExportCombined \
+    ExportPair ExportDeletion ExportExamples ExportCombined ExportResults \
     Loans Mutation Machine LoanViews LoanExamples \
     Frames CoreValues Checker Liveness Bodies CheckerExamples \
     JoinFacts JoinEffects JoinCheck JoinFlow JoinExamples \

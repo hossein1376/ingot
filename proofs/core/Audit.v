@@ -764,3 +764,12 @@ Print Assumptions ExportCombined.combined_before_correct.
 Print Assumptions ExportCombined.combined_pair.
 Print Assumptions ExportCombined.combined_after_correct.
 Print Assumptions ExportCombined.combined_preserved.
+
+Require ExportResults.
+Print ExportResults.shape.
+Check ExportResults.snapshots_valid.
+Check ExportResults.snapshots_correct.
+Check ExportResults.snapshot_outcomes.
+Print Assumptions ExportResults.snapshots_valid.
+Print Assumptions ExportResults.snapshots_correct.
+Print Assumptions ExportResults.snapshot_outcomes.
