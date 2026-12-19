@@ -15,8 +15,9 @@ Their order may change during the redesign.
 The [Ingot Core design](docs/impl/core.md) records the verification goal and the
 boundary between the language, the checker and native code. The first
 [Rocq proofs](proofs/core/README.md) cover a guarded slice read, a
-[sequential loan model](proofs/core/loans.md), [last-use checking](proofs/core/borrowing.md)
-and [joins across multiple allocations](proofs/core/joins.md).
+[sequential loan model](proofs/core/loans.md), [last-use checking](proofs/core/borrowing.md),
+[joins across multiple allocations](proofs/core/joins.md) and
+[loop invariants](proofs/core/loops.md).
 The bootstrap compiler still uses the pipeline described below.
 
 ### How to check the baseline

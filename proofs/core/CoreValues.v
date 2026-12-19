@@ -144,18 +144,32 @@ Definition copyable t := match t with Scalar => true | View p => sharedb (kind p
 
 Lemma current_eq p s : current p s = true -> p = s.
 Proof. unfold current. destruct (chain_eq p s); congruence. Qed.
+Lemma readable_tail p s : tail_of p s -> readable p s = true -> usable p s.
+Proof.
+  intro T. unfold readable. rewrite orb_true_iff. intros [H|H].
+  - left. now apply current_eq.
+  - right. split; [destruct (kind p); [reflexivity|discriminate]|exact T].
+Qed.
 Lemma readable_usable s G x p :
   disciplined s G -> G x = Some (View p) -> readable p s = true -> usable p s.
-Proof.
-  intros D X. unfold readable. rewrite orb_true_iff. intros [H|H].
-  - left. now apply current_eq.
-  - right. split; [destruct (kind p); [reflexivity|discriminate]|exact (supported _ _ D _ _ X)].
-Qed.
+Proof. intros D X. exact (readable_tail _ _ (supported _ _ D _ _ X)). Qed.
 Lemma copy_admissible s G x t :
   disciplined s G -> G x = Some t -> copyable t = true -> admissible s G t.
 Proof.
   intros D X C. destruct t as [|p]; [exact I|]. split; [exact (supported _ _ D _ _ X)|].
   intro H. cbn [copyable] in C. rewrite H in C. discriminate.
+Qed.
+
+Lemma equal_length_tails s p q :
+  tail_of p s -> tail_of q s -> length p = length q -> p = q.
+Proof.
+  intros P Q L.
+  destruct P as [l P], Q as [r Q].
+  assert (Len : length l = length r).
+  { apply (f_equal (@length _)) in P, Q. rewrite !length_app in P,Q. lia. }
+  assert (Suffix : forall prefix tail : chain, skipn (length prefix) (prefix ++ tail) = tail).
+  { intros prefix tail. rewrite skipn_app, skipn_all, Nat.sub_diag. reflexivity. }
+  rewrite <- (Suffix l p), <- (Suffix r q), <- P, <- Q, Len. reflexivity.
 Qed.
 
 (* Within a chain the same runtime tag cannot denote two distinct paths. *)
@@ -171,12 +185,7 @@ Proof.
   { pose proof (Path p) as T. rewrite Eq, Path in T.
     apply (f_equal (@length _)) in T. unfold lineage in T.
     rewrite !length_app, !length_map in T. lia. }
-  destruct P as [l P], Q as [r Q].
-  assert (Len : length l = length r).
-  { apply (f_equal (@length _)) in P, Q. rewrite !length_app in P,Q. lia. }
-  assert (Suffix : forall prefix tail : chain, skipn (length prefix) (prefix ++ tail) = tail).
-  { intros prefix tail. rewrite skipn_app, skipn_all, Nat.sub_diag. reflexivity. }
-  rewrite <- (Suffix l p), <- (Suffix r q), <- P, <- Q, Len. reflexivity.
+  exact (equal_length_tails s p q P Q L).
 Qed.
 
 Theorem exclusive_unique w k a n s G r x y p q :

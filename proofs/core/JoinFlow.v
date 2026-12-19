@@ -11,21 +11,6 @@ Inductive flow :=
 | Seq (before after : flow)
 | Fork (condition : local) (yes no : flow).
 
-Fixpoint analyze (G : summary) p : option summary :=
-  match p with
-  | Skip => Some G
-  | One c => transfer G c
-  | Seq l r =>
-      match analyze G l with Some H => analyze H r | None => None end
-  | Fork x l r =>
-      if allowed (G x) number_only then
-        match analyze G l, analyze G r with
-        | Some L, Some R => Some (merge L R)
-        | _, _ => None
-        end
-      else None
-  end.
-
 Fixpoint run_flow w (r : registers) p : option (world * registers) :=
   match p with
   | Skip => Some (w,r)
@@ -40,27 +25,69 @@ Fixpoint run_flow w (r : registers) p : option (world * registers) :=
       end
   end.
 
-Theorem flow_sound D p G H w r :
-  models D G w r -> analyze G p = Some H ->
-  exists t v, run_flow w r p = Some (t,v) /\ steps w t /\ models D H t v.
+(* Both the exact and the finite checker use the same control flow.
+   The latter renames loans after each instruction. *)
+Section Analysis.
+Variable check_one : summary -> command -> option summary.
+
+Fixpoint analyze_with (G : summary) p : option summary :=
+  match p with
+  | Skip => Some G
+  | One c => check_one G c
+  | Seq l r =>
+      match analyze_with G l with Some H => analyze_with H r | None => None end
+  | Fork x l r =>
+      if allowed (G x) number_only then
+        match analyze_with G l, analyze_with G r with
+        | Some L, Some R => Some (merge L R)
+        | _, _ => None
+        end
+      else None
+  end.
+
+Variable rel : summary -> world -> registers -> Prop.
+Hypothesis one_ok : forall G w r c H,
+  rel G w r -> check_one G c = Some H ->
+  exists t v, run_command w r c = Some (t,v) /\ steps w t /\ rel H t v.
+Hypothesis number_ok : forall G w r x,
+  rel G w r -> allowed (G x) number_only = true ->
+  exists z, r x = Some (Number z) /\ i64 z.
+Hypothesis more_ok : forall G H w r,
+  includes G H -> rel G w r -> rel H w r.
+
+Theorem analysis_sound p G H w r :
+  rel G w r -> analyze_with G p = Some H ->
+  exists t v, run_flow w r p = Some (t,v) /\ steps w t /\ rel H t v.
 Proof.
   revert G H w r. induction p as [|c|l L q Q|x l L q Q];
-    intros G H w r M E; cbn [analyze] in E; cbn [run_flow].
+    intros G H w r M E; cbn [analyze_with] in E; cbn [run_flow].
   - injection E as <-. exists w,r. split; [reflexivity|]. split; [constructor|exact M].
-  - exact (transfer_sound _ _ _ _ _ _ M E).
-  - destruct (analyze G l) as [B|] eqn:A; [|discriminate].
+  - exact (one_ok _ _ _ _ _ M E).
+  - destruct (analyze_with G l) as [B|] eqn:A; [|discriminate].
     destruct (L _ _ _ _ M A) as (t & v & Run & S & T). rewrite Run.
     destruct (Q _ _ _ _ T E) as (h & f & R & U & V).
     exists h,f. exact (conj R (conj (steps_compose _ _ _ S U) V)).
   - destruct (allowed _ _) eqn:C; [|discriminate].
-    destruct (analyze G l) as [A|] eqn:Y; [|discriminate].
-    destruct (analyze G q) as [B|] eqn:N; [|discriminate]. injection E as <-.
-    destruct (number_case _ _ _ _ _ M C) as (z & Z & _). rewrite Z.
+    destruct (analyze_with G l) as [A|] eqn:Y; [|discriminate].
+    destruct (analyze_with G q) as [B|] eqn:N; [|discriminate]. injection E as <-.
+    destruct (number_ok _ _ _ _ M C) as (z & Z & _). rewrite Z.
     destruct (Z.eqb z 0).
     + destruct (L _ _ _ _ M Y) as (t & v & Run & S & T).
-      exists t,v. exact (conj Run (conj S (weaken _ _ _ _ _ (merge_left A B) T))).
+      exists t,v. exact (conj Run (conj S (more_ok _ _ _ _ (merge_left A B) T))).
     + destruct (Q _ _ _ _ M N) as (t & v & Run & S & T).
-      exists t,v. exact (conj Run (conj S (weaken _ _ _ _ _ (merge_right A B) T))).
+      exists t,v. exact (conj Run (conj S (more_ok _ _ _ _ (merge_right A B) T))).
+Qed.
+
+End Analysis.
+
+Definition analyze := analyze_with transfer.
+
+Theorem flow_sound D p G H w r :
+  models D G w r -> analyze G p = Some H ->
+  exists t v, run_flow w r p = Some (t,v) /\ steps w t /\ models D H t v.
+Proof.
+  exact (analysis_sound transfer (models D) (transfer_sound D)
+    (number_case D) (weaken D) p G H w r).
 Qed.
 
 (* No assumption about which predecessor, pre-branch input or test value.

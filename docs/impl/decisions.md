@@ -583,6 +583,14 @@ code alone.
   Different allocations can issue the same loan ID. The [join proof](../../proofs/core/joins.md)
   shows why dropping a predecessor or combining unrelated facts can
   authorize a conflicting write.
+* **Keep concrete loan IDs fresh and give live loans finite names in the
+  checker.** For a chain of nested loans, a root and a depth distinguish
+  all live instances. Reuse a depth only after the previous loan ends.
+  At a loop header, include entry and every back edge. Check the guard,
+  body and exit against the stabilized facts. The [loop proof](../../proofs/core/loops.md)
+  bounds the depth represented at the header and declines to certify
+  overflow. Sibling loans would need another way to distinguish live
+  instances at the same depth.
 
 These decisions guide the redesign. The model's pointer and access rules are
 experimental. Adopting them in the language still requires a specification

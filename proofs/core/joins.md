@@ -147,7 +147,9 @@ between locals. This can reject a safe program, especially after an operation
 with more than one potential target. The proof establishes soundness.
 It makes no completeness or performance claim.
 
-The structured language has no back edges. It checks open fragments, so
-success does not imply that every input is freed at exit. Integrating
+The [loop checker](loops.md) uses this acyclic language for a loop body
+and its exit continuation. It gives live loans finite names and checks the
+back edge against an inferred invariant. Both checkers accept open fragments,
+so success does not imply that every input is freed at exit. Integrating
 [last-use inference](borrowing.md), checking all exit obligations, tracking
 partial moves and validating the Rust checker remain open.

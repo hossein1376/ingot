@@ -9,7 +9,8 @@ The [borrow checker proof](borrowing.md) connects local values and last
 uses to the same machine for a separate one-word fragment.
 The [join proof](joins.md) checks a common continuation for multiple
 allocations, including references that point to different words on
-different paths.
+different paths. The [loop proof](loops.md) infers a finite header
+invariant and proves authorization across any number of iterations.
 
 ```ingot
 fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {

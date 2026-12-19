@@ -2,6 +2,7 @@ Require Import ReadAt Elision Bytes Storage Slices Witness Examples.
 Require Import Loans Mutation Machine LoanViews LoanExamples.
 Require Import Frames CoreValues Checker Liveness Bodies CheckerExamples.
 Require Import JoinFacts JoinEffects JoinCheck JoinFlow JoinExamples.
+Require Import LoopFacts LoopSolver Loops LoopExamples.
 
 Check element_load_correct.
 Check checked_load_refines.
@@ -114,3 +115,30 @@ Print Assumptions after_join_sound.
 Print Assumptions multi_sound.
 Print Assumptions pair_ready.
 Print Assumptions omitted_predecessor.
+
+Check distinct_live_loans.
+Check rank_transfer_sound.
+Check infer_terminates.
+Check infer_fixed.
+Check loop_invariant.
+Check loop_sound.
+Check multi_loop_sound.
+Check revoked_across_loop.
+
+Print Assumptions live_ranks.
+Print Assumptions distinct_live_loans.
+Print Assumptions transfer_ranks.
+Print Assumptions rank_transfer_sound.
+Print Assumptions rank_flow_sound.
+Print Assumptions finite_capacity.
+Print Assumptions fits_in_universe.
+Print Assumptions strict_growth.
+Print Assumptions infer_terminates.
+Print Assumptions infer_fixed.
+Print Assumptions guard_sound.
+Print Assumptions loop_invariant.
+Print Assumptions loop_sound.
+Print Assumptions multi_loop_sound.
+Print Assumptions revoked_across_loop.
+Print Assumptions old_copy_stays_dead.
+Print Assumptions check_guard_after_stabilizing.

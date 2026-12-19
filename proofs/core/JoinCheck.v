@@ -155,10 +155,7 @@ Proof.
     apply change_local; [exact M|]. rewrite <- V. exact (proj2 M x).
   - destruct (allowed _ _) eqn:B; [|discriminate]. destruct (all_moved _); [|discriminate].
     injection E as <-. destruct (ref_case _ _ _ _ _ _ M B) as (i & p & n & s & X & V & T & F & R).
-    assert (U : usable p s).
-    { unfold readable in R. apply orb_true_iff in R as [R|R].
-      - left. now apply current_eq.
-      - right. split; [destruct (kind p); [reflexivity|discriminate]|exact T]. }
+    pose proof (readable_tail _ _ T R) as U.
     destruct (frame_read _ _ _ _ _ _ F U) as (z & A & Z). rewrite V, A.
     eexists. eexists. split; [reflexivity|]. split; [constructor|].
     apply change_local; [exact M|]. exists Integer. split; [now left|]. now exists z.

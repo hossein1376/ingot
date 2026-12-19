@@ -28,7 +28,7 @@ checked independently.
 | Claim | Evidence today | What remains |
 |---|---|---|
 | Source and contract elaborate to the intended Core | Two guard forms transcribed by hand and proved equivalent in the model | Specify elaboration and validate the actual body, contract and source map |
-| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses on one word and authorization across joins on multiple words | Extend the checker proof to the full language and validate the Rust implementation |
+| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses on one word and authorization across joins and structured loops on multiple words | Extend the checker proof to the full language and validate the Rust implementation |
 | The linked program implements Core | Native examples and a model of one bounds-check transformation | Validate actual passes and establish preservation through code generation, linking and runtime operations for a defined machine interface |
 
 This split follows the questions raised by [Rattle's trust analysis](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)
@@ -58,10 +58,12 @@ For the first fragment the only observations are return, typed failure and
 one bounds-trap site. An invalid access violates safety. It cannot stand in
 for any of those outcomes.
 
-For loops, calls and interaction, extend the finite evaluator with transitions
-that expose effects and waits. Account for all allowed choices and exclude
-reachable states with no defined next step or outcome. A tool timeout says
-nothing about whether the program terminates.
+The loop evaluator can pause at any visit to the header. Prove safety for
+every finite observation, including executions that never exit. Calls and
+interaction still need transitions that expose effects and waits. Account
+for all allowed choices and exclude reachable states with no defined next
+step or outcome. A tool timeout says nothing about whether the program
+terminates.
 
 ## What makes a read legal
 
@@ -110,10 +112,19 @@ may select different allocations at run time. Each possible target must
 authorize the requested access. The theorem holds for any concrete state
 described by either predecessor.
 
-This experiment uses explicit operations to end loans and release storage.
-It checks open sequences as well as complete examples. Synthesizing last
-uses across joins and checking that every exit discharges every owner are
-separate obligations.
+The [loop theorem](../../proofs/core/loops.md) covers a loop that tests
+an `i64` through a handle and can branch in its body. The checker names
+live loans by root and depth within a chain. The memory model keeps the
+fresh counter and actual tags. The inferred header covers entry and every
+return from the body. The checker uses that same header for the guard
+and exit. Given finite sets of roots and locals, bounding the depth
+represented at the header makes the analysis finite. Exceeding that
+bound yields no certificate. Execution can take arbitrarily many trips.
+
+Both extensions use explicit operations to end loans and release storage.
+They check open sequences as well as complete examples. Synthesizing last
+uses across joins and loops and checking that every exit discharges every
+owner are separate obligations.
 
 **One deliberate restriction to review** is that converting a bare integer
 to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
@@ -150,11 +161,11 @@ can propose evidence if the checker validates the result.
 
 ## Next obligations
 
-1. Combine last-use inference with the multi-allocation checker. Validate
-   loan endings on incoming edges and track ownership obligations through
-   every exit. Before adding loop back edges, replace the unbounded fresh
-   IDs in static facts with a finite abstraction that separates live
-   instances of repeated borrow sites.
+1. Combine last-use inference with the multi-allocation checker. Account
+   for uses on the next iteration when inserting loan endings. Validate
+   them on each incoming edge and track ownership obligations through
+   every exit. Generalize the structured loop proof to nested loops and
+   arbitrary control-flow graphs.
 2. Export a restricted body from the compiler and validate its correspondence
    to Core. Check a proposed bounds-check deletion against that body. Reject
    evidence after changing either guard or inserting a call that may invalidate

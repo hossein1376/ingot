@@ -7,7 +7,8 @@ trap 'rm -rf "$work"' EXIT
 set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     Loans Mutation Machine LoanViews LoanExamples \
     Frames CoreValues Checker Liveness Bodies CheckerExamples \
-    JoinFacts JoinEffects JoinCheck JoinFlow JoinExamples Audit
+    JoinFacts JoinEffects JoinCheck JoinFlow JoinExamples \
+    LoopFacts LoopSolver Loops LoopExamples Audit
 for module do
     cp "$module.v" "$work/"
 done
