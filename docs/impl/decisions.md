@@ -627,6 +627,16 @@ code alone.
   Promises such as returning the original item on failure or leaving
   a sequence unchanged need relational postconditions. A matching
   count of returned owners cannot establish either promise.
+* **Specify the fate of each incoming loan on each outcome.** A release
+  revokes that exact loan. A return gives the caller the original view.
+  Retention assigns the live loan to a named holder. Preserve earlier
+  retentions through a later failure. Allow only returned loans into
+  the caller's continuation and require their modes in argument order.
+  The [borrowing proof](../../proofs/core/borrowed-calls.md) keeps the
+  allocation ID and loan tag together. It uses one borrowed argument per
+  allocation and requires the caller to supply the current leaf of its
+  loan chain. A scoped wrapper may return the owner only when every
+  permitted outcome releases its child.
 
 These decisions guide the redesign. The model's pointer and access rules are
 experimental. Adopting them in the language still requires a specification

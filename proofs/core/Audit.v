@@ -7,6 +7,7 @@ Require Import Backward Endings Scheduled AutoLoop AutoExamples.
 Require Import Obligations Receipts LinearLoop LinearExit Linear LinearPaths LinearExamples.
 Require Import Creation Rebinding Funding Regions Dynamic CreationPaths CreationExamples.
 Require Import Isolation CallInputs Contracts Procedures CallFrames Calls CallRules CallExamples.
+Require Import LoanContracts LoanBodies LoanRouting LoanLinks LoanParents BorrowedCalls LoanCallExamples.
 
 Check element_load_correct.
 Check checked_load_refines.
@@ -281,3 +282,41 @@ Print Assumptions callee_early_failure.
 Print Assumptions two_distinct_loans.
 Print Assumptions missing_failure_argument.
 Print Assumptions transfer_cannot_reenter.
+
+Check every_loan_path.
+Check checked_loan_body.
+Check loan_exit_exact.
+Check loan_call_rule.
+Check parent_permission.
+Check escape_access.
+Check receiver_can_release.
+Check scoped_call_sound.
+Check mixed_call_sound.
+
+Print Assumptions route_view_sound.
+Print Assumptions settle_views_sound.
+Print Assumptions write_view_sound.
+Print Assumptions every_loan_path.
+Print Assumptions checked_loan_body.
+Print Assumptions receive_ready.
+Print Assumptions receive_exact.
+Print Assumptions receive_handle.
+Print Assumptions loan_exit_exact.
+Print Assumptions released_forever.
+Print Assumptions receiver_can_release.
+Print Assumptions compose_balances.
+Print Assumptions loan_call_rule.
+Print Assumptions parent_permission.
+Print Assumptions escape_access.
+Print Assumptions lend_and_call_sound.
+Print Assumptions check_scope_spec.
+Print Assumptions scoped_call_sound.
+Print Assumptions mixed_call_sound.
+Print Assumptions pair_loans_ready.
+Print Assumptions save_then_finish_checked.
+Print Assumptions retention_survives_later_failure.
+Print Assumptions change_checked.
+Print Assumptions submit_with_companion.
+Print Assumptions reject_swapped_origins.
+Print Assumptions reject_mode_upgrade.
+Print Assumptions reject_late_rollback.

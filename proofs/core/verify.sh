@@ -12,7 +12,8 @@ set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     Backward Endings Scheduled AutoLoop AutoExamples \
     Obligations Receipts LinearLoop LinearExit Linear LinearPaths LinearExamples \
     Creation Rebinding Funding Regions Dynamic CreationPaths CreationExamples \
-    Isolation CallInputs Contracts Procedures CallFrames Calls CallRules CallExamples Audit
+    Isolation CallInputs Contracts Procedures CallFrames Calls CallRules CallExamples \
+    LoanContracts LoanBodies LoanRouting LoanLinks LoanParents BorrowedCalls LoanCallExamples Audit
 for module do
     cp "$module.v" "$work/"
 done

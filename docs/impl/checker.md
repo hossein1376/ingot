@@ -14,8 +14,9 @@ The redesign includes Rocq proofs for [last uses on one owned word](../../proofs
 [loop invariants for nested loans](../../proofs/core/loops.md),
 [backward liveness across iterations](../../proofs/core/automatic.md),
 [linear ownership at success and failure exits](../../proofs/core/linear.md),
-[obligations for newly allocated words](../../proofs/core/creation.md) and
-[composition of ownership contracts](../../proofs/core/calls.md).
+[obligations for newly allocated words](../../proofs/core/creation.md),
+[composition of ownership contracts](../../proofs/core/calls.md) and
+[borrowing across calls](../../proofs/core/borrowed-calls.md).
 The full algorithms below and their Rust implementation remain unproved.
 
 ## 1. What the checker guarantees

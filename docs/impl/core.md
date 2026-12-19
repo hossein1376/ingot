@@ -28,7 +28,7 @@ checked independently.
 | Claim | Evidence today | What remains |
 |---|---|---|
 | Source and contract elaborate to the intended Core | Two guard forms transcribed by hand and proved equivalent in the model | Specify elaboration and validate the actual body, contract and source map |
-| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, and linear ownership across allocation and calls | Extend the checker proof to the full language and validate the Rust implementation |
+| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, and ownership and borrowing across calls | Extend the checker proof to the full language and validate the Rust implementation |
 | The linked program implements Core | Native examples and a model of one bounds-check transformation | Validate actual passes and establish preservation through code generation, linking and runtime operations for a defined machine interface |
 
 This split follows the questions raised by [Rattle's trust analysis](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)
@@ -164,6 +164,20 @@ shows that the heap is unchanged. The caller derives its own failure
 guarantee from these facts. The general call rule permits effects before
 failure and supplies no automatic rollback.
 
+The [borrowing rule](../../proofs/core/borrowed-calls.md) assigns one
+disposition to each borrowed formal on success and on failure. A return
+preserves the original handle for the caller. Retention names the holder
+that receives it. Release revokes the tag permanently and restores the
+immediate parent's access. An exclusive parent stays suspended while its
+child escapes. Returning an unborrowed owner therefore requires a release
+on every permitted exit from the scoped call.
+
+The mixed example reuses `submit` with a separate shared loan. Success
+transfers the item and retains the loan for the same recipient. Failure
+returns both to the caller. This checks the routing of an independent
+loan. Proving the lifetime of a reference stored in an aggregate also
+requires relating the holder to the aggregate's contents and destruction.
+
 **One deliberate restriction to review** is that converting a bare integer
 to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
 which reconstructs argument and result pointers from integer addresses.
@@ -188,8 +202,11 @@ proof checker and outstanding assumptions. For this experiment the files in
 [proofs/core](../../proofs/core/README.md) fix the definitions and the Rocq
 kernel checks their proofs. Reviewers still have to judge whether the
 definitions express the intended language. The slice theorem assumes a valid
-slice and stable access. The checker theorems assume initialized owner
-inputs. Separate proofs construct a one-word entry and a two-word witness
+slice and stable access. The ownership checker assumes initialized owner
+inputs. Borrowed arguments require live leaf loans on distinct allocations
+disjoint from moved owners. At the outer boundary the environment must
+provide the right to pass those handles and respect the holder assignments.
+Separate proofs construct a one-word entry and a two-word witness
 using allocation and stores. The bodies invoke no foreign code or scheduler.
 In the allocation fragment, an arbitrary function of the current world
 can decline or propose an address. Core checks each proposal against
@@ -206,9 +223,9 @@ can propose evidence if the checker validates the result.
 
 ## Next obligations
 
-1. Extend the call rule to borrowed parameters, returned references
-   and outcome-specific loan retention. Cover partial moves, recursion,
-   calls in loop bodies and control-flow graphs with block arguments.
+1. Tie retained loans to aggregate fields, moves and destruction. Extend
+   the call rule to shared aliases, disjoint subranges, partial moves,
+   recursion, calls in loop bodies and graphs with block arguments.
 2. Export a restricted body from the compiler and validate its correspondence
    to Core. Check a proposed bounds-check deletion against that body. Reject
    evidence after changing either guard or inserting a call that may invalidate

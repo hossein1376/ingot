@@ -172,7 +172,7 @@ attempt to use a transferred owner again.
 The model covers finite compositions of synchronous calls with
 whole-word owner arguments. Calls connect checked bodies through
 continuations. They cannot yet occur as instructions inside a loop.
-The proof makes no termination claim. Recursion, borrowed arguments,
-escaping references, partial moves, external recipient execution,
-foreign implementations and correspondence with the Rust compiler
-remain open.
+The proof makes no termination claim. The [borrowing rule](borrowed-calls.md)
+adds borrowed arguments and checks the destination of each escaping
+loan. Recursion, partial moves, arbitrary external recipient execution,
+foreign implementations and correspondence with the Rust compiler remain open.
