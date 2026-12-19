@@ -47,6 +47,14 @@ allocation, `perform w k u op` returns the successor world or `None` if the
 operation is denied. A denial signals an unmet safety obligation. In
 particular it cannot implement a typed failure or a T01 bounds trap.
 
+The [list model](list.md) also uses `extend_step`. This enlarges a
+reservation in place only if the enlarged interval fits alongside
+every other live allocation. The byte layer must still be blank with
+its initial owner-only ledger. The ID and address stay fixed. This
+restriction prevents a resize from erasing a loan or resetting the
+counter of an allocation that issued one. The list separately proves
+preservation of its typed slots.
+
 | Operation | Required evidence or check | Effect |
 |---|---|---|
 | `Lend g` | The parent exists, the requested interval fits, the mode does not increase authority and all non-ancestors are compatible | Issue the next loan ID with the parent added to its path |
@@ -73,7 +81,7 @@ to its bytes and effective grants for use by the existing slice evaluator.
 
 ```coq
 Theorem steps_safe w w' : safe w -> steps w w' -> safe w'.
-Proof. intros H R. induction R; eauto using reserve_safe, perform_safe. Qed.
+Proof. intros H R. induction R; eauto using reserve_safe, perform_safe, extend_safe. Qed.
 
 Corollary reachable_well_formed w :
   steps vacant w -> well_formed (snapshot w).

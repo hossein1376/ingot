@@ -646,6 +646,15 @@ code alone.
   checks both outcomes and keeps the allocation ledger separate from
   loan release. The first model requires distinct allocation IDs and
   explicit cleanup.
+* **Separate backing storage from the obligations of its elements.**
+  Track the ordered live prefix and the empty suffix. Resize a reservation
+  in place only with exclusive custody and sufficient space. Relocation
+  must empty the old slots before retiring the old block. Otherwise
+  freeing storage could dispose of a value that now lives elsewhere.
+  The [list proof](../../proofs/core/list.md) preserves the index of
+  each earlier element and its loans. A failed append leaves the old
+  representation intact and returns the complete argument. The caller
+  can then consume it without disturbing the list.
 
 These decisions guide the redesign. The model's pointer and access rules are
 experimental. Adopting them in the language still requires a specification

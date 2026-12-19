@@ -148,8 +148,8 @@ Success transfers the item to 7, returns a new receipt and retains the
 shared loan for 7. Allocation failure returns the item and the loan.
 The [aggregate proof](aggregates.md) puts the item and the companion
 in one field for their recipient. It checks later moves and destruction
-of that field. A concrete collection still needs a representation
-invariant connecting its storage to the fields.
+of that field. The [list representation invariant](list.md) connects
+such fields to their indices before and after a push.
 
 ## Replay and limits
 

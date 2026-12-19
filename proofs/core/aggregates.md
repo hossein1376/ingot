@@ -135,7 +135,7 @@ This fragment uses finite trees, known active tags, whole words and
 explicit cleanup. It assumes authorized custody and type-correct
 layouts. It cannot represent shared aliases of one loan, an owner
 stored alongside a loan into itself, or separate lifetimes for several
-deliveries grouped into one field. Extending it to a collection needs
-a relation between logical fields and storage through insertion,
-removal and reallocation. Loop inference for these trees, destructor
-code, layout validation and compiler correspondence remain open.
+deliveries grouped into one field. The [list proof](list.md) relates
+logical fields to typed slots through append, growth and failure.
+Removal, loop inference for these trees, destructor code, layout
+validation and compiler correspondence remain open.

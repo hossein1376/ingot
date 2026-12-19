@@ -154,13 +154,45 @@ Proof.
   injection Q as <-. exact (change_safe _ _ _ _ (proj2 (proj1 S _ _ K)) E).
 Qed.
 
+(* Extend a reservation without changing its identity. The byte layer
+   must still be blank and have the initial owner-only ledger. Clients
+   with typed slots above this layer must preserve those slots separately. *)
+Definition can_extend w k a old n :=
+  slots w k = Some (blank a old) /\ (old < n)%nat /\
+  space (replace_slot w k None) a n.
+Definition extend_block w k a n := replace_slot w k (Some (blank a n)).
+
+Theorem extend_safe w k a old n :
+  safe w -> can_extend w k a old n -> safe (extend_block w k a n).
+Proof.
+  intros [V D] [K [_ [P [N [B Room]]]]].
+  assert (F : forall j c, j <> k -> slots w j = Some c ->
+      disjoint (expose (blank a n)) (expose c)).
+  { intros j c J C. apply (Room j c). now rewrite slot_elsewhere. }
+  unfold extend_block. split.
+  - intros j c C. destruct (Nat.eq_dec j k) as [->|J].
+    + rewrite slot_here in C. injection C as <-. split.
+      * exact (proj1 (V _ _ K)).
+      * now apply blank_valid.
+    + rewrite slot_elsewhere in C by assumption. exact (V _ _ C).
+  - intros i j c d M C E. destruct (Nat.eq_dec i k) as [->|I].
+    + rewrite slot_here in C. injection C as <-. rewrite slot_elsewhere in E by congruence.
+      exact (F _ _ (not_eq_sym M) E).
+    + rewrite slot_elsewhere in C by assumption. destruct (Nat.eq_dec j k) as [->|J].
+      * rewrite slot_here in E. injection E as <-. specialize (F _ _ I C).
+        unfold disjoint in *. tauto.
+      * rewrite slot_elsewhere in E by assumption. exact (D _ _ _ _ M C E).
+Qed.
+
 Inductive steps (w : world) : world -> Prop :=
 | unchanged : steps w w
 | new_step m a n : steps w m -> space m a n -> steps w (reserve m a n)
-| op_step m k u op m' : steps w m -> perform m k u op = Some m' -> steps w m'.
+| op_step m k u op m' : steps w m -> perform m k u op = Some m' -> steps w m'
+| extend_step m k a old n : steps w m -> can_extend m k a old n ->
+    steps w (extend_block m k a n).
 
 Theorem steps_safe w w' : safe w -> steps w w' -> safe w'.
-Proof. intros H R. induction R; eauto using reserve_safe, perform_safe. Qed.
+Proof. intros H R. induction R; eauto using reserve_safe, perform_safe, extend_safe. Qed.
 
 Corollary reachable_well_formed w :
   steps vacant w -> well_formed (snapshot w).
@@ -188,7 +220,8 @@ Qed.
 
 Theorem steps_history w w' : steps w w' -> history w w'.
 Proof.
-  intro R. induction R as [|m a n R IH Space|m j u op t R IH E]; intros k I.
+  intro R. induction R as [|m a n R IH Space|m j u op t R IH E|m j a old n R IH [J _]];
+    intros k I.
   - split; [exact I|]. intros d D. exists d. auto.
   - destruct (IH k I) as [K Q]. split; [cbn [reserve fresh]; lia|].
     intros d D. apply Q. change (slots (replace_slot m (fresh m)
@@ -203,6 +236,12 @@ Proof.
     injection D as <-. destruct (Q b J) as (c & C & Keep). exists c.
     split; [exact C|]. intros i H. apply (change_preserves_expiry _ _ _ _ F).
     now apply Keep.
+  - destruct (IH k I) as [K Q]. split; [exact K|]. intros d D.
+    unfold extend_block in D. destruct (Nat.eq_dec k j) as [->|M].
+    + destruct (Q _ J) as (c & C & Keep). exists c. split; [exact C|].
+      intros i H. destruct (Keep i H) as [L G].
+      change (i < 1)%nat in L. assert (i = 0%nat) by lia. subst i. discriminate.
+    + apply Q. now rewrite slot_elsewhere in D by assumption.
 Qed.
 
 Definition invalid w k u :=

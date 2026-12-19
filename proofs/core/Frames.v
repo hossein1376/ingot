@@ -224,4 +224,4 @@ Proof.
 Qed.
 
 Lemma steps_compose w m t : steps w m -> steps m t -> steps w t.
-Proof. intros R Q. induction Q; eauto using new_step, op_step. Qed.
+Proof. intros R Q. induction Q; eauto using new_step, op_step, extend_step. Qed.

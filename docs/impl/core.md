@@ -28,7 +28,7 @@ checked independently.
 | Claim | Evidence today | What remains |
 |---|---|---|
 | Source and contract elaborate to the intended Core | Two guard forms transcribed by hand and proved equivalent in the model | Specify elaboration and validate the actual body, contract and source map |
-| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, ownership and borrowing across calls, and retained loans in aggregates | Extend the checker proof to the full language and validate the Rust implementation |
+| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, ownership and borrowing across calls, aggregates and `List.push_or_return` | Extend the checker proof to the full language and validate the Rust implementation |
 | The linked program implements Core | Native examples and a model of one bounds-check transformation | Validate actual passes and establish preservation through code generation, linking and runtime operations for a defined machine interface |
 
 This split follows the questions raised by [Rattle's trust analysis](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)
@@ -182,6 +182,15 @@ field that now holds it releases the loan and frees its owned words.
 The checker tracks occupied paths and active variant tags. Each exit
 must account for every field, including on failure.
 
+The [list invariant](../../proofs/core/list.md) connects each logical
+element to a typed slot in a contiguous reservation. A successful
+[`push_or_return`](../../std/list.ingot) appends the exact argument,
+including any retained loans. In-place growth preserves the reservation
+ID. Relocation moves every earlier element in order, empties the source
+slots and retires only the old reservation. Failure returns the argument
+with its loans and preserves the entire old representation. The caller
+can consume the returned item without invalidating any earlier entry.
+
 **One deliberate restriction to review** is that converting a bare integer
 to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
 which reconstructs argument and result pointers from integer addresses.
@@ -213,6 +222,10 @@ provide the right to pass those handles and respect the holder assignments.
 Aggregate operations require custody of the fields they manipulate.
 The aggregate model assumes a known active variant and distinct allocation
 IDs across all owned words and retained views.
+The list proof assumes exclusive access to the list, a correct projection
+from element values to their aggregate obligations and a fixed layout.
+It checks the reservation's extent and placement. Encoding typed
+elements as native bytes and validating the actual allocator remain open.
 Separate proofs construct a one-word entry and a two-word witness
 using allocation and stores. The bodies invoke no foreign code or scheduler.
 In the allocation fragment, an arbitrary function of the current world
@@ -231,18 +244,16 @@ can propose evidence if the checker validates the result.
 ## Next obligations
 
 1. Track aggregate paths through joins and loops, including changes to
-   the active variant. Connect field transfers to specific collection
-   positions. Extend the call rule to shared aliases, disjoint subranges,
+   the active variant. Extend the call rule to shared aliases, disjoint subranges,
    recursion, calls in loop bodies and graphs with block arguments.
 2. Export a restricted body from the compiler and validate its correspondence
    to Core. Check a proposed bounds-check deletion against that body. Reject
    evidence after changing either guard or inserting a call that may invalidate
    the slice.
-3. Check a library contract with distinct outcomes. For
-   [`List.push_or_return`](../../std/list.ingot), success transfers the item and
-   can retain its borrows. Failure must preserve the old sequence and return
-   the item without retaining new borrows. The caller must still account for
-   borrows in the returned item and earlier list entries.
+3. Extend the list invariant to removal and `deinit_with`. Show that each
+   element reaches its consumer exactly once. Relate typed slot moves to
+   byte operations and enforce the exclusion of live element addresses
+   across relocation.
 
 ## Design references
 

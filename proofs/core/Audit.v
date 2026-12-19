@@ -9,6 +9,7 @@ Require Import Creation Rebinding Funding Regions Dynamic CreationPaths Creation
 Require Import Isolation CallInputs Contracts Procedures CallFrames Calls CallRules CallExamples.
 Require Import LoanContracts LoanBodies LoanRouting LoanLinks LoanParents BorrowedCalls LoanCallExamples.
 Require Import AggregatePlaces AggregateCheck AggregateMemory AggregateExit AggregateCapture AggregateExamples.
+Require Import ListSlots ListLayout ListBuffer ListGrowth ListPush ListOwnership ListLoans ListExamples.
 
 Check element_load_correct.
 Check checked_load_refines.
@@ -360,3 +361,53 @@ Print Assumptions equal_tags_separate.
 Print Assumptions caller_cleanup_isolated.
 Print Assumptions reject_failure_forgets_sibling.
 Print Assumptions invalid_repeated_loan.
+
+Check make_room_sound.
+Check push_or_return_sound.
+Check push_at_index.
+Check push_funded.
+Check push_exactly_once.
+Check push_retained.
+Check cleanup_rejected.
+
+Print Assumptions extend_safe.
+Print Assumptions steps_history.
+Print Assumptions move_prefix.
+Print Assumptions move_all_exact.
+Print Assumptions store_last_exact.
+Print Assumptions slot_at_index.
+Print Assumptions capacity_bytes.
+Print Assumptions growth_guard.
+Print Assumptions capacity_success.
+Print Assumptions fits_buffer_spec.
+Print Assumptions slot_in_block.
+Print Assumptions resize_buffer.
+Print Assumptions replace_buffer.
+Print Assumptions init_represents.
+Print Assumptions relocate_exact.
+Print Assumptions make_room_sound.
+Print Assumptions push_sequence.
+Print Assumptions prepare_push.
+Print Assumptions push_or_return_sound.
+Print Assumptions refusal_exact.
+Print Assumptions push_funded.
+Print Assumptions push_exactly_once.
+Print Assumptions rejected_item_separate.
+Print Assumptions cleanup_rejected.
+Print Assumptions push_at_index.
+Print Assumptions push_route.
+Print Assumptions push_retained.
+Print Assumptions pair_push_ready.
+Print Assumptions grow_in_place.
+Print Assumptions relocate_two_views.
+Print Assumptions failed_push_keeps_views.
+Print Assumptions reject_invalid_placements.
+Print Assumptions submit_to_empty_ready.
+Print Assumptions push_owned_item.
+Print Assumptions consume_rejected_argument.
+Print Assumptions fifth_push_relocates.
+Print Assumptions zero_size_push.
+Print Assumptions reject_minimum_too_large.
+Print Assumptions reject_borrowed_buffer.
+Print Assumptions reject_duplicate_argument.
+Print Assumptions reject_invalid_slot_moves.

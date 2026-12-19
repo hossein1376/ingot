@@ -83,7 +83,7 @@ Definition funded w t spent xs ys := accounted w t spent (xs ++ created w t) ys.
 
 Lemma fresh_monotone w t : steps w t -> fresh w <= fresh t.
 Proof.
-  intro S. induction S; [lia|cbn [reserve fresh]; lia|].
+  intro S. induction S; [lia|cbn [reserve fresh]; lia| |cbn [extend_block replace_slot fresh]; lia].
   rewrite (perform_counter _ _ _ _ _ H). lia.
 Qed.
 
