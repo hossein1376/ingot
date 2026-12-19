@@ -4,7 +4,10 @@ set -eu
 cd "$(dirname "$0")"
 work=$(mktemp -d "${TMPDIR:-/tmp}/ingot-core.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
+python3 -B test_import.py
+python3 -B import_graphs.py "$work/Imported.v"
 set -- ReadAt Elision Bytes Storage Slices Witness Examples \
+    ExportSyntax Imported ExportExec ExportProof ExportSplit \
     Loans Mutation Machine LoanViews LoanExamples \
     Frames CoreValues Checker Liveness Bodies CheckerExamples \
     JoinFacts JoinEffects JoinCheck JoinFlow JoinExamples \
@@ -25,6 +28,7 @@ set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     DynGraph DynAccess DynInference DynMutation DynStep DynSound DynPaths DynExamples \
     Audit
 for module do
+    [ "$module" != Imported ] || continue
     cp "$module.v" "$work/"
 done
 
