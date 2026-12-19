@@ -5,6 +5,7 @@ Require Import JoinFacts JoinEffects JoinCheck JoinFlow JoinExamples.
 Require Import LoopFacts LoopSolver Loops LoopExamples.
 Require Import Backward Endings Scheduled AutoLoop AutoExamples.
 Require Import Obligations Receipts LinearLoop LinearExit Linear LinearPaths LinearExamples.
+Require Import Creation Rebinding Funding Regions Dynamic CreationPaths CreationExamples.
 
 Check element_load_correct.
 Check checked_load_refines.
@@ -204,3 +205,40 @@ Print Assumptions every_exit_exactly_once.
 Print Assumptions leak_only_on_failure.
 Print Assumptions identified_by_allocation.
 Print Assumptions both_arms_preserve_owners.
+
+Check issue_success.
+Check issue_failure.
+Check bind_fresh_sound.
+Check funded_exact.
+Check every_creation_path.
+Check constructor_sound.
+Check dynamic_sound.
+Check every_creation_once.
+
+Print Assumptions fits_word_spec.
+Print Assumptions issue_success.
+Print Assumptions issue_failure.
+Print Assumptions issue_reads_back.
+Print Assumptions bind_fresh_sound.
+Print Assumptions block_counter.
+Print Assumptions exits_counter.
+Print Assumptions created_split.
+Print Assumptions funded_compose.
+Print Assumptions fund_success.
+Print Assumptions funded_exact.
+Print Assumptions region_erases.
+Print Assumptions region_sound.
+Print Assumptions future_fixed.
+Print Assumptions future_least.
+Print Assumptions visits_sound.
+Print Assumptions constructor_sound.
+Print Assumptions dynamic_sound.
+Print Assumptions every_creation_once.
+Print Assumptions birth_paid.
+Print Assumptions every_creation_path.
+Print Assumptions constructor_path.
+Print Assumptions early_failure_after_successes.
+Print Assumptions carried_through_many_replacements.
+Print Assumptions join_old_and_new.
+Print Assumptions reject_back_edge_leak.
+Print Assumptions reject_stale_alias_after_reuse.

@@ -28,7 +28,7 @@ checked independently.
 | Claim | Evidence today | What remains |
 |---|---|---|
 | Source and contract elaborate to the intended Core | Two guard forms transcribed by hand and proved equivalent in the model | Specify elaboration and validate the actual body, contract and source map |
-| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, and linear ownership at exits | Extend the checker proof to the full language and validate the Rust implementation |
+| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, and linear ownership of inputs and fresh allocations | Extend the checker proof to the full language and validate the Rust implementation |
 | The linked program implements Core | Native examples and a model of one bounds-check transformation | Validate actual passes and establish preservation through code generation, linking and runtime operations for a defined machine interface |
 
 This split follows the questions raised by [Rattle's trust analysis](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)
@@ -139,6 +139,15 @@ allocation IDs and proves that outgoing owners are live and unborrowed.
 At a loop pause, ownership can still reside in the function. A transfer
 ends at the modeled handoff. The recipient's behavior needs a contract.
 
+The [creation proof](../../proofs/core/creation.md) adds fallible
+allocation of an initialized word before, inside or after a loop. Every
+successful attempt creates a fresh obligation. A failed attempt leaves
+the heap unchanged and can take an early exit. The header fixes which
+locals owe ownership while the allocation IDs in those locals can change.
+At exit the destroyed and outgoing IDs together are a permutation of the
+input IDs and all IDs issued during this invocation. This includes words
+allocated and freed on the same trip.
+
 **One deliberate restriction to review** is that converting a bare integer
 to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
 which reconstructs argument and result pointers from integer addresses.
@@ -166,6 +175,9 @@ definitions express the intended language. The slice theorem assumes a valid
 slice and stable access. The checker theorems assume initialized owner
 inputs. Separate proofs construct a one-word entry and a two-word witness
 using allocation and stores. The bodies invoke no foreign code or scheduler.
+In the allocation fragment, an arbitrary function of the current world
+can decline or propose an address. Core checks each proposal against
+the live heap. The proof assumes no guarantee of allocator progress.
 
 For a deployed program, record unproved library and foreign contracts, the
 source translation and all unvalidated native stages. A successful compiler
@@ -174,9 +186,9 @@ can propose evidence if the checker validates the result.
 
 ## Next obligations
 
-1. Extend ownership accounting to resources created during execution,
-   partial moves, calls and outcome-specific contracts. Generalize the
-   control-flow proofs to nested loops, early exits and block arguments.
+1. Extend ownership accounting to partial moves, calls and outcome-specific
+   contracts. Generalize the single loop with early exits to nested loops
+   and control-flow graphs with block arguments.
 2. Export a restricted body from the compiler and validate its correspondence
    to Core. Check a proposed bounds-check deletion against that body. Reject
    evidence after changing either guard or inserting a call that may invalidate

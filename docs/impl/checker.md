@@ -12,8 +12,9 @@ specification disagree, the specification is right and this file has a bug.
 The redesign includes Rocq proofs for [last uses on one owned word](../../proofs/core/borrowing.md),
 [control-flow joins across multiple words](../../proofs/core/joins.md),
 [loop invariants for nested loans](../../proofs/core/loops.md),
-[backward liveness across iterations](../../proofs/core/automatic.md) and
-[linear ownership at success and failure exits](../../proofs/core/linear.md).
+[backward liveness across iterations](../../proofs/core/automatic.md),
+[linear ownership at success and failure exits](../../proofs/core/linear.md) and
+[obligations for newly allocated words](../../proofs/core/creation.md).
 The full algorithms below and their Rust implementation remain unproved.
 
 ## 1. What the checker guarantees

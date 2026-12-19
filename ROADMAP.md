@@ -18,8 +18,9 @@ boundary between the language, the checker and native code. The first
 [sequential loan model](proofs/core/loans.md), [last-use checking](proofs/core/borrowing.md),
 [joins across multiple allocations](proofs/core/joins.md),
 [loop invariants](proofs/core/loops.md),
-[automatic loan endings across iterations](proofs/core/automatic.md) and
-[linear ownership at exits](proofs/core/linear.md).
+[automatic loan endings across iterations](proofs/core/automatic.md),
+[linear ownership at exits](proofs/core/linear.md) and
+[dynamic allocation inside loops](proofs/core/creation.md).
 The bootstrap compiler still uses the pipeline described below.
 
 ### How to check the baseline

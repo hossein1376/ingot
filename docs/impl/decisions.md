@@ -607,6 +607,16 @@ code alone.
   The [linear proof](../../proofs/core/linear.md) checks syntactic paths
   and counts concrete allocation IDs on execution. Both success and
   failure must hand off only live, unborrowed owners.
+* **Create an ownership obligation on each successful allocation.**
+  Give success and failure separate continuations. Success must account
+  for the new owner exactly once in addition to every existing owner.
+  Failure leaves the previous obligations intact. The checker can reuse
+  a symbolic root once no tracked alternative mentions it. The machine
+  issues a fresh ID even when it reuses the address. The
+  [creation proof](../../proofs/core/creation.md) counts every ID issued
+  since entry, including those freed before the next loop test. A bound
+  on symbolic roots limits what the checker accepts, independently of
+  how many allocations a loop can perform.
 
 These decisions guide the redesign. The model's pointer and access rules are
 experimental. Adopting them in the language still requires a specification

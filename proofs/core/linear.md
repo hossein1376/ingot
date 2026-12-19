@@ -123,8 +123,9 @@ owners across a back edge, returning after a move, and handing off an
 owner after its last shared alias dies.
 
 This proof covers owned input words, acyclic branches, an optional
-structured loop and terminal success or failure paths. A finite pause
-is not an exit. The proof makes no termination claim. A transfer ends
-at the modeled handoff. Recipient behavior, allocation inside a body,
-partial moves, early returns inside loops, general control-flow graphs
-and correspondence to the Rust compiler need separate proofs.
+structured loop and terminal success or failure paths. At a pause the
+function still owns its remaining resources. The proof makes no termination
+claim. The [allocation proof](creation.md) extends the checker to fresh
+words and early returns inside the loop. Recipient behavior, partial
+moves, general control-flow graphs and correspondence to the Rust
+compiler need separate proofs.

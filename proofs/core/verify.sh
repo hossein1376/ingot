@@ -10,7 +10,8 @@ set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     JoinFacts JoinEffects JoinCheck JoinFlow JoinExamples \
     LoopFacts LoopSolver Loops LoopExamples \
     Backward Endings Scheduled AutoLoop AutoExamples \
-    Obligations Receipts LinearLoop LinearExit Linear LinearPaths LinearExamples Audit
+    Obligations Receipts LinearLoop LinearExit Linear LinearPaths LinearExamples \
+    Creation Rebinding Funding Regions Dynamic CreationPaths CreationExamples Audit
 for module do
     cp "$module.v" "$work/"
 done
