@@ -134,6 +134,7 @@ Run `sh proofs/core/verify.sh` with Rocq 9.3.1. The original
 [alias loop](ListLoopExamples.v) now obtains its proof from inference.
 The scope is one fixed-length receiver, constant indices and slice
 endpoints, a complete graph with stable local names on edges, and no
-view escaping a return. Structural changes, views stored in aggregates,
-calls carrying views, and validation of compiled Ingot remain separate
-proof obligations.
+view escaping a return. The [dynamic solver](list-dynamic.md) extends
+the permission analysis to runtime indices and structural changes.
+Views stored in aggregates, calls carrying views and validation of
+compiled Ingot remain separate proof obligations.

@@ -35,6 +35,9 @@ The [collection reborrowing proof](list-reborrowing.md) derives loan
 endings for nested views and their aliases across branches and loops.
 The [forward solver](list-inference.md) infers the corresponding
 permission invariants without a supplied loop assertion or depth bound.
+The [dynamic list proof](list-dynamic.md) checks runtime indices against
+changing lengths and proves which bounds facts and loan restrictions
+survive each operation and loop back edge.
 
 ```ingot
 fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {

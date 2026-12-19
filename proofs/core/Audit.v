@@ -17,6 +17,7 @@ Require Import ListHistory ListBorrowExamples.
 Require Import ListReborrow ListSweep ListHolders ListDemand ListRegisters ListSchedule.
 Require Import ListActions ListPaths ListFacts ListBindings ListForward.
 Require Import ViewWorklist ViewSpace ViewInference ListLoopExamples ViewInferenceExamples.
+Require Import DynGraph DynAccess DynInference DynMutation DynStep DynSound DynPaths DynExamples.
 
 Check element_load_correct.
 Check checked_load_refines.
@@ -651,3 +652,68 @@ Print Assumptions reject_later_trip.
 Print Assumptions suspended_ancestor.
 Print Assumptions every_predecessor.
 Print Assumptions moves_and_missing_bindings.
+
+Check dynamic_slot.
+Check dynamic_result.
+Check dynamic_least.
+Check guard_refines.
+Check successor_safe.
+Check push_evidence.
+Check take_progress.
+Check perform_sound.
+Check dynamic_paths.
+Check no_revival.
+Check shrink_to_cursor.
+
+Print Assumptions erase_prune.
+Print Assumptions erase_restrict.
+Print Assumptions erase_install.
+Print Assumptions erase_available.
+Print Assumptions erase_empty.
+Print Assumptions erase_share.
+Print Assumptions within_spec.
+Print Assumptions exact_trap.
+Print Assumptions checked_bounds.
+Print Assumptions actual_width.
+Print Assumptions indexed_trap.
+Print Assumptions lift_indexed.
+Print Assumptions checked_indexed.
+Print Assumptions dynamic_slot.
+Print Assumptions projected_edge.
+Print Assumptions discovery_projects.
+Print Assumptions dynamic_result.
+Print Assumptions dynamic_terminates.
+Print Assumptions dynamic_least.
+Print Assumptions proven_at_sound.
+Print Assumptions guard_refines.
+Print Assumptions owner_permission.
+Print Assumptions idle_ready.
+Print Assumptions used_exact.
+Print Assumptions successor_safe.
+Print Assumptions push_length.
+Print Assumptions push_evidence.
+Print Assumptions take_length.
+Print Assumptions take_progress.
+Print Assumptions edge_sound.
+Print Assumptions fault_sound.
+Print Assumptions fresh_evidence.
+Print Assumptions indexed_evidence.
+Print Assumptions perform_sound.
+Print Assumptions structural_expires.
+Print Assumptions dynamic_entry.
+Print Assumptions dynamic_progress.
+Print Assumptions prefix_sound.
+Print Assumptions dynamic_paths.
+Print Assumptions no_revival.
+Print Assumptions growth_guards.
+Print Assumptions all_alternatives.
+Print Assumptions alias_on_back_edge.
+Print Assumptions two_growth_trips.
+Print Assumptions current_prefix_only.
+Print Assumptions relative_bounds.
+Print Assumptions relocation_and_refusal.
+Print Assumptions next_trip_after_relocation.
+Print Assumptions update_then_shrink.
+Print Assumptions empty_uninhabited.
+Print Assumptions shrink_table.
+Print Assumptions shrink_to_cursor.

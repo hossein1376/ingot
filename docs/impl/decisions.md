@@ -686,6 +686,15 @@ code alone.
   track of suspended exclusive ancestors even when all remaining names
   refer to shared children. Each distinct alternative at a join has
   to authorize the common continuation.
+* **Track numeric bounds separately from authority to use a handle.**
+  Pushing can preserve `0 <= i < len` while replacing the allocation.
+  Popping can break the same inequality while keeping the allocation.
+  The [dynamic proof](../../proofs/core/list-dynamic.md) requires all
+  receiver loans to end before either operation. Reuse a bounds fact
+  only when every incoming alternative justifies it for the current
+  cursor and list. Check relative indices against the resolved view,
+  including empty slices. Keeping exact lengths in the runtime state
+  lets one finite invariant cover a growing loop.
 
 These decisions guide the redesign. The model's pointer and access rules are
 experimental. Adopting them in the language still requires a specification

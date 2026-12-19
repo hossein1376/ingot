@@ -22,6 +22,7 @@ set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     ListReborrow ListSweep ListHolders ListDemand ListRegisters ListSchedule \
     ListActions ListPaths ListFacts ListBindings ListForward \
     ViewWorklist ViewSpace ViewInference ListLoopExamples ViewInferenceExamples \
+    DynGraph DynAccess DynInference DynMutation DynStep DynSound DynPaths DynExamples \
     Audit
 for module do
     cp "$module.v" "$work/"

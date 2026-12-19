@@ -27,8 +27,9 @@ boundary between the language, the checker and native code. The first
 [list insertion, growth and failure](proofs/core/list.md),
 [list removal and destruction](proofs/core/list-removal.md),
 [list borrowing and invalidation](proofs/core/list-borrowing.md),
-[automatic endings for nested list views](proofs/core/list-reborrowing.md)
-and [forward inference for nested list loans](proofs/core/list-inference.md).
+[automatic endings for nested list views](proofs/core/list-reborrowing.md),
+[forward inference for nested list loans](proofs/core/list-inference.md)
+and [dynamic list lengths and runtime indices](proofs/core/list-dynamic.md).
 The bootstrap compiler still uses the pipeline described below.
 
 ### How to check the baseline

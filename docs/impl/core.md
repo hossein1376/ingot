@@ -223,6 +223,14 @@ known to be shared. The solver checks each distinct alternative at a
 join. A loop can reborrow a slice on every trip and build an arbitrarily
 deep concrete loan tree while revisiting the same finite alternative.
 
+The [dynamic solver](../../proofs/core/list-dynamic.md) takes just the
+graph. It keeps the permission summary and records whether the current
+signed index is known to lie in the initialized prefix. A push preserves
+that fact even when it replaces the buffer. A pop or removal discards it.
+Each structural operation requires an idle receiver after last-use
+cleanup. Every earlier handle then stays invalid on later iterations.
+Access through a slice still checks its own current window.
+
 **One deliberate restriction to review** is that converting a bare integer
 to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
 which reconstructs argument and result pointers from integer addresses.
@@ -261,8 +269,11 @@ fresh receiver identity, a single current loan book per list and no
 bypass of the guards. The automatic scheduler assumes that all holders
 are local to one receiver, all successors are known, edges preserve
 local names and no view escapes a return. Inference starts with an
-unborrowed receiver and no view locals. The graph uses constant
-indices and slice endpoints and a fixed list length. In-place edits
+unborrowed receiver and no view locals. The fixed-length solver uses
+constant indices and endpoints. The dynamic solver takes one signed
+64-bit cursor and a runtime upper endpoint. Each push requires joint
+custody of the new item and the existing contents. The environment
+receives removed items and unsuccessful push arguments. In-place edits
 preserve every element's aggregate obligations. The list representation
 checks the reservation's extent and placement. The `deinit_with` proof
 requires a terminating callback whose effects are confined to the
@@ -292,7 +303,7 @@ can propose evidence if the checker validates the result.
    to Core. Check a proposed bounds-check deletion against that body. Reject
    evidence after changing either guard or inserting a call that may invalidate
    the slice.
-3. Extend list inference to changes of length and runtime indices.
+3. Extend list inference to several independent indices and receivers.
    Track holders stored in aggregates or escaping through calls and
    returns. Relate typed slot moves and views to byte operations.
    Check replacement of owned fields through mutable views. Extend
