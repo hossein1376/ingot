@@ -6,11 +6,14 @@ Require Import ReadAt Storage Loans Mutation Machine Frames CoreValues Checker
 Import ListNotations.
 Open Scope nat_scope.
 
-Definition before_command c out :=
-  operands c ++ match destination c with
-                | Some d => remove Nat.eq_dec d out
-                | None => out
-                end.
+(* The same transfer applies to any instruction with one destination. *)
+Definition live_inputs (args : list local) dst out :=
+  args ++ match dst with
+          | Some d => remove Nat.eq_dec d out
+          | None => out
+          end.
+
+Definition before_command c := live_inputs (operands c) (destination c).
 
 Fixpoint before_flow p out :=
   match p with
@@ -37,16 +40,21 @@ Inductive reads (x : local) : flow -> Prop :=
 | reads_left y l r : reads x l -> reads x (Fork y l r)
 | reads_right y l r : reads x r -> reads x (Fork y l r).
 
-Lemma before_one x c out :
-  In x (before_command c out) <->
-  In x (operands c) \/ (destination c <> Some x /\ In x out).
+Lemma live_inputs_spec x args dst out :
+  In x (live_inputs args dst out) <->
+  In x args \/ (dst <> Some x /\ In x out).
 Proof.
-  unfold before_command. rewrite in_app_iff. destruct (destination c) as [d|].
+  unfold live_inputs. rewrite in_app_iff. destruct dst as [d|].
   - split.
     + intros [I|I]; [now left|]. apply in_remove in I. intuition congruence.
     + intros [I|[N I]]; [now left|]. right. apply in_in_remove; [intros ->; apply N; reflexivity|exact I].
   - intuition discriminate.
 Qed.
+
+Lemma before_one x c out :
+  In x (before_command c out) <->
+  In x (operands c) \/ (destination c <> Some x /\ In x out).
+Proof. apply live_inputs_spec. Qed.
 
 Theorem before_exact x p out :
   In x (before_flow p out) <-> reads x p \/ (passes x p /\ In x out).

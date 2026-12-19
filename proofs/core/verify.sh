@@ -19,6 +19,8 @@ set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     ListTakeSlots ListRemoval ListTransfer ListDrain ListDeinit ListDisposal ListConsumers \
     ListRemovalExamples \
     ListReceiver ListIssue ListEnd ListBorrow ListAccess ListGuard ListHistory ListBorrowExamples \
+    ListReborrow ListSweep ListHolders ListDemand ListRegisters ListSchedule \
+    ListActions ListPaths ListLoopExamples \
     Audit
 for module do
     cp "$module.v" "$work/"

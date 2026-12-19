@@ -28,7 +28,7 @@ checked independently.
 | Claim | Evidence today | What remains |
 |---|---|---|
 | Source and contract elaborate to the intended Core | Two guard forms transcribed by hand and proved equivalent in the model | Specify elaboration and validate the actual body, contract and source map |
-| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, ownership and borrowing across calls, aggregates, list growth, removal, destruction and borrowing | Extend the checker proof to the full language and validate the Rust implementation |
+| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, ownership and borrowing across calls, aggregates, list growth, removal, destruction and nested list views | Extend the checker proof to the full language and validate the Rust implementation |
 | The linked program implements Core | Native examples and a model of one bounds-check transformation | Validate actual passes and establish preservation through code generation, linking and runtime operations for a defined machine interface |
 
 This split follows the questions raised by [Rattle's trust analysis](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)
@@ -207,6 +207,14 @@ only within its projection. Any live view blocks removal, growth and
 destruction, including when the view spans zero bytes. After release,
 borrowing the same index again cannot restore the old handle.
 
+The [reborrowing proof](../../proofs/core/list-reborrowing.md) infers
+which local names can still be used on a finite control-flow graph.
+Each live view protects its tag and every ancestor. Cleanup uses the
+actual bindings on the incoming path and revokes dead leaves before
+the next operation. An exclusive parent resumes when the last needed
+descendant expires. A loop can keep an alias live across its back edge
+and release the same loan on exit.
+
 **One deliberate restriction to review** is that converting a bare integer
 to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
 which reconstructs argument and result pointers from integer addresses.
@@ -241,10 +249,13 @@ IDs across all owned words and retained views.
 The list proof assumes a correct projection from element values to
 their aggregate obligations and a fixed layout. The guarded interface
 checks exclusive custody before structural operations. It requires a
-fresh receiver identity, a single current loan book per list, explicit
-endings after all alias uses and no bypass of the guards. In-place
-edits preserve every element's aggregate obligations.
-It checks the reservation's extent and placement. The `deinit_with`
+fresh receiver identity, a single current loan book per list and no
+bypass of the guards. The automatic scheduler assumes that all holders
+are local to one receiver, all successors are known, edges preserve
+local names and no view escapes a return. A supplied forward invariant
+establishes permission checks across all paths. In-place edits preserve
+every element's aggregate obligations. The list representation checks
+the reservation's extent and placement. The `deinit_with`
 proof requires a terminating callback whose effects are confined to the
 current argument's fields and ordinary callback state. Encoding typed
 elements as native bytes and validating the actual allocator remain open.
@@ -272,10 +283,11 @@ can propose evidence if the checker validates the result.
    to Core. Check a proposed bounds-check deletion against that body. Reject
    evidence after changing either guard or inserting a call that may invalidate
    the slice.
-3. Relate typed slot moves and views to byte operations. Derive receiver
-   loan endings from alias liveness and handle reborrows of list views.
-   Check replacement of owned fields through mutable views. Extend
-   callback contracts to account for resources captured across invocations.
+3. Infer forward invariants for nested list loans. Track holders stored
+   in aggregates or escaping through calls and returns. Relate typed slot
+   moves and views to byte operations. Check replacement of owned fields
+   through mutable views. Extend callback contracts to account for
+   resources captured across invocations.
 
 ## Design references
 

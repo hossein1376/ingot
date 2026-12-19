@@ -25,8 +25,9 @@ boundary between the language, the checker and native code. The first
 [borrowing contracts for each outcome](proofs/core/borrowed-calls.md),
 [retained loans in aggregates](proofs/core/aggregates.md),
 [list insertion, growth and failure](proofs/core/list.md),
-[list removal and destruction](proofs/core/list-removal.md) and
-[list borrowing and invalidation](proofs/core/list-borrowing.md).
+[list removal and destruction](proofs/core/list-removal.md),
+[list borrowing and invalidation](proofs/core/list-borrowing.md) and
+[automatic endings for nested list views](proofs/core/list-reborrowing.md).
 The bootstrap compiler still uses the pipeline described below.
 
 ### How to check the baseline

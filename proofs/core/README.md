@@ -31,6 +31,8 @@ The [removal and destruction proof](list-removal.md) checks `pop`,
 The [list borrowing proof](list-borrowing.md) shows how `get`, `get_mut`,
 `items` and `items_mut` exclude conflicting access and keep their
 projections valid until release.
+The [collection reborrowing proof](list-reborrowing.md) derives loan
+endings for nested views and their aliases across branches and loops.
 
 ```ingot
 fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {

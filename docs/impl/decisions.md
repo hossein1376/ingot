@@ -671,6 +671,13 @@ code alone.
   receiver a stable identity and keeps its book across relocation.
   Ending a view releases its receiver loan. Loans stored inside the
   element continue to follow the element.
+* **Keep every ancestor of a needed reborrow.** A parent binding can
+  disappear while a child or its alias still needs the parent's loan.
+  The [collection scheduler](../../proofs/core/list-reborrowing.md)
+  computes future uses across all successors, including loop back
+  edges. Each successor resolves the live names in the arriving state
+  and revokes unneeded descendants before their parents. This lets
+  an exit resume a writer while a back edge still protects a reader.
 
 These decisions guide the redesign. The model's pointer and access rules are
 experimental. Adopting them in the language still requires a specification

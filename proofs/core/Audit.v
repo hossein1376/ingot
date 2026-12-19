@@ -14,6 +14,8 @@ Require Import ListTakeSlots ListRemoval ListTransfer ListDrain ListDeinit ListD
 Require Import ListConsumers ListRemovalExamples.
 Require Import ListReceiver ListIssue ListEnd ListBorrow ListAccess ListGuard.
 Require Import ListHistory ListBorrowExamples.
+Require Import ListReborrow ListSweep ListHolders ListDemand ListRegisters ListSchedule.
+Require Import ListActions ListPaths ListLoopExamples.
 
 Check element_load_correct.
 Check checked_load_refines.
@@ -531,3 +533,70 @@ Print Assumptions two_readers.
 Print Assumptions one_writer.
 Print Assumptions same_tag_different_lists.
 Print Assumptions release_then_relocate.
+
+Check reborrow_iff.
+Check reborrow_sound.
+Check sweep_exact.
+Check demand_exact.
+Check automatic_endings.
+Check future_suspends.
+Check future_access.
+Check scheduled_owner.
+Check collection_paths.
+Check alias_loop_safe.
+
+Print Assumptions live_inputs_spec.
+Print Assumptions direct_tree.
+Print Assumptions held_resolve.
+Print Assumptions resolve_held.
+Print Assumptions nested_exclusion.
+Print Assumptions descend_sound.
+Print Assumptions tree_borrow.
+Print Assumptions fits_window_spec.
+Print Assumptions reborrow_iff.
+Print Assumptions reborrow_sound.
+Print Assumptions mark_exact.
+Print Assumptions mark_closed.
+Print Assumptions newest_leaf.
+Print Assumptions sweep_exact.
+Print Assumptions releases_sound.
+Print Assumptions root_exact.
+Print Assumptions forget_exact.
+Print Assumptions trim_total.
+Print Assumptions live_alias.
+Print Assumptions cleanup_ready.
+Print Assumptions trim_expires.
+Print Assumptions busy_exact.
+Print Assumptions parent_resumption.
+Print Assumptions owner_available.
+Print Assumptions simple_route.
+Print Assumptions route_bound.
+Print Assumptions iteration_exact.
+Print Assumptions demand_exact.
+Print Assumptions demand_fixed.
+Print Assumptions empty_ready.
+Print Assumptions move_ready.
+Print Assumptions register_sound.
+Print Assumptions prepare_sound.
+Print Assumptions future_marks.
+Print Assumptions automatic_endings.
+Print Assumptions future_suspends.
+Print Assumptions future_access.
+Print Assumptions scheduled_owner.
+Print Assumptions access_sound.
+Print Assumptions action_sound.
+Print Assumptions plan_sound.
+Print Assumptions certified_paths.
+Print Assumptions collection_paths.
+Print Assumptions return_restores.
+Print Assumptions alias_liveness.
+Print Assumptions all_iterations_checked.
+Print Assumptions alias_loop_safe.
+Print Assumptions pause_and_return.
+Print Assumptions back_edge_blocks_write.
+Print Assumptions fresh_on_back_edge.
+Print Assumptions cleanup_on_chosen_edge.
+Print Assumptions last_descendant.
+Print Assumptions reject_escalation_and_escape.
+Print Assumptions exclusive_move_and_empty_child.
+Print Assumptions joined_origins.

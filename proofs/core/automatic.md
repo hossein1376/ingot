@@ -142,4 +142,7 @@ for a possible continuation. That continuation still has to check its
 uses against the exit facts. Storage destruction stays explicit. The
 [linear checker](linear.md) supplies terminal continuations, derives their
 live-in sets and checks the disposition of each input owner. Generalizing
-to arbitrary graphs and verifying the Rust implementation remain open.
+the word checker to arbitrary graphs and verifying the Rust implementation
+remain open. The [collection scheduler](list-reborrowing.md) reuses the
+same local transfer on finite graphs of list operations. It marks each
+live loan path separately because a list can have sibling loans.

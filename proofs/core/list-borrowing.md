@@ -119,6 +119,7 @@ The enclosing semantics must supply fresh receiver identities, keep
 each vector paired with its current book, enforce custody of handles
 and route all accesses through the typed interface. It must issue an
 end only after the last use of every alias. Loan endings here are
-explicit. Connecting them to the [liveness checker](automatic.md),
-modeling nested reborrows and proving that the library's raw pointer
-operations and compiled code implement these rules remain open.
+explicit. The [reborrowing proof](list-reborrowing.md) extends the
+receiver book to nested views and derives endings from future uses
+on a finite graph. Proving that the library's raw pointer operations
+and compiled code implement these rules remains open.
