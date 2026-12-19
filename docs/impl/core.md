@@ -28,7 +28,7 @@ checked independently.
 | Claim | Evidence today | What remains |
 |---|---|---|
 | Source and contract elaborate to the intended Core | Two guard forms transcribed by hand and proved equivalent in the model | Specify elaboration and validate the actual body, contract and source map |
-| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, ownership and borrowing across calls, aggregates and `List.push_or_return` | Extend the checker proof to the full language and validate the Rust implementation |
+| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, ownership and borrowing across calls, aggregates, list growth, removal and destruction | Extend the checker proof to the full language and validate the Rust implementation |
 | The linked program implements Core | Native examples and a model of one bounds-check transformation | Validate actual passes and establish preservation through code generation, linking and runtime operations for a defined machine interface |
 
 This split follows the questions raised by [Rattle's trust analysis](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)
@@ -191,6 +191,14 @@ slots and retires only the old reservation. Failure returns the argument
 with its loans and preserves the entire old representation. The caller
 can consume the returned item without invalidating any earlier entry.
 
+The [removal proof](../../proofs/core/list-removal.md) returns the selected
+value with its loans. The surviving list keeps the backing allocation.
+The caller can consume the returned value first or destroy the list first.
+In `deinit_with` each original position supplies one callback argument,
+in order. A checked callback can consume fields or transfer them onward.
+The final free retires only the list's reservation after all slots are
+vacant. A loan transferred by a callback remains live across that free.
+
 **One deliberate restriction to review** is that converting a bare integer
 to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
 which reconstructs argument and result pointers from integer addresses.
@@ -224,7 +232,9 @@ The aggregate model assumes a known active variant and distinct allocation
 IDs across all owned words and retained views.
 The list proof assumes exclusive access to the list, a correct projection
 from element values to their aggregate obligations and a fixed layout.
-It checks the reservation's extent and placement. Encoding typed
+It checks the reservation's extent and placement. The `deinit_with`
+proof requires a terminating callback whose effects are confined to the
+current argument's fields and ordinary callback state. Encoding typed
 elements as native bytes and validating the actual allocator remain open.
 Separate proofs construct a one-word entry and a two-word witness
 using allocation and stores. The bodies invoke no foreign code or scheduler.
@@ -250,10 +260,10 @@ can propose evidence if the checker validates the result.
    to Core. Check a proposed bounds-check deletion against that body. Reject
    evidence after changing either guard or inserting a call that may invalidate
    the slice.
-3. Extend the list invariant to removal and `deinit_with`. Show that each
-   element reaches its consumer exactly once. Relate typed slot moves to
-   byte operations and enforce the exclusion of live element addresses
-   across relocation.
+3. Relate typed slot moves to byte operations. Model views from `get`
+   and `items` and prove that live element addresses exclude conflicting
+   removal, relocation and destruction. Extend callback contracts to
+   account for resources captured across invocations.
 
 ## Design references
 

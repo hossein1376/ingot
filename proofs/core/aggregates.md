@@ -137,5 +137,6 @@ layouts. It cannot represent shared aliases of one loan, an owner
 stored alongside a loan into itself, or separate lifetimes for several
 deliveries grouped into one field. The [list proof](list.md) relates
 logical fields to typed slots through append, growth and failure.
-Removal, loop inference for these trees, destructor code, layout
-validation and compiler correspondence remain open.
+[Removal and destruction](list-removal.md) reuse the field checker
+for each callback. Loop inference for these trees, arbitrary destructor
+code, layout validation and compiler correspondence remain open.

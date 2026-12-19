@@ -23,8 +23,9 @@ boundary between the language, the checker and native code. The first
 [dynamic allocation inside loops](proofs/core/creation.md),
 [ownership across calls and failures](proofs/core/calls.md),
 [borrowing contracts for each outcome](proofs/core/borrowed-calls.md),
-[retained loans in aggregates](proofs/core/aggregates.md) and
-[list insertion, growth and failure](proofs/core/list.md).
+[retained loans in aggregates](proofs/core/aggregates.md),
+[list insertion, growth and failure](proofs/core/list.md) and
+[list removal and destruction](proofs/core/list-removal.md).
 The bootstrap compiler still uses the pipeline described below.
 
 ### How to check the baseline

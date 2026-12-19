@@ -10,6 +10,8 @@ Require Import Isolation CallInputs Contracts Procedures CallFrames Calls CallRu
 Require Import LoanContracts LoanBodies LoanRouting LoanLinks LoanParents BorrowedCalls LoanCallExamples.
 Require Import AggregatePlaces AggregateCheck AggregateMemory AggregateExit AggregateCapture AggregateExamples.
 Require Import ListSlots ListLayout ListBuffer ListGrowth ListPush ListOwnership ListLoans ListExamples.
+Require Import ListTakeSlots ListRemoval ListTransfer ListDrain ListDeinit ListDisposal.
+Require Import ListConsumers ListRemovalExamples.
 
 Check element_load_correct.
 Check checked_load_refines.
@@ -411,3 +413,60 @@ Print Assumptions reject_minimum_too_large.
 Print Assumptions reject_borrowed_buffer.
 Print Assumptions reject_duplicate_argument.
 Print Assumptions reject_invalid_slot_moves.
+
+Check pop_sound.
+Check remove_sound.
+Check swap_remove_sound.
+Check removal_exactly_once.
+Check removal_loan.
+Check deinit_with_sound.
+Check deinit_exactly_once.
+Check deinit_loan_at.
+Check deinit_after_removal.
+Check deinit_destroy.
+
+Print Assumptions separate_last.
+Print Assumptions cleanup_separate.
+Print Assumptions swap_suffix.
+Print Assumptions slide_exact.
+Print Assumptions close_gap_exact.
+Print Assumptions take_slot_exact.
+Print Assumptions take_partition.
+Print Assumptions take_at_sound.
+Print Assumptions pop_empty.
+Print Assumptions pop_sound.
+Print Assumptions bad_index.
+Print Assumptions indexed_removal_sound.
+Print Assumptions remove_sound.
+Print Assumptions swap_remove_sound.
+Print Assumptions removal_multiplicity.
+Print Assumptions removal_exactly_once.
+Print Assumptions removal_funded.
+Print Assumptions removed_independent.
+Print Assumptions removal_loan.
+Print Assumptions checked_callback.
+Print Assumptions drain_slots_sound.
+Print Assumptions trace_partition.
+Print Assumptions trace_outside.
+Print Assumptions retire_after_callbacks.
+Print Assumptions deinit_with_sound.
+Print Assumptions deinit_at_index.
+Print Assumptions deinit_exactly_once.
+Print Assumptions deinit_loan_at.
+Print Assumptions deinit_after_removal.
+Print Assumptions destroy_checked.
+Print Assumptions deinit_destroy.
+Print Assumptions middle_removals.
+Print Assumptions last_and_empty.
+Print Assumptions trap_before_moving.
+Print Assumptions relocated_list_ready.
+Print Assumptions popped_loan_is_independent.
+Print Assumptions swap_then_destroy.
+Print Assumptions alternating_checked.
+Print Assumptions release_then_forward.
+Print Assumptions destruction_after_submit.
+Print Assumptions count_checked.
+Print Assumptions equal_zero_sized_tokens.
+Print Assumptions empty_allocated_list.
+Print Assumptions reject_hole_and_live_suffix.
+Print Assumptions reject_forgetful_callback.

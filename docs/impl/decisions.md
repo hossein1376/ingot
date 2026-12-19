@@ -655,6 +655,14 @@ code alone.
   each earlier element and its loans. A failed append leaves the old
   representation intact and returns the complete argument. The caller
   can then consume it without disturbing the list.
+* **Count element positions and resource identities separately.**
+  Two equal elements can require two callback invocations even when
+  neither occupies a byte. Removal transfers one complete element to
+  the caller. `deinit_with` visits every remaining position in order
+  and retires the reservation only after the last callback. The
+  [removal and destruction proof](../../proofs/core/list-removal.md)
+  checks each callback's own disposition of fields. A transferred
+  field keeps its loans even after the list is gone.
 
 These decisions guide the redesign. The model's pointer and access rules are
 experimental. Adopting them in the language still requires a specification

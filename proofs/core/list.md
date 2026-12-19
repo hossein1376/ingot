@@ -132,5 +132,7 @@ element encodings, raw loads and stores requires a refinement proof.
 The allocator is represented by its resize decision and a proposed
 address. Its private bookkeeping, any loans held by the allocator
 itself and the compiler's lowering of the library body are outside
-the theorem. Shared aliases of one source, outstanding pointers into
-the buffer, middle insertion, removal and `deinit_with` remain open.
+the theorem. The [removal and destruction proof](list-removal.md)
+uses the same invariant for `pop`, `remove`, `swap_remove` and
+`deinit_with`. Shared aliases of one source, outstanding pointers
+into the buffer and middle insertion remain open.

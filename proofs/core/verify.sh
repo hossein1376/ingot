@@ -15,7 +15,9 @@ set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     Isolation CallInputs Contracts Procedures CallFrames Calls CallRules CallExamples \
     LoanContracts LoanBodies LoanRouting LoanLinks LoanParents BorrowedCalls LoanCallExamples \
     AggregatePlaces AggregateCheck AggregateMemory AggregateExit AggregateCapture AggregateExamples \
-    ListSlots ListLayout ListBuffer ListGrowth ListPush ListOwnership ListLoans ListExamples Audit
+    ListSlots ListLayout ListBuffer ListGrowth ListPush ListOwnership ListLoans ListExamples \
+    ListTakeSlots ListRemoval ListTransfer ListDrain ListDeinit ListDisposal ListConsumers \
+    ListRemovalExamples Audit
 for module do
     cp "$module.v" "$work/"
 done

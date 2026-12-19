@@ -83,6 +83,21 @@ Proof.
     exact (I (Permutation_in _ (Permutation_sym P) J)).
 Qed.
 
+(* A returned value can be separated from the surviving sequence
+   after either a failed push or a successful removal. *)
+Lemma separate_last w l xs x :
+  items_ready describe w (storage_ref l) (xs ++ [x]) ->
+  valid_aggregate w (describe x) /\
+  forall k, In k (origins_of (inventory_of (describe x))) -> ~ In k (list_origins l xs).
+Proof.
+  intro Ready.
+  pose proof (list_origins_unique _ _ _ Ready) as N.
+  unfold list_origins, origins_of in N. rewrite claims_snoc, map_app, app_assoc in N.
+  split; [|exact (apart _ _ N)].
+  pose proof (items_live _ _ _ _ Ready) as H. rewrite claims_snoc in H.
+  exact (proj2 (claims_split _ _ _ H)).
+Qed.
+
 Theorem rejected_item_separate offer w f l xs x r e y :
   push_post describe offer w f l xs x r -> alloc_fail r = Some (e,y) ->
   y = x /\ push_list r = l /\ push_world r = w /\ retired_buffers r = [] /\
@@ -92,12 +107,30 @@ Proof.
   intros [O _ Order Ready _ _] E. unfold outcome_spec in O. rewrite E in O.
   destruct O as [_ [-> [World [List Spent]]]].
   rewrite Order, World, List in Ready.
-  pose proof (list_origins_unique _ _ _ Ready) as N.
-  unfold list_origins, origins_of in N. rewrite claims_snoc, map_app, app_assoc in N.
   split; [reflexivity|]. split; [exact List|]. split; [exact World|]. split; [exact Spent|].
-  split; [|exact (apart _ _ N)].
-  pose proof (items_live _ _ _ _ Ready) as H. rewrite claims_snoc in H.
-  exact (proj2 (claims_split _ _ _ H)).
+  exact (separate_last _ _ _ _ Ready).
+Qed.
+
+Theorem cleanup_separate w f l xs x :
+  push_input describe w f l xs x ->
+  exists t, cleanup_fields w (inventory_of (describe x)) = Some t /\
+    cleaned w t (inventory_of (describe x)) /\ list_rep describe t f l xs /\
+    forall k, In k (list_origins l xs) -> slots t k = slots w k.
+Proof.
+  intros [G [R Ready]].
+  destruct (separate_last _ _ _ _ Ready) as [_ Apart].
+  destruct (proj1 (items_split _ _ _ _ _ Ready)) as [F _ D].
+  pose proof (items_live _ _ _ _ Ready) as V. rewrite claims_snoc in V.
+  destruct (cleanup_partition _ _ _ (claims_permutation _ _ _ V (Permutation_app_comm _ _)))
+    as (t & Run & Paid & Live).
+  assert (Frame : forall k, In k (list_origins l xs) -> slots t k = slots w k).
+  { intros k K. apply (cleanup_outside _ _ _ Paid). intro I. exact (Apart _ I K). }
+  exists t. split; [exact Run|]. split; [exact Paid|]. split; [|exact Frame].
+  constructor; [exact G| |now constructor].
+  destruct R as [L N C E B]. constructor; try assumption.
+  unfold list_origins in Frame. destruct (storage_ref l) as [b|]; [|exact B].
+  destruct B as [P [Align Slot]]. split; [exact P|]. split; [exact Align|].
+  rewrite Frame; [exact Slot|apply in_app_iff; left; now left].
 Qed.
 End Ownership.
 
@@ -112,19 +145,9 @@ Theorem cleanup_rejected {A} (describe : A -> aggregate bundle)
 Proof.
   intros Post Failed.
   destruct (rejected_item_separate _ _ _ _ _ _ _ _ _ _ Post Failed)
-    as (-> & Same & World & _ & _ & Apart).
-  destruct Post as [_ [G R [F _ D]] Order Ready _ _].
-  unfold kept_items in R, F, D. rewrite Failed, Same, World in R.
-  rewrite Failed in F. rewrite Failed, Same in D. rewrite Order, World in Ready.
-  pose proof (items_live _ _ _ _ Ready) as V. rewrite claims_snoc in V.
-  destruct (cleanup_partition _ _ _ (claims_permutation _ _ _ V (Permutation_app_comm _ _)))
-    as (t & Run & Paid & Live).
-  assert (Frame : forall k, In k (list_origins describe l xs) -> slots t k = slots w k).
-  { intros k K. apply (cleanup_outside _ _ _ Paid). intro I. exact (Apart _ I K). }
-  exists t. rewrite World. split; [exact Run|]. split; [exact Paid|]. split; [|exact Frame].
-  constructor; [exact G| |now constructor].
-  destruct R as [L N C E B]. constructor; try assumption.
-  unfold list_origins in Frame. destruct (storage_ref l) as [b|]; [|exact B].
-  destruct B as [P [Align Slot]]. split; [exact P|]. split; [exact Align|].
-  rewrite Frame; [exact Slot|apply in_app_iff; left; now left].
+    as (-> & Same & World & _).
+  destruct Post as [_ [G R _] Order Ready _ _].
+  unfold kept_items in R. rewrite Failed, Same, World in R.
+  rewrite Order, World, Same in Ready. rewrite World.
+  exact (cleanup_separate describe w f l xs x (conj G (conj R Ready))).
 Qed.
