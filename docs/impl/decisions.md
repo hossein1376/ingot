@@ -678,6 +678,14 @@ code alone.
   edges. Each successor resolves the live names in the arriving state
   and revokes unneeded descendants before their parents. This lets
   an exit resume a writer while a back edge still protects a reader.
+* **Separate the concrete loan tree from the forward invariant.**
+  A view can be replaced by its own child on every loop iteration.
+  The [forward proof](../../proofs/core/list-inference.md) bounds the
+  summary by the graph's binding sites. Binding order tells the checker
+  which exclusive view can resume after cleanup. A separate flag keeps
+  track of suspended exclusive ancestors even when all remaining names
+  refer to shared children. Each distinct alternative at a join has
+  to authorize the common continuation.
 
 These decisions guide the redesign. The model's pointer and access rules are
 experimental. Adopting them in the language still requires a specification

@@ -15,7 +15,8 @@ Require Import ListConsumers ListRemovalExamples.
 Require Import ListReceiver ListIssue ListEnd ListBorrow ListAccess ListGuard.
 Require Import ListHistory ListBorrowExamples.
 Require Import ListReborrow ListSweep ListHolders ListDemand ListRegisters ListSchedule.
-Require Import ListActions ListPaths ListLoopExamples.
+Require Import ListActions ListPaths ListFacts ListBindings ListForward.
+Require Import ViewWorklist ViewSpace ViewInference ListLoopExamples ViewInferenceExamples.
 
 Check element_load_correct.
 Check checked_load_refines.
@@ -600,3 +601,53 @@ Print Assumptions last_descendant.
 Print Assumptions reject_escalation_and_escape.
 Print Assumptions exclusive_move_and_empty_child.
 Print Assumptions joined_origins.
+
+Check node_simulates.
+Check inference_result.
+Check inferred_least.
+Check refusal_no_closure.
+Check inferred_invariant.
+Check inferred_edge.
+Check automatic_collection_paths.
+Check arbitrary_nesting.
+
+Print Assumptions describe_empty.
+Print Assumptions prune_order.
+Print Assumptions restrict_sound.
+Print Assumptions cleanup_covers.
+Print Assumptions available_sound.
+Print Assumptions empty_idle.
+Print Assumptions install_sound.
+Print Assumptions open_allowed.
+Print Assumptions open_progress.
+Print Assumptions source_locates.
+Print Assumptions slice_progress.
+Print Assumptions transfer_simulates.
+Print Assumptions node_simulates.
+Print Assumptions least_points.
+Print Assumptions advance_ok.
+Print Assumptions rounds_advance.
+Print Assumptions saturate_ok.
+Print Assumptions transfer_bound.
+Print Assumptions discovered_bound.
+Print Assumptions prefixes_cover.
+Print Assumptions prefixes_bound.
+Print Assumptions covers_point.
+Print Assumptions room_for_closure.
+Print Assumptions inference_result.
+Print Assumptions inference_terminates.
+Print Assumptions inferred_least.
+Print Assumptions refusal_no_closure.
+Print Assumptions closed_inductive.
+Print Assumptions inferred_invariant.
+Print Assumptions inferred_edge.
+Print Assumptions automatic_collection_paths.
+Print Assumptions previous_graphs.
+Print Assumptions deep_fixed.
+Print Assumptions deep_history.
+Print Assumptions deep_schedule.
+Print Assumptions arbitrary_nesting.
+Print Assumptions reject_later_trip.
+Print Assumptions suspended_ancestor.
+Print Assumptions every_predecessor.
+Print Assumptions moves_and_missing_bindings.

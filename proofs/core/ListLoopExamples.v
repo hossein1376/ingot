@@ -4,7 +4,8 @@ From Stdlib Require Import List Bool ZArith Lia.
 Require Import Storage Loans Machine CoreValues AggregatePlaces AggregateMemory
   ListSlots ListLayout ListGrowth ListPush ListReceiver ListIssue ListEnd ListBorrow
   ListAccess ListGuard ListReborrow ListSweep ListHolders ListDemand
-  ListRegisters ListSchedule ListActions ListPaths ListRemovalExamples ListBorrowExamples.
+  ListRegisters ListSchedule ListActions ListPaths ListRemovalExamples ListBorrowExamples
+  ViewWorklist ViewInference.
 Import ListNotations.
 Open Scope nat_scope.
 
@@ -30,30 +31,10 @@ Definition alias_loop : graph :=
 Example alias_liveness : live_views alias_loop = [[];[0];[1;0];[2;0];[0]].
 Proof. reflexivity. Qed.
 
-Inductive alias_invariant : view_invariant :=
-| begin_loop : alias_invariant 0 start_book no_views
-| opened r : r 0 = Some parent_ref -> alias_invariant 1 outer_book r
-| sliced r : r 0 = Some parent_ref -> r 1 = Some child_ref -> alias_invariant 2 nested_book r
-| copied r : r 0 = Some parent_ref -> r 2 = Some child_ref -> alias_invariant 3 nested_book r
-| leaving r : r 0 = Some parent_ref -> alias_invariant 4 nested_book r.
-
-Example all_iterations_checked : inductive_views sample alias_loop alias_invariant.
-Proof.
-  intros pc b r H. destruct H as [|r R|r R S|r R S|r R];
-    eexists; eexists; eexists; split; try reflexivity.
-  { split; [reflexivity|]. split; [|discriminate].
-    intros q [<-|[]]. apply opened. reflexivity. }
-  all: unfold node_plan,at_pc; rewrite alias_liveness; cbn [nth permissions];
-    unfold prepare_views,trim,roots; cbn [flat_map]; rewrite ?R,?S;
-    unfold check_action,register_step,check_access,forget_dead; cbn;
-    rewrite ?R,?S; split; [reflexivity|].
-  - split; [|discriminate]. intros q [<-|[]]. apply sliced; [exact R|reflexivity].
-  - split; [|discriminate]. intros q [<-|[]]. apply copied; [exact R|reflexivity].
-  - split; [|discriminate]. intros q [<-|[<-|[]]].
-    + apply copied; assumption.
-    + apply leaving. exact R.
-  - split; [intros q Q; contradiction|]. intros _. eexists. eexists. reflexivity.
-Qed.
+(* No hand-written assertion at the header or the exit. *)
+Example all_iterations_checked :
+  exists points, infer_views (used sample) alias_loop = Finished points.
+Proof. vm_compute. eexists. reflexivity. Qed.
 
 Theorem alias_loop_safe pcs plan :
   schedule alias_loop (0::pcs) = Some plan ->
@@ -61,8 +42,8 @@ Theorem alias_loop_safe pcs plan :
     ready z c s /\ preserves_slots (describe:=plain) vacant (Layout 0 1) sample [10;20;30] z /\
     (forall h, stale start_book h -> stale c h).
 Proof.
-  exact (collection_paths (set_to 99) sample _ _ 0 _ _ _ _ _
-    (empty_ready _ _) token_rep all_iterations_checked begin_loop pcs plan).
+  destruct all_iterations_checked as [points E].
+  exact (automatic_collection_paths (set_to 99) sample _ _ 7 _ _ _ E token_rep pcs plan).
 Qed.
 
 Definition simulate_views p pcs :=

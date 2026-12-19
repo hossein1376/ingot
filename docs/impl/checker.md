@@ -20,8 +20,9 @@ The redesign includes Rocq proofs for [last uses on one owned word](../../proofs
 [aggregate moves and partial destruction](../../proofs/core/aggregates.md),
 [retained loans through list growth](../../proofs/core/list.md),
 [ownership through list removal and destruction](../../proofs/core/list-removal.md),
-[access through list references and slices](../../proofs/core/list-borrowing.md)
-and [collection reborrowing across control flow](../../proofs/core/list-reborrowing.md).
+[access through list references and slices](../../proofs/core/list-borrowing.md),
+[collection reborrowing across control flow](../../proofs/core/list-reborrowing.md)
+and [inferred invariants for nested views](../../proofs/core/list-inference.md).
 The full algorithms below and their Rust implementation remain unproved.
 
 ## 1. What the checker guarantees

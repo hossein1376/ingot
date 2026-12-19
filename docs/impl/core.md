@@ -215,6 +215,14 @@ the next operation. An exclusive parent resumes when the last needed
 descendant expires. A loop can keep an alias live across its back edge
 and release the same loan on exit.
 
+The [forward solver](../../proofs/core/list-inference.md) infers the
+remaining permission invariant from the graph and the list length.
+It keeps an ordered list of names, modes and view lengths for each
+incoming alternative. A flag records when the entire loan tree is
+known to be shared. The solver checks each distinct alternative at a
+join. A loop can reborrow a slice on every trip and build an arbitrarily
+deep concrete loan tree while revisiting the same finite alternative.
+
 **One deliberate restriction to review** is that converting a bare integer
 to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
 which reconstructs argument and result pointers from integer addresses.
@@ -252,11 +260,12 @@ checks exclusive custody before structural operations. It requires a
 fresh receiver identity, a single current loan book per list and no
 bypass of the guards. The automatic scheduler assumes that all holders
 are local to one receiver, all successors are known, edges preserve
-local names and no view escapes a return. A supplied forward invariant
-establishes permission checks across all paths. In-place edits preserve
-every element's aggregate obligations. The list representation checks
-the reservation's extent and placement. The `deinit_with`
-proof requires a terminating callback whose effects are confined to the
+local names and no view escapes a return. Inference starts with an
+unborrowed receiver and no view locals. The graph uses constant
+indices and slice endpoints and a fixed list length. In-place edits
+preserve every element's aggregate obligations. The list representation
+checks the reservation's extent and placement. The `deinit_with` proof
+requires a terminating callback whose effects are confined to the
 current argument's fields and ordinary callback state. Encoding typed
 elements as native bytes and validating the actual allocator remain open.
 Separate proofs construct a one-word entry and a two-word witness
@@ -283,11 +292,11 @@ can propose evidence if the checker validates the result.
    to Core. Check a proposed bounds-check deletion against that body. Reject
    evidence after changing either guard or inserting a call that may invalidate
    the slice.
-3. Infer forward invariants for nested list loans. Track holders stored
-   in aggregates or escaping through calls and returns. Relate typed slot
-   moves and views to byte operations. Check replacement of owned fields
-   through mutable views. Extend callback contracts to account for
-   resources captured across invocations.
+3. Extend list inference to changes of length and runtime indices.
+   Track holders stored in aggregates or escaping through calls and
+   returns. Relate typed slot moves and views to byte operations.
+   Check replacement of owned fields through mutable views. Extend
+   callback contracts to account for resources captured across invocations.
 
 ## Design references
 

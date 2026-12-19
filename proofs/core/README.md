@@ -33,6 +33,8 @@ The [list borrowing proof](list-borrowing.md) shows how `get`, `get_mut`,
 projections valid until release.
 The [collection reborrowing proof](list-reborrowing.md) derives loan
 endings for nested views and their aliases across branches and loops.
+The [forward solver](list-inference.md) infers the corresponding
+permission invariants without a supplied loop assertion or depth bound.
 
 ```ingot
 fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {

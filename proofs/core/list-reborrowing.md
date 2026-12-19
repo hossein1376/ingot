@@ -20,9 +20,10 @@ stays suspended on the back edge. On the exit edge the child expires
 before the write, so the parent resumes. Moving the write before the
 choice would be unsafe even though it targets a different index.
 
-[ListLoopExamples.v](ListLoopExamples.v) gives this graph a concrete
-invariant. `alias_loop_safe` proves the typed execution succeeds for
-every finite path from the entry, including any number of back edges.
+[ListLoopExamples.v](ListLoopExamples.v) uses the
+[forward solver](list-inference.md) to infer this graph's invariant.
+`alias_loop_safe` proves typed execution succeeds for every finite path
+from the entry, including any number of back edges.
 
 ## Represent a suspended loan independently of access
 
@@ -133,8 +134,9 @@ the list representation, header and element ownership and loan claims.
 Expired tags stay expired. For a guarantee over **all** paths,
 `collection_paths` takes an inductive assertion at each graph point.
 The entry must satisfy it, each point must pass its permission check
-and every successor must satisfy its assertion. This proof obligation
-is separate from automatic inference of live names.
+and every successor must satisfy its assertion. The
+[inference proof](list-inference.md) constructs these assertions from
+the graph and list length and discharges the obligation on success.
 
 Run `sh proofs/core/verify.sh` with Rocq 9.3.1. The examples also check
 different origins at a join, sibling slices, dead parent bindings, an
@@ -146,6 +148,5 @@ stable local names on edges, all possible successors listed, and no
 views escaping a return. Control choices are external. A rejected
 operation has no successful step. The graph supports in-place edits
 that preserve linear fields. Structural calls use the separate owner
-guard theorem. Inferring forward invariants for loan trees, handling
-escaping or stored aliases and validating the native lowering remain
-open.
+guard theorem. Handling escaping or stored aliases and validating the
+native lowering remain open.
