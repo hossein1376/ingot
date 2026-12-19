@@ -210,12 +210,12 @@ Proof.
     exact (conj (conj H V) (funded_exact _ _ _ _ _ _ Ready H)).
 Qed.
 
-Theorem dynamic_sound b count p q head :
+Theorem dynamic_from_registers b count p q head :
   check_dynamic b count p = Some (q,head) ->
   erase_dynamic q = p /\ required count p = Some head /\
-  forall offer D w, inputs_ready D count w -> forall k,
-    exists obs, run_dynamic offer k w (initial_regs D count) q = Some obs /\
-                dynamic_observation D count head w obs.
+  forall offer D w r, rank_models D (inputs count) w r -> forall k,
+    exists A, executes (Some head) A w (inventory r (seq 0 count))
+      (run_dynamic offer k w r q).
 Proof.
   unfold check_dynamic. destruct (_ && _); [|discriminate].
   destruct (required _ _) as [xs|] eqn:Req; [|discriminate].
@@ -228,17 +228,27 @@ Proof.
   - unfold erase_dynamic. cbn [enter flag trip finish_loop].
     rewrite (region_erases _ _ _ _ _ _ Entry), (region_erases _ _ _ _ _ _ Trip),
       (region_erases _ _ _ _ _ _ Exit). now destruct p.
-  - split; [reflexivity|]. intros offer D w Ready k.
+  - split; [reflexivity|]. intros offer D w r M k.
     destruct (required_spec _ _ _ Req) as (Last & back & pre & Body & Pre & Same & Init).
     destruct (infer_with_fixed _ _ _ _ C) as (Seed & B & Pass & Sub).
     unfold region_pass in Pass. rewrite Trip in Pass. injection Pass as <-.
-    pose proof (execute_as offer _ _ _ _ _ _ _ _ _ _ _ _ Pre Init Entry
-      (initial_rank _ _ _ Ready)) as Begin.
-    rewrite initial_inventory in Begin.
-    destruct (resume_sound _ _ _ _ _ _ _ _ Seed Begin
-      (visits_sound offer b h p xs back start body last T L Last Body Same Guard Trip Sub Exit k))
-      as (obs & Run & OK).
-    exists obs. split; [exact Run|exact (observe_funded _ _ _ _ _ _ Ready OK)].
+    pose proof (execute_as offer _ _ _ _ _ _ _ _ _ _ _ _ Pre Init Entry M) as Begin.
+    exists (header b h). exact (resume_sound _ _ _ _ _ _ _ _ Seed Begin
+      (visits_sound offer b h p xs back start body last T L Last Body Same Guard Trip Sub Exit k)).
+Qed.
+
+Theorem dynamic_sound b count p q head :
+  check_dynamic b count p = Some (q,head) ->
+  erase_dynamic q = p /\ required count p = Some head /\
+  forall offer D w, inputs_ready D count w -> forall k,
+    exists obs, run_dynamic offer k w (initial_regs D count) q = Some obs /\
+                dynamic_observation D count head w obs.
+Proof.
+  intro C. destruct (dynamic_from_registers _ _ _ _ _ C) as (Erase & Req & Run).
+  split; [exact Erase|]. split; [exact Req|]. intros offer D w Ready k.
+  destruct (Run offer _ _ _ (initial_rank _ _ _ Ready) k) as (A & obs & E & OK).
+  rewrite initial_inventory in OK.
+  exists obs. split; [exact E|exact (observe_funded _ _ _ _ _ _ Ready OK)].
 Qed.
 
 Corollary every_creation_once b count p q head offer D w k rep :
@@ -268,6 +278,25 @@ Definition check_constructor b count p :=
   | None => None
   end.
 
+Theorem constructor_from_registers b count p q :
+  check_constructor b count p = Some q ->
+  erase_region q = p /\
+  forall offer D w r, rank_models D (inputs count) w r ->
+    exists rep, run_region offer w r q = Some (Completed rep) /\
+      closed_report w (inventory r (seq 0 count) ++ created w (final_world rep)) rep.
+Proof.
+  unfold check_constructor.
+  destruct (demands_of _ _) as [xs|] eqn:Req; [|discriminate].
+  destruct (_ && _) eqn:OK; [|discriminate]. apply andb_true_iff in OK as [_ Init].
+  destruct (analyze_region _ _ _ _) as [[code H]|] eqn:C; [|discriminate].
+  intro E. injection E as <-. split; [exact (region_erases _ _ _ _ _ _ C)|].
+  intros offer D w r M.
+  pose proof (execute_as offer _ _ _ _ _ _ _ _ _ _ _ _ Req Init C M) as Run.
+  destruct Run as ([t v ids|rep] & R & Proof).
+  - destruct Proof as (ys & F & Bad & _). discriminate.
+  - now exists rep.
+Qed.
+
 Theorem constructor_sound b count p q :
   check_constructor b count p = Some q ->
   erase_region q = p /\
@@ -276,15 +305,9 @@ Theorem constructor_sound b count p q :
       safe (final_world rep) /\ closed_report w (supplied D count w (final_world rep)) rep /\
       total_account D count w (final_world rep) (dispositions rep).
 Proof.
-  unfold check_constructor.
-  destruct (demands_of _ _) as [xs|] eqn:Req; [|discriminate].
-  destruct (_ && _) eqn:OK; [|discriminate]. apply andb_true_iff in OK as [_ Init].
-  destruct (analyze_region _ _ _ _) as [[code H]|] eqn:C; [|discriminate].
-  intro E. injection E as <-. split; [exact (region_erases _ _ _ _ _ _ C)|].
-  intros offer D w Ready.
-  pose proof (execute_as offer _ _ _ _ _ _ _ _ _ _ _ _ Req Init C
-    (initial_rank _ _ _ Ready)) as Run.
-  rewrite initial_inventory in Run. destruct Run as ([t v ids|rep] & R & Proof).
-  - destruct Proof as (ys & F & Bad & _). discriminate.
-  - exists rep. split; [exact R|]. exact (observe_funded D count [] w H (Completed rep) Ready Proof).
+  intro C. destruct (constructor_from_registers _ _ _ _ C) as [Erase Run].
+  split; [exact Erase|]. intros offer D w Ready.
+  destruct (Run offer _ _ _ (initial_rank _ _ _ Ready)) as (rep & E & H).
+  rewrite initial_inventory in H. exists rep. split; [exact E|].
+  exact (observe_funded D count [] w unreachable (Completed rep) Ready H).
 Qed.

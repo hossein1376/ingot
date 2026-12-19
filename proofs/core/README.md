@@ -18,6 +18,8 @@ returned or transferred exactly once on each exit path.
 The [allocation checker](creation.md) extends that guarantee to every
 successful allocation, including repeated allocations at the same address
 inside a loop and exits after a later allocation fails.
+The [call rule](calls.md) composes these guarantees across independently
+checked functions, including the caller's success and failure handlers.
 
 ```ingot
 fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {

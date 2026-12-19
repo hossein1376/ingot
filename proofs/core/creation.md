@@ -154,5 +154,6 @@ The fragment covers initialized single words and one optional structured
 loop. The proposal function depends on the current world. It has no
 private allocator state or side effects. Scanning all past IDs specifies
 a check, with no performance claim. Pausing does not promise eventual
-exit. Variable-sized allocations, nested loops, calls, recipient
-behavior and the compiler's translation still need proofs.
+exit. The [call proof](calls.md) uses these bodies as independently
+checked functions. Variable-sized allocations, nested loops, external
+recipient behavior and the compiler's translation still need proofs.

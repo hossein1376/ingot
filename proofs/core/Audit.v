@@ -6,6 +6,7 @@ Require Import LoopFacts LoopSolver Loops LoopExamples.
 Require Import Backward Endings Scheduled AutoLoop AutoExamples.
 Require Import Obligations Receipts LinearLoop LinearExit Linear LinearPaths LinearExamples.
 Require Import Creation Rebinding Funding Regions Dynamic CreationPaths CreationExamples.
+Require Import Isolation CallInputs Contracts Procedures CallFrames Calls CallRules CallExamples.
 
 Check element_load_correct.
 Check checked_load_refines.
@@ -242,3 +243,41 @@ Print Assumptions carried_through_many_replacements.
 Print Assumptions join_old_and_new.
 Print Assumptions reject_back_edge_leak.
 Print Assumptions reject_stale_alias_after_reuse.
+
+Check arguments_ready.
+Check straight_checked.
+Check procedure_checked.
+Check return_ready.
+Check invoke_sound.
+Check call_exit_once.
+Check call_rule.
+Check client_exact.
+
+Print Assumptions dynamic_from_registers.
+Print Assumptions constructor_from_registers.
+Print Assumptions region_outside.
+Print Assumptions dynamic_outside.
+Print Assumptions arguments_ready.
+Print Assumptions observation_once.
+Print Assumptions call_exit_once.
+Print Assumptions region_ports_sound.
+Print Assumptions loop_ports_sound.
+Print Assumptions straight_checked.
+Print Assumptions procedure_checked.
+Print Assumptions saved_owners.
+Print Assumptions return_ready.
+Print Assumptions outside_compose.
+Print Assumptions arm_checked.
+Print Assumptions finish_sound.
+Print Assumptions invoke_sound.
+Print Assumptions link_sound.
+Print Assumptions call_rule.
+Print Assumptions client_exact.
+Print Assumptions nested_checked.
+Print Assumptions loop_client_checked.
+Print Assumptions failure_after_transfer.
+Print Assumptions caller_suspended.
+Print Assumptions callee_early_failure.
+Print Assumptions two_distinct_loans.
+Print Assumptions missing_failure_argument.
+Print Assumptions transfer_cannot_reenter.

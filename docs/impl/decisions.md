@@ -617,6 +617,16 @@ code alone.
   since entry, including those freed before the next loop test. A bound
   on symbolic roots limits what the checker accepts, independently of
   how many allocations a loop can perform.
+* **Compose checked calls through outcome-specific ownership contracts.**
+  Move a distinct set of unborrowed owners into the callee. Preserve
+  every older slot outside that set. On each permitted outcome, pass
+  only returns to the caller and the caller's saved owners to the
+  continuation. Count earlier transfers even if a later operation
+  fails. The [call proof](../../proofs/core/calls.md) checks the
+  destinations and requires proof of each component's implementation.
+  Promises such as returning the original item on failure or leaving
+  a sequence unchanged need relational postconditions. A matching
+  count of returned owners cannot establish either promise.
 
 These decisions guide the redesign. The model's pointer and access rules are
 experimental. Adopting them in the language still requires a specification

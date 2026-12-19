@@ -28,7 +28,7 @@ checked independently.
 | Claim | Evidence today | What remains |
 |---|---|---|
 | Source and contract elaborate to the intended Core | Two guard forms transcribed by hand and proved equivalent in the model | Specify elaboration and validate the actual body, contract and source map |
-| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, and linear ownership of inputs and fresh allocations | Extend the checker proof to the full language and validate the Rust implementation |
+| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, and linear ownership across allocation and calls | Extend the checker proof to the full language and validate the Rust implementation |
 | The linked program implements Core | Native examples and a model of one bounds-check transformation | Validate actual passes and establish preservation through code generation, linking and runtime operations for a defined machine interface |
 
 This split follows the questions raised by [Rattle's trust analysis](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)
@@ -59,8 +59,9 @@ one bounds-trap site. An invalid access violates safety. It cannot stand in
 for any of those outcomes.
 
 The loop evaluator can pause at any visit to the header. Prove safety for
-every finite observation, including executions that never exit. Calls and
-interaction still need transitions that expose effects and waits. Account
+every finite observation, including executions that never exit. Synchronous
+calls can return, fail or pause inside a callee. External interaction
+still needs transitions that expose effects and waits. Account
 for all allowed choices and exclude reachable states with no defined next
 step or outcome. A tool timeout says nothing about whether the program
 terminates.
@@ -148,6 +149,21 @@ At exit the destroyed and outgoing IDs together are a permutation of the
 input IDs and all IDs issued during this invocation. This includes words
 allocated and freed on the same trip.
 
+The [call rule](../../proofs/core/calls.md) composes independently
+checked functions. A contract declares how many owners move in and the
+ordered destinations on each permitted outcome. Each continuation gets
+the owners returned to the caller followed by those the caller kept.
+Transfers to named recipients stay in the outer report, including when
+the continuation fails. The callee preserves every older slot outside
+its arguments. This lets a caller use retained owners again.
+
+Use a separate postcondition for promises about particular resources.
+For example, the checked `submit` contract returns one owner on failure.
+Its stronger proof identifies that owner as the original argument and
+shows that the heap is unchanged. The caller derives its own failure
+guarantee from these facts. The general call rule permits effects before
+failure and supplies no automatic rollback.
+
 **One deliberate restriction to review** is that converting a bare integer
 to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
 which reconstructs argument and result pointers from integer addresses.
@@ -178,6 +194,10 @@ using allocation and stores. The bodies invoke no foreign code or scheduler.
 In the allocation fragment, an arbitrary function of the current world
 can decline or propose an address. Core checks each proposal against
 the live heap. The proof assumes no guarantee of allocator progress.
+Each linked component needs evidence that it implements its declared
+contract. The composition proof discharges this requirement for checked
+Core bodies and their compositions. A foreign declaration alone cannot
+supply that evidence.
 
 For a deployed program, record unproved library and foreign contracts, the
 source translation and all unvalidated native stages. A successful compiler
@@ -186,9 +206,9 @@ can propose evidence if the checker validates the result.
 
 ## Next obligations
 
-1. Extend ownership accounting to partial moves, calls and outcome-specific
-   contracts. Generalize the single loop with early exits to nested loops
-   and control-flow graphs with block arguments.
+1. Extend the call rule to borrowed parameters, returned references
+   and outcome-specific loan retention. Cover partial moves, recursion,
+   calls in loop bodies and control-flow graphs with block arguments.
 2. Export a restricted body from the compiler and validate its correspondence
    to Core. Check a proposed bounds-check deletion against that body. Reject
    evidence after changing either guard or inserting a call that may invalidate
