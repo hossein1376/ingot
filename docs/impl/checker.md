@@ -18,8 +18,9 @@ The redesign includes Rocq proofs for [last uses on one owned word](../../proofs
 [composition of ownership contracts](../../proofs/core/calls.md),
 [borrowing across calls](../../proofs/core/borrowed-calls.md),
 [aggregate moves and partial destruction](../../proofs/core/aggregates.md),
-[retained loans through list growth](../../proofs/core/list.md) and
-[ownership through list removal and destruction](../../proofs/core/list-removal.md).
+[retained loans through list growth](../../proofs/core/list.md),
+[ownership through list removal and destruction](../../proofs/core/list-removal.md)
+and [access through list references and slices](../../proofs/core/list-borrowing.md).
 The full algorithms below and their Rust implementation remain unproved.
 
 ## 1. What the checker guarantees

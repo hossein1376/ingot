@@ -12,6 +12,8 @@ Require Import AggregatePlaces AggregateCheck AggregateMemory AggregateExit Aggr
 Require Import ListSlots ListLayout ListBuffer ListGrowth ListPush ListOwnership ListLoans ListExamples.
 Require Import ListTakeSlots ListRemoval ListTransfer ListDrain ListDeinit ListDisposal.
 Require Import ListConsumers ListRemovalExamples.
+Require Import ListReceiver ListIssue ListEnd ListBorrow ListAccess ListGuard.
+Require Import ListHistory ListBorrowExamples.
 
 Check element_load_correct.
 Check checked_load_refines.
@@ -470,3 +472,62 @@ Print Assumptions equal_zero_sized_tokens.
 Print Assumptions empty_allocated_list.
 Print Assumptions reject_hole_and_live_suffix.
 Print Assumptions reject_forgetful_callback.
+
+Check borrow_sound.
+Check shared_only.
+Check read_ref_exact.
+Check write_ref_sound.
+Check structural_conflicts.
+Check last_end_restores.
+Check owner_requires_expiry.
+Check borrowed_contents.
+Check no_revival.
+
+Print Assumptions receiver_init.
+Print Assumptions resolve_spec.
+Print Assumptions resolved_window.
+Print Assumptions exclusive_unique.
+Print Assumptions idle_iff.
+Print Assumptions live_blocks_owner.
+Print Assumptions delegate_iff.
+Print Assumptions issue_iff.
+Print Assumptions issue_sound.
+Print Assumptions stale_denied.
+Print Assumptions end_live.
+Print Assumptions end_sound.
+Print Assumptions last_end_restores.
+Print Assumptions expiry_step.
+Print Assumptions index_inside_spec.
+Print Assumptions method_allowed.
+Print Assumptions shared_only.
+Print Assumptions method_issues.
+Print Assumptions method_traps.
+Print Assumptions borrow_sound.
+Print Assumptions locate_spec.
+Print Assumptions locate_live.
+Print Assumptions read_ref_exact.
+Print Assumptions read_ref_denied.
+Print Assumptions update_rep.
+Print Assumptions write_ref_spec.
+Print Assumptions write_ref_sound.
+Print Assumptions unresolved_access.
+Print Assumptions shared_no_write.
+Print Assumptions exclusive_no_other.
+Print Assumptions foreign_denied.
+Print Assumptions owner_call_iff.
+Print Assumptions receiver_after_owner.
+Print Assumptions structural_conflicts.
+Print Assumptions guarded_push.
+Print Assumptions guarded_deinit.
+Print Assumptions history_ok.
+Print Assumptions history_stale.
+Print Assumptions no_revival.
+Print Assumptions history_pinned.
+Print Assumptions owner_requires_expiry.
+Print Assumptions borrowed_contents.
+Print Assumptions token_rep.
+Print Assumptions bounds_and_empty.
+Print Assumptions two_readers.
+Print Assumptions one_writer.
+Print Assumptions same_tag_different_lists.
+Print Assumptions release_then_relocate.

@@ -28,6 +28,9 @@ The [list proof](list.md) checks `List.push_or_return` over typed slots
 and a backing allocation, including relocation and allocation failure.
 The [removal and destruction proof](list-removal.md) checks `pop`,
 `remove`, `swap_remove` and the ordered callbacks of `deinit_with`.
+The [list borrowing proof](list-borrowing.md) shows how `get`, `get_mut`,
+`items` and `items_mut` exclude conflicting access and keep their
+projections valid until release.
 
 ```ingot
 fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {

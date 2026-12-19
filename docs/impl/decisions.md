@@ -663,6 +663,14 @@ code alone.
   [removal and destruction proof](../../proofs/core/list-removal.md)
   checks each callback's own disposition of fields. A transferred
   field keeps its loans even after the list is gone.
+* **Borrow the receiver and bound access to the returned projection.**
+  `get_mut(i)` grants access to one element while excluding other
+  borrows of the entire list. Even an empty `items()` slice blocks a
+  push. A byte overlap test alone would miss that case. The
+  [borrowing proof](../../proofs/core/list-borrowing.md) gives the
+  receiver a stable identity and keeps its book across relocation.
+  Ending a view releases its receiver loan. Loans stored inside the
+  element continue to follow the element.
 
 These decisions guide the redesign. The model's pointer and access rules are
 experimental. Adopting them in the language still requires a specification

@@ -125,9 +125,11 @@ followed by removal, a callback that alternates between destruction
 and transfer, an owner with a companion loan, equal zero-sized values,
 an allocated empty list, signed traps and invalid slot layouts.
 
-The proof assumes exclusive list access, distinct allocation IDs for
-the obligations and a correct mapping from elements to aggregate
-fields. Callback state carries ordinary data. Every linear output must
+The [list borrowing proof](list-borrowing.md) checks exclusive access
+before admitting a removal or starting destruction. The underlying
+operations here assume that access, distinct allocation IDs for the
+obligations and a correct mapping from elements to aggregate fields.
+Callback state carries ordinary data. Every linear output must
 appear in the report. Arbitrary effects on captured resources,
 reentrancy, traps or divergence inside callbacks, native byte moves
 and correspondence to compiled Ingot code remain outside the proof.

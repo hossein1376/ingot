@@ -28,7 +28,7 @@ checked independently.
 | Claim | Evidence today | What remains |
 |---|---|---|
 | Source and contract elaborate to the intended Core | Two guard forms transcribed by hand and proved equivalent in the model | Specify elaboration and validate the actual body, contract and source map |
-| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, ownership and borrowing across calls, aggregates, list growth, removal and destruction | Extend the checker proof to the full language and validate the Rust implementation |
+| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, ownership and borrowing across calls, aggregates, list growth, removal, destruction and borrowing | Extend the checker proof to the full language and validate the Rust implementation |
 | The linked program implements Core | Native examples and a model of one bounds-check transformation | Validate actual passes and establish preservation through code generation, linking and runtime operations for a defined machine interface |
 
 This split follows the questions raised by [Rattle's trust analysis](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)
@@ -199,6 +199,14 @@ in order. A checked callback can consume fields or transfer them onward.
 The final free retires only the list's reservation after all slots are
 vacant. A loan transferred by a callback remains live across that free.
 
+The [list borrowing proof](../../proofs/core/list-borrowing.md) gives
+`get`, `get_mut`, `items` and `items_mut` a loan of the whole receiver
+and a projection onto one slot or the initialized prefix. Shared readers
+can coexist. A writer excludes all other views and can change payloads
+only within its projection. Any live view blocks removal, growth and
+destruction, including when the view spans zero bytes. After release,
+borrowing the same index again cannot restore the old handle.
+
 **One deliberate restriction to review** is that converting a bare integer
 to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
 which reconstructs argument and result pointers from integer addresses.
@@ -230,8 +238,12 @@ provide the right to pass those handles and respect the holder assignments.
 Aggregate operations require custody of the fields they manipulate.
 The aggregate model assumes a known active variant and distinct allocation
 IDs across all owned words and retained views.
-The list proof assumes exclusive access to the list, a correct projection
-from element values to their aggregate obligations and a fixed layout.
+The list proof assumes a correct projection from element values to
+their aggregate obligations and a fixed layout. The guarded interface
+checks exclusive custody before structural operations. It requires a
+fresh receiver identity, a single current loan book per list, explicit
+endings after all alias uses and no bypass of the guards. In-place
+edits preserve every element's aggregate obligations.
 It checks the reservation's extent and placement. The `deinit_with`
 proof requires a terminating callback whose effects are confined to the
 current argument's fields and ordinary callback state. Encoding typed
@@ -260,10 +272,10 @@ can propose evidence if the checker validates the result.
    to Core. Check a proposed bounds-check deletion against that body. Reject
    evidence after changing either guard or inserting a call that may invalidate
    the slice.
-3. Relate typed slot moves to byte operations. Model views from `get`
-   and `items` and prove that live element addresses exclude conflicting
-   removal, relocation and destruction. Extend callback contracts to
-   account for resources captured across invocations.
+3. Relate typed slot moves and views to byte operations. Derive receiver
+   loan endings from alias liveness and handle reborrows of list views.
+   Check replacement of owned fields through mutable views. Extend
+   callback contracts to account for resources captured across invocations.
 
 ## Design references
 
