@@ -22,6 +22,8 @@ The [call rule](calls.md) composes these guarantees across independently
 checked functions, including the caller's success and failure handlers.
 The [borrowing contract](borrowed-calls.md) checks which loans each
 outcome releases, returns to the caller or retains for a named holder.
+The [aggregate checker](aggregates.md) follows those loans through
+whole moves, partial consumption and destruction of nested values.
 
 ```ingot
 fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {

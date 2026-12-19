@@ -637,6 +637,15 @@ code alone.
   allocation and requires the caller to supply the current leaf of its
   loan chain. A scoped wrapper may return the owner only when every
   permitted outcome releases its child.
+* **Keep retained loans with the field that holds them.** Group the
+  owners and escaping views delivered to one recipient into a single
+  field. Move a complete subtree into an empty place and leave a hole
+  at its source. Destruction visits only fields still present. Otherwise
+  cleaning up a partially moved product could revoke a loan that the
+  destination still needs. The [aggregate proof](../../proofs/core/aggregates.md)
+  checks both outcomes and keeps the allocation ledger separate from
+  loan release. The first model requires distinct allocation IDs and
+  explicit cleanup.
 
 These decisions guide the redesign. The model's pointer and access rules are
 experimental. Adopting them in the language still requires a specification

@@ -28,7 +28,7 @@ checked independently.
 | Claim | Evidence today | What remains |
 |---|---|---|
 | Source and contract elaborate to the intended Core | Two guard forms transcribed by hand and proved equivalent in the model | Specify elaboration and validate the actual body, contract and source map |
-| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, and ownership and borrowing across calls | Extend the checker proof to the full language and validate the Rust implementation |
+| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses, authorization through branches and loops, ownership and borrowing across calls, and retained loans in aggregates | Extend the checker proof to the full language and validate the Rust implementation |
 | The linked program implements Core | Native examples and a model of one bounds-check transformation | Validate actual passes and establish preservation through code generation, linking and runtime operations for a defined machine interface |
 
 This split follows the questions raised by [Rattle's trust analysis](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)
@@ -174,9 +174,13 @@ on every permitted exit from the scoped call.
 
 The mixed example reuses `submit` with a separate shared loan. Success
 transfers the item and retains the loan for the same recipient. Failure
-returns both to the caller. This checks the routing of an independent
-loan. Proving the lifetime of a reference stored in an aggregate also
-requires relating the holder to the aggregate's contents and destruction.
+returns both to the caller. The [aggregate proof](../../proofs/core/aggregates.md)
+groups each recipient's owners and live views into one field. A move
+transports the whole subtree and leaves a hole. Destroying the residual
+product skips that hole, so the moved loan survives. Destroying the
+field that now holds it releases the loan and frees its owned words.
+The checker tracks occupied paths and active variant tags. Each exit
+must account for every field, including on failure.
 
 **One deliberate restriction to review** is that converting a bare integer
 to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
@@ -206,6 +210,9 @@ slice and stable access. The ownership checker assumes initialized owner
 inputs. Borrowed arguments require live leaf loans on distinct allocations
 disjoint from moved owners. At the outer boundary the environment must
 provide the right to pass those handles and respect the holder assignments.
+Aggregate operations require custody of the fields they manipulate.
+The aggregate model assumes a known active variant and distinct allocation
+IDs across all owned words and retained views.
 Separate proofs construct a one-word entry and a two-word witness
 using allocation and stores. The bodies invoke no foreign code or scheduler.
 In the allocation fragment, an arbitrary function of the current world
@@ -223,8 +230,9 @@ can propose evidence if the checker validates the result.
 
 ## Next obligations
 
-1. Tie retained loans to aggregate fields, moves and destruction. Extend
-   the call rule to shared aliases, disjoint subranges, partial moves,
+1. Track aggregate paths through joins and loops, including changes to
+   the active variant. Connect field transfers to specific collection
+   positions. Extend the call rule to shared aliases, disjoint subranges,
    recursion, calls in loop bodies and graphs with block arguments.
 2. Export a restricted body from the compiler and validate its correspondence
    to Core. Check a proposed bounds-check deletion against that body. Reject

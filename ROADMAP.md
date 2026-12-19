@@ -21,8 +21,9 @@ boundary between the language, the checker and native code. The first
 [automatic loan endings across iterations](proofs/core/automatic.md),
 [linear ownership at exits](proofs/core/linear.md),
 [dynamic allocation inside loops](proofs/core/creation.md),
-[ownership across calls and failures](proofs/core/calls.md) and
-[borrowing contracts for each outcome](proofs/core/borrowed-calls.md).
+[ownership across calls and failures](proofs/core/calls.md),
+[borrowing contracts for each outcome](proofs/core/borrowed-calls.md) and
+[retained loans in aggregates](proofs/core/aggregates.md).
 The bootstrap compiler still uses the pipeline described below.
 
 ### How to check the baseline

@@ -8,6 +8,7 @@ Require Import Obligations Receipts LinearLoop LinearExit Linear LinearPaths Lin
 Require Import Creation Rebinding Funding Regions Dynamic CreationPaths CreationExamples.
 Require Import Isolation CallInputs Contracts Procedures CallFrames Calls CallRules CallExamples.
 Require Import LoanContracts LoanBodies LoanRouting LoanLinks LoanParents BorrowedCalls LoanCallExamples.
+Require Import AggregatePlaces AggregateCheck AggregateMemory AggregateExit AggregateCapture AggregateExamples.
 
 Check element_load_correct.
 Check checked_load_refines.
@@ -320,3 +321,42 @@ Print Assumptions submit_with_companion.
 Print Assumptions reject_swapped_origins.
 Print Assumptions reject_mode_upgrade.
 Print Assumptions reject_late_rollback.
+
+Check move_keeps_world.
+Check field_step_sound.
+Check partial_destruction.
+Check aggregate_sound.
+Check lifetime_of_field.
+Check framed_aggregate_sound.
+Check mixed_aggregate_sound.
+
+Print Assumptions move_subtree.
+Print Assumptions destroy_subtree.
+Print Assumptions edit_partition.
+Print Assumptions check_edit_exact.
+Print Assumptions handoff_exact.
+Print Assumptions cleanup_sound.
+Print Assumptions move_keeps_world.
+Print Assumptions field_step_sound.
+Print Assumptions partial_destruction.
+Print Assumptions aggregate_sound.
+Print Assumptions every_origin_once.
+Print Assumptions surviving_view.
+Print Assumptions consumed_view.
+Print Assumptions lifetime_of_field.
+Print Assumptions account_fields.
+Print Assumptions framed_aggregate_sound.
+Print Assumptions capture_view.
+Print Assumptions capture_word.
+Print Assumptions capture_partition.
+Print Assumptions capture_ready.
+Print Assumptions mixed_aggregate_sound.
+Print Assumptions submitted_valid.
+Print Assumptions retained_after_partial_move.
+Print Assumptions destroyed_on_later_failure.
+Print Assumptions destroy_item_keep_receipt.
+Print Assumptions allocation_failure_returns_both.
+Print Assumptions equal_tags_separate.
+Print Assumptions caller_cleanup_isolated.
+Print Assumptions reject_failure_forgets_sibling.
+Print Assumptions invalid_repeated_loan.

@@ -146,9 +146,10 @@ owners and the action required for each borrowed argument.
 The `submit_with_companion` example uses the existing `submit` proof.
 Success transfers the item to 7, returns a new receipt and retains the
 shared loan for 7. Allocation failure returns the item and the loan.
-The example models a separate companion argument. Proving that a
-collection actually stores and later releases the right reference
-requires a representation invariant for that collection.
+The [aggregate proof](aggregates.md) puts the item and the companion
+in one field for their recipient. It checks later moves and destruction
+of that field. A concrete collection still needs a representation
+invariant connecting its storage to the fields.
 
 ## Replay and limits
 
@@ -164,6 +165,5 @@ a loop, but it has no access to the companion views. The outer
 environment must supply authorized handles and respect receiver identity.
 The machine enforces loan validity and permissions. The call semantics
 enforces who receives each handle. Holder names do not authenticate
-external code or guarantee eventual release. Aliasing formals, loans
-stored in aggregates, recursion, calls inside loops and correspondence
-with the Rust compiler remain open.
+external code or guarantee eventual release. Aliasing formals, recursion,
+calls inside loops and correspondence with the Rust compiler remain open.
