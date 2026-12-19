@@ -1,0 +1,175 @@
+# Ingot Core and the verification boundary
+
+**Design for the next compiler.** The [language specification](../README.md)
+still governs the bootstrap compiler. The [Rocq experiment](../../proofs/core/README.md)
+covers a read-only function, a sequential machine for loans and storage,
+and a borrow checker for a restricted Core language.
+This record distinguishes the direction of the redesign from the rules
+already checked in those fragments.
+
+## What a guarantee covers
+
+**Aim for Level 2.** Check that a particular typed Core body meets a particular
+contract under named assumptions. Ordinary safe code should get automatic,
+local checks. Stronger claims such as an exact result, absence of traps or
+termination need their own evidence. Failure to prove an optional claim gives
+the optimizer no new facts.
+
+The general safety goal is that every permitted execution respects memory,
+ownership and effect obligations at every step. A return must satisfy the
+postcondition for its outcome. A trap must be allowed at that site, with the
+right operands and preceding effects. A proof of termination must also exclude
+infinite runs and indefinite waits. The first example terminates by construction
+because its control flow is a finite tree.
+
+**Keep Level 3 possible.** Split the argument into three claims that can be
+checked independently.
+
+| Claim | Evidence today | What remains |
+|---|---|---|
+| Source and contract elaborate to the intended Core | Two guard forms transcribed by hand and proved equivalent in the model | Specify elaboration and validate the actual body, contract and source map |
+| Core satisfies the contract | Rocq proofs for `read_at`, the loan machine, last uses on one word and authorization across joins on multiple words | Extend the checker proof to the full language and validate the Rust implementation |
+| The linked program implements Core | Native examples and a model of one bounds-check transformation | Validate actual passes and establish preservation through code generation, linking and runtime operations for a defined machine interface |
+
+This split follows the questions raised by [Rattle's trust analysis](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)
+and [CompCert's semantic preservation theorem](https://compcert.org/man/manual001.html).
+A statement about the executable still depends on the machine and environment
+matching their models.
+
+## What to put in Core
+
+Give one typed body an executable meaning. Use the existing [control-flow
+graph](../../crates/cfg/src/model.rs) as input to the redesign. Keep four things
+distinct so that a change in an analysis or a backend need not change the
+meaning of a program.
+
+| Artifact | Contents |
+|---|---|
+| Body | Ordered operations, explicit places and storage lifetimes, block arguments, control flow and exits |
+| Interface | Parameter modes, required resources, allowed effects and escapes, guarantees for each outcome |
+| Evidence | Justifications for invariants, access rights and transformations, checked before use |
+| Source map | Stable operation and trap sites mapped to source locations |
+
+Resolve surface syntax such as short-circuit operators into explicit control
+flow. Keep checked arithmetic and indexing in the reference semantics. Give
+each optimization a separate preservation obligation. Erasing a check must
+preserve the result, any required trap and the order of observable effects.
+For the first fragment the only observations are return, typed failure and
+one bounds-trap site. An invalid access violates safety. It cannot stand in
+for any of those outcomes.
+
+For loops, calls and interaction, extend the finite evaluator with transitions
+that expose effects and waits. Account for all allowed choices and exclude
+reachable states with no defined next step or outcome. A tool timeout says
+nothing about whether the program terminates.
+
+## What makes a read legal
+
+The [memory model](../../proofs/core/Storage.v) and the [slice
+invariant](../../proofs/core/Slices.v) separate five questions. A numeric
+address alone answers none of them.
+
+| Question | Decision in the experiment | Reason |
+|---|---|---|
+| Which storage lifetime is this? | Each allocation gets a fresh logical ID. Retiring it permanently removes the ID from the live map. | A later allocation at the same address must never revive an old pointer. |
+| Which allocation can a pointer designate? | A pointer pairs address bits with optional provenance. Offsets wrap modulo 2⁶⁴ and keep the ID. Looking up an address alone yields no ID. | Arithmetic can produce a pointer without licensing a dereference. |
+| Who can access these bytes? | Each live loan may supply one half-open byte interval. Shared loans allow reads. An exclusive loan without descendants also allows writes and excludes other loans on overlapping bytes. | A live pointer may still lack authority for some or all of a load. |
+| Which borrows may a value carry? | Each origin pairs a symbolic allocation root with a loan ID. The checker unions possible origins at joins. | Loan IDs alone can coincide across allocations. |
+| Which elements may this view select? | The descriptor supplies an element count in addition to the data pointer. | A sub-slice can end before both its allocation and its grant end. |
+
+IDs and grants are logical state. The design adds no fields to the native
+pointer ABI. The [sequential machine](../../proofs/core/loans.md) builds the
+block's grant table from its loan tree. A principal is a loan ID local to one
+allocation. The pair of IDs must travel together. A child cannot gain more
+authority than its parent. A shared parent remains readable. An exclusive
+parent suspends all direct access while any descendant lives. The parent can
+still issue compatible siblings. Ending the last child restores access to
+the current bytes, including changes made through the child.
+
+Only the owner may free the allocation, at its base with no outstanding
+loans. A revoked loan and a freed allocation stay unusable even after new
+loans and address reuse. Writes require exclusive access and preserve every
+represented slice held through another loan.
+
+The [first checker theorem](../../proofs/core/borrowing.md) connects a
+local's static origins to the actual handle used for each access. It covers
+one owned, initialized `i64` in an otherwise arbitrary safe heap. The
+checker accepts shared copies, moves exclusive handles and ends loans after
+their last use. It checks both successors of each branch separately. The
+evaluator reads the actual input and takes one successor. For every accepted
+body and valid input the evaluator succeeds and frees the owned allocation.
+The slice evaluator and this checker share the memory machine. Indexed slice
+operations still need checker rules.
+
+The [join theorem](../../proofs/core/joins.md) covers any finite number of
+distinct owned words. Both arms start from the same input facts. Merge
+their output facts per local, then check the shared continuation once.
+A local must be initialized on every edge to be read, moved or borrowed.
+Overwriting a binding requires it to be vacant on every edge. A reference
+may select different allocations at run time. Each possible target must
+authorize the requested access. The theorem holds for any concrete state
+described by either predecessor.
+
+This experiment uses explicit operations to end loans and release storage.
+It checks open sequences as well as complete examples. Synthesizing last
+uses across joins and checking that every exit discharges every owner are
+separate obligations.
+
+**One deliberate restriction to review** is that converting a bare integer
+to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
+which reconstructs argument and result pointers from integer addresses.
+Before adopting that rule, derive interior pointers from the original
+allocation or specify how an external provider supplies a live identity and
+the corresponding rights. The existing [raw pointer rules](../02-memory.md)
+also require revocation after certain direct uses. That transition is still
+open in the model.
+
+## Targets and trusted assumptions
+
+Keep the [three existing targets](../04-hardware.md) and share the pure Core
+proof across them. The byte proof uses 64-bit addresses, eight-byte aligned
+`i64` loads and little-endian storage. No CPU model, ABI or page size enters
+it. A change to those layout assumptions needs a new representation proof.
+Target-dependent operations need a statement conditional on the target.
+Start native validation on M4 macOS, then use Zen 4 Linux to exercise another
+architecture. Zen 4 Windows still has its own ABI and runtime obligations.
+
+For every claim, identify the exact body, contract, dependencies, layout,
+proof checker and outstanding assumptions. For this experiment the files in
+[proofs/core](../../proofs/core/README.md) fix the definitions and the Rocq
+kernel checks their proofs. Reviewers still have to judge whether the
+definitions express the intended language. The slice theorem assumes a valid
+slice and stable access. The checker theorems assume initialized owner
+inputs. Separate proofs construct a one-word entry and a two-word witness
+using allocation and stores. The bodies invoke no foreign code or scheduler.
+
+For a deployed program, record unproved library and foreign contracts, the
+source translation and all unvalidated native stages. A successful compiler
+check or an `unsafe` explanation cannot establish those contracts. A solver
+can propose evidence if the checker validates the result.
+
+## Next obligations
+
+1. Combine last-use inference with the multi-allocation checker. Validate
+   loan endings on incoming edges and track ownership obligations through
+   every exit. Before adding loop back edges, replace the unbounded fresh
+   IDs in static facts with a finite abstraction that separates live
+   instances of repeated borrow sites.
+2. Export a restricted body from the compiler and validate its correspondence
+   to Core. Check a proposed bounds-check deletion against that body. Reject
+   evidence after changing either guard or inserting a call that may invalidate
+   the slice.
+3. Check a library contract with distinct outcomes. For
+   [`List.push_or_return`](../../std/list.ingot), success transfers the item and
+   can retain its borrows. Failure must preserve the old sequence and return
+   the item without retaining new borrows. The caller must still account for
+   borrows in the returned item and earlier list entries.
+
+## Design references
+
+The [Rattle acknowledgments](https://github.com/anthropics/rattle#acknowledgments)
+prompted the review. [MiniRust](https://github.com/minirust/minirust)
+motivates specifying a small language with explicit evaluation and memory
+rules. [RustBelt](https://plv.mpi-sws.org/rustbelt/popl18/) motivates a separate
+proof obligation for each unsafe implementation behind a safe interface.
+The present proofs use only Rocq and its standard library.

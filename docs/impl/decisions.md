@@ -528,7 +528,7 @@ code alone.
 
 ## 12. Open points and risks
 
-* **Nothing is proved.** The checker's invariants I1–I6 have no proof. Both reviews found
+* **The checker's invariants I1–I6 remain unproved.** Both reviews found
   their worst holes by attacking rules by hand, next to rules already reviewed: the
   origin set on every local (review 1), the scope escape and `shared` (review 2). The
   next ones are likely around scopes, `unsafe` signatures in `std`, and `from` clauses
@@ -550,3 +550,40 @@ code alone.
   `std.io`, which also decides whether `Reader` and `Writer` are interfaces), the kernel
   IR, the scheduler's algorithms beyond `docs/std/sched.md`, debug information beyond
   line tables.
+
+## 13. Verification in the redesign
+
+* **Prove contracts for typed Ingot Core bodies first (Level 2).** Keep source
+  translation and preservation through native code as separate obligations
+  (Level 3). This lets a proof survive a change of compiler representation and
+  makes the assumptions behind a claim visible. See [Ingot Core](core.md).
+* **Use one checked meaning for indexing.** A pass may omit a bounds check
+  when it establishes that every execution reaching that load is in range.
+  A one-element slice of a two-element allocation shows why read permission
+  alone is insufficient. The [Rocq model](../../proofs/core/README.md) checks
+  this case and proves the guarded read for all represented slices.
+* **Derive permissions from live loans.** An allocation has one owner.
+  Delegation can narrow a byte interval and reduce authority. Only the owner
+  can free an unborrowed allocation. Keep suspended loans in the overlap
+  check so ending a child cannot restore a conflicting right. The
+  [sequential model](../../proofs/core/loans.md) suspends an entire exclusive
+  parent during reborrowing and permits independent disjoint siblings.
+  Whether to retain access to the unborrowed part of the parent is open.
+* **Check origins statically and justify each loan ending.** Run liveness
+  backwards and track the origins of values forwards. An alias or a reborrow
+  can keep a loan live after the original local's last use. The
+  [first checker proof](../../proofs/core/borrowing.md) checks both branches
+  and inserts loan endings at the appropriate points on each path. Its
+  evaluator gets the loan ID for a memory access from the actual handle.
+  Erasing the inserted endings must recover the input body.
+* **Check a shared continuation against both incoming states.** At a join,
+  union the possible origins and require definite initialization for every
+  use. A value moved on one edge is unavailable after the join. Keep the
+  allocation root, loan path and permissions together in each alternative.
+  Different allocations can issue the same loan ID. The [join proof](../../proofs/core/joins.md)
+  shows why dropping a predecessor or combining unrelated facts can
+  authorize a conflicting write.
+
+These decisions guide the redesign. The model's pointer and access rules are
+experimental. Adopting them in the language still requires a specification
+change and conformance cases.

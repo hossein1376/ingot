@@ -1,0 +1,116 @@
+Require Import ReadAt Elision Bytes Storage Slices Witness Examples.
+Require Import Loans Mutation Machine LoanViews LoanExamples.
+Require Import Frames CoreValues Checker Liveness Bodies CheckerExamples.
+Require Import JoinFacts JoinEffects JoinCheck JoinFlow JoinExamples.
+
+Check element_load_correct.
+Check checked_load_refines.
+Check read_at_refines.
+Check read_at_memory_contract.
+Check stale_cannot_read.
+Check read_at_stable.
+
+Print Assumptions signed_roundtrip.
+Print Assumptions allocate_wf.
+Print Assumptions retire_wf.
+Print Assumptions dead_stays_dead.
+Print Assumptions stale_cannot_read.
+Print Assumptions integer_cannot_read.
+Print Assumptions no_conflicting_reader.
+Print Assumptions load_needs_authority.
+Print Assumptions element_address.
+Print Assumptions element_load_correct.
+Print Assumptions checked_load_refines.
+Print Assumptions execution_refines.
+Print Assumptions read_at_refines.
+Print Assumptions read_at_memory_contract.
+Print Assumptions read_at_stable.
+Print Assumptions make_view.
+Print Assumptions representable.
+Print Assumptions representation_independent.
+Print Assumptions short_view_valid.
+
+Check effective_coherent.
+Check steps_safe.
+Check reachable_well_formed.
+Check revoked_forever.
+Check free_forever.
+Check read_authority.
+Check store_authority.
+Check borrow_subslice.
+Check store_updates_view.
+Check read_at_after_store.
+
+Print Assumptions effective_coherent.
+Print Assumptions delegate_sound.
+Print Assumptions issued_grant.
+Print Assumptions can_delegate.
+Print Assumptions exclusive_suspended.
+Print Assumptions revoke_sound.
+Print Assumptions parent_resumes.
+Print Assumptions reserve_safe.
+Print Assumptions perform_safe.
+Print Assumptions steps_safe.
+Print Assumptions reachable_well_formed.
+Print Assumptions free_requires_owner.
+Print Assumptions revoked_forever.
+Print Assumptions free_forever.
+Print Assumptions invalid_no_read.
+Print Assumptions invalid_no_operation.
+Print Assumptions read_authority.
+Print Assumptions store_authority.
+Print Assumptions store_reads_back.
+Print Assumptions borrow_subslice.
+Print Assumptions store_preserves_view.
+Print Assumptions store_updates_view.
+Print Assumptions read_at_after_store.
+Print Assumptions reached_read_at.
+Print Assumptions reuse_after_loans.
+
+Check origin_coverage.
+Check exclusive_unique.
+Check loan_live_iff.
+Check trim_exact.
+Check instruction_sound.
+Check checker_sound.
+Check initialize_frame.
+
+Print Assumptions frame_lend.
+Print Assumptions frame_end.
+Print Assumptions frame_read.
+Print Assumptions frame_store.
+Print Assumptions frame_free.
+Print Assumptions origin_coverage.
+Print Assumptions exclusive_unique.
+Print Assumptions move_disciplined.
+Print Assumptions instruction_sound.
+Print Assumptions needed_exact.
+Print Assumptions loan_live_iff.
+Print Assumptions trim_exact.
+Print Assumptions prepare_sound.
+Print Assumptions preserves_body.
+Print Assumptions body_sound.
+Print Assumptions checker_sound.
+Print Assumptions initialize_frame.
+Print Assumptions missing_end_faults.
+
+Check merged_origins.
+Check merged_moves.
+Check transfer_states.
+Check operation_after_join.
+Check after_join_sound.
+Check multi_sound.
+
+Print Assumptions merge_least.
+Print Assumptions merged_origins.
+Print Assumptions merged_moves.
+Print Assumptions actual_origins.
+Print Assumptions update_sound.
+Print Assumptions transfer_states.
+Print Assumptions transfer_sound.
+Print Assumptions flow_sound.
+Print Assumptions operation_after_join.
+Print Assumptions after_join_sound.
+Print Assumptions multi_sound.
+Print Assumptions pair_ready.
+Print Assumptions omitted_predecessor.

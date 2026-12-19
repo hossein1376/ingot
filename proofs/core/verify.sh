@@ -1,0 +1,31 @@
+#!/bin/sh
+# Replay only the checked-in sources. Ignore old .vo files and local init files.
+set -eu
+cd "$(dirname "$0")"
+work=$(mktemp -d "${TMPDIR:-/tmp}/ingot-core.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+set -- ReadAt Elision Bytes Storage Slices Witness Examples \
+    Loans Mutation Machine LoanViews LoanExamples \
+    Frames CoreValues Checker Liveness Bodies CheckerExamples \
+    JoinFacts JoinEffects JoinCheck JoinFlow JoinExamples Audit
+for module do
+    cp "$module.v" "$work/"
+done
+
+(
+    cd "$work"
+    rocq --version
+    for module do
+        echo "Checking $module.v"
+        rocq compile -q "$module.v"
+    done
+    if ! rocq check -silent -o "$@" > audit.log 2>&1; then
+        cat audit.log >&2
+        exit 1
+    fi
+    cat audit.log
+    if ! grep -Fqx '* Axioms: <none>' audit.log; then
+        echo "Expected an axiom-free context in the Rocq 9.3.1 report." >&2
+        exit 1
+    fi
+)

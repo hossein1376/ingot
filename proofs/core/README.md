@@ -1,0 +1,141 @@
+# A checked slice read in Ingot Core
+
+The [design record](../../docs/impl/core.md) explains the verification goal.
+This directory contains the first executable model, a proof of the function's
+contract and a proof that reading bytes implements its list semantics.
+The [loan model](loans.md) derives the permissions for that load and proves
+how delegation, revocation, writes and deallocation affect the result.
+The [borrow checker proof](borrowing.md) connects local values and last
+uses to the same machine for a separate one-word fragment.
+The [join proof](joins.md) checks a common continuation for multiple
+allocations, including references that point to different words on
+different paths.
+
+```ingot
+fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {
+    if i < 0 || i >= xs.len {
+        fail .outside;
+    }
+    return xs[i];
+}
+```
+
+## Replay
+
+With Rocq 9.3.1 and its standard library on the path, run the following from
+the repository root.
+
+```sh
+sh proofs/core/verify.sh
+```
+
+The [script](verify.sh) copies the source modules to a fresh temporary
+directory. It compiles them, prints theorem statements and assumptions from
+[Audit.v](Audit.v), rechecks the compiled modules with `rocq check -silent -o`
+and requires an empty axiom list in the 9.3.1 report. Rocq is independent of
+the Rust build. An empty axiom list still leaves the hypotheses below and
+the choice of definitions for review.
+
+## The refinement theorem
+
+From [Slices.v](Slices.v), for either `KeepBounds` or `OmitBounds`,
+
+```coq
+Theorem read_at_refines mode h u s xs i :
+  represents h u s xs ->
+  mem_run mode h u s i read_at = Some (run xs i read_at).
+Proof.
+  intro Rep. apply execution_refines; [exact Rep | ].
+  intro. apply read_at_loads_valid.
+Qed.
+```
+
+`run` takes a logical list. `mem_run` receives only the heap `h`, the
+principal `u`, the slice descriptor `s`, the index, the code and the check
+mode. It gets the length from the descriptor and the value from the bytes.
+The equality holds for every integer index. `read_at_memory_contract`
+specializes it to signed 64-bit inputs and proves every returned word fits.
+
+| Memory result | Meaning | Possible for this function under `represents` |
+|---|---|---|
+| `Some (Returned v)` | Success | Exactly when `i` names element `v` |
+| `Some Outside` | Typed failure | Exactly when `i < 0` or `i >= len(xs)` |
+| `Some (T01 i n)` | Defined bounds trap | Never |
+| `None` | Invalid memory access in this model | Never |
+
+### What the caller supplies
+
+`represents h u s xs` relates two descriptions of the input. It contains
+no premise about a successful load.
+
+* The heap is well formed. Live blocks are disjoint, bounded by 2⁶⁴ and
+  have coherent grants within their extents. Every live ID precedes the
+  next fresh ID.
+* The count equals the list length, at most 2⁶². Every element fits `i64`.
+  The data address is positive, below 2⁶⁴ and divisible by eight.
+* An empty slice needs no backing storage. Otherwise provenance selects a
+  live block whose cells are `pre ++ image xs ++ post`. The pointer is at
+  the end of `pre`. The principal's grant covers all bytes of the view.
+  Surrounding cells may be uninitialized.
+
+The count limit alone cannot justify multiplying by eight. The block extent
+and the size of the encoded image together justify this arithmetic.
+[Witness.v](Witness.v) constructs a representation at any legal placement.
+In particular, any valid list satisfying `8 + 8 * len(xs) <= 2^64` fits at
+address 8. Any two representations of a list yield the same result.
+
+### How the proof works
+
+1. [ReadAt.v](ReadAt.v) defines a finite branch language. Its contract uses
+   a natural list position equal to the signed index. It proves that the
+   guards return the typed error outside the range and select the required
+   element inside it. Negative inputs are rejected before conversion to
+   natural numbers.
+2. [Bytes.v](Bytes.v) proves that encoding any signed 64-bit word and decoding
+   its eight little-endian bytes recovers it, regardless of trailing cells.
+   `image_lookup` extends this to the element at byte offset `8 * k`.
+3. [Storage.v](Storage.v) defines `load64`. It resolves a live ID, checks
+   alignment, extent and permission for all eight bytes, then decodes them.
+   Missing, uninitialized and malformed bytes fail. `stale_cannot_read`
+   covers any offset and any later sequence of valid allocations and
+   retirements, including address reuse.
+4. In [Slices.v](Slices.v), `element_address` proves the in-range address is
+   exactly `data + 8 * i` without wrap, valid and readable. Then
+   `element_load_correct` locates and decodes the bytes. `checked_load_refines`
+   covers all indices, including the T01 cases of bare indexing.
+5. `execution_refines` follows the taken branches. Omitting the inner check
+   requires every reachable load to be in range. [Elision.v](Elision.v)
+   proves that fact for `read_at`. The outer guards remain. `read_at_stable`
+   also covers unrelated allocations and retirements while the backing
+   allocation survives. That result is restricted to the original
+   allocate/retire relation. [LoanViews.v](LoanViews.v) proves separate
+   results for reborrowing and writes in the extended machine.
+
+## A counterexample to blind check removal
+
+In [Examples.v](Examples.v), a block holds `[24, 42]`. Alice can read both
+words. Her slice represents only `[24]`. At index 1, checked indexing traps
+with `T01 1 1`, a blind load returns 42, and `read_at` returns `.outside`
+even with the inner check omitted. A valid memory access can still select
+the wrong element. Other cases cover stale IDs, adjacent blocks, a seven-byte
+grant, misalignment, signed extremes, an interior view and an empty sentinel.
+
+## Compare with the bootstrap compiler
+
+[read_at.ingot](read_at.ingot) and [read_split.ingot](read_split.ingot)
+exercise the combined and split guards. Their bodies were transcribed by
+hand. Rocq proves `same_core` for the two encodings. It does not parse the
+files or validate the compiler's translation.
+
+```sh
+cargo build --bin ingot
+for example in proofs/core/*.ingot; do
+    target/debug/ingot check --all-targets "$example"
+    target/debug/ingot cost "$example"
+done
+```
+
+At bootstrap revision `0f72903`, the cost report lists one bounds check for
+the combined guard and none for the split guards. Both examples passed their
+assertions with the fast and optimizing pipelines on M4 macOS. These are
+regression observations, separate from the theorem.

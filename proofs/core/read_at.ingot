@@ -1,0 +1,22 @@
+import std.Env;
+
+copy enum IndexErr {
+    outside,
+}
+
+fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {
+    if i < 0 || i >= xs.len {
+        fail .outside;
+    }
+    return xs[i];
+}
+
+pub fn main(env: &Env) -> u8 {
+    let xs = [2]i64.{ 24, 42 };
+    @assert((read_at(&xs[..], -1) catch _ => -7) == -7);
+    @assert((read_at(&xs[..], 0) catch _ => -7) == 24);
+    @assert((read_at(&xs[..], 1) catch _ => -7) == 42);
+    @assert((read_at(&xs[..], 2) catch _ => -7) == -7);
+    @assert((read_at(&xs[0..0], 0) catch _ => -7) == -7);
+    return 0;
+}

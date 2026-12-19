@@ -13,6 +13,7 @@ written so that an agent can follow them without having been part of the design.
 | [pipeline.md](pipeline.md) | Compiler phases, what each may assume, required behavior that is not about language meaning (ordering, determinism, recovery, lowering, code generation) | nothing in the specification |
 | [checker.md](checker.md) | The ownership checker as algorithms over a control-flow graph | nothing: it must accept and reject exactly what sections 10 to 13 and 18 to 20 say |
 | [decisions.md](decisions.md) | Why the rules changed since the first draft: each decision of the design reviews, its reason, what was rejected, and the open risks | nothing: it only explains |
+| [core.md](core.md) | Design for the next compiler and the scope of the first machine-checked proofs | nothing in the current specification |
 | [tools.md](tools.md) | What every command prints in `--json` mode, the query commands, server mode, and how editor adapters map onto them | nothing in the specification |
 | [../../conformance/](../../conformance/README.md) | Programs with an expected outcome | nothing: a test that disagrees with the specification is a bug in the test |
 
@@ -31,10 +32,10 @@ codes, spans, order, algorithms, representation.
 3. **Give every code a conformance test that expects it** and every fix a
    `.fixed.ingot` test. The [coverage table](../../conformance/README.md#what-is-covered)
    lists the remaining gaps.
-4. **Nothing here is proven.** [checker.md](checker.md) states the invariants the checker
-   must keep. A program that the checker accepts and that reads freed memory or races is
-   a soundness bug in the specification or the checker, and is the most important kind
-   of bug to report.
+4. **The bootstrap checker has no soundness proof.** [checker.md](checker.md)
+   states the invariants it must keep. If the checker accepts a safe program
+   that reads freed memory or races, report it as a soundness bug in the
+   specification or checker. These bugs take priority.
 5. **The earliest conformance tests predate the compiler.** Expect
    mistakes in it. When a test looks wrong, check it against the specification and fix
    whichever is wrong.
