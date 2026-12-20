@@ -26,6 +26,22 @@ and [overwrites through a borrow](conformance/ownership/linear_overwritten_throu
 The [positive case](conformance/ownership/nested_payload_consumed.ingot)
 checks that each path can transfer or consume its payload independently.
 
+## JSON serialization
+
+[`stringify`](conformance/programs/json_int_array.ingot) borrows a
+`Value[A]` and writes compact JSON into a single `Str[B]`. The result
+retains only the output allocator. If growth fails, `errdefer` releases
+the partial string and the caller can retry with the same tree.
+The integer writer uses a 20-byte stack buffer and keeps the quotient
+nonpositive so it can encode the minimum `i64`.
+
+The example checks exact bytes and round trips, writes the deepest
+array the parser accepts and forces every output allocation to fail in
+turn on a mixed array. A separate test uses two `FixedBuf` allocators
+and overwrites the tree's storage before reading the output. The
+serializer and tree cleanup recurse once per array level. The parser
+enforces the 64-level limit for trees built from input.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

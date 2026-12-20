@@ -120,11 +120,11 @@ target/release/ingot build conformance/borrows/reservation_loop_growth.ingot -o 
 target/fibonacci
 ```
 
-The [integer array parser](conformance/programs/json_int_array.ingot) accepts
+The [JSON example](conformance/programs/json_int_array.ingot) accepts
 one JSON array whose elements are signed 64-bit decimal integers or further
 arrays. It allows 64 levels including the outer array. Without arguments it
-tests parsing, list growth and cleanup on failure. Pass a quoted array to
-validate it.
+tests parsing, serialization, round trips and cleanup on failure. Pass a
+quoted array to validate it.
 
 ```sh
 target/release/ingot build conformance/programs/json_int_array.ingot -o target/json_int_array
@@ -142,6 +142,20 @@ In Ingot, `parse_nested(src, allocator)` returns a `Value` tree. Each
 `tree.deinit()` once to release the entire tree. The flat `parse` function
 still returns a list of integers. Both report zero-based byte offsets for
 syntax and range errors in the original input.
+
+`stringify(&tree, allocator)` borrows the tree and returns an owned
+`Str` containing compact JSON. The output allocator can differ from the
+tree's allocator. The following example releases the tree before reading
+the output. The enclosing function can propagate `ParseErr`.
+
+```ingot
+let tree = try parse_nested(" [ 1, [-0, 2], [] ] ", heap);
+errdefer { tree.deinit(); }
+let text = try stringify(&tree, heap);
+tree.deinit();
+@assert(text.eq("[1,[0,2],[]]"));
+text.deinit();
+```
 
 ```sh
 target/release/ingot test std

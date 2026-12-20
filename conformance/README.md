@@ -25,9 +25,10 @@ A lost pass, a new pass absent from the list or a skipped case fails verificatio
 The [§12 reservation cases](../proofs/core/borrowing/reservation/README.md)
 add eleven passing cases to this baseline. The [loop](borrows/reservation_loop.ingot),
 [live alias](borrows/reservation_loop_alias.ingot) and [list growth](borrows/reservation_loop_growth.ingot)
-cases cover repeated reservations. The [integer array parser](programs/json_int_array.ingot)
-exercises callbacks from `std.list` into an application allocator and
-recursive cleanup after partial parses. The nested payload cases cover
+cases cover repeated reservations. The [JSON example](programs/json_int_array.ingot)
+checks callbacks from `std.list` into an application allocator, recursive
+cleanup after partial parses and serialization into a separate buffer.
+The nested payload cases cover
 [valid transfers](ownership/nested_payload_consumed.ingot),
 [leaks](ownership/nested_payload_leaked.ingot) and
 [overwrites](ownership/linear_overwritten_through_borrow.ingot).

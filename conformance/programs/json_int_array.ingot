@@ -1,12 +1,15 @@
 //! expect: run
-//! section: 4.3, 5.6, 5.7, 6, 7.2, 10, 13.1, 14.1, 14.3
+//! section: 4.3, 5.2, 5.6, 5.7, 6, 7.2, 10, 13.1, 13.3, 14.1, 14.3
 
 import std.Env;
 import std.list.List;
 import std.mem.AllocErr;
 import std.mem.AllocFail;
 import std.mem.Allocator;
+import std.mem.FixedBuf;
 import std.mem.Heap;
+import std.mem.fill;
+import std.str.Str;
 import std.sync.Atomic;
 
 /// Byte offsets start at zero. Unexpected end of input has offset src.len.
@@ -179,6 +182,58 @@ pub fn parse_nested[A: Allocator](
     errdefer { root.deinit(); }
     try finish(src, end);
     return root;
+}
+
+fn write_integer[B: Allocator](out: &mut Str[B], n: i64) -> void ! AllocErr {
+    // Keep the quotient nonpositive so even the minimum i64 fits. The
+    // remainder is between -9 and 0. Reserve 19 digits and one sign.
+    var rest = if n > 0 { -n } else { n };
+    var digits: [20]u8 = @zero;
+    var i = digits.len;
+    loop {
+        i -= 1;
+        digits[i] = '0' + @narrow(u8, -(rest % 10));
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        i -= 1;
+        digits[i] = '-';
+    }
+    try out.append(&digits[i..]);
+}
+
+fn write_value[A: Allocator, B: Allocator](
+    out: &mut Str[B],
+    value: &Value[A],
+) -> void ! AllocErr {
+    match value {
+        .int(n) => { try write_integer(out, n.*); }
+        .array(items) => {
+            try out.push('[');
+            for i in 0..items.len() {
+                if i != 0 {
+                    try out.push(',');
+                }
+                try write_value(out, items.get(i));
+            }
+            try out.push(']');
+        }
+    }
+}
+
+/// Serialize a borrowed value as compact JSON. The caller owns the string
+/// and may release the tree before reading the output.
+pub fn stringify[A: Allocator, B: Allocator](
+    value: &Value[A],
+    allocator: B,
+) -> Str[B] ! AllocErr from allocator {
+    var out = Str[B].init(allocator);
+    errdefer { out.deinit(); }
+    try write_value(&mut out, value);
+    return out;
 }
 
 // Force each growth to allocate a new block. In these single-threaded tests
@@ -418,17 +473,97 @@ fn nested_checks(heap: Heap) {
     let allowed = parse_nested(&deep[1..deep.len - 1], heap) catch _ => {
         @panic("at the depth limit");
     };
+    let text = stringify(&allowed, heap) catch _ => { @panic("deep array"); };
     allowed.deinit();
+    @assert(text.eq(&deep[1..deep.len - 1]));
+    text.deinit();
     match nested_error(heap, &deep[..], 0) {
         .syntax(i) => { @assert(i == max_depth); }
         _ => { @panic("expected excessive depth"); }
     }
 }
 
+fn stringify_checks(heap: Heap) {
+    let scalar: Value[Heap] = .int(-17);
+    let decimal = stringify(&scalar, heap) catch _ => { @panic("integer"); };
+    scalar.deinit();
+    @assert(decimal.eq("-17"));
+    decimal.deinit();
+
+    let src = " [ [], [-0, 1000], [ [ -9223372036854775808 ] ], 9223372036854775807 ]\n";
+    let expected = "[[],[0,1000],[[-9223372036854775808]],9223372036854775807]";
+    let tree = parse_nested(src, heap) catch _ => { @panic("valid array"); };
+    let allocations = Atomic[i64].init(0);
+    let frees = Atomic[i64].init(0);
+    let a = Tracked.{
+        heap: heap,
+        budget: expected.len,
+        allocations: &allocations,
+        frees: &frees,
+    };
+    let text = stringify(&tree, a) catch _ => { @panic("compact JSON"); };
+    let count = allocations.load(.relaxed);
+    @assert(count >= 3 && frees.load(.relaxed) == count - 1);
+
+    // Repeat with each allocation failing in turn, including late growth
+    // after several successful writes. The tree is still ours on every path.
+    for budget in 0..count {
+        let made = Atomic[i64].init(0);
+        let freed = Atomic[i64].init(0);
+        let small = Tracked.{
+            heap: heap,
+            budget: budget,
+            allocations: &made,
+            frees: &freed,
+        };
+        match stringify(&tree, small) {
+            .ok(s) => {
+                s.deinit();
+                @panic("expected allocation failure");
+            }
+            .err(e) => { @assert(e == .out_of_memory); }
+        }
+        @assert(
+            made.load(.relaxed) == budget && freed.load(.relaxed) == budget,
+        );
+    }
+    @assert(number(children(&tree).get(3)) == 9223372036854775807);
+    tree.deinit();
+    @assert(text.eq(expected));
+
+    let parsed = parse_nested(text.bytes(), heap) catch _ => {
+        @panic("round trip");
+    };
+    text.deinit();
+    @assert(frees.load(.relaxed) == count);
+    let again = stringify(&parsed, heap) catch _ => { @panic("second write"); };
+    parsed.deinit();
+    @assert(again.eq(expected));
+    again.deinit();
+}
+
+// Even when A and B are both &FixedBuf, the string keeps only the output
+// allocator alive. Reuse the entire tree buffer before reading the string.
+fn separate_buffers() {
+    var source: [512]u8 = @zero;
+    var output: [64]u8 = @zero;
+    let a = FixedBuf.init(&mut source[..]);
+    let b = FixedBuf.init(&mut output[..]);
+    let tree = parse_nested("[[1], -2]", &a) catch _ => { @panic("tree"); };
+    let text = stringify(&tree, &b) catch _ => { @panic("string"); };
+    @assert(a.used() > 0 && b.used() >= text.len());
+    tree.deinit();
+    fill(&mut source[..], 0);
+    @assert(text.eq("[[1],-2]"));
+    text.deinit();
+}
+
 pub fn main(env: &Env) -> u8 {
     if env.args.len < 2 {
         checks(env.heap);
         nested_checks(env.heap);
+        stringify_checks(env.heap);
+        separate_buffers();
         return 0;
     }
     if env.args.len > 2 {
