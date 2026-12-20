@@ -99,9 +99,10 @@ The M4 runtime supports synchronous standard input, output and error.
 [reader](docs/std/plan.md#standard-input) can fill part of the buffer.
 With a nonempty buffer, zero means end of input.
 `env.stdout.write_all(bytes)` and `@format(env.stdout, "{}\n", n)` both
-return `void ! std.io.WriteErr`. Native `@format` and `@debug` support
-literal text, escaped braces, byte slices and decimal integers with
-plain `{}` placeholders. See [writer semantics](docs/std/plan.md#standard-output-and-formatting).
+return `void ! std.io.WriteErr`. Native `@format` and `@debug` print integers,
+floats, booleans, byte slices and structured values. They also support
+binary, octal and hexadecimal conversions. See [supported formats and
+writer semantics](docs/std/plan.md#standard-output-and-formatting).
 
 On the M4, **773 of 777 [conformance cases](conformance/README.md) pass**.
 The four remaining cases cover SIMD code generation and kernel dispatch.

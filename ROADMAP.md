@@ -167,10 +167,24 @@ protect the private representations of finite numbers and UTF-8 strings.
 
 ## Phase 4. Compiler hardening
 
-Compare successful checks with native builds of independent clients.
-Turn any discrepancies into small compiler regressions. Keep checking
-exact output, diagnostics, cleanup on failure and agreement between
-the fast and optimized builds.
+The [external JSON client](conformance/programs/json_client/main.ingot)
+now swaps owned trees before retrying a failed serialization. The compiler
+checks both addresses once, rejects overlapping loans and transfers the
+ownership obligations with the values. The [slot tests](crates/driver/tests/ir/replace.ingot)
+exercise indexed operands, evaluation order and bounds traps.
+
+The [integer](conformance/arith/nontrapping_builtins.ingot) and
+[floating-point](conformance/simd/float_scalar_math.ingot) regressions compare
+constant evaluation with both native pipelines. The
+[unchecked cases](conformance/unsafe/unchecked_arithmetic.ingot) use valid
+inputs inside `unsafe` and compare against checked results.
+
+The [formatting tests](crates/driver/tests/test_cmd.rs) check a separate
+package's view of private fields, exact output on both streams, float
+errors in `main` and tests, and a short write that fails inside an array.
+The [library plan](docs/std/plan.md#standard-output-and-formatting)
+tracks remaining differences between accepted formats and native support.
+SIMD and kernel dispatch remain separate back-end milestones.
 
 ## Core checkpoint
 

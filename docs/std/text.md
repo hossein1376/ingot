@@ -50,6 +50,13 @@ values in fixed notation keep a decimal point, including `-0.0`.
 If allocation fails, the original string contents survive. Capacity
 may have grown, so any allocator space consumed by growth can remain in use.
 
+Native formatting shares the digit generator for finite `f32` and `f64`
+values. The rounding interval comes from the neighbors at the original
+precision. For example, the nearest `f32` to 0.1 prints as `0.1`.
+Widening it before choosing the interval would require more digits.
+The runtime handles nonfinite spellings separately. The public
+`append_f64` contract still excludes nonfinite output.
+
 The [JSON package](../../packages/json/main.ingot) enforces its own number
 grammar before conversion. For example, `+007` is a valid decimal integer
 for `std.text` and invalid JSON. The package translates conversion errors

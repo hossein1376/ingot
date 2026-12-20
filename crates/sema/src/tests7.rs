@@ -2,32 +2,13 @@
 //! exhaustiveness, generics and the typed result.
 
 use crate::hir::{self, ExprId, ExprKind};
+use crate::tests::STD;
 use crate::typed::*;
 use crate::{BodyOutput, Declarations, ModuleInput, Output, PackageInput, Target};
 use crate::{check_bodies, check_declarations, resolve};
 use ingot_diag::source::{Source, Sources};
 use ingot_syntax::lexer::lex;
 use ingot_syntax::parser::parse;
-
-const STD: [(&str, &str); 17] = [
-    ("", include_str!("../../../std/main.ingot")),
-    ("core", include_str!("../../../std/core.ingot")),
-    ("exec", include_str!("../../../std/exec.ingot")),
-    ("fmt", include_str!("../../../std/fmt.ingot")),
-    ("fs", include_str!("../../../std/fs.ingot")),
-    ("gpu", include_str!("../../../std/gpu.ingot")),
-    ("hash", include_str!("../../../std/hash.ingot")),
-    ("io", include_str!("../../../std/io.ingot")),
-    ("mem", include_str!("../../../std/mem.ingot")),
-    ("net", include_str!("../../../std/net.ingot")),
-    ("rand", include_str!("../../../std/rand.ingot")),
-    ("sync", include_str!("../../../std/sync.ingot")),
-    ("sys.macos", include_str!("../../../std/sys/macos.ingot")),
-    ("sys.rt", include_str!("../../../std/sys/rt.ingot")),
-    ("task", include_str!("../../../std/task.ingot")),
-    ("testing", include_str!("../../../std/testing.ingot")),
-    ("time", include_str!("../../../std/time.ingot")),
-];
 
 struct B {
     out: Output,
@@ -65,7 +46,7 @@ fn build(text: &str) -> B {
         }
     };
     let app_pkg = add("app", &[("", text)], &mut sources);
-    let inputs = vec![add("std", &STD, &mut sources), app_pkg];
+    let inputs = vec![add("std", STD, &mut sources), app_pkg];
     let mut inputs = inputs;
     let names: Vec<String> = inputs.iter().map(|p| p.name.clone()).collect();
     for input in inputs.iter_mut() {
@@ -1495,7 +1476,7 @@ fn pub_pkg_fields_are_not_visible_from_another_package() {
         }
     };
     let inputs = vec![
-        add("std", &STD, &mut sources),
+        add("std", STD, &mut sources),
         add(
             "lib",
             &[("", "pub struct S { pub(pkg) x: i64 }\n")],

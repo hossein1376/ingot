@@ -4,6 +4,7 @@
 use crate::consteval::{ConstState, Fail, Trap, int_binary, int_unary, lossless, wrap};
 use crate::defs::DefId;
 use crate::sigs::{ImplOf, ItemSig, LayoutKind, Tri};
+use crate::tests::STD;
 use crate::ty::{
     ConstArg, ConstValue, GenericArg, IntTy, Mutability, Subst, TyKind, TypeId, TypeTable,
 };
@@ -12,26 +13,6 @@ use ingot_diag::source::{Source, Sources};
 use ingot_syntax::ast::{BinOp, UnOp};
 use ingot_syntax::lexer::lex;
 use ingot_syntax::parser::parse;
-
-const STD: [(&str, &str); 17] = [
-    ("", include_str!("../../../std/main.ingot")),
-    ("core", include_str!("../../../std/core.ingot")),
-    ("exec", include_str!("../../../std/exec.ingot")),
-    ("fmt", include_str!("../../../std/fmt.ingot")),
-    ("fs", include_str!("../../../std/fs.ingot")),
-    ("gpu", include_str!("../../../std/gpu.ingot")),
-    ("hash", include_str!("../../../std/hash.ingot")),
-    ("io", include_str!("../../../std/io.ingot")),
-    ("mem", include_str!("../../../std/mem.ingot")),
-    ("net", include_str!("../../../std/net.ingot")),
-    ("rand", include_str!("../../../std/rand.ingot")),
-    ("sync", include_str!("../../../std/sync.ingot")),
-    ("sys.macos", include_str!("../../../std/sys/macos.ingot")),
-    ("sys.rt", include_str!("../../../std/sys/rt.ingot")),
-    ("task", include_str!("../../../std/task.ingot")),
-    ("testing", include_str!("../../../std/testing.ingot")),
-    ("time", include_str!("../../../std/time.ingot")),
-];
 
 /// The part of `std` the builtin declarations need, for tests that do not load all of it.
 const STD_MIN: [(&str, &str); 2] = [
@@ -80,7 +61,7 @@ fn build(with_std: bool, text: &str) -> D {
     let app_pkg = add("app", &[("", text)], &mut sources);
     inputs.push(add(
         "std",
-        if with_std { &STD } else { &STD_MIN },
+        if with_std { STD } else { &STD_MIN },
         &mut sources,
     ));
     let app = inputs.len();

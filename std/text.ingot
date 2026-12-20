@@ -126,7 +126,6 @@ pub fn parse_i64(src: []u8) -> i64 ! NumberErr {
 }
 
 const sign_bit: i64 = -9223372036854775808;
-const hidden_bit: i64 = 1 << 52;
 const infinity: i64 = 0x7ff0_0000_0000_0000;
 
 /// True for all finite binary64 values, including subnormals and signed zeros.
@@ -391,18 +390,22 @@ pub fn append_i64[B: Allocator](out: &mut Str[B], n: i64) -> void ! AllocErr {
 // Shortest decimal coefficient and power of ten for positive, finite,
 // nonzero bits. Generate digits until a candidate is in the exact interval
 // that rounds to the input. Track both margins to the adjacent midpoints.
-fn shortest(bits: i64) -> (i64, i64) {
-    let field = bits >> 52;
-    var m = bits & (hidden_bit - 1);
-    var k: i64 = -1074;
+fn shortest(bits: i64, single: bool) -> (i64, i64) {
+    // Work with the original precision. Widening f32 to f64 first would
+    // use the wrong neighboring floats for the rounding interval.
+    let fraction: i64 = if single { 23 } else { 52 };
+    let implicit: i64 = 1 << fraction;
+    let field = bits >> fraction;
+    var m = bits & (implicit - 1);
+    var k: i64 = if single { -149 } else { -1074 };
     if field != 0 {
-        m += hidden_bit;
-        k = field - 1075;
+        m += implicit;
+        k += field - 1;
     }
     // m * 2^k. At powers of two above the smallest normal, the previous
     // float is only half as far away as the next one.
     let even = m % 2 == 0;
-    let asymmetric = field > 1 && m == hidden_bit;
+    let asymmetric = field > 1 && m == implicit;
     var num = Wide.init(4 * m);
     var den = Wide.init(4);
     var lower = Wide.init(if asymmetric { 1 } else { 2 });
@@ -480,19 +483,30 @@ pub fn append_f64[B: Allocator](out: &mut Str[B], f: f64) -> bool ! AllocErr {
     if !is_finite(f) {
         return false;
     }
+    try append_finite(out, @bits(i64, f), false);
+    return true;
+}
+
+// The runtime also passes zero-extended binary32 bits. Both callers have
+// excluded infinity and NaN before requesting decimal digits.
+pub(pkg) fn append_finite[B: Allocator](
+    out: &mut Str[B],
+    bits: i64,
+    single: bool,
+) -> void ! AllocErr {
     let start = out.len();
     errdefer { out.truncate(start); }
-    let bits = @bits(i64, f);
-    if bits < 0 {
+    let sign = if single { 1 << 31 } else { sign_bit };
+    if (bits & sign) != 0 {
         try out.push('-');
     }
-    let magnitude_bits = bits & 0x7fff_ffff_ffff_ffff;
+    let magnitude_bits = bits & ~sign;
     if magnitude_bits == 0 {
         try out.append("0.0");
-        return true;
+        return;
     }
 
-    let (coeff, power) = shortest(magnitude_bits);
+    let (coeff, power) = shortest(magnitude_bits, single);
     var digits: [17]u8 = @zero;
     var rest = coeff;
     var i = digits.len;
@@ -530,7 +544,6 @@ pub fn append_f64[B: Allocator](out: &mut Str[B], f: f64) -> bool ! AllocErr {
         }
         try out.append(".0");
     }
-    return true;
 }
 
 test "UTF-8 scalar encoding and precise validation offsets" {

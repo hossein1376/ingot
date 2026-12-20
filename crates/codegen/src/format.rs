@@ -36,7 +36,24 @@ impl FnGen<'_, '_> {
             }
             match bytes.next() {
                 Some(next) if next == b => literal.push(b),
-                Some(b'}') if b == b'{' => {
+                Some(next) if b == b'{' => {
+                    let conv = match next {
+                        b'}' => 0,
+                        b':' => match bytes.next() {
+                            Some(b'}') => 0,
+                            Some(c @ (b'x' | b'X' | b'b' | b'o')) if bytes.next() == Some(b'}') => {
+                                c
+                            }
+                            _ => {
+                                return self
+                                    .cg
+                                    .ni(format!("alignment, padding or precision in `@{name}`"));
+                            }
+                        },
+                        _ => {
+                            return Err(BuildError::Internal("invalid checked placeholder".into()));
+                        }
+                    };
                     if !literal.is_empty() {
                         failed = self.format_literal(&writer, &literal, &failed)?;
                         literal.clear();
@@ -44,13 +61,9 @@ impl FnGen<'_, '_> {
                     let arg = args
                         .next()
                         .ok_or_else(|| BuildError::Internal("missing format argument".into()))?;
-                    failed = self.format_arg(name, &writer, arg, &failed)?;
+                    failed = self.format_arg(name, &writer, arg, conv, &failed)?;
                 }
-                _ => {
-                    return self.cg.ni(format!(
-                        "format specifications in `@{name}` (only `{{}}` is supported)"
-                    ));
-                }
+                _ => return Err(BuildError::Internal("invalid checked format string".into())),
             }
         }
         if !literal.is_empty() {
@@ -91,7 +104,7 @@ impl FnGen<'_, '_> {
         len: &str,
         failed: &str,
     ) -> Result<String, BuildError> {
-        let callee = global_ref(&self.cg.rt_symbol("format_bytes")?);
+        let callee = self.cg.show_rt("format_bytes")?;
         let out = self.fresh_tmp();
         self.emit(format!(
             "{out} = call i8 {callee}(ptr {writer}, ptr {data}, i64 {len}, i8 {failed})"
@@ -99,11 +112,29 @@ impl FnGen<'_, '_> {
         Ok(out)
     }
 
+    pub(super) fn print_operand_addr(
+        &mut self,
+        op: &Operand,
+        ty: TypeId,
+    ) -> Result<String, BuildError> {
+        Ok(match op {
+            Operand::Place(place, _) => self.place_addr(place)?,
+            Operand::Const(_) => {
+                let (v, ll) = self.value(op)?;
+                let align = self.cg.layout(ty)?.align;
+                let slot = self.alloca(&ll, align);
+                self.emit(format!("store {ll} {v}, ptr {slot}"));
+                slot
+            }
+        })
+    }
+
     fn format_arg(
         &mut self,
         name: &str,
         writer: &str,
         arg: &BuiltinArg,
+        conv: u8,
         failed: &str,
     ) -> Result<String, BuildError> {
         let op = match arg {
@@ -114,11 +145,11 @@ impl FnGen<'_, '_> {
         match self.cg.program.decls.types.kind(ty).clone() {
             TyKind::Int(int) => {
                 let value = self.index_i64(op)?;
-                let callee = global_ref(&self.cg.rt_symbol("format_integer")?);
+                let callee = self.cg.show_rt("format_integer")?;
                 let out = self.fresh_tmp();
                 let signed = int.signed();
                 self.emit(format!(
-                    "{out} = call i8 {callee}(ptr {writer}, i64 {value}, i1 {signed}, i8 {failed})"
+                    "{out} = call i8 {callee}(ptr {writer}, i64 {value}, i1 {signed}, i8 {conv}, i8 {failed})"
                 ));
                 Ok(out)
             }
@@ -133,10 +164,35 @@ impl FnGen<'_, '_> {
                 let len = self.fresh_tmp();
                 self.emit(format!("{data} = extractvalue {ll} {value}, 0"));
                 self.emit(format!("{len} = extractvalue {ll} {value}, 1"));
-                self.format_bytes(writer, &data, &len, failed)
+                if conv == 0 {
+                    return self.format_bytes(writer, &data, &len, failed);
+                }
+                let callee = self.cg.show_rt("format_hex")?;
+                let out = self.fresh_tmp();
+                let upper = conv == b'X';
+                self.emit(format!(
+                    "{out} = call i8 {callee}(ptr {writer}, ptr {data}, i64 {len}, i1 {upper}, i8 {failed})"
+                ));
+                Ok(out)
+            }
+            TyKind::Bool
+            | TyKind::Float(_)
+            | TyKind::Tuple(_)
+            | TyKind::Optional(_)
+            | TyKind::Array(..)
+            | TyKind::Slice(..)
+            | TyKind::Adt(..) => {
+                let ptr = self.print_operand_addr(op, ty)?;
+                let from = self.cg.program.sema.def(self.body.cfg.key.owner).module;
+                let print = global_ref(&self.cg.show_symbol(ty, from));
+                let status = self.fresh_tmp();
+                self.emit(format!(
+                    "{status} = call i8 {print}(ptr {writer}, ptr {ptr}, i8 {failed})"
+                ));
+                Ok(status)
             }
             _ => self.cg.ni(format!(
-                "formatting `{}` in `@{name}` (only integers and byte slices are supported)",
+                "formatting `{}` in `@{name}`",
                 self.cg.type_display(ty)
             )),
         }

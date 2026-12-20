@@ -277,6 +277,24 @@ fn survive() {
 }
 
 #[test]
+fn formatting_borrows_a_dereference_through_later_arguments() {
+    expect(
+        "format-deref",
+        r#"struct Rec { id: i64 }
+fn show[T](p: &T) {
+    @debug("{}", (p.*));
+}
+fn conflict(p: &mut Rec) {
+    @debug("{} {}", p.*, @replace(p, Rec.{ id: 9 }));
+}
+"#,
+        &[
+            r#"E1102 `p.*` is borrowed exclusively while borrowed `p` borrow=`p.*` later_use=`@debug("{} {}", p.*, @replace(p, Rec.{ id: 9 }))`"#,
+        ],
+    );
+}
+
+#[test]
 fn swap_activates_both_exclusive_slots_together() {
     expect(
         "swap-ok",

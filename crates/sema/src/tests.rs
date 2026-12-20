@@ -15,6 +15,30 @@ struct Run {
     sources: Sources,
 }
 
+/// Complete standard library for declaration and body checking tests.
+pub(super) const STD: &[(&str, &str)] = &[
+    ("", include_str!("../../../std/main.ingot")),
+    ("core", include_str!("../../../std/core.ingot")),
+    ("exec", include_str!("../../../std/exec.ingot")),
+    ("fmt", include_str!("../../../std/fmt.ingot")),
+    ("fs", include_str!("../../../std/fs.ingot")),
+    ("gpu", include_str!("../../../std/gpu.ingot")),
+    ("hash", include_str!("../../../std/hash.ingot")),
+    ("io", include_str!("../../../std/io.ingot")),
+    ("list", include_str!("../../../std/list.ingot")),
+    ("mem", include_str!("../../../std/mem.ingot")),
+    ("net", include_str!("../../../std/net.ingot")),
+    ("rand", include_str!("../../../std/rand.ingot")),
+    ("str", include_str!("../../../std/str.ingot")),
+    ("sync", include_str!("../../../std/sync.ingot")),
+    ("sys.macos", include_str!("../../../std/sys/macos.ingot")),
+    ("sys.rt", include_str!("../../../std/sys/rt.ingot")),
+    ("task", include_str!("../../../std/task.ingot")),
+    ("testing", include_str!("../../../std/testing.ingot")),
+    ("text", include_str!("../../../std/text.ingot")),
+    ("time", include_str!("../../../std/time.ingot")),
+];
+
 /// The modules of `std` the builtin declarations name (`std.hash.Hasher` and
 /// `std.fmt.Formatter`), for tests that do not load the real standard library.
 const STD_STUBS: [(&str, &str); 2] = [

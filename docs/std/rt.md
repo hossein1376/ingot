@@ -97,14 +97,21 @@ so a broken pipe produces a write error and the application can clean up.
 This disposition affects the whole process, including tests and foreign
 code. The bootstrap runtime performs synchronous writes.
 
-The compiler lowers the supported formats to calls to two private helpers
-in [`std.sys.rt`](../../std/sys/rt.ingot). It evaluates the arguments before
-issuing any writes. `format_bytes` writes the exact slice. `format_integer`
-receives sign- or zero-extended bits and prints decimal digits using a
-20-byte stack buffer. The optional writer is present for `@format` and
-absent for `@debug`, which uses standard error. Each call takes the
-previous call's status and returns it unchanged on failure without
-writing. Status 0 means success and 1 means `WriteErr.failed`.
+The compiler lowers [supported formats](plan.md#standard-output-and-formatting)
+to private helpers in [`std.sys.rt`](../../std/sys/rt.ingot). It evaluates
+the arguments before issuing any writes. `format_bytes` writes an exact
+slice. `format_integer` receives sign- or zero-extended bits and uses a
+65-byte stack buffer, enough for the smallest `i64` in binary with its sign.
+`format_hex` emits pairs of hex digits. `format_quoted` escapes byte slices
+inside structural values. `format_float` passes the original precision
+and bits to [`std.text`](text.md#decimal-numbers) for finite numbers,
+using a 32-byte stack buffer for the output.
+
+The optional writer is present for `@format`. Debug output and error
+lines use standard error. Status 0 means success and 1 means
+`WriteErr.failed`. A failed fragment stops its structural printer, including
+any element loop. Later fragments of the same format call receive the
+failure status and skip writing.
 
 On Windows there is no C runtime: the entry symbol takes no arguments and `start`
 reads the command line and environment from the system (05-tooling §33.2, review 2

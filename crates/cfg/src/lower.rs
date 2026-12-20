@@ -5259,13 +5259,15 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 operands.push(BuiltinArg::Value(Operand::Const(Const::Str(bytes.clone()))));
                 for &a in values {
                     let at = self.ty(a);
-                    let op = self.lower_expr(a)?;
-                    // Snapshot Copy arguments before subsequent side effects. Keep
-                    // other values shared-borrowed until the builtin reads them.
                     if self.is_copy(at) {
+                        // Snapshot Copy arguments before subsequent side effects.
+                        let op = self.lower_expr(a)?;
                         operands.push(BuiltinArg::Value(self.snapshot(op, at, self.span(a))));
                     } else {
-                        let place = self.place_of_operand(op, at, self.span(a));
+                        // Borrow the original place until the builtin reads it.
+                        // Lowering a dereference as a value first would create
+                        // a second, unconsumed temporary for a linear T.
+                        let place = self.value_place(a)?;
                         let rty = self.ref_ty(Mutability::Shared, at);
                         let borrow = self.materialize(
                             Rvalue::Borrow {

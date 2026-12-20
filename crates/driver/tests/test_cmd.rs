@@ -744,13 +744,12 @@ fn a_file_whose_package_has_errors_elsewhere_prints_them_and_runs_nothing() {
 
 #[test]
 fn a_construct_the_back_end_lacks_is_a_compiler_failure_exit_2() {
-    // A `try` whose error is a float needs the structural form of a float (R5).
-    let dir = scratch("float");
-    write(&dir, "ingot.toml", "name = \"floaty\"\n");
+    let dir = scratch("precision");
+    write(&dir, "ingot.toml", "name = \"precision\"\n");
     write(
         &dir,
         "main.ingot",
-        "fn f() -> void ! f64 {\n    fail 1.5;\n}\n\ntest \"float error\" {\n    try f();\n}\n",
+        "test \"precision\" { @debug(\"{:.2}\", 1.5); }\n",
     );
     let run = ingot_test(&dir, &[], false);
     assert_eq!(run.code, 2, "{}{}", run.stdout, run.stderr);
@@ -904,6 +903,8 @@ test "test streams" {
             b"{xy -128 18446744073709551615 -9223372036854775808 hi\0}\n"
         );
         assert_eq!(run.stderr, b"first:1:2={ 0 1 2 }!xz");
+        let ir = fs::read_to_string(dir.join("target/ingot/prog.ll")).unwrap();
+        assert!(!ir.contains("std.sys.rt.format_float"));
 
         // The test harness shows the two captured streams on failure.
         let args = if fast {
@@ -919,10 +920,105 @@ test "test streams" {
 }
 
 #[test]
+fn checked_formats_and_float_errors_run_in_both_pipelines() {
+    let dir = scratch("formats");
+    write(
+        &dir,
+        "ingot.toml",
+        "name = \"prog\"\n\n[deps]\nlib = { path = \"lib\" }\n",
+    );
+    write(&dir, "lib/ingot.toml", "name = \"lib\"\n");
+    write(
+        &dir,
+        "lib/main.ingot",
+        r#"
+pub struct Rec { pub id: i64, secret: i64 }
+pub fn make() -> Rec { return Rec.{ id: 23, secret: 99 }; }
+pub fn show[T](r: &T) { @debug("{}", r.*); }
+"#,
+    );
+    write(
+        &dir,
+        "main.ingot",
+        r#"
+import std.Env;
+import lib.make;
+import lib.show;
+
+fn fail_float() -> void ! f64 { fail 1.5; }
+test "float error" { try fail_float(); }
+
+pub fn main(env: &Env) -> void ! f64 {
+    let r = make();
+    show(&r);
+    let a = [2]bool.{ true, false };
+    let s: ?[]u8 = .some("a\n\xff\"");
+    let pair: (i64, ?[]u8) = (-1, s);
+    let f: f32 = 0.1;
+    let min: u32 = 1;
+    let max: u32 = 0x7f7f_ffff;
+    let inf: u32 = 0x7f80_0000;
+    let nan: u32 = 0xffc0_0000;
+    let lo: i64 = -9223372036854775808;
+    let hi: u64 = 18446744073709551615;
+    var buf = [3]u8.{ 0, 15, 255 };
+    @format(env.stdout, "{} {} {} {} {}\n", r, a, &a[..], pair, false) catch _ => { fail 1.0; };
+    @debug("\n{} {} {} {} {}\n", f, -0.0, @bits(f32, min), @bits(f32, max), 5e-324);
+    @debug("{} {} {}\n", @bits(f32, inf), -@bits(f32, inf), @bits(f32, nan));
+    @debug("{{{:x} {:X} {:o} {:b} {:x} {:X}}}\n", lo, hi, 8, -5, "\x01\xab", &mut buf[..]);
+    try fail_float();
+}
+"#,
+    );
+    let check = command(&["check", "--all-targets"], &dir).output().unwrap();
+    assert!(check.status.success(), "{check:?}");
+    for fast in BOTH {
+        let args = if fast {
+            &["build", "--fast"][..]
+        } else {
+            &["build"][..]
+        };
+        let build = command(args, &dir).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let run = Command::new(dir.join("target/ingot/prog"))
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(1), "{run:?}");
+        assert_eq!(
+            run.stdout,
+            b"Rec.{ id: 23, .. } [true, false] [true, false] (-1, .some(\"a\\n\\xff\\\"\")) false\n"
+        );
+        assert_eq!(
+            run.stderr,
+            concat!(
+                "Rec.{ id: 23, secret: 99 }\n",
+                "0.1 -0.0 1e-45 3.4028235e38 5e-324\n",
+                "inf -inf NaN\n",
+                "{-8000000000000000 FFFFFFFFFFFFFFFF 10 -101 01ab 000FFF}\n",
+                "error: 1.5\n"
+            )
+            .as_bytes()
+        );
+        let args = if fast {
+            &["test"][..]
+        } else {
+            &["test", "--opt"][..]
+        };
+        let run = Run::of(&command(args, &dir).output().unwrap(), false);
+        assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+        assert!(
+            run.stdout.contains("stderr: error: 1.5\n"),
+            "{}",
+            run.stdout
+        );
+    }
+}
+
+#[test]
 fn checked_but_unsupported_formats_fail_native_build() {
     let dir = scratch("format-ni");
     write(&dir, "ingot.toml", "name = \"prog\"\n");
-    for args in [r#""{:x}", 31"#, r#""{}", 1.5"#] {
+    for args in [r#""{:08x}", 31"#, r#""{:.2}", 1.5"#] {
         write(
             &dir,
             "main.ingot",
@@ -936,6 +1032,30 @@ fn checked_but_unsupported_formats_fail_native_build() {
             "{out:?}"
         );
     }
+    // An explicit Format implementation opts out of structural printing,
+    // even when the value is nested and the caller can see its fields.
+    write(
+        &dir,
+        "main.ingot",
+        r#"
+import std.Env;
+import std.fmt.Formatter;
+struct Hidden { secret: i64 }
+impl Format for Hidden {
+    fn format(self: &Hidden, out: &mut Formatter) {}
+}
+pub fn main(env: &Env) {
+    let v: ?Hidden = .some(Hidden.{ secret: 42 });
+    @debug("{}", v);
+}
+"#,
+    );
+    let out = command(&["build", "--fast"], &dir).output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("user-defined `Format`"),
+        "{out:?}"
+    );
 }
 
 // Replace one syscall in an isolated std copy. EINTR, short transfers
@@ -980,9 +1100,9 @@ fn scripted_write(fd: i32, buf: *u8, len: i64) -> i64 {
                 errno.* = 4;
                 return -1;
             }
-            // After the interrupt and short writes of ab, cd, e and xy,
-            // return zero once. Any attempt to continue will visibly write.
-            if step == 5 {
+            // After ab, cd, e, xy, [ and tr, return zero halfway through
+            // the first element. Any further write will visibly succeed.
+            if step == 7 {
                 return 0;
             }
             if len > 2 {
@@ -1002,7 +1122,8 @@ import std.Env;
 pub fn main(env: &Env) -> u8 {
     env.stdout.write_all("") catch _ => { return 1; };
     env.stdout.write_all("abcde") catch _ => { return 2; };
-    @format(env.stdout, "{}END", "xy!") catch e => {
+    let flags = [2]bool.{ true, false };
+    @format(env.stdout, "{}{}{}{}END", "xy", flags, flags, 0.1) catch e => {
         @assert(e == .failed);
         return 7;
     };
@@ -1022,7 +1143,7 @@ pub fn main(env: &Env) -> u8 {
             .output()
             .unwrap();
         assert_eq!(run.status.code(), Some(7), "{run:?}");
-        assert_eq!(run.stdout, b"abcdexy");
+        assert_eq!(run.stdout, b"abcdexy[tr");
     }
 }
 

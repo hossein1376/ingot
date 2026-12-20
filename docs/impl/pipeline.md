@@ -611,5 +611,8 @@ so that earlier work does not rule it out.
   builtins do on integers, scalar and vector, and whether `@div_or`, `@rem_or`, `@shl` and `@shr` are
   lane-wise on integer vectors.
 * **Formatting coverage.** [§35](../05-tooling.md) defines the writer and result
-  types. Native code generation for the full set of format specifications,
-  structural values and user-defined `Format` implementations remains open.
+  types. Native printers are generated per concrete type and calling module.
+  The back end discovers runtime helpers while emitting the printers and
+  collects their transitive callees before finishing the module. The
+  [library plan](../std/plan.md#standard-output-and-formatting) lists the
+  remaining unsupported formats.

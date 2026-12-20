@@ -366,26 +366,41 @@ impl<'p> Codegen<'p> {
                     BuildError::Internal("std.sys.rt.test_start is missing".to_string())
                 })?;
         }
-        self.collect_instances()?;
+        let bodies = self.collect_instances()?;
         if !self.program.test_build {
             self.find_main()?;
         }
-        // Register every type before emitting, so the type section is self-contained.
-        let mut bodies: Vec<Body> = self.bodies.values().cloned().collect();
-        for body in &bodies {
-            self.register_fn_types(body)?;
-        }
-        self.emit_builtins()?;
-        self.emit_tables()?;
-        for body in bodies.drain(..) {
-            self.emit_body(&body)?;
-        }
+        self.emit_bodies(bodies)?;
         if self.program.test_build {
             self.emit_test_entry()?;
         } else {
             self.emit_entry()?;
         }
-        self.emit_process_main()?;
+        // Printer generation discovers the precise runtime dependencies of
+        // each visible field. Avoid pulling decimal conversion into every
+        // test, fallible main, or program that formats an integer.
+        loop {
+            self.generate_printers()?;
+            if self.show.helpers.is_empty() {
+                break;
+            }
+            let queue = std::mem::take(&mut self.show.helpers).into_iter().collect();
+            let seen = self.symbols.keys().cloned().collect();
+            let helpers = self.collect_queue(queue, seen)?;
+            self.emit_bodies(helpers)?;
+        }
+        self.emit_tables()?;
+        self.emit_process_main()
+    }
+
+    fn emit_bodies(&mut self, bodies: Vec<Body>) -> Result<(), BuildError> {
+        for body in &bodies {
+            self.register_fn_types(body)?;
+        }
+        self.emit_builtins()?;
+        for body in &bodies {
+            self.emit_body(body)?;
+        }
         Ok(())
     }
 
@@ -401,7 +416,7 @@ impl<'p> Codegen<'p> {
         mangle_key(self.program.decls, self.program.sema, key)
     }
 
-    fn collect_instances(&mut self) -> Result<(), BuildError> {
+    fn collect_instances(&mut self) -> Result<Vec<Body>, BuildError> {
         let mut queue: Vec<InstanceKey> = Vec::new();
         let mut seen: BTreeSet<InstanceKey> = BTreeSet::new();
         for instance in self.program.instances {
@@ -428,36 +443,12 @@ impl<'p> Codegen<'p> {
             subst: Subst::new(),
         };
         let mut roots = vec![start, trap];
-        // A fallible `main` prints its error through the structural form's helpers
-        // (`show.rs`), which `std.sys.rt` provides. So does a `try` that leaves a
-        // test; and a test build has no `main`, its entry calls `test_start`.
-        let main_fallible = if self.program.test_build {
+        if self.program.test_build {
             roots.push(InstanceKey {
                 owner: self.rt_test_start,
                 body: InstanceBody::Item,
                 subst: Subst::new(),
             });
-            true
-        } else {
-            match self.main_def() {
-                Ok(main) => self
-                    .program
-                    .decls
-                    .fn_sig(main)
-                    .is_some_and(|sig| sig.error.is_some()),
-                Err(_) => false,
-            }
-        };
-        if main_fallible {
-            for name in ["write_bytes", "print_i64", "print_u64", "print_str"] {
-                let owner = find_module_item(self.program.sema, "std.sys.rt", name)
-                    .ok_or_else(|| BuildError::Internal(format!("std.sys.rt.{name} is missing")))?;
-                roots.push(InstanceKey {
-                    owner,
-                    body: InstanceBody::Item,
-                    subst: Subst::new(),
-                });
-            }
         }
         for key in roots {
             if seen.insert(key.clone()) {
@@ -493,6 +484,15 @@ impl<'p> Codegen<'p> {
                 }
             }
         }
+        self.collect_queue(queue, seen)
+    }
+
+    fn collect_queue(
+        &mut self,
+        mut queue: Vec<InstanceKey>,
+        mut seen: BTreeSet<InstanceKey>,
+    ) -> Result<Vec<Body>, BuildError> {
+        let mut bodies = Vec::new();
         let mut at = 0;
         while at < queue.len() {
             let key = queue[at].clone();
@@ -529,31 +529,20 @@ impl<'p> Codegen<'p> {
                 .get(&key)
                 .cloned()
                 .unwrap_or_else(|| mangle_key(self.program.decls, self.program.sema, &key));
-            self.bodies.insert(
-                symbol.clone(),
-                Body {
-                    symbol,
-                    sig,
-                    subst: key.subst.clone(),
-                    cfg: cfg.clone(),
-                },
-            );
+            let body = Body {
+                symbol,
+                sig,
+                subst: key.subst.clone(),
+                cfg: cfg.clone(),
+            };
+            self.bodies.insert(body.symbol.clone(), body.clone());
+            bodies.push(body);
             for block in &cfg.blocks {
-                if block.stmts.iter().any(|stmt| {
-                    matches!(
-                        &stmt.kind,
-                        StmtKind::Assign { value: Rvalue::Builtin { name, .. }, .. }
-                            if name == "format" || name == "debug"
-                    )
-                }) {
-                    for name in ["format_bytes", "format_integer"] {
-                        self.add_instance(self.rt_key(name)?, &mut queue, &mut seen)?;
-                    }
-                }
                 self.collect_calls(&key, &cfg, &block.term, &mut queue, &mut seen)?;
             }
         }
-        Ok(())
+        bodies.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+        Ok(bodies)
     }
 
     /// The signature of a body. A closure has no item signature: its parameters are
@@ -2228,16 +2217,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
             BuildError::Internal("a test's error return has no value".to_string())
         })?;
         let ty = self.operand_ty(op)?;
-        let ptr = match op {
-            Operand::Place(place, _) => self.place_addr(place)?,
-            Operand::Const(_) => {
-                let (v, ll) = self.value(op)?;
-                let align = self.cg.layout(ty)?.align;
-                let slot = self.alloca(&ll, align);
-                self.emit(format!("store {ll} {v}, ptr {slot}"));
-                slot
-            }
-        };
+        let ptr = self.print_operand_addr(op, ty)?;
         let from = self.cg.program.sema.def(self.body.cfg.key.owner).module;
         let print = global_ref(&self.cg.error_line_symbol(ty, from));
         self.emit(format!("call void {print}(ptr {ptr})"));
@@ -8451,7 +8431,7 @@ impl<'p> Codegen<'p> {
         out.push_str("  ret i32 %status\n");
         out.push_str("}\n");
         self.functions.push(out);
-        self.generate_printers()
+        Ok(())
     }
 
     fn emit_process_main(&mut self) -> Result<(), BuildError> {

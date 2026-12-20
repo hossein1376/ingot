@@ -55,11 +55,26 @@ the later scheduler work. See [the runtime boundary](rt.md#1-core) for
 the process-wide broken-pipe policy.
 
 The compiler checks format strings against [§35](../05-tooling.md).
-Native `@format` and `@debug` support literal bytes, escaped braces and
-plain `{}` placeholders for byte slices and decimal integers. Other checked
-formats still need native support. `@format` accepts a `&std.io.Writer` and
-returns `void ! std.io.WriteErr`. `@debug` writes to standard error and
-discards write failures.
+`@format` accepts a `&std.io.Writer` and returns `void ! std.io.WriteErr`.
+`@debug` writes to standard error and discards write failures. Both
+evaluate their arguments once before writing. A failed write stops
+output even in the middle of a nested value.
+
+| Native format | Output |
+|---|---|
+| `{{`, `}}` | One literal brace |
+| `{}` on integers and booleans | Decimal digits or `true` / `false` |
+| `{}` on `f32` and `f64` | [Round-tripping decimal](text.md#decimal-numbers), `inf`, `-inf` or `NaN` |
+| `{}` on byte slices | Exact bytes at the top level, a quoted and escaped literal inside a structural value |
+| `{}` on structs, enums, tuples, arrays, other slices and optionals | Structural form for supported fields, with `..` for fields hidden from the caller |
+| `{:b}`, `{:o}`, `{:x}`, `{:X}` on integers | Magnitude in the requested base, with a leading minus for negative values |
+| `{:x}`, `{:X}` on byte slices | Two lowercase or uppercase hex digits per byte |
+
+Alignment, width, padding, precision and user-defined `Format` implementations
+still need native support. A type with an explicit implementation opts out
+of structural printing. Pointers, references, function values, `&dyn`,
+closures, `Idx`, vectors and masks also lack native printers. A checked use
+of an unsupported form reports a build error.
 
 ## 1. Modules
 
@@ -98,8 +113,8 @@ the same on all systems. No language gap.
 
 **`std.text`.** The [first conversions](text.md) work on byte slices and
 caller-owned strings. The [JSON package](../../packages/json/) uses them
-for strings and numbers. Decoding to scalar values, splitting, searching
-and integration with native formatting remain open.
+for strings and numbers. Native float formatting shares the finite decimal
+printer. Decoding to scalar values, splitting and searching remain open.
 
 **`std.list`, `std.map`, `std.set`, `std.str`, `std.ring`, `std.heap`.** Owning
 containers. `List[T, A]` is a growable array, `Map[K, V, A]` uses open addressing with

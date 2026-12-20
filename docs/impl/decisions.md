@@ -464,12 +464,13 @@ code alone.
   `seed` joins `ms` as a field exempt from determinism. *Rejected:* a fixed default
   (every run explores the same choices), and a seed only under `--seed` (a failure
   would name nothing to replay).
-* **The structural form in B3 covers every type but floats** (*user*, 2026-11-19).
-  Integers, `bool`, enums, structs, tuples, arrays, slices (`[]u8` as a string
-  literal), optionals. Floats, pointers, references, `&dyn` and closures are `not
-  implemented` until `std.fmt` (R5), whose shortest round-trip float printing is a
-  project of its own; error types rarely hold them. Types are named as declared with
-  their generic arguments, without the module path (05 §35).
+* **The structural form in B3** (*user*, 2026-11-19) covered integers, `bool`,
+  enums, structs, tuples, arrays, slices (`[]u8` as a string literal) and
+  optionals. Types are named as declared with their generic arguments,
+  without the module path (05 §35). Phase 4 added floats using
+  [the decimal conversion in `std.text`](../std/text.md). The
+  [current coverage](../std/plan.md#standard-output-and-formatting)
+  applies to error lines and explicit formatting.
 * **The `main` error line prints as `main`'s module sees the value** (*user*,
   2026-11-19; 05 §35), and a failed test as its module does: one visibility rule for
   every use of the structural form. *Rejected:* printing every field because the line is
