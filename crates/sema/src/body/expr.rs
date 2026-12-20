@@ -1250,6 +1250,9 @@ impl Checker<'_, '_, '_> {
                 continue;
             };
             if let Some(&c) = sig.consts.get(name) {
+                if !self.check_member_visibility(c, name_span) {
+                    return (self.poison(), ExprRes::None);
+                }
                 if explicit.is_some() {
                     let tname = self.name(t);
                     self.err(
@@ -1299,6 +1302,9 @@ impl Checker<'_, '_, '_> {
             }
         }
         let (method, m) = found?;
+        if !self.check_member_visibility(method, name_span) {
+            return Some((self.poison(), ExprRes::None));
+        }
         match self.cx.d.impl_bounds_hold(&m) {
             Tri::Yes => {}
             Tri::No => {

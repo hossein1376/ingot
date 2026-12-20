@@ -886,6 +886,26 @@ impl Checker<'_, '_, '_> {
 
     // ------------------------------------------------------- method resolution
 
+    /// Methods and associated items are resolved here after phase 5's
+    /// module lookup. Apply the same visibility rule to the selected item.
+    pub(crate) fn check_member_visibility(&mut self, item: DefId, span: Span) -> bool {
+        if self.cx.sema.item_visible(item, self.module) {
+            return true;
+        }
+        let def = self.cx.sema.def(item);
+        let name = &def.name;
+        let message = if def.vis == crate::defs::Vis::Pkg {
+            format!("`{name}` is `pub(pkg)`: it is not visible outside its package")
+        } else {
+            format!("`{name}` is private to its module")
+        };
+        let declared = def.span;
+        let path = self.cx.sources.get(self.cx.file_of(item)).path.clone();
+        self.err("E0306", message, span)
+            .relate_in("declared", &path, declared);
+        false
+    }
+
     /// The function `name` on a receiver of type `t0`: the inherent impls first, then
     /// the interfaces the type implements, then, for a type parameter, its bounds
     /// (pipeline section 4.4). E0313 when two interfaces supply it, E0314 or E0802 when
@@ -955,7 +975,10 @@ impl Checker<'_, '_, '_> {
             .iter()
             .position(|c| matches!(c.source, MethodSource::Inherent(_)))
         {
-            return Some(kept.swap_remove(i));
+            let candidate = kept.swap_remove(i);
+            return self
+                .check_member_visibility(candidate.method, name_span)
+                .then_some(candidate);
         }
         // Distinct interfaces.
         let mut ifaces: Vec<DefId> = Vec::new();
@@ -971,7 +994,10 @@ impl Checker<'_, '_, '_> {
             }
         }
         match ifaces.len() {
-            1 => Some(kept.swap_remove(0)),
+            // A method implementing an interface has the interface's visibility.
+            1 => self
+                .check_member_visibility(ifaces[0], name_span)
+                .then(|| kept.swap_remove(0)),
             0 => {
                 // The function exists, in an impl whose bounds this type misses: say
                 // which bound, not that there is no such function.

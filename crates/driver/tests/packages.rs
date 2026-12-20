@@ -102,6 +102,67 @@ fn repository(dir: &Path, name: &str) -> String {
 }
 
 #[test]
+fn associated_functions_and_methods_respect_the_declaring_module_and_package() {
+    let dir = scratch("impl-visibility");
+    let lib = dir.join("lib");
+    package(
+        &lib,
+        "lib",
+        "",
+        r#"
+pub struct Token {}
+interface Internal { fn hidden(self: &Self) -> i64; }
+impl Internal for Token { fn hidden(self: &Token) -> i64 { return 1; } }
+impl Token {
+    pub(pkg) const code: i64 = 5;
+    pub(pkg) fn new() -> Token { return Token.{}; }
+    pub(pkg) fn read(self: &Token) -> i64 { return self.secret(); }
+    fn secret(self: &Token) -> i64 { return 7; }
+}
+"#,
+    );
+    fs::write(
+        lib.join("friend.ingot"),
+        r#"
+import lib.Token;
+pub fn allowed() -> i64 {
+    let make = Token.new;
+    let t = make();
+    return t.read() + Token.new().read();
+}
+"#,
+    )
+    .unwrap();
+    let check = ingot(&["check"], &lib, None);
+    assert!(check.status.success(), "{check:?}");
+
+    package(
+        &dir,
+        "app",
+        "[deps]\nlib = { path = \"lib\" }\n",
+        r#"
+import lib.Token;
+fn denied(t: &Token) {
+    _ = Token.new();
+    _ = Token.new;
+    _ = t.read();
+    _ = Token.read(t);
+    _ = Token.read;
+    _ = t.secret();
+    _ = t.hidden();
+    _ = Token.code;
+}
+"#,
+    );
+    let check = ingot(&["check"], &dir, None);
+    assert_eq!(check.status.code(), Some(1), "{check:?}");
+    let text = stdout(&check);
+    assert_eq!(text.matches("E0306").count(), 8, "{text}");
+    assert_eq!(text.matches("pub(pkg)").count(), 6, "{text}");
+    assert!(text.contains("private to its module"), "{text}");
+}
+
+#[test]
 fn fetch_fills_a_two_level_git_chain_in_one_run() {
     let dir = scratch("deps-two-level");
     let leaf = dir.join("leaf");

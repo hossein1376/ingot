@@ -392,13 +392,18 @@ impl Sema {
             Ns::Type => t.types.get(name),
         };
         let def = *found?;
-        let visible = target == from
-            || match self.def(def).vis {
+        self.item_visible(def, from).then_some(def)
+    }
+
+    /// Item visibility also applies to the members of inherent impls (§2).
+    pub fn item_visible(&self, def: DefId, from: ModuleId) -> bool {
+        let def = self.def(def);
+        def.module == from
+            || match def.vis {
                 Vis::Pub => true,
-                Vis::Pkg => self.module(target).package == self.module(from).package,
+                Vis::Pkg => self.module(def.module).package == self.module(from).package,
                 Vis::Private => false,
-            };
-        visible.then_some(def)
+            }
     }
 
     /// The pre-made definition of a scalar type name.
