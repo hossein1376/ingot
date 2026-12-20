@@ -18,6 +18,20 @@ kernel fn total(i: Idx, xs: []i64) -> i64 reduce(+) {
     return xs[i];
 }
 
+kernel fn previous(i: Idx, xs: []i64) -> i64 reduce(+) {
+    return xs.at_or(i.offset(-1), -1);
+}
+
+kernel fn saturated(i: Idx, xs: []i64) -> i64 reduce(+) {
+    // The first offset saturates to MAX for every lane. The second
+    // therefore produces zero, even though the offsets sum to zero.
+    return xs.at_clamped(i.offset(2147483647).offset(-2147483647));
+}
+
+kernel fn indirect(i: Idx, xs: []i32) -> i32 reduce(+) {
+    return xs.at_or(i.offset(xs[i]), -10);
+}
+
 kernel fn product(i: Idx, xs: []u32) -> u32 reduce(*) {
     return xs[i];
 }
@@ -40,6 +54,17 @@ pub fn main(env: &Env) {
     let xs = [6]i64.{ 13, 0x1_0000_0000, -5, 11, 3, 1 };
     let sum = dispatch total(&xs[..]) over 1..6 on exec.simd;
     @assert(sum == 0x1_0000_000f);
+    // A masked left edge, a full interior batch, then a one-lane tail.
+    let shifted = dispatch previous(&xs[..]) over 0..5 on exec.simd;
+    @assert(shifted == 0x1_0000_0012);
+    let repeated = dispatch saturated(&xs[..]) over 1..6 on exec.simd;
+    @assert(repeated == 5 * 13);
+
+    // The own-index load is contiguous, but the gather still needs
+    // per-lane bounds checks even in the full batch.
+    let offsets = [5]i32.{ -1, 1, 2, 2147483647, -2 };
+    let gathered = dispatch indirect(&offsets[..]) over 0..5 on exec.simd;
+    @assert(gathered == -10 + 2 - 2 - 10 + 2);
 
     let factors = [6]u32.{ 0, 2, 3, 4, 5, 0xffff_ffff };
     let p = dispatch product(&factors[..]) over 1..6 on exec.simd;

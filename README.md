@@ -244,10 +244,9 @@ target/release/ingot build examples/pgmblur -o target/pgmblur
 target/pgmblur < input.pgm > output.pgm
 ```
 
-The CLI defaults to `--seq`, the fastest mode in the
-[M4 Pro benchmark](packages/pgmblur/README.md#benchmark). Use `--scalar`
-or `--simd` to compare the other implementations. See the [image format
-and exit statuses](packages/pgmblur/README.md#command-line-use).
+The CLI defaults to `--seq`. Use `--scalar` or `--simd` to compare the
+other implementations. See the [M4 Pro benchmark](packages/pgmblur/README.md#benchmark)
+and the [image format and exit statuses](packages/pgmblur/README.md#command-line-use).
 
 ```sh
 target/release/ingot test packages/pgmblur

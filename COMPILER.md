@@ -443,8 +443,10 @@ absent from a program that never reaches it, and the entry calls `rt.start` or
 - [CPU dispatch](docs/impl/kernels.md) uses the checked kernel CFG. The
   caller checks the captured domain and all buffers once (T16). On
   `exec.seq` it calls the body once per index. On `exec.simd` it widens
-  scalar operations, including helper calls, and uses masks for branches,
-  loads, stores and neighbor gathers. Each lane accumulates its own
+  scalar operations, including helper calls. Guarded full batches of
+  straight-line kernels use direct vector loads and stores, including
+  contiguous neighbor loads. Masks handle branches, edges, tails and
+  general neighbor gathers. Each lane accumulates its own
   reduction. Integer results and floating results outside `reduce` must
   agree across executors, with contraction off.
 - `exec.par` follows scheduler worker support. The GPU emitters can use

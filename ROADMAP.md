@@ -356,13 +356,22 @@ ordinary scalar loops, `exec.seq` and `exec.simd`. The [driver tests](crates/dri
 compare all modes against a direct 3×3 calculation and check error
 statuses, including a failure after output has begun.
 
-In two [benchmark runs](packages/pgmblur/README.md#benchmark) on the M4 Pro,
-`exec.seq` had the lowest median time at all four sizes. The new CLI
-defaults to `--seq`. The existing `blur` API still uses `exec.simd`.
-The SIMD gap persisted for rows with exactly 4096 columns. A useful
-next compiler experiment is to separate full batches from the masked
-tail and measure contiguous loads for interior neighbors. Keep the
-[guard-page tests](conformance/kernels/simd_masks.ingot) for both edges.
+With masked accesses in every batch, `exec.seq` had the lowest median
+time at all four sizes on the M4 Pro. The CLI defaults to `--seq`.
+The existing `blur` API uses `exec.simd`.
+
+## Full SIMD batches and contiguous neighbor loads
+
+For straight-line kernels, a [batch guard](docs/impl/kernels.md#full-batches)
+lets the compiler use ordinary vector loads and stores in the interior.
+This includes both horizontal neighbors in `pgmblur`. The
+[guard-page tests](conformance/kernels/simd_masks.ingot) cover both edges,
+tails and subranges. The [reduction cases](conformance/kernels/simd_reduce.ingot)
+also exercise chained saturating offsets and transitions between paths.
+
+In [paired M4 Pro runs](packages/pgmblur/README.md#benchmark) of the same
+`pgmblur --simd` source, median speedups over the old compiler ranged
+from 1.41× to 1.95×. All images matched the scalar output byte for byte.
 
 ## Core checkpoint
 

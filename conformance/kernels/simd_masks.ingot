@@ -30,6 +30,12 @@ fn run[E: Executor](e: E, src: []i32, dst: []mut i32, lo: i64, hi: i64) {
     dispatch filter(src, dst) over lo..hi on e;
 }
 
+kernel fn neighbors(i: Idx, src: []i32, dst: []mut i32) {
+    let left = src.at_clamped(i.offset(-1));
+    let right = src.at_or(i.offset(2), i.pos());
+    dst[i] = dst[i] +% left +% 3 *% right;
+}
+
 fn compare(src: []i32, dst: []mut i32) {
     var reference: [19]i32 = @zero;
     for lo in 0..src.len + 1 {
@@ -37,6 +43,12 @@ fn compare(src: []i32, dst: []mut i32) {
             for j in 0..dst.len {
                 reference[j] = 42;
                 dst[j] = 42;
+            }
+            // Neighbors outside lo..hi still refer to the whole input.
+            dispatch neighbors(src, &mut reference[..]) over lo..hi on exec.seq;
+            dispatch neighbors(src, dst) over lo..hi on exec.simd;
+            for j in 0..dst.len {
+                @assert(dst[j] == reference[j]);
             }
             run(exec.seq, src, &mut reference[..], lo, hi);
             run(exec.simd, src, dst, lo, hi);
@@ -49,24 +61,27 @@ fn compare(src: []i32, dst: []mut i32) {
 }
 
 pub fn main(env: &Env) -> void ! AllocErr {
-    // End both slices at inaccessible pages. An unmasked tail load or
-    // store would fault even if the visible elements had the right values.
+    // Place both slices against an inaccessible page on the left, then
+    // on the right. Even a discarded out-of-bounds load can fault.
     let vm = env.vm;
     let page = vm.page_size();
     @assert(page >= 19 * 4);
-    let base = try vm.reserve(4 * page);
-    unsafe("commit disjoint pages and initialize their last 19 aligned elements before the call, then release the reservation") {
-        @assert(vm.commit(base, page));
-        @assert(vm.commit(@offset(base, 2 * page), page));
-        let src = @offset(base, page - 19 * 4) as *mut i32;
-        let dst = @offset(base, 3 * page - 19 * 4) as *mut i32;
-        for j in 0..19 {
-            @offset(src, j).* = @narrow(i32, j % 5 - 2);
-            @offset(dst, j).* = 0;
+    let base = try vm.reserve(5 * page);
+    unsafe("commit disjoint pages and initialize 19 aligned elements in each before the call, then release the reservation") {
+        @assert(vm.commit(@offset(base, page), page));
+        @assert(vm.commit(@offset(base, 3 * page), page));
+        for side in 0..2 {
+            let start = side * (page - 19 * 4);
+            let src = @offset(base, page + start) as *mut i32;
+            let dst = @offset(base, 3 * page + start) as *mut i32;
+            for j in 0..19 {
+                @offset(src, j).* = @narrow(i32, j % 5 - 2);
+                @offset(dst, j).* = 0;
+            }
+            @offset(src, 7).* = 2147483647;
+            @offset(src, 8).* = -2147483648;
+            compare(@slice_from_raw(src as *i32, 19), @slice_from_raw(dst, 19));
         }
-        @offset(src, 7).* = 2147483647;
-        @offset(src, 8).* = -2147483648;
-        compare(@slice_from_raw(src as *i32, 19), @slice_from_raw(dst, 19));
-        vm.release(base, 4 * page);
+        vm.release(base, 5 * page);
     }
 }

@@ -1,5 +1,6 @@
-//! Widen checked scalar kernels by one native batch. The same mask controls
-//! which lanes contribute to assignments, memory operations and reductions.
+//! Widen checked scalar kernels by one native batch. Guarded straight-line
+//! batches can access contiguous memory directly. Otherwise the execution
+//! mask controls assignments, memory operations and reductions.
 //! A slice descriptor stays uniform, including its full (not dispatch) length.
 use super::*;
 use ingot_cfg::BuiltinArg;
@@ -15,6 +16,76 @@ struct Batch<'g, 'a, 'p> {
     f: &'g mut FnGen<'a, 'p>,
     n: u32,
     base: String,
+    interior: Option<Interior>,
+}
+
+/// SSA names survive copies but not reassignments or computed expressions.
+/// A tracked Idx advances by one per lane if its whole chain is unsaturated.
+#[derive(Clone, Copy, Default)]
+struct Offset {
+    delta: i32,
+    min: i32,
+    max: i32,
+}
+
+impl Offset {
+    fn shift(self, by: i32) -> Option<Self> {
+        let delta = self.delta.checked_add(by)?;
+        Some(Self {
+            delta,
+            min: self.min.min(delta),
+            max: self.max.max(delta),
+        })
+    }
+}
+
+#[derive(Default)]
+struct Interior {
+    literals: BTreeMap<String, i32>,
+    indices: BTreeMap<String, Offset>,
+    min: i32,
+    max: i32,
+}
+
+impl Interior {
+    fn track(&mut self, result: &str, idx: &str, by: &str) {
+        if let Some(parent) = self.indices.get(idx)
+            && let Some(by) = self.literals.get(by)
+            && let Some(offset) = parent.shift(*by)
+        {
+            self.indices.insert(result.to_string(), offset);
+        }
+    }
+
+    fn include(&mut self, idx: &str) -> Option<i32> {
+        let offset = self.indices.get(idx)?;
+        // Guard all intermediate offsets too: opposite displacements
+        // cannot cancel if an earlier saturating add reached a limit.
+        self.min = self.min.min(offset.min);
+        self.max = self.max.max(offset.max);
+        Some(offset.delta)
+    }
+}
+
+struct LoopValues {
+    lo: String,
+    hi: String,
+    args: Vec<String>,
+    acc: String,
+}
+
+/// Only version a single path through each body. Branches and loops use the
+/// general masked emitter even when their initial batch is full.
+fn is_straight_line(cfg: &Cfg) -> bool {
+    let mut b = cfg.entry;
+    for _ in &cfg.blocks {
+        match cfg.block(b).term {
+            Terminator::Goto(next) | Terminator::Call { next, .. } => b = next,
+            Terminator::Return { .. } => return true,
+            _ => return false,
+        }
+    }
+    false
 }
 
 impl FnGen<'_, '_> {
@@ -23,7 +94,12 @@ impl FnGen<'_, '_> {
         let mut n = 4;
         self.kernel_bodies(plan.kernel.owner, &mut bodies, &mut n)?;
         let base = self.fresh_tmp();
-        let mut batch = Batch { f: self, n, base };
+        let mut batch = Batch {
+            f: self,
+            n,
+            base,
+            interior: None,
+        };
         batch.dispatch(plan, &bodies)
     }
 
@@ -128,37 +204,17 @@ impl Batch<'_, '_, '_> {
         let head_block = self.f.new_block(head.clone());
         self.f.cur = self.f.new_block(body.clone());
 
-        // Keep both the loop induction and the lane positions in i64: some
-        // inactive positions in the final batch can exceed i32::MAX.
-        let offsets = (0..n)
-            .map(|j| format!("i64 {j}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let start = self.splat("i64", &i);
-        let end = self.splat("i64", &hi);
-        let positions = self.inst(format!("add <{n} x i64> {start}, <{offsets}>"));
-        let active = self.inst(format!("icmp ult <{n} x i64> {positions}, {end}"));
-        let safe = self.select(
-            &active,
-            &format!("<{n} x i64>"),
-            &positions,
-            "zeroinitializer",
-        );
-        let idx = self.inst(format!("trunc <{n} x i64> {safe} to <{n} x i32>"));
-        args.insert(0, idx);
-        let result = self.run(bodies, plan.kernel.owner, args, &active)?;
-        let mut updated = None;
-        if let Some(r) = &plan.reduction {
-            let v = result.ok_or_else(|| unsupported("missing reduction value"))?;
-            let ll = format!("<{n} x {}>", r.ll);
-            let mut folded = r.apply(self.f, &acc, &v, Some(n));
-            if r.float {
-                // Do not introduce an identity into a nonempty float fold.
-                let first = self.inst(format!("icmp eq i64 {i}, {lo}"));
-                folded = self.inst(format!("select i1 {first}, {ll} {v}, {ll} {folded}"));
-            }
-            updated = Some(self.select(&active, &ll, &folded, &acc));
-        }
+        let values = LoopValues { lo, hi, args, acc };
+        let has_buffers = plan
+            .params
+            .iter()
+            .any(|&ty| matches!(self.kind(ty), TyKind::Slice(..)));
+        let updated = if has_buffers && bodies.values().all(is_straight_line) {
+            self.versioned_batch(plan, bodies, &values)?
+        } else {
+            self.emit_batch(plan, bodies, &values)?
+        };
+        let LoopValues { lo, hi, acc, .. } = values;
         let next = self.inst(format!("add i64 {i}, {n}"));
         let back = self.f.blocks[self.f.cur].label.clone();
         self.f.emit(format!("br label %{head}"));
@@ -195,6 +251,115 @@ impl Batch<'_, '_, '_> {
         self.f
             .emit(format!("br label %{}", self.f.label_of(plan.next)));
         Ok(())
+    }
+
+    /// Emit one widened body per path but keep the loop induction, captures
+    /// and accumulator shared. Generate the full path first to learn exactly
+    /// which neighbor loads its guard must cover.
+    fn versioned_batch(
+        &mut self,
+        plan: &KernelPlan<'_>,
+        bodies: &BTreeMap<DefId, Cfg>,
+        values: &LoopValues,
+    ) -> Result<Option<String>> {
+        let guard = self.f.cur;
+        let full = self.f.fresh_label("simd.full");
+        let masked = self.f.fresh_label("simd.masked");
+        let join = self.f.fresh_label("simd.next");
+        self.f.cur = self.f.new_block(full.clone());
+        self.interior = Some(Interior::default());
+        let full_result = self.emit_batch(plan, bodies, values)?;
+        let window = self.interior.take().unwrap();
+        self.f.emit(format!("br label %{join}"));
+
+        self.f.cur = guard;
+        // T16 guarantees [0, hi) in every buffer and hi <= i32::MAX.
+        // The inclusive lowest and exclusive highest position of the
+        // batch (including all tracked shifts) fit comfortably in i64.
+        let end = self.inst(format!(
+            "add i64 {}, {}",
+            self.base,
+            i64::from(self.n) + i64::from(window.max)
+        ));
+        let mut ok = self.inst(format!("icmp ule i64 {end}, {}", values.hi));
+        if window.min < 0 {
+            let left = self.inst(format!(
+                "icmp uge i64 {}, {}",
+                self.base,
+                -i64::from(window.min)
+            ));
+            ok = self.inst(format!("and i1 {left}, {ok}"));
+        }
+        self.f
+            .emit(format!("br i1 {ok}, label %{full}, label %{masked}"));
+        self.f.cur = self.f.new_block(masked.clone());
+        let masked_result = self.emit_batch(plan, bodies, values)?;
+        self.f.emit(format!("br label %{join}"));
+
+        self.f.cur = self.f.new_block(join);
+        Ok(match (full_result, masked_result, &plan.reduction) {
+            (Some(a), Some(b), Some(r)) => Some(self.inst(format!(
+                "phi <{} x {}> [ {a}, %{full} ], [ {b}, %{masked} ]",
+                self.n, r.ll
+            ))),
+            _ => None,
+        })
+    }
+
+    fn emit_batch(
+        &mut self,
+        plan: &KernelPlan<'_>,
+        bodies: &BTreeMap<DefId, Cfg>,
+        values: &LoopValues,
+    ) -> Result<Option<String>> {
+        let n = self.n;
+        let i = self.base.clone();
+        let LoopValues { lo, hi, args, acc } = values;
+        // Keep both the loop induction and the lane positions in i64: some
+        // inactive positions in the final batch can exceed i32::MAX.
+        let offsets = (0..n)
+            .map(|j| format!("i64 {j}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let start = self.splat("i64", &i);
+        let positions = self.inst(format!("add <{n} x i64> {start}, <{offsets}>"));
+        let (active, safe) = if self.interior.is_some() {
+            ("splat (i1 true)".to_string(), positions)
+        } else {
+            let end = self.splat("i64", hi);
+            let active = self.inst(format!("icmp ult <{n} x i64> {positions}, {end}"));
+            let safe = self.select(
+                &active,
+                &format!("<{n} x i64>"),
+                &positions,
+                "zeroinitializer",
+            );
+            (active, safe)
+        };
+        let idx = self.inst(format!("trunc <{n} x i64> {safe} to <{n} x i32>"));
+        if let Some(window) = &mut self.interior {
+            window.indices.insert(idx.clone(), Offset::default());
+        }
+        let mut args = args.clone();
+        args.insert(0, idx);
+        let result = self.run(bodies, plan.kernel.owner, args, &active)?;
+        let mut updated = None;
+        if let Some(r) = &plan.reduction {
+            let v = result.ok_or_else(|| unsupported("missing reduction value"))?;
+            let ll = format!("<{n} x {}>", r.ll);
+            let mut folded = r.apply(self.f, acc, &v, Some(n));
+            if r.float {
+                // Do not introduce an identity into a nonempty float fold.
+                let first = self.inst(format!("icmp eq i64 {i}, {lo}"));
+                folded = self.inst(format!("select i1 {first}, {ll} {v}, {ll} {folded}"));
+            }
+            updated = Some(if self.interior.is_some() {
+                folded
+            } else {
+                self.select(&active, &ll, &folded, acc)
+            });
+        }
+        Ok(updated)
     }
 
     /// Run a reverse-postorder sweep, passing each outgoing edge's lanes to
@@ -421,7 +586,14 @@ impl Batch<'_, '_, '_> {
                     return Err(unsupported("non-scalar constant"));
                 }
                 let (v, ll) = self.f.value(op)?;
-                Ok(self.splat(&ll, &v))
+                let splat = self.splat(&ll, &v);
+                if let Some(window) = &mut self.interior
+                    && let Operand::Const(Const::Int { value, .. }) = op
+                    && let Ok(literal) = i32::try_from(*value)
+                {
+                    window.literals.insert(splat.clone(), literal);
+                }
+                Ok(splat)
             }
         }
     }
@@ -446,6 +618,10 @@ impl Batch<'_, '_, '_> {
             } else {
                 v
             };
+            if self.interior.is_some() {
+                self.f.emit(format!("store {ll} {v}, ptr {addr}, align 1"));
+                return Ok(());
+            }
             let name = format!("llvm.masked.store.v{n}{suffix}.p0");
             self.f
                 .cg
@@ -481,6 +657,21 @@ impl Batch<'_, '_, '_> {
         let ptr = self.inst(format!("extractvalue {desc} {slice}, 0"));
         let (scalar, suffix) = self.memory_type(ty)?;
         let ll = format!("<{n} x {scalar}>");
+        let delta = self.interior.as_mut().and_then(|window| match neighbor {
+            None => Some(0),
+            Some((idx, _)) => window.include(idx),
+        });
+        if let Some(delta) = delta {
+            let pos = if delta == 0 {
+                self.base.clone()
+            } else {
+                self.inst(format!("add i64 {}, {delta}", self.base))
+            };
+            let addr = self.inst(format!("getelementptr {scalar}, ptr {ptr}, i64 {pos}"));
+            let v = self.inst(format!("load {ll}, ptr {addr}, align 1"));
+            return Ok(self.unpack_load(ty, &ll, v));
+        }
+
         let (op, ptr_ty, addr, mask, pass) = if let Some((idx, fallback)) = neighbor {
             let len = self.inst(format!("extractvalue {desc} {slice}, 1"));
             let len = self.splat("i64", &len);
@@ -545,11 +736,15 @@ impl Batch<'_, '_, '_> {
         let v = self.inst(format!(
             "call {ll} @{name}({ptr_ty} align 1 {addr}, <{n} x i1> {mask}, {ll} {pass})"
         ));
-        Ok(if matches!(self.kind(ty), TyKind::Bool) {
-            self.inst(format!("trunc {ll} {v} to <{n} x i1>"))
+        Ok(self.unpack_load(ty, &ll, v))
+    }
+
+    fn unpack_load(&mut self, ty: TypeId, ll: &str, v: String) -> String {
+        if matches!(self.kind(ty), TyKind::Bool) {
+            self.inst(format!("trunc {ll} {v} to <{} x i1>", self.n))
         } else {
             v
-        })
+        }
     }
 
     fn rvalue(
@@ -613,12 +808,18 @@ impl Batch<'_, '_, '_> {
                         self.convert(name, types[0], ty, args[0])
                     }
                     "idx.pos" => Ok(args[0].into()),
-                    "idx.offset" => Ok(self.f.numeric_intrinsic(
-                        &format!("llvm.sadd.sat.v{n}i32"),
-                        &ll,
-                        &ll,
-                        &args,
-                    )),
+                    "idx.offset" => {
+                        let shifted = self.f.numeric_intrinsic(
+                            &format!("llvm.sadd.sat.v{n}i32"),
+                            &ll,
+                            &ll,
+                            &args,
+                        );
+                        if let Some(window) = &mut self.interior {
+                            window.track(&shifted, args[0], args[1]);
+                        }
+                        Ok(shifted)
+                    }
                     "at_clamped" | "at_or" => self.read(
                         (types[0], args[0]),
                         ty,

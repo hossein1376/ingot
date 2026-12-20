@@ -160,21 +160,51 @@ fn seq_dispatch_checks_coverage_outside_the_kernel() {
     assert!(loop_body.contains("seq.apply\"("), "{run}");
 }
 
+// Check the two alternatives separately. Finding vector math somewhere
+// in the loop would also pass with masked gathers on every iteration.
+fn check_batch_memory(body: &str, element: &str, loads: usize) {
+    let (_, paths) = body.split_once("\nsimd.full").expect("full SIMD batch");
+    let (full, masked) = paths.split_once("\nsimd.masked").expect("masked fallback");
+    let load = format!("load <4 x {element}>,");
+    let store = format!("store <4 x {element}>");
+    assert_eq!(full.matches(&load).count(), loads, "{full}");
+    assert_eq!(full.matches(&store).count(), 1, "{full}");
+    for line in full
+        .lines()
+        .filter(|l| l.contains(&load) || l.contains(&store))
+    {
+        assert!(
+            line.ends_with("align 1") || line.ends_with("align 4"),
+            "{line}"
+        );
+    }
+    assert!(!full.contains("@llvm.masked."), "{full}");
+    assert!(masked.contains("@llvm.masked.load."), "{masked}");
+    assert!(masked.contains("@llvm.masked.store."), "{masked}");
+}
+
 #[test]
-fn simd_dispatch_emits_vector_arithmetic_and_masked_memory_accesses() {
+fn simd_dispatch_emits_vector_arithmetic_and_both_memory_paths() {
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kernels/saxpy.ingot");
     let ir = ir_at(&source);
     let main = function_of(&ir, "main");
-    for op in [
-        "@llvm.masked.load.v4f32",
-        "fmul <4 x float>",
-        "fadd <4 x float>",
-        "@llvm.masked.store.v4f32",
-    ] {
+    check_batch_memory(main, "float", 2);
+    for op in ["fmul <4 x float>", "fadd <4 x float>"] {
         assert!(main.contains(op), "missing SAXPY operation: {op}");
     }
     assert!(!main.contains(".saxpy\"("), "called the scalar kernel");
+}
+
+#[test]
+fn simd_contiguous_neighbors_only_gather_at_the_edges() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kernels/simd_masks.ingot");
+    let ir = ir_at(&source);
+    let compare = function_of(&ir, "compare");
+    // at_clamped(i - 1), at_or(i + 2, ...) and the current output.
+    check_batch_memory(compare, "i32", 3);
+    assert_eq!(compare.matches("@llvm.masked.gather.v4i32").count(), 2);
 }
 
 #[test]
@@ -204,6 +234,7 @@ fn pgmblur_dispatch_specializes_each_pass_for_both_executors() {
             "missing sequential {kernel} call"
         );
         let simd = instance("std.exec.Simd");
+        check_batch_memory(simd, "i32", 3);
         assert!(!simd.contains(&scalar_call), "scalar call in SIMD {kernel}");
         for op in [
             operation,

@@ -17,7 +17,8 @@ target/pgmblur --simd - < input.pgm > vector.pgm
 ```
 
 `pgmblur [--scalar|--seq|--simd] [-]` reads stdin with or without the
-optional dash. The CLI defaults to `--seq` based on the [benchmark](#benchmark).
+optional dash. The CLI defaults to `--seq`. Use `--simd` to run the
+[fastest mode on the tested M4 Pro](#benchmark).
 All three modes produce the same bytes. Only the image goes to stdout.
 Diagnostics go to stderr. A failed diagnostic write preserves the exit
 status.
@@ -90,8 +91,10 @@ pixel. This also works for a single row, column or pixel.
 The scalar implementation uses ordinary loops. The other two modes
 dispatch the same kernels over `0..width` on `exec.seq` or
 [`exec.simd`](../../docs/impl/kernels.md#masked-batches). The latter
-handles four columns per batch on the M4. A mask limits loads and stores
-in the last batch to the remaining pixels. Rows need no padding.
+handles four columns per batch on the M4. A [batch guard](../../docs/impl/kernels.md#full-batches)
+allows direct vector loads for the left, center and right samples in the
+interior. Edge batches and partial tails keep their masks. Rows need no
+padding.
 
 The horizontal pass adds the left sample, twice the center and the right
 sample. Both kernel modes use `at_clamped` at the edges.
@@ -143,27 +146,48 @@ six permutations every six rounds. Wall time includes process startup,
 cached file I/O, parsing, filtering and writing through process exit.
 Compilation, input generation, file setup and comparisons are untimed.
 
-Two runs on an Apple M4 Pro with macOS 27.2.1, LLVM 22.1.8 and Ingot
-`e678538` gave the following medians in milliseconds. Each cell covers
-12 invocations. All outputs matched.
+Two runs on an Apple M4 Pro with macOS 27.2.1 and LLVM 22.1.8 gave the
+following medians in milliseconds with the batch guard enabled. Each
+cell covers 12 invocations. All outputs matched.
 
 | Image | Run | Scalar | `exec.seq` | `exec.simd` |
 |---|---:|---:|---:|---:|
-| 1920×1080 | 1 | 7.62 | 7.38 | 9.48 |
-| 1920×1080 | 2 | 7.96 | 7.85 | 9.63 |
-| 4096×2160 | 1 | 22.76 | 21.20 | 30.46 |
-| 4096×2160 | 2 | 21.74 | 20.74 | 29.79 |
-| 4097×2160 | 1 | 19.86 | 18.83 | 28.16 |
-| 4097×2160 | 2 | 19.92 | 19.02 | 28.36 |
-| 8191×4096 | 1 | 61.79 | 58.23 | 92.71 |
-| 8191×4096 | 2 | 62.80 | 58.75 | 93.38 |
+| 1920×1080 | 1 | 8.14 | 7.93 | 7.40 |
+| 1920×1080 | 2 | 7.66 | 7.44 | 6.87 |
+| 4096×2160 | 1 | 24.21 | 22.89 | 19.86 |
+| 4096×2160 | 2 | 22.15 | 20.93 | 18.97 |
+| 4097×2160 | 1 | 21.43 | 19.59 | 17.01 |
+| 4097×2160 | 2 | 19.12 | 18.18 | 15.69 |
+| 8191×4096 | 1 | 62.49 | 58.05 | 48.86 |
+| 8191×4096 | 2 | 62.72 | 57.83 | 48.20 |
 
-`exec.seq` had the lowest median in every row. The mode names describe
-the Ingot source. LLVM also generated vector instructions for the
-vertical pass in the scalar and sequential paths. The explicit SIMD
-path used per-lane tests around memory accesses even on full batches.
-This suggests an optimization to investigate. The end-to-end timings
-alone cannot isolate the cost of those tests.
+`exec.simd` had the lowest median in both runs at all four sizes.
+The gap was smallest at 1920×1080, where individual timings overlapped.
+The mode names describe the Ingot source. LLVM also generated vector
+instructions for the vertical pass in the scalar and sequential paths.
+
+### Effect of the compiler change
+
+A separate comparison ran the same `--simd` source built by the previous
+compiler (`83b84b7`) and the compiler with the batch guard. It used the
+same inputs and timing method, warmed both binaries and alternated which
+ran first across 12 pairs per size. Every result matched the previous
+binary's scalar output. Times are medians in milliseconds. Speedup is
+the median of the 12 within-pair ratios.
+
+| Image | Previous SIMD | Guarded SIMD | Speedup |
+|---|---:|---:|---:|
+| 1920×1080 | 9.84 | 6.96 | 1.41× |
+| 4096×2160 | 31.58 | 19.00 | 1.64× |
+| 4097×2160 | 28.15 | 16.11 | 1.76× |
+| 8191×4096 | 93.50 | 48.16 | 1.95× |
+
+In the M4 machine code, each pass uses three 128-bit loads and one
+128-bit store for a full interior batch. The horizontal loads start
+four bytes before the center, at the center and four bytes after it.
+The previous compiler tested individual lanes even in the interior.
+These timings include both passes and I/O. They measure the combined
+effect of the changes on this machine.
 
 ## Focused checks
 

@@ -2,7 +2,7 @@
 
 [Section 27](../04-hardware.md#27-kernels) defines the language contract.
 On the M4, `exec.seq` runs an increasing scalar loop and `exec.simd` runs
-masked batches on the current task. The compiler resolves a generic
+vector batches on the current task. The compiler resolves a generic
 `E: Executor` at each instantiation. Native `exec.par` remains open.
 
 ## Before the first iteration
@@ -64,6 +64,38 @@ can exceed `i32::MAX`. Inactive positions become zero before narrowing
 to `Idx`. A subrange can begin at any element, so its start has only the
 element's alignment guarantee.
 
+### Full batches
+
+For a kernel with buffer arguments, the emitter checks whether the
+kernel and all its helpers follow a single straight-line path.
+If they do, the emitter generates two versions of the batch.
+They share the captured arguments, loop counter and reduction state.
+One guard per batch selects the version with ordinary vector loads and
+stores. These accesses use `align 1` in LLVM IR.
+
+The emitter tracks literal `Idx.offset` steps from the original index
+through copies. For each neighbor it can load contiguously, it includes
+every partial sum of those steps in a common minimum `L` and maximum `H`.
+Both start at zero to include the batch itself. The guard checks
+`b + L ≥ 0` and `b + W + H ≤ hi` in `i64`. For example, the horizontal
+blur with offsets −1 and +1 needs `b ≥ 1` and `b + 5 ≤ hi` for four lanes.
+
+For every lane `0 ≤ r < W` and displacement `L ≤ d ≤ H`, the guard
+implies `0 ≤ b + r + d < hi ≤ len`. Since `hi ≤ i32::MAX`, no intermediate
+addition saturates. The final addresses are consecutive and in bounds,
+so both `at_clamped` and `at_or` read exactly those elements. Checking
+only the final displacement would fail for
+`i.offset(2147483647).offset(-2147483647)`, which yields zero for every
+nonnegative index.
+
+Dynamic offsets and sums that overflow `i32` keep their gathers. The guard
+can also reject a safe neighbor beyond `hi` in a longer input. The masked
+version still uses the full slice length for those reads.
+
+### Masked execution
+
+Edges that fail the guard, partial batches and kernels with branches
+or loops in the body or a helper use the general masked version.
 An `if` splits its incoming mask into lanes taking each branch. A join
 keeps values from the predecessor each lane took. A returned lane
 contributes its result once and takes no further part in the body.
@@ -78,9 +110,9 @@ Own-index loads and stores use the current mask. Neighbor gathers still
 use the full input length. For `at_or` the emitter intersects the current
 mask with the lanes in bounds and supplies the default to the other
 lanes. The [guard-page case](../../conformance/kernels/simd_masks.ingot)
-compares all 210 subranges of 19 elements with `exec.seq`. Both slices
-end at an inaccessible page, so a full load or store followed by a
-selection would fail even if the selected values were correct.
+compares all 210 subranges of 19 elements with `exec.seq`. It places both
+slices against inaccessible pages first on the left and then on the
+right, catching out-of-bounds accesses even in discarded lanes.
 
 Every arithmetic instruction must also be defined on inactive lanes.
 For example, `@div_or` and `@rem_or` replace zero divisors and signed
