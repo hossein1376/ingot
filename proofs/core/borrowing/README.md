@@ -8,7 +8,9 @@ The compiler observations below are comparison targets only.
 
 The [reservation comparison](reservation/README.md#rocq-results) covers four additional
 push graphs in `ingot.borrow.v2`. The same commands check or regenerate
-all seven snapshots. Rocq checks all seven. The grammar below covers v1.
+all seven current snapshots. Rocq compares the seven [baseline](baseline/)
+claims from `c9661b0`. The [handoff](reservation/README.md#rocq-handoff)
+describes how to check the new claims. The grammar below covers v1.
 
 | Program | Phase 9 snapshot | Compiler decision |
 |---|---|---|
@@ -30,7 +32,7 @@ uses `pipeline::analyze_path` twice per file. It reads the unoptimized
 `cfgs` even for the expected rejection. A missing graph, unsupported
 operation or incomplete analysis fails the export. The test checks
 byte stability, the diagnostic code and labels, moves, origin transfer,
-loan liveness and both exclusive accesses. The export target is the
+loan liveness, reservation and activation. The export target is the
 driver default, `aarch64-macos-m4`. To compare ordinary diagnostics on
 all targets, use `cargo run -q --bin ingot -- check --all-targets --json FILE`
 for each source separately. Expect exit 1 for `pop_live.ingot`.
@@ -63,17 +65,16 @@ these snapshots only. Derive events from the operations during replay.
 | Loan 2 live, not yet exclusive | [8,7] | [8,13] |
 | Move receiver and activate loan 2 | [8,8] | [8,14] |
 | Live holder of loan 0 at both accesses | %4 | None |
-| Conflict with loan 0 | E1102 at both sites | None |
+| Conflict with loan 0 | E1102 at activation only | None |
 | T01 and indexed copy | [9,5] and [9,7] | [8,7] and [8,9] |
 
-The [checker](../../../crates/cfg/src/check/loans.rs) distinguishes
-**requesting** an exclusive borrow from the **effective mode** of a
-live two-phase loan. Creation tests an exclusive access against existing
-loans. The new loan then acts shared until activation. The call tests
-an exclusive access again, excluding its own loan. In `pop_live` the two
-reports share the same source span and conflicting loan, so the compiler
-emits one diagnostic. Its `later_use` points to `view[i]` because the
-check already uses the view. The indexed copy is a distinct later row.
+The [checker](../../../crates/cfg/src/check/loans.rs) requires shared
+permission and a unique reservation for the automatic receiver. The
+call requires exclusive access, excluding its own loan. In `pop_live`
+only [8,8] conflicts. The [old evidence](baseline/pop_live.json) has a
+second conflict at [8,6]. The one diagnostic remains identical. Its
+`later_use` points to `view[i]` because the check already uses the view.
+The indexed copy is a distinct later row.
 Rows after a conflict describe static analysis of the rejected body.
 They do not authorize execution.
 

@@ -22,7 +22,9 @@ and `spawn` (`cd6052d`) passes **748 of 753 cases**, with five failures and no s
 prints this result for information. The [ratchet test](../crates/driver/tests/conformance.rs)
 compares the passing cases with [expected_pass.txt](../crates/driver/tests/expected_pass.txt).
 A lost pass, a new pass absent from the list or a skipped case fails verification.
-The separate determinism check runs `ingot check --json` three times on 710 entries,
+The [§12 reservation cases](../proofs/core/borrowing/reservation/README.md)
+add eleven passing cases to this baseline. The separate determinism
+check runs `ingot check --json` three times on 721 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -109,7 +111,7 @@ expects `accept`.
 
 ## What is covered
 
-The 753 cases comprise 169 `accept`, 432 `reject`, 86 `run`, 6 `trap` and 60 `cost`.
+The 764 cases comprise 172 `accept`, 440 `reject`, 86 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

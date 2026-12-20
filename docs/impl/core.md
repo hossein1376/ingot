@@ -299,8 +299,9 @@ can propose evidence if the checker validates the result.
 The [first compiler replay](../../proofs/core/replay.md) covers both
 `read_at` examples before and after phase 10. The [phase 9 replay](../../proofs/core/borrowing/replay.md)
 checks a shared length read and both placements of a pop relative to the
-last use. Further comparisons should separate the permission needed
-at reservation from the permission needed at activation.
+last use. The [push replay](../../proofs/core/borrowing/reservation/README.md#rocq-results)
+separates reservation from activation. Next compare current observations
+against the delayed policy while retaining the original comparison.
 
 Choose further obligations using examples the comparison cannot cover.
 

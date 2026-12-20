@@ -1,33 +1,41 @@
 # When does a shared reader block push?
 
-**The compiler rejects [push_between](push_between.ingot) at reservation
-alone.** The last read finishes before activation. This is the case that
-the [two pop graphs](../replay.md) could not distinguish. Commit
-`5613576` adds the compiler observations on top of `94e53da`. [Rocq replay](#rocq-results)
-matches every field at all 243 sites. Under the stated contracts, delaying
-exclusion until activation safely admits this one additional caller.
+**The compiler now accepts [push_between](push_between.ingot).** A
+shared loan can supply the final argument read. An overlapping reader
+needed at the call still blocks exclusive activation. The [§12 rule](../../../../docs/02-memory.md#12-borrows)
+and conformance cases landed in `8ad1002`, the frozen comparison data in
+`f315750` and the checker and current exports in `8d9f809`.
 
 | Source | Phase 9 body and evidence | Points | Reservation | Activation | Compiler |
 |---|---|---:|---|---|---|
 | [Save first](push_before.ingot) | [push_before.json](push_before.json) | 69 | [4,8] clear | [4,12] clear | Accept |
-| [Read as argument](push_between.ingot) | [push_between.json](push_between.json) | 65 | [4,5] E1102 | [4,10] clear | Reject |
-| [Read again on success](push_through.ingot) | [push_through.json](push_through.json) | 68 | [4,5] E1102 | [4,10] E1102 | Reject |
+| [Read as argument](push_between.ingot) | [push_between.json](push_between.json) | 65 | [4,5] clear | [4,10] clear | Accept |
+| [Read again on success](push_through.ingot) | [push_through.json](push_through.json) | 68 | [4,5] clear | [4,10] E1102 | Reject |
 | [Nested length](push_len.ingot) | [push_len.json](push_len.json) | 41 | [0,2] clear | [1,3] clear | Accept |
 
 Sites are zero-based `[block,slot]`. Clear means no conflicting loan at
 that access. The checker continues analyzing a rejected CFG. There is no
 claim that the rejected program executes.
 
+The [baseline](../baseline/reservation/) preserves all four files from
+`c9661b0`. Its compiler reported E1102 at [4,5] in `between` and
+`through`. The [Rocq results](#rocq-results) compare those claims and
+prove both policies on these bodies. Comparing every **current** observation
+to the delayed calculation is the [next proof task](#rocq-handoff).
+
 ## Reproduce
 
 From the repository root, regenerate all seven borrowing snapshots with
-the first command. The second checks the committed bytes without writing.
-The last runs the workspace gates including the conformance ratchet.
+the first command. This leaves the baseline untouched. The second checks
+current bytes and compares every non-evidence field to the baseline.
+The remaining commands run the workspace gates and the existing kernel
+audit with the [proof toolchain](../replay.md#replay).
 
 ```sh
 INGOT_BLESS=1 cargo test -p ingot-driver --test borrow_export
 (unset INGOT_BLESS && cargo test -p ingot-driver --test borrow_export --test core_export)
 bash scripts/verify.sh
+sh proofs/core/verify.sh
 ```
 
 The [test](../../../../crates/driver/tests/borrow_export/main.rs) lowers
@@ -41,10 +49,18 @@ for f in proofs/core/borrowing/reservation/*.ingot conformance/borrows/push_len_
 done
 ```
 
-Expect exit 1 and one E1102 each for `between` and `through`. The other
-three checks succeed. With the [proof toolchain](../replay.md#replay),
-`sh proofs/core/verify.sh` generates fresh definitions for
-v1 and v2, compiles all controls and runs the axiom-free kernel audit.
+Only `through` exits 1 with one E1102. The other four checks succeed.
+To compare the two sets of definitions without changing the proofs, use
+
+```sh
+python3 -B proofs/core/import_borrow.py /tmp/PhaseData.v
+(cd proofs/core && python3 -B -c 'import import_borrow as b; print(b.generate(b.HERE), end="")') > /tmp/CurrentPhaseData.v
+```
+
+These files define the same names. Keep them in separate modules.
+The default importer emits byte-identical baseline definitions. Both
+modules compile with Rocq 9.3.1. The existing kernel audit checks 144
+modules against the baseline with no axioms.
 
 ## What the lowered bodies do
 
@@ -66,41 +82,45 @@ or via block 3 to block 4. There is no push on the empty arm.
 * **Through.** The same argument read as in `between` leaves %3 demanded.
   Success reaches another T01 at [8,5] and load at [8,7]. The error
   arm has no such use. Backward union keeps loan 0 live at the call.
-  The two conflicts share primary bytes [158,160) and borrow [108,110).
-  Their later-use witnesses differ, [166,173) for the argument and
-  [213,220) for the success arm. The one diagnostic retains the first.
+  Activation reports primary bytes [158,160), borrow [108,110)
+  and later use [213,220) on the success arm. Previously the earlier
+  reservation conflict won deduplication with argument span [166,173).
 * **Len.** %1 reserves loan 0 first. Loan 1 is a fresh shared sibling
   in %2 at [0,4]. Both count as shared at the nested call [0,6].
   Loan 1 dies by [1,0]. The length moves through a scalar copy from %3
   to %4 at [1,1]. Only the outer push activates loan 0.
 
-## Specification question for review
+## Decision and implementation
 
-[§12](../../../../docs/02-memory.md#12-borrows) prohibits exclusive
-borrows during a live shared loan, gives last-use liveness and delays
-automatic receiver activation until the call. [§13](../../../../docs/02-memory.md#13-origins-borrow-flow-across-functions)
-explains why `items` keeps the loan via `from self` and why a copied i64
-carries none. The specified [nested length case](../../../../conformance/borrows/push_len_two_phase.ingot)
-creates the reader **after** reservation. Its acceptance leaves open what
-permission is needed to reserve while an earlier reader is live.
+[§12](../../../../docs/02-memory.md#12-borrows) now permits the final
+read in either evaluation order. [§13](../../../../docs/02-memory.md#13-origins-borrow-flow-across-functions)
+keeps the shared receiver loan via `items` and `from self`. The i64 word
+carries none. A pending receiver has shared permission and a unique
+reservation. It cannot mutate, escape, be invalidated or authorize a
+second exclusive request. The [rationale](../../../../docs/impl/decisions.md#4-ownership-and-borrows)
+and [checker rules](../../../../docs/impl/checker.md#51-liveness)
+separate this from other two-phase operations.
 
-[Checker §§5.1–5.2](../../../../docs/impl/checker.md) distinguish the
-effective mode of an existing loan from the kind of an incoming access.
-In [loans.rs](../../../../crates/cfg/src/check/loans.rs), `rvalue_accesses`
-requests exclusive access immediately. `exclusive_now` treats a pending
-loan as shared for intervening reads. `activate` checks exclusive access
-again. For these conflicts `report` deduplicates by code, primary span and
-loan ID with an empty exit key. The witness is outside the key.
+[Lowering](../../../../crates/cfg/src/lower.rs) records an automatic
+exclusive receiver on the call target. The signature alone cannot tell
+`c.set(x)` from `Counter.set(&mut c.*, x)`. [Analysis C](../../../../crates/cfg/src/check/loans.rs)
+relaxes only a two-phase mutable borrow whose activation is an ordinary
+call moving that temporary as its marked first operand. Unresolved
+activation keeps the stricter check. Explicit arguments, callable values,
+task operations and synthesized iterator calls keep their previous rules.
+The activation access, backward demand, move and origin analyses, diagnostic
+deduplication and phase 10 are unchanged.
 
-This is a conservative restriction under a delayed-exclusivity reading.
-If reservation itself counts as an exclusive borrow, the compiler follows
-§12. If it requires only shared permission until activation, `between`
-is an acceptance defect. These observations establish no safety defect.
-For review, consider permitting an existing shared reader at reservation
-provided no conflicting reader survives activation. Keep mutation and
-invalidation forbidden while pending. Decide the rule explicitly and add
-contrasting conformance cases before changing the checker. The exports
-record current behavior only.
+The [controls](../../../../conformance/borrows/) include a surviving
+alias, a loan passed to the same call, an active exclusive loan, mutation
+of a field, a nested exclusive receiver, a move and an explicit method
+argument. Across all three targets only `push_between` changes acceptance
+in this group. The later-use label moves to the surviving read in
+`push_through` and `push_alias`, and from the argument copy to the call
+in `reservation_argument`. The other 39 borrowing cases have identical
+all-target JSON results after removing timing. A separate native smoke
+test ran `push_between` on an empty list, seeded it with 71 and checked
+each appended word while growing to 32 elements under both pipelines.
 
 ## Wire additions in `ingot.borrow.v2`
 
@@ -132,6 +152,13 @@ conflicting ID at that point to recover the witness before deduplication.
 The body contains the moves and refinements independently of this evidence.
 This slice excludes general aggregate analysis, arbitrary callees and
 nested move paths. Unsupported projected moves fail export.
+
+The wire grammar is unchanged by §12. The exporter checks the implicit
+receiver marker on the supported methods. An access labeled `shared` at
+the creation of a two-phase exclusive loan means the requested permission
+while pending. The loan record and borrow operation still say `exclusive`.
+A competing reservation would conflict even when both permissions are
+shared. None of these seven bodies contains two such reservations.
 
 ## Rocq results
 
@@ -244,6 +271,43 @@ The boundary is intentional.
   or reborrow rule, nested exclusive reservations, loops, resource-bearing
   payloads, concurrency or native-code correctness.
 
-The next decision is whether §12 should admit `between`. Review the
-contrasting cases and fix their expected conformance outcomes before
-changing the checker. This replay leaves all compiler decisions intact.
+## Rocq handoff
+
+1. Keep the existing `BothGates` comparison against [baseline](../baseline/).
+   Import the fresh v1 and v2 claims separately and prove equality of
+   decoded bodies. Derive `delayed g = current_claims` for all 464 points
+   (221 + 243), independently of the evidence. Only six reservation
+   access rows change. Check the verdict and diagnostic deltas separately.
+2. Reuse [PushResults](../../PushResults.v) under `ActivationOnly`.
+   Connect the pop executions to the same policy. Show the live pop
+   fails at [8,8] alone on the in-range path, while the saved word and
+   shared length contracts still hold. Check the `through` witness
+   [213,220) and first denial at [4,10].
+3. Reject stale baseline claims for the six changed observations. Keep copied aliases,
+   a surviving T01, early activation and relocation as controls. Before
+   extending the fragment, distinguish a unique pending receiver from
+   an ordinary shared loan. A second exclusive reservation must fail
+   immediately. Test missing or copied receivers, explicit arguments,
+   invalidation and a loan passed into the same call. Do not generalize
+   the single-receiver `Share` rule to these cases without this check.
+4. Preserve the documented assumptions and run the existing kernel audit
+   plus the new comparisons. The old audit alone cannot certify the new
+   evidence.
+
+**Loop limitation.** Both `c9661b0` and the current analysis reject
+the nested read in this example with E1103.
+
+```ingot
+struct Counter { n: i64 }
+impl Counter {
+    fn get(self: &Counter) -> i64 { return self.n; }
+    fn set(self: &mut Counter, k: i64) { self.n = k; }
+}
+fn f(c: &mut Counter) {
+    for i in 0..3 { c.set(c.get() + i); }
+}
+```
+
+The set of blocks reachable after activation can include the next iteration's
+reservation. Distinguishing dynamic loan instances needs a separate
+comparison. This milestone leaves that conservative analysis in place.

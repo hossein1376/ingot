@@ -8,7 +8,10 @@ agree at all 243 additional points. Continue to prioritize
 compiler integration over independent expansion of the model. Keep the
 bootstrap compiler as the reference for measurements
 and the [specification](../README.md) as the authority for language
-behavior. This decision changes no language rule or build requirement.
+behavior. The [§12 decision](../02-memory.md#12-borrows) now requires
+shared permission and a unique reservation for ordinary implicit exclusive
+receivers. [Compare the current claims](../../proofs/core/borrowing/reservation/README.md#rocq-handoff)
+to the delayed policy next.
 
 ## Handoff for the first change
 
@@ -38,8 +41,7 @@ kernel-checks the following claims.
 Source elaboration and export fidelity remain separate obligations. A new
 optimization would need a separate replay against its actual output.
 
-**Defer further concepts until a consumer needs them.** The reservation
-comparison leaves a §12 policy decision for review. Outcome-specific
+**Defer further concepts until a consumer needs them.** Outcome-specific
 contracts and aggregate aliasing belong with real call sites. Multiple indices need a concrete range example.
 Raw pointer provenance and slot layout must be settled before relying
 on the proofs for unsafe library bodies. Reopen an issue immediately
@@ -122,7 +124,7 @@ The [phase 9 handoff](../../proofs/core/borrowing/README.md) includes
 the first three compiler snapshots and their schema.
 Run `cargo test -p ingot-driver --test borrow_export` to
 compare fresh bodies and checker observations with the committed files.
-The live-view pop conflicts at both creation and activation, with one
+The baseline live-view pop conflicts at both creation and activation, with one
 E1102 after diagnostic deduplication. The accepted pop still has storage
 for the view after its last use. [Rocq replay](../../proofs/core/borrowing/replay.md)
 matches all 221 points and proves both accepted contracts. The rejected
@@ -158,14 +160,15 @@ access. The [dynamic graph](../../proofs/core/DynGraph.v) conservatively
 requires an idle receiver for `TestIndex`. [PhaseContracts.v](../../proofs/core/PhaseContracts.v)
 proves that a fresh shared sibling can read the count while the view
 remains valid. A suspended exclusive parent cannot read directly.
-The two pop cases agree at creation and activation. In
+The original pop cases agreed at creation and activation. In
 [push_between](../../proofs/core/borrowing/reservation/push_between.ingot)
-the final view read falls between them. The compiler reports E1102 at
-reservation alone. The [four push cases](../../proofs/core/borrowing/reservation/README.md#rocq-results)
+the final view read falls between them. The [four push cases](../../proofs/core/borrowing/reservation/README.md#rocq-results)
 show that a shared pending grant with exclusive activation safely admits
 this additional body under the scalar list contracts. A reader needed on
-success still blocks the call before allocation. Review §12 and add
-contrasting conformance cases before any change in compiler behavior.
+success still blocks the call before allocation. The [conformance cases](../../conformance/borrows/)
+pin these decisions. With the new rule, `pop_live` and `push_through`
+conflict only at activation. The [baseline](../../proofs/core/borrowing/baseline/)
+keeps the original observations for independent comparison.
 
 ## When to change the language
 

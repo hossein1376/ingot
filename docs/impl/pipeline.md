@@ -309,7 +309,10 @@ Lowering must do the following, because the checker's rules are stated on the re
 * **`catch` and `orelse`** become a switch whose error or `none` arm is the handler.
 * **Receiver borrows and argument borrows** written directly in a call are created as
   *two-phase* borrows: created where they appear in evaluation order, activated at the
-  call terminator. A place of type `&mut T` or `[]mut T` written as an argument, a
+  call terminator. Record whether the first argument is an automatic exclusive
+  receiver. Only an ordinary call moving this receiver temporary qualifies for
+  shared access at reservation (§12). An explicit first argument can have the
+  same type and callee. A place of type `&mut T` or `[]mut T` written as an argument, a
   receiver, a `spawn` or `dispatch` argument or a `for` iterand becomes the two-phase
   reborrow `&mut p.*` in the same way (§12), whatever the place: a local, a field or a
   dereference.

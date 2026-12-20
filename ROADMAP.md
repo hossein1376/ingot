@@ -5,12 +5,11 @@
 The [first compiler replay](proofs/core/replay.md) verifies both exported
 `read_at` pairs, including the split bounds-check deletion. The
 [phase 9 comparison](proofs/core/borrowing/replay.md) verifies the first
-three borrowing decisions. Next replay the
-[four push graphs](proofs/core/borrowing/reservation/README.md).
-The compiler rejects `xs.push(view[0])` at reservation even though
-the reader dies before activation. Keep compiler behavior unchanged
-during verification and use disagreements to identify language rules
-that need review.
+three borrowing decisions. The [push replay](proofs/core/borrowing/reservation/README.md#rocq-results)
+justifies delayed exclusivity for the four scalar list cases. The compiler
+now implements [§12](docs/02-memory.md#12-borrows) for automatic method
+receivers. Next [compare the seven updated exports](proofs/core/borrowing/reservation/README.md#rocq-handoff)
+against the delayed policy and retain the original replay.
 
 ## Baseline before the redesign
 

@@ -1,7 +1,11 @@
 # Phase 9 replay results
 
-**The independent analysis agrees at all 221 program points.** For the
-two accepted bodies, a second computation executes the CFG against the
+**The independent analysis agrees at all 221 baseline program points.**
+This record uses the [frozen observations](baseline/) under `BothGates`.
+See the [current compiler comparison](reservation/README.md#rocq-handoff)
+for the later change to §12.
+
+For the two accepted bodies, a second computation executes the CFG against the
 receiver loan book and the typed list. For the rejected body, the
 exclusive request and activation each conflict with the same live view.
 
@@ -14,8 +18,9 @@ Use the Rust toolchain, Python 3.10+ with the standard library, and Rocq
 (unset INGOT_BLESS && cargo test -p ingot-driver --test core_export --test borrow_export && sh proofs/core/verify.sh)
 ```
 
-This checks fresh exports against committed bytes, including the four
-[guarded reads](../replay.md). To regenerate only the borrowing snapshots
+This checks fresh exports against current committed bytes, including the four
+[guarded reads](../replay.md). The kernel checks baseline borrowing claims.
+To regenerate only the current borrowing snapshots
 deliberately, use `INGOT_BLESS=1 cargo test -p ingot-driver --test borrow_export`
 and review the diff. To inspect the data definitions use
 `python3 -B proofs/core/import_borrow.py /tmp/PhaseData.v`.
@@ -34,9 +39,9 @@ in emitted order. Evidence and locations are outside that digest.
 
 | Input | Points | Fingerprint | Result |
 |---|---:|---|---|
-| [shared_len](shared_len.json) | 68 | `faaf87b7b0cd5fe7744c0b6e64ef50eb19f58d76302347f0a6909065a6ad18c4` | Accept |
-| [pop_live](pop_live.json) | 75 | `9d8b60ad8a5e8aa36a84e5263273e052038ce4792b51e5b4010161f69e6db2ee` | Reject, two conflicts and one E1102 |
-| [pop_after](pop_after.json) | 78 | `14897799a00e2d925dfcd1faba74dea46d30238bd8cfad95170ceffd5e9cce1d` | Accept |
+| [shared_len](baseline/shared_len.json) | 68 | `faaf87b7b0cd5fe7744c0b6e64ef50eb19f58d76302347f0a6909065a6ad18c4` | Accept |
+| [pop_live](baseline/pop_live.json) | 75 | `9d8b60ad8a5e8aa36a84e5263273e052038ce4792b51e5b4010161f69e6db2ee` | Reject, two conflicts and one E1102 |
+| [pop_after](baseline/pop_after.json) | 78 | `14897799a00e2d925dfcd1faba74dea46d30238bd8cfad95170ceffd5e9cce1d` | Accept |
 
 ## From rows to a decision
 
