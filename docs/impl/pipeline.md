@@ -490,6 +490,11 @@ These hold for any back end. With LLVM they translate as noted.
   `fence`.)
 * **Uninitialized values do not exist** in the generated code for safe functions:
   padding bytes are unspecified but every field is written before any read.
+* **Byte buffers.** A direct `@zero` initialization or assignment to
+  `[N]u8` with `N > 16` lowers to a single `llvm.memset` of exactly `N`
+  bytes. This avoids expanding a large buffer into individual stores. The
+  [native test](../../crates/driver/tests/ir/byte_zero.ingot) covers both
+  a local array and a reset through a mutable borrow.
 * **Layout** follows §25 exactly. The compiler's own calling convention is free, except
   that `extern` and `export` use the platform C ABI of §24.2.
 * **Stack frames** larger than one page are probed, so that the guard page is always

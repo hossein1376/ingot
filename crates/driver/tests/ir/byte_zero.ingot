@@ -1,0 +1,20 @@
+import std.Env;
+
+fn clear(bytes: &mut [65537]u8) {
+    bytes.* = @zero;
+}
+
+pub fn main(env: &Env) -> u8 {
+    var bytes: [65537]u8 = @zero;
+    for i in 0..bytes.len {
+        @assert(bytes[i] == 0);
+        bytes[i] = 255;
+    }
+    clear(&mut bytes);
+    for b in &bytes[..] {
+        @assert(b == 0);
+    }
+    let words: [32]i32 = @zero;
+    @assert(words[31] == 0);
+    return 0;
+}

@@ -2582,7 +2582,30 @@ impl<'a, 'p> FnGen<'a, 'p> {
         }
         let (v, ll) = self.rvalue(value, ty)?;
         let addr = self.place_addr(place)?;
-        self.emit(format!("store {ll} {v}, ptr {addr}"));
+        // LLVM can expand an aggregate zero store into one store per element.
+        // Beyond 16 bytes (one wide store), clear direct [N]u8 buffers in place.
+        // Their element count is exactly their byte size, with no padding.
+        if let Rvalue::Use(Operand::Const(Const::Zero { ty: source, .. })) = value
+            && self.cg.resolve_ty(*source) == resolved
+            && let Shape::Array { elem, len } = self.cg.types[&resolved].shape
+            && len > 16
+            && matches!(
+                self.cg.program.decls.types.kind(elem),
+                TyKind::Int(IntTy::U8)
+            )
+        {
+            self.cg
+                .externs
+                .entry("llvm.memset.p0.i64".into())
+                .or_insert_with(|| {
+                    "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg) nounwind".into()
+                });
+            self.emit(format!(
+                "call void @llvm.memset.p0.i64(ptr {addr}, i8 0, i64 {len}, i1 false)"
+            ));
+        } else {
+            self.emit(format!("store {ll} {v}, ptr {addr}"));
+        }
         self.note_variant(place, value);
         Ok(())
     }

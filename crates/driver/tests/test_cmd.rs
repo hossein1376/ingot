@@ -1216,6 +1216,26 @@ pub fn main(env: &Env) -> void ! ReadErr {
 }
 
 #[test]
+fn large_byte_array_initialization_and_reset_clear_every_byte() {
+    let dir = scratch("byte-zero");
+    write(&dir, "ingot.toml", "name = \"prog\"\n");
+    write(&dir, "main.ingot", include_str!("ir/byte_zero.ingot"));
+    for fast in BOTH {
+        let args = if fast {
+            &["build", "--fast"][..]
+        } else {
+            &["build"][..]
+        };
+        let build = command(args, &dir).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let run = Command::new(dir.join("target/ingot/prog"))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+    }
+}
+
+#[test]
 fn replace_and_swap_execute_once_and_preserve_bounds_checks() {
     let dir = scratch("replace");
     write(&dir, "ingot.toml", "name = \"prog\"\n");

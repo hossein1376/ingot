@@ -136,6 +136,20 @@ fn function_of<'a>(ir: &'a str, name: &str) -> &'a str {
 }
 
 #[test]
+fn large_byte_array_zeroes_lower_to_a_single_memset_per_assignment() {
+    let ir = ir_of("byte_zero.ingot");
+    for name in ["main", "clear"] {
+        let body = function_of(&ir, name);
+        let mut calls = body
+            .lines()
+            .filter(|line| line.contains("call void @llvm.memset."));
+        let call = calls.next().expect("one memset");
+        assert!(call.ends_with(", i8 0, i64 65537, i1 false)"), "{call}");
+        assert!(calls.next().is_none(), "{body}");
+    }
+}
+
+#[test]
 fn only_a_break_reaches_the_end_of_an_unconditional_loop() {
     // An extra return without a value or result payload would fail IR emission.
     let ir = ir_of("terminal_loop.ingot");
