@@ -1038,12 +1038,18 @@ fn pcmstat_cli_tests_the_overflow_diagnostic_in_both_pipelines() {
 }
 
 #[test]
-fn pgmblur_runs_its_stream_tests_in_both_pipelines() {
-    let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/pgmblur");
-    for opt in BOTH {
-        let run = ingot_test(&package, &[], opt);
-        assert_eq!(run.code, 0, "opt={opt}: {}{}", run.stdout, run.stderr);
-        assert!(int(run.summary(), "passed") >= 6, "{}", run.stdout);
+fn pgmblur_runs_its_stream_and_cli_tests_in_both_pipelines() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (source, minimum) in [("packages/pgmblur", 7), ("examples/pgmblur", 2)] {
+        for opt in BOTH {
+            let run = ingot_test(&root.join(source), &[], opt);
+            assert_eq!(
+                run.code, 0,
+                "{source} opt={opt}: {}{}",
+                run.stdout, run.stderr
+            );
+            assert!(int(run.summary(), "passed") >= minimum, "{}", run.stdout);
+        }
     }
 }
 

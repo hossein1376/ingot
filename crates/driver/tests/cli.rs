@@ -460,7 +460,7 @@ fn pipe_through(exe: &Path, bytes: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // These clients read through EOF before writing any output.
+    // Use a regular file for large inputs to clients that can write before EOF.
     child.stdin.take().unwrap().write_all(bytes).unwrap();
     child.wait_with_output().unwrap()
 }
@@ -628,7 +628,7 @@ fn expect_filter(run: Output, code: i32, out: &[u8], err: &str) {
     assert_eq!(run.stdout, out);
 }
 
-// Both filters accept stdin with no arguments or a single dash.
+// These filters accept stdin with no arguments or a single dash.
 fn check_filter_errors(name: &str, exe: &Path, dir: &Path, file: &Path) {
     // Invalid arguments must win even when reading stdin would fail.
     let unreadable = || fs::File::create(dir.join("write-only")).unwrap();
@@ -640,6 +640,11 @@ fn check_filter_errors(name: &str, exe: &Path, dir: &Path, file: &Path) {
             .unwrap();
         expect_filter(bad, 4, b"", &format!("usage: {name} [-]\n"));
     }
+    check_filter_stream_errors(name, exe, dir, file);
+}
+
+fn check_filter_stream_errors(name: &str, exe: &Path, dir: &Path, file: &Path) {
+    let unreadable = || fs::File::create(dir.join("write-only")).unwrap();
     let bad = Command::new(exe).stdin(unreadable()).output().unwrap();
     expect_filter(bad, 6, b"", &format!("{name}: failed to read stdin\n"));
 
@@ -814,28 +819,101 @@ fn pcmstat_matches_a_wide_integer_reference_in_both_pipelines() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn pgmblur_matches_a_direct_3x3_filter_with_fixed_storage() {
-    // Use all nine pixels independently of the library's rolling, separable passes.
-    fn reference(pixels: &[u8], w: usize, h: usize, max: u8) -> Vec<u8> {
-        let weights = [[1u32, 2, 1], [2, 4, 2], [1, 2, 1]];
-        let mut out = format!("P5\n{w} {h}\n{max}\n").into_bytes();
-        for y in 0..h {
-            for x in 0..w {
-                let mut sum = 0;
-                for (dy, row) in weights.iter().enumerate() {
-                    let yy = (y + dy).saturating_sub(1).min(h - 1);
-                    for (dx, weight) in row.iter().enumerate() {
-                        let xx = (x + dx).saturating_sub(1).min(w - 1);
-                        sum += weight * u32::from(pixels[yy * w + xx]);
-                    }
+// Use all nine pixels independently of the library's rolling, separable passes.
+fn pgm_reference(pixels: &[u8], w: usize, h: usize, max: u8) -> Vec<u8> {
+    let weights = [[1u32, 2, 1], [2, 4, 2], [1, 2, 1]];
+    let mut out = format!("P5\n{w} {h}\n{max}\n").into_bytes();
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = 0;
+            for (dy, row) in weights.iter().enumerate() {
+                let yy = (y + dy).saturating_sub(1).min(h - 1);
+                for (dx, weight) in row.iter().enumerate() {
+                    let xx = (x + dx).saturating_sub(1).min(w - 1);
+                    sum += weight * u32::from(pixels[yy * w + xx]);
                 }
-                out.push(((sum + 8) / 16) as u8);
+            }
+            out.push(((sum + 8) / 16) as u8);
+        }
+    }
+    out
+}
+
+#[test]
+fn pgmblur_cli_filters_binary_pixels_and_reports_errors_in_both_pipelines() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pgmblur");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("pgmblur-cli");
+    let exe = dir.join("pgmblur");
+    let file = dir.join("input.pgm");
+    // A partial vector on every row, a raster spanning two reads and
+    // first pixels that would have special meaning in the header.
+    let (w, h) = (1025, 9);
+    let mut pixels: Vec<u8> = (0..w * h).map(|i| (37 * i + i / w) as u8).collect();
+    pixels[..4].copy_from_slice(b"#\n\0\xff");
+    let mut input = format!("P5\n# test\n0{w}\t{h}\n255\n").into_bytes();
+    input.extend_from_slice(&pixels);
+    fs::write(&file, &input).unwrap();
+    let expected = pgm_reference(&pixels, w, h, 255);
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        for mode in [None, Some("--scalar"), Some("--seq"), Some("--simd")] {
+            for dash in [false, true] {
+                let run = Command::new(&exe)
+                    .args(mode)
+                    .args(dash.then_some("-"))
+                    .stdin(fs::File::open(&file).unwrap())
+                    .output()
+                    .unwrap();
+                expect_filter(run, 0, &expected, "");
             }
         }
-        out
-    }
 
+        for (input, code, reason) in [
+            (&b"P2\n1 1\n255\n0"[..], 1, "invalid P5 header"),
+            (b"P5\n1 0\n255\n", 2, "invalid dimensions"),
+            (b"P5\n1 1\n256\n", 2, "maxval must be 1..255"),
+            (b"P5\n1 1\n7\n\x08", 2, "sample exceeds maxval"),
+            (b"P5\n2 1\n255\n\x00", 1, "truncated raster"),
+        ] {
+            expect_filter(
+                pipe_through(&exe, input),
+                code,
+                b"",
+                &format!("pgmblur: {reason}\n"),
+            );
+        }
+        // The first row is already written when the final EOF check fails.
+        expect_filter(
+            pipe_through(&exe, b"P5\n1 2\n255\n##!"),
+            1,
+            b"P5\n1 2\n255\n#",
+            "pgmblur: trailing input\n",
+        );
+        for args in [
+            &["file"][..],
+            &["--unknown"],
+            &["-", "-"],
+            &["-", "--simd"],
+            &["--scalar", "--seq"],
+            &["--seq", "file"],
+            &["--simd", "-", "-"],
+        ] {
+            let bad = Command::new(&exe)
+                .args(args)
+                .stdin(fs::File::create(dir.join("write-only")).unwrap())
+                .output()
+                .unwrap();
+            expect_filter(bad, 4, b"", "usage: pgmblur [--scalar|--seq|--simd] [-]\n");
+        }
+        check_filter_stream_errors("pgmblur", &exe, &dir, &file);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn pgmblur_matches_a_direct_3x3_filter_with_fixed_storage() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pgmblur_stream");
     let check = ingot(&["check", "--all-targets"], &source);
     assert!(check.status.success(), "{check:?}");
@@ -878,7 +956,7 @@ fn pgmblur_matches_a_direct_3x3_filter_with_fixed_storage() {
                 .stdin(fs::File::open(&file).unwrap())
                 .output()
                 .unwrap();
-            let want = reference(&pixels, w, h, max);
+            let want = pgm_reference(&pixels, w, h, max);
             assert!(run.status.success(), "{w}x{h}: {}", stderr(&run));
             assert!(run.stderr.is_empty(), "{}", stderr(&run));
             assert_eq!(run.stdout.len(), want.len(), "{w}x{h}");

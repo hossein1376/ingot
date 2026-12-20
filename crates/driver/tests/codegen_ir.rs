@@ -178,26 +178,41 @@ fn simd_dispatch_emits_vector_arithmetic_and_masked_memory_accesses() {
 }
 
 #[test]
-fn pgmblur_vectorizes_both_row_kernels() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pgmblur_stream");
+fn pgmblur_dispatch_specializes_each_pass_for_both_executors() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pgmblur");
     let ir = ir_at(&source);
-    for op in [
-        "@llvm.masked.gather.v4i32",
-        "mul <4 x i32>",
-        "add <4 x i32>",
-        "lshr <4 x i32>",
+    for (kernel, operation) in [
+        ("horizontal", "@llvm.masked.gather.v4i32"),
+        ("vertical", "lshr <4 x i32>"),
     ] {
-        assert!(ir.contains(op), "missing blur operation: {op}");
-    }
-    let stores = ir.matches("call void @llvm.masked.store.v4i32").count();
-    assert_eq!(stores, 2, "one masked output per pass");
-    for kernel in ["horizontal", "vertical"] {
+        let wrapper = format!("pgmblur.dispatch_{kernel}");
+        let instance = |executor: &str| {
+            ir.split("\n}\n")
+                .find(|body| {
+                    body.lines().any(|line| {
+                        line.starts_with("define ")
+                            && line.contains(&wrapper)
+                            && line.contains(executor)
+                    })
+                })
+                .unwrap_or_else(|| panic!("missing {wrapper} for {executor}"))
+        };
+        let scalar_call = format!("pgmblur.{kernel}\"(");
+        let seq = instance("std.exec.Seq");
         assert!(
-            !ir.lines()
-                .any(|line| line.contains("call void")
-                    && line.contains(&format!("pgmblur.{kernel}\"("))),
-            "called the scalar {kernel} kernel"
+            seq.contains(&scalar_call),
+            "missing sequential {kernel} call"
         );
+        let simd = instance("std.exec.Simd");
+        assert!(!simd.contains(&scalar_call), "scalar call in SIMD {kernel}");
+        for op in [
+            operation,
+            "mul <4 x i32>",
+            "add <4 x i32>",
+            "call void @llvm.masked.store.v4i32",
+        ] {
+            assert!(simd.contains(op), "missing {op} in SIMD {kernel}");
+        }
     }
 }
 

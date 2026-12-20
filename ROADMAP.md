@@ -347,6 +347,23 @@ values. Aggregate and explicit vector elements remain open. The checker
 now rejects constant shifts outside the lane width so these kernels
 cannot trap on an invalid shift count.
 
+## `pgmblur` phase 4. Standalone CLI and benchmark
+
+The [CLI](examples/pgmblur/main.ingot) reads a single P5 image from
+stdin and streams the result to stdout. The [library](packages/pgmblur/main.ingot)
+shares the parser, five row buffers, filter weights and encoder across
+ordinary scalar loops, `exec.seq` and `exec.simd`. The [driver tests](crates/driver/tests/cli.rs)
+compare all modes against a direct 3×3 calculation and check error
+statuses, including a failure after output has begun.
+
+In two [benchmark runs](packages/pgmblur/README.md#benchmark) on the M4 Pro,
+`exec.seq` had the lowest median time at all four sizes. The new CLI
+defaults to `--seq`. The existing `blur` API still uses `exec.simd`.
+The SIMD gap persisted for rows with exactly 4096 columns. A useful
+next compiler experiment is to separate full batches from the masked
+tail and measure contiguous loads for interior neighbors. Keep the
+[guard-page tests](conformance/kernels/simd_masks.ingot) for both edges.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

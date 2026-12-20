@@ -23,13 +23,30 @@ pub copy enum BlurErr {
     alloc: from AllocErr,
 }
 
+pub copy enum Mode {
+    scalar,
+    seq,
+    simd,
+}
+
 /// Read exactly one P5 image through EOF and write its blurred pixels
 /// with the original dimensions and maxval. An error can leave a prefix
-/// on the output stream. Working storage is independent of height.
+/// on the output stream. Uses SIMD and storage independent of height.
 pub fn blur[A: Allocator](
     reader: &Reader,
     writer: &Writer,
     alloc: A,
+) -> void ! BlurErr {
+    try blur_mode(reader, writer, alloc, .simd);
+}
+
+/// Select ordinary scalar loops or the sequential or SIMD kernel executor.
+/// All three modes share the stream handling, row buffers and pixel format.
+pub fn blur_mode[A: Allocator](
+    reader: &Reader,
+    writer: &Writer,
+    alloc: A,
+    mode: Mode,
 ) -> void ! BlurErr {
     let read = fn [reader](buf: []mut u8) -> i64 ! ReadErr {
         return try reader.read(buf);
@@ -37,7 +54,7 @@ pub fn blur[A: Allocator](
     let write = fn [writer](bytes: []u8) -> void ! WriteErr {
         try writer.write_all(bytes);
     };
-    try blur_with(read, write, alloc);
+    try blur_with(read, write, alloc, mode);
 }
 
 copy struct Header {
@@ -217,13 +234,58 @@ kernel fn vertical(
     dst[i] = (weighted(above[i], center[i], below[i]) +% 8) >> 4;
 }
 
+fn dispatch_horizontal[E: Executor](e: E, src: []u32, dst: []mut u32) {
+    dispatch horizontal(src, dst) over 0..src.len on e;
+}
+
+fn dispatch_vertical[E: Executor](
+    e: E,
+    above: []u32,
+    center: []u32,
+    below: []u32,
+    dst: []mut u32,
+) {
+    dispatch vertical(above, center, below, dst) over 0..center.len on e;
+}
+
 // §27 kernels use u32 samples. Reuse the widened input as the eventual
 // vertical output, narrowing only at the boundary with the PGM stream.
-fn filter_row(bytes: []u8, scratch: []mut u32, dst: []mut u32) {
+fn filter_row(mode: Mode, bytes: []u8, scratch: []mut u32, dst: []mut u32) {
     for i in 0..bytes.len {
         scratch[i] = bytes[i] as u32;
     }
-    dispatch horizontal(scratch.shared(), dst) over 0..bytes.len on exec.simd;
+    let src = scratch.shared();
+    match mode {
+        .scalar => {
+            for i in 0..src.len {
+                let x = src[i];
+                let left = if i == 0 { x } else { src[i - 1] };
+                let right = if i + 1 == src.len { x } else { src[i + 1] };
+                dst[i] = weighted(left, x, right);
+            }
+        }
+        .seq => { dispatch_horizontal(exec.seq, src, dst); }
+        .simd => { dispatch_horizontal(exec.simd, src, dst); }
+    }
+}
+
+fn combine_rows(
+    mode: Mode,
+    above: []u32,
+    center: []u32,
+    below: []u32,
+    dst: []mut u32,
+) {
+    match mode {
+        .scalar => {
+            for i in 0..center.len {
+                let sum = weighted(above[i], center[i], below[i]);
+                dst[i] = (sum +% 8) >> 4;
+            }
+        }
+        .seq => { dispatch_vertical(exec.seq, above, center, below, dst); }
+        .simd => { dispatch_vertical(exec.simd, above, center, below, dst); }
+    }
 }
 
 // The callbacks have Reader.read and Writer.write_all semantics.
@@ -231,7 +293,7 @@ pub(pkg) fn blur_with[
     A: Allocator,
     R: FnMut([]mut u8) -> i64 ! ReadErr,
     W: FnMut([]u8) -> void ! WriteErr,
-](read: R, write: W, alloc: A) -> void ! BlurErr {
+](read: R, write: W, alloc: A, mode: Mode) -> void ! BlurErr {
     var input = Input[R].{ read: read, buf: @zero, at: 0, end: 0 };
     let h = try input.header();
     var pixels = try List[u8, A].with_capacity(alloc, h.width);
@@ -247,7 +309,7 @@ pub(pkg) fn blur_with[
     defer { curr.deinit(); }
     var next = try workspace(h.width, alloc);
     defer { next.deinit(); }
-    filter_row(pixels.items(), scratch.items_mut(), curr.items_mut());
+    filter_row(mode, pixels.items(), scratch.items_mut(), curr.items_mut());
 
     var buffer: [64]u8 = @zero;
     let arena = FixedBuf.init(&mut buffer[..]);
@@ -261,18 +323,18 @@ pub(pkg) fn blur_with[
         let last = y + 1 == h.height;
         if !last {
             try input.row(&mut pixels, h);
-            filter_row(pixels.items(), scratch.items_mut(), next.items_mut());
+            filter_row(
+                mode,
+                pixels.items(),
+                scratch.items_mut(),
+                next.items_mut(),
+            );
         } else if try input.available() {
             fail .trailing;
         }
         let above = if y == 0 { curr.items() } else { prev.items() };
         let below = if last { curr.items() } else { next.items() };
-        dispatch vertical(
-            above,
-            curr.items(),
-            below,
-            scratch.items_mut(),
-        ) over 0..h.width on exec.simd;
+        combine_rows(mode, above, curr.items(), below, scratch.items_mut());
         let row = pixels.items_mut();
         let result = scratch.items();
         for i in 0..h.width {

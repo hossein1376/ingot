@@ -1,9 +1,39 @@
 # Streaming grayscale blur in Ingot
 
-[`pgmblur.blur`](main.ingot) reads one binary PGM image and writes a
-blurred image with the same dimensions and maximum sample value. The
-filter uses two masked SIMD kernels and space proportional to the width,
-independent of height.
+`pgmblur` reads one binary PGM image and writes a blurred image with the
+same dimensions and maximum sample value. It needs space proportional
+to the width, independent of height.
+
+## Command-line use
+
+Build the [standalone client](../../examples/pgmblur/main.ingot) from
+the repository root. Use shell redirection for files.
+
+```sh
+cargo build --locked --release --bin ingot
+target/release/ingot build examples/pgmblur -o target/pgmblur
+target/pgmblur < input.pgm > output.pgm
+target/pgmblur --simd - < input.pgm > vector.pgm
+```
+
+`pgmblur [--scalar|--seq|--simd] [-]` reads stdin with or without the
+optional dash. The CLI defaults to `--seq` based on the [benchmark](#benchmark).
+All three modes produce the same bytes. Only the image goes to stdout.
+Diagnostics go to stderr. A failed diagnostic write preserves the exit
+status.
+
+| Status | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Malformed P5 header, truncated raster or trailing input |
+| 2 | Invalid dimensions, unsupported maximum value or out-of-range sample |
+| 3 | Allocation failed |
+| 4 | Invalid arguments, detected before reading stdin |
+| 5 | Writing stdout failed |
+| 6 | Reading stdin failed |
+
+Discard the output on any failure. A [late error](#errors-and-partial-output)
+can leave a partial image.
 
 ## Using the library
 
@@ -25,7 +55,10 @@ pub fn main(env: &Env) -> void ! BlurErr {
 ```
 
 The caller supplies the reader, writer and allocator. The library releases
-its row storage on both success and failure.
+its row storage on both success and failure. [`blur`](main.ingot) keeps
+its SIMD default. To select a mode, import `pgmblur.blur_mode` and call
+`try blur_mode(env.stdin, env.stdout, env.heap, .seq);`. The other
+`pgmblur.Mode` values are `.scalar` and `.simd`.
 
 ## Image format
 
@@ -54,12 +87,15 @@ pixel. This also works for a single row, column or pixel.
 1  2  1
 ```
 
-Both kernels run on [`exec.simd`](../../docs/impl/kernels.md#masked-batches)
-over `0..width`. On the M4 each batch handles four columns. A mask
-limits loads and stores in the last batch to the remaining pixels.
-Rows need no padding. The horizontal kernel reads its neighbors with `at_clamped`
-and adds the left sample, twice the center and the right sample.
-The vertical kernel applies the same weights to three horizontal sums.
+The scalar implementation uses ordinary loops. The other two modes
+dispatch the same kernels over `0..width` on `exec.seq` or
+[`exec.simd`](../../docs/impl/kernels.md#masked-batches). The latter
+handles four columns per batch on the M4. A mask limits loads and stores
+in the last batch to the remaining pixels. Rows need no padding.
+
+The horizontal pass adds the left sample, twice the center and the right
+sample. Both kernel modes use `at_clamped` at the edges.
+The vertical pass applies the same weights to three horizontal sums.
 It rounds once with `(sum + 8) >> 4`. The maximum sums are 1020 and
 4080 respectively, so none of the wrapping operations can overflow.
 
@@ -88,6 +124,47 @@ writing the header. It checks for EOF before writing the final row. A
 later error can leave a header, complete rows or part of a write in the
 output. Discard that output if `blur` fails.
 
+## Benchmark
+
+The [benchmark script](../../scripts/bench_pgmblur.py) needs Python 3.9+
+and a release build of the compiler. It builds one optimized CLI and
+selects each implementation by flag. The scalar baseline uses the same
+`u32` scratch space and byte conversions as the kernels.
+
+```sh
+cargo build --locked --release --bin ingot
+python3 scripts/bench_pgmblur.py --rounds 12
+```
+
+Use `--size WIDTHxHEIGHT` repeatedly to supply other dimensions. The
+script generates seeded 8-bit images, warms up each mode and checks every
+output byte against the scalar warm-up. The order rotates through all
+six permutations every six rounds. Wall time includes process startup,
+cached file I/O, parsing, filtering and writing through process exit.
+Compilation, input generation, file setup and comparisons are untimed.
+
+Two runs on an Apple M4 Pro with macOS 27.2.1, LLVM 22.1.8 and Ingot
+`e678538` gave the following medians in milliseconds. Each cell covers
+12 invocations. All outputs matched.
+
+| Image | Run | Scalar | `exec.seq` | `exec.simd` |
+|---|---:|---:|---:|---:|
+| 1920×1080 | 1 | 7.62 | 7.38 | 9.48 |
+| 1920×1080 | 2 | 7.96 | 7.85 | 9.63 |
+| 4096×2160 | 1 | 22.76 | 21.20 | 30.46 |
+| 4096×2160 | 2 | 21.74 | 20.74 | 29.79 |
+| 4097×2160 | 1 | 19.86 | 18.83 | 28.16 |
+| 4097×2160 | 2 | 19.92 | 19.02 | 28.36 |
+| 8191×4096 | 1 | 61.79 | 58.23 | 92.71 |
+| 8191×4096 | 2 | 62.80 | 58.75 | 93.38 |
+
+`exec.seq` had the lowest median in every row. The mode names describe
+the Ingot source. LLVM also generated vector instructions for the
+vertical pass in the scalar and sequential paths. The explicit SIMD
+path used per-lane tests around memory accesses even on full batches.
+This suggests an optimization to investigate. The end-to-end timings
+alone cannot isolate the cost of those tests.
+
 ## Focused checks
 
 The [package tests](tests.ingot) exercise short reads, edge handling and
@@ -96,11 +173,14 @@ uses a 192 KiB fixed buffer. The [driver test](../../crates/driver/tests/cli.rs)
 compares the output byte for byte with a direct nine-sample calculation
 for widths 1 through 9 and larger images, including a raster larger than
 that buffer. The [IR test](../../crates/driver/tests/codegen_ir.rs) checks
-that both passes use vector arithmetic and masked stores.
+that both kernels have separate sequential and masked SIMD implementations.
 
 ```sh
 target/release/ingot check --all-targets packages/pgmblur
 target/release/ingot test packages/pgmblur
 target/release/ingot test --opt packages/pgmblur
+target/release/ingot check --all-targets examples/pgmblur
+target/release/ingot test examples/pgmblur
+target/release/ingot test --opt examples/pgmblur
 cargo test --release --locked -p ingot-driver --test cli --test test_cmd --test codegen_ir pgmblur
 ```

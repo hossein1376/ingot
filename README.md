@@ -16,8 +16,9 @@ The example below shows the language design. It still needs `std.simd`, file
 reading and `chunks`. For runnable examples, see
 [the word counter](conformance/programs/arena_list.ingot),
 [the JSON formatter](examples/jsonfmt/main.ingot),
-[the line counter](examples/linefreq/main.ingot) and
-[the PCM analyzer](examples/pcmstat/main.ingot).
+[the line counter](examples/linefreq/main.ingot),
+[the PCM analyzer](examples/pcmstat/main.ingot) and
+[the grayscale blur filter](examples/pgmblur/main.ingot).
 
 ```ingot
 import std.Env;
@@ -233,14 +234,26 @@ target/release/ingot test examples/pcmstat
 target/release/ingot test --opt examples/pcmstat
 ```
 
-The [`pgmblur` library](packages/pgmblur/README.md) filters a binary P5
-grayscale image as it streams from a reader to a writer. Its 3×3 blur
-runs two kernels on `exec.simd`, replicates edge pixels and rounds once
-after both passes. Five rows of storage suffice for any image height.
+The [`pgmblur` CLI](examples/pgmblur/main.ingot) reads one binary P5
+grayscale image from stdin and writes the blurred image to stdout.
+Its 3×3 filter replicates edge pixels and rounds once after two passes.
+Five rows of storage suffice for any image height.
+
+```sh
+target/release/ingot build examples/pgmblur -o target/pgmblur
+target/pgmblur < input.pgm > output.pgm
+```
+
+The CLI defaults to `--seq`, the fastest mode in the
+[M4 Pro benchmark](packages/pgmblur/README.md#benchmark). Use `--scalar`
+or `--simd` to compare the other implementations. See the [image format
+and exit statuses](packages/pgmblur/README.md#command-line-use).
 
 ```sh
 target/release/ingot test packages/pgmblur
 target/release/ingot test --opt packages/pgmblur
+target/release/ingot test examples/pgmblur
+target/release/ingot test --opt examples/pgmblur
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

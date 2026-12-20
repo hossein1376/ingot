@@ -1,0 +1,4 @@
+name = "pgmblur_cli"
+
+[deps]
+pgmblur = { path = "../../packages/pgmblur" }

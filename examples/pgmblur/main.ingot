@@ -1,0 +1,85 @@
+import pgmblur.BlurErr;
+import pgmblur.Mode;
+import pgmblur.blur_mode;
+import std.Env;
+import std.mem.eq;
+
+fn options(args: [][]u8) -> ?Mode {
+    if args.len < 2 || (args.len == 2 && eq(args[1], "-")) {
+        // The sequential kernel had the lowest median time in the M4 CLI benchmark.
+        return .some(.seq);
+    }
+    if args.len > 3 || (args.len == 3 && !eq(args[2], "-")) {
+        return .none;
+    }
+    if eq(args[1], "--scalar") {
+        return .some(.scalar);
+    }
+    if eq(args[1], "--seq") {
+        return .some(.seq);
+    }
+    if eq(args[1], "--simd") {
+        return .some(.simd);
+    }
+    return .none;
+}
+
+fn diagnostic(error: BlurErr) -> (u8, []u8) from static {
+    match error {
+        .header => { return (1, "pgmblur: invalid P5 header\n"); }
+        .truncated => { return (1, "pgmblur: truncated raster\n"); }
+        .trailing => { return (1, "pgmblur: trailing input\n"); }
+        .dimensions => { return (2, "pgmblur: invalid dimensions\n"); }
+        .maxval => { return (2, "pgmblur: maxval must be 1..255\n"); }
+        .sample => { return (2, "pgmblur: sample exceeds maxval\n"); }
+        .alloc(_) => { return (3, "pgmblur: allocation failed\n"); }
+        .write(_) => { return (5, "pgmblur: failed to write stdout\n"); }
+        .read(_) => { return (6, "pgmblur: failed to read stdin\n"); }
+    }
+}
+
+// Preserve the original status even when stderr is unavailable.
+fn report(env: &Env, status: u8, message: []u8) -> u8 {
+    env.stderr.write_all(message) catch _ => {};
+    return status;
+}
+
+pub fn main(env: &Env) -> u8 {
+    let mode = options(env.args) orelse {
+        return report(env, 4, "usage: pgmblur [--scalar|--seq|--simd] [-]\n");
+    };
+    blur_mode(env.stdin, env.stdout, env.heap, mode) catch e => {
+        let (status, message) = diagnostic(e);
+        return report(env, status, message);
+    };
+    return 0;
+}
+
+test "allocation failure has a distinct diagnostic" {
+    let (status, message) = diagnostic(.alloc(.out_of_memory));
+    @assert(status == 3 && eq(message, "pgmblur: allocation failed\n"));
+}
+
+test "options select the requested implementation before reading stdin" {
+    let defaults = [2][]u8.{ "pgmblur", "-" };
+    @assert((options(&defaults[..1]) orelse @panic("no args")) == .seq);
+    @assert((options(&defaults[..]) orelse @panic("dash")) == .seq);
+
+    let scalar = [3][]u8.{ "pgmblur", "--scalar", "-" };
+    let seq = [3][]u8.{ "pgmblur", "--seq", "-" };
+    let simd = [3][]u8.{ "pgmblur", "--simd", "-" };
+    for n in 2..4 {
+        @assert((options(&scalar[..n]) orelse @panic("scalar")) == .scalar);
+        @assert((options(&seq[..n]) orelse @panic("seq")) == .seq);
+        @assert((options(&simd[..n]) orelse @panic("simd")) == .simd);
+    }
+
+    let invalid = [3][]u8.{ "pgmblur", "--seq", "--scalar" };
+    if let .some(_) = options(&invalid[..]) {
+        @panic("conflicting flags");
+    }
+    let unknown = [2][]u8.{ "pgmblur", "--other" };
+    if let .some(_) = options(&unknown[..]) {
+        @panic("unknown flag");
+    }
+}
