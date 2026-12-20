@@ -773,3 +773,52 @@ Check ExportResults.snapshot_outcomes.
 Print Assumptions ExportResults.snapshots_valid.
 Print Assumptions ExportResults.snapshots_correct.
 Print Assumptions ExportResults.snapshot_outcomes.
+
+(* Replay phase 9 over bodies, independently of exported evidence. *)
+Require PhaseShared PhaseLive PhaseAfter PhaseResults PhaseControls.
+Print PhaseContracts.represented.
+Print PhaseResults.snapshots.
+Print PhaseResults.permission_result.
+Check PhaseShared.shared_claims.
+Check PhaseShared.shared_accepts.
+Check PhaseContracts.shared_count_allowed.
+Check PhaseContracts.suspended_count_denied.
+Check PhaseContracts.actual_read.
+Check PhaseShared.shared_replay.
+Check PhaseShared.shared_correct.
+Check PhaseLive.live_claims.
+Check PhaseLive.live_conflicts.
+Check PhaseLive.other_reader_blocks.
+Check PhaseLive.live_replay.
+Check PhaseLive.live_rejected.
+Check PhaseLive.stale_window.
+Check PhaseAfter.after_claims.
+Check PhaseAfter.after_accepts.
+Check PhaseAfter.sole_reservation.
+Check PhaseAfter.after_replay.
+Check PhaseAfter.after_correct.
+Check PhaseResults.correspondence.
+Check PhaseResults.decision_sound.
+Check PhaseResults.early_return.
+
+Print Assumptions PhaseShared.shared_claims.
+Print Assumptions PhaseShared.shared_accepts.
+Print Assumptions PhaseContracts.shared_count_allowed.
+Print Assumptions PhaseContracts.suspended_count_denied.
+Print Assumptions PhaseContracts.actual_read.
+Print Assumptions PhaseShared.shared_replay.
+Print Assumptions PhaseShared.shared_correct.
+Print Assumptions PhaseLive.live_claims.
+Print Assumptions PhaseLive.live_conflicts.
+Print Assumptions PhaseLive.other_reader_blocks.
+Print Assumptions PhaseLive.live_replay.
+Print Assumptions PhaseLive.live_rejected.
+Print Assumptions PhaseLive.stale_window.
+Print Assumptions PhaseAfter.after_claims.
+Print Assumptions PhaseAfter.after_accepts.
+Print Assumptions PhaseAfter.sole_reservation.
+Print Assumptions PhaseAfter.after_replay.
+Print Assumptions PhaseAfter.after_correct.
+Print Assumptions PhaseResults.correspondence.
+Print Assumptions PhaseResults.decision_sound.
+Print Assumptions PhaseResults.early_return.

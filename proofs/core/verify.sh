@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 work=$(mktemp -d "${TMPDIR:-/tmp}/ingot-core.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 python3 -B test_import.py
+python3 -B test_borrow_import.py
 python3 -B import_graphs.py "$work/Imported.v"
 python3 -B import_borrow.py "$work/PhaseData.v"
 set -- ReadAt Elision Bytes Storage Slices Witness Examples \
@@ -29,7 +30,7 @@ set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     ViewWorklist ViewSpace ViewInference ListLoopExamples ViewInferenceExamples \
     DynGraph DynAccess DynInference DynMutation DynStep DynSound DynPaths DynExamples \
     PhaseSyntax PhaseData PhaseFlow PhaseCheck PhaseTypes PhaseExec PhaseContracts PhaseShared \
-    PhaseLive PhaseAfter \
+    PhaseLive PhaseAfter PhaseResults PhaseControls \
     Audit
 for module do
     case "$module" in Imported|PhaseData) continue ;; esac
