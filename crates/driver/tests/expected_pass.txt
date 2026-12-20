@@ -560,6 +560,8 @@ ownership/move_out_of_borrow.ingot
 ownership/move_out_with_builtins.ingot
 ownership/moved_before_errdefer.ingot
 ownership/moved_but_deferred.ingot
+ownership/nested_payload_consumed.ingot
+ownership/nested_payload_leaked.ingot
 ownership/optional_if_let_consumes.ingot
 ownership/optional_match_consumes.ingot
 ownership/optional_none_not_consumed.ingot

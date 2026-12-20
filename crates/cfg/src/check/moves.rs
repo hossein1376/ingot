@@ -24,7 +24,7 @@ use ingot_diag::diagnostic::{Diagnostic, Edit};
 use ingot_diag::source::{Source, Sources, Span};
 use ingot_sema::defs::{DefId, ModuleId, Sema};
 use ingot_sema::sigs::{Declarations, Tri};
-use ingot_sema::ty::{TyKind, TypeId};
+use ingot_sema::ty::{Mutability, TyKind, TypeId};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub(super) fn check_cfg(
@@ -89,6 +89,15 @@ impl PathKey {
         }
     }
 
+    // Indirect places may alias, and every index has the same Elem key.
+    // Neither permits strong updates to variant knowledge.
+    fn tracks_variants(&self) -> bool {
+        !self
+            .proj
+            .iter()
+            .any(|s| matches!(s, Step::Deref | Step::Raw | Step::Elem))
+    }
+
     fn parent(&self) -> Option<PathKey> {
         if self.proj.is_empty() {
             None
@@ -145,7 +154,8 @@ struct Flow {
     facts: BTreeMap<PathKey, Fact>,
     /// Absent means every variant of the enum.
     vars: BTreeMap<PathKey, BTreeSet<u32>>,
-    /// Variants whose payloads are still linear obligations. Absent means none.
+    /// Variants whose payloads are still linear obligations. An explicit empty
+    /// set means discharged. A projection not yet tracked may hold any variant.
     live: BTreeMap<PathKey, BTreeSet<u32>>,
     poisoned: BTreeSet<PathKey>,
     /// Move spans that reach this path only across a back edge, with the loop they
@@ -154,6 +164,29 @@ struct Flow {
 }
 
 impl Flow {
+    /// At a join an untracked projection contributes all possible slots,
+    /// unless the value was moved or an enclosing variant is absent.
+    fn unknown_projection(&self, path: &PathKey) -> bool {
+        if path.proj.is_empty()
+            || self.live.contains_key(path)
+            || self.effective(path).0 == St::Moved
+        {
+            return false;
+        }
+        let mut parent = path.clone();
+        while let Some(step) = parent.proj.pop() {
+            if let Step::Payload(v) = step
+                && self
+                    .vars
+                    .get(&parent)
+                    .is_some_and(|vars| !vars.contains(&v))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     fn effective(&self, path: &PathKey) -> (St, BTreeSet<MoveSpan>) {
         if let Some(f) = self.facts.get(path) {
             return (f.st, f.sites.clone());
@@ -214,11 +247,14 @@ fn remove_under(flow: &mut Flow, path: &PathKey) {
     flow.loops.retain(|k, _| !under(path, k));
 }
 
-#[derive(Clone)]
-struct Brought {
+struct EnumState {
     vars: Option<BTreeSet<u32>>,
     live: BTreeSet<u32>,
 }
+
+/// Enum facts relative to a value being transferred, captured before its
+/// source is moved. An empty path refers to the value itself.
+type Brought = Vec<(Vec<Step>, EnumState)>;
 
 struct Note {
     role: &'static str,
@@ -285,7 +321,8 @@ impl<'a> Cx<'a> {
         let mut queued = BTreeSet::new();
         queue.push_back(start);
         queued.insert(start);
-        // Terminates. Each path is a local plus projections that occur in this CFG.
+        // Terminates. Paths follow CFG projections and finite by-value
+        // aggregates. Transferred facts never follow pointer indirections.
         // Each fact is one of three states. Site sets are drawn from the move spans
         // in the body, variant sets from the type's variants, live sets the same.
         // `join` only adds sites, loop records, variants, live slots and poison
@@ -634,10 +671,7 @@ impl<'a> Cx<'a> {
         let dest_ty = self.place_ty(place);
         let brought = match dest_ty {
             Some(ty) => self.brought(flow, value, ty),
-            None => Brought {
-                vars: None,
-                live: BTreeSet::new(),
-            },
+            None => Vec::new(),
         };
         // The overwrite and the move of the destination stay on the statement. A
         // copied place read is reported at the place, when lowering recorded one.
@@ -675,13 +709,10 @@ impl<'a> Cx<'a> {
         let new_val = args.get(1);
         // A slot behind a dereference is not a path this function owns, so the
         // value that comes out is a fresh value of the slot's type (any variant).
-        let old = self.captured_slot(flow, slot);
+        let old = self.brought_place(flow, slot);
         let new_brought = match new_val {
             Some(BuiltinArg::Value(op)) => self.brought_operand(flow, op),
-            _ => Brought {
-                vars: None,
-                live: BTreeSet::new(),
-            },
+            _ => Vec::new(),
         };
         // The place is read, then overwritten. Not a move, and not E1004.
         self.touch(flow, slot, span, defer, Touch::Read { whole: true });
@@ -725,12 +756,12 @@ impl<'a> Cx<'a> {
         let Some(BuiltinArg::Place(b)) = args.get(1) else {
             return;
         };
-        let ba = self.captured_slot(flow, a);
-        let bb = self.captured_slot(flow, b);
+        let ba = self.brought_place(flow, a);
+        let bb = self.brought_place(flow, b);
         self.touch(flow, a, span, defer, Touch::Read { whole: true });
         self.touch(flow, b, span, defer, Touch::Read { whole: true });
         if let Some(path) = path_key(dest) {
-            self.mark_init(flow, &path, self.fresh_empty());
+            self.mark_init(flow, &path, Vec::new());
         }
         if let Some(path) = path_key(a) {
             self.mark_init(flow, &path, bb);
@@ -760,7 +791,7 @@ impl<'a> Cx<'a> {
                 }
                 self.fresh(ty)
             }
-            None => self.fresh_empty(),
+            None => Vec::new(),
         };
         self.mark_init(flow, &path, brought);
     }
@@ -783,6 +814,24 @@ impl<'a> Cx<'a> {
             }
             Rvalue::Borrow { place, .. } | Rvalue::Reborrow { place, .. } => {
                 self.touch(flow, place, span, defer, Touch::Read { whole: true });
+                // The borrower may replace any part of the value. Invalidate
+                // the variants, leaving move and poison facts untouched.
+                if let Rvalue::Borrow {
+                    mutability: Mutability::Mut,
+                    ..
+                } = value
+                    && let Some(path) = path_key(place)
+                    && path.tracks_variants()
+                {
+                    flow.vars.retain(|k, _| *k != path && !under(&path, k));
+                    flow.live.retain(|k, _| *k != path && !under(&path, k));
+                    if path.proj.is_empty()
+                        && let Some(ty) = self.place_ty(place)
+                        && self.is_enum(ty)
+                    {
+                        flow.live.insert(path, self.linear_slots(ty));
+                    }
+                }
             }
             Rvalue::Aggregate { fields, .. } => {
                 for f in fields {
@@ -1109,25 +1158,6 @@ impl<'a> Cx<'a> {
         "a linear struct".to_string()
     }
 
-    /// What `@replace` / `@swap` take out of `slot`. A dereference is not state
-    /// this function tracks, so the value is fresh: the caller may see any variant.
-    fn captured_slot(&mut self, flow: &Flow, slot: &Place) -> Brought {
-        let through_deref = slot
-            .proj
-            .iter()
-            .any(|p| matches!(p, Projection::Deref | Projection::DerefRaw));
-        let Some(ty) = self.place_ty(slot) else {
-            return self.fresh_empty();
-        };
-        if through_deref {
-            return self.fresh(ty);
-        }
-        match path_key(slot) {
-            Some(path) => self.capture_path(flow, &path, ty),
-            None => self.fresh(ty),
-        }
-    }
-
     fn linear_struct_outside(&mut self, ty: TypeId) -> bool {
         let TyKind::Adt(def, _) = self.kind(ty) else {
             return false;
@@ -1178,6 +1208,15 @@ impl<'a> Cx<'a> {
         let Some(path) = path_key(place) else {
             return;
         };
+        if !path.tracks_variants() {
+            return;
+        }
+        if !path.proj.is_empty()
+            && !flow.live.contains_key(&path)
+            && let Some(ty) = self.place_ty(place)
+        {
+            flow.live.insert(path.clone(), self.linear_slots(ty));
+        }
         if holds {
             let mut set = BTreeSet::new();
             set.insert(variant);
@@ -1200,9 +1239,6 @@ impl<'a> Cx<'a> {
             if let Some(live) = flow.live.get_mut(&path) {
                 live.remove(&variant);
             }
-        }
-        if flow.live.get(&path).is_some_and(|s| s.is_empty()) {
-            flow.live.remove(&path);
         }
     }
 
@@ -1231,9 +1267,6 @@ impl<'a> Cx<'a> {
             && let Some(live) = flow.live.get_mut(&parent)
         {
             live.remove(&v);
-            if live.is_empty() {
-                flow.live.remove(&parent);
-            }
         }
         let mut sites = BTreeSet::new();
         if span != Span::default() {
@@ -1283,18 +1316,18 @@ impl<'a> Cx<'a> {
                 },
             );
         }
-        match brought.vars {
-            Some(v) => {
-                flow.vars.insert(path.clone(), v);
-            }
-            None => {
-                flow.vars.remove(path);
-            }
+        flow.vars.remove(path);
+        flow.live.remove(path);
+        if !path.tracks_variants() {
+            return;
         }
-        if brought.live.is_empty() {
-            flow.live.remove(path);
-        } else {
-            flow.live.insert(path.clone(), brought.live);
+        for (steps, state) in brought {
+            let mut dest = path.clone();
+            dest.proj.extend(steps);
+            if let Some(vars) = state.vars {
+                flow.vars.insert(dest.clone(), vars);
+            }
+            flow.live.insert(dest, state.live);
         }
     }
 
@@ -1307,7 +1340,10 @@ impl<'a> Cx<'a> {
             return false;
         }
         if self.is_enum(ty) {
-            return flow.live.get(path).is_some_and(|s| !s.is_empty());
+            return match flow.live.get(path) {
+                Some(slots) => !slots.is_empty(),
+                None => !path.proj.is_empty() && self.counts_linear(ty),
+            };
         }
         if self.split(flow, path) {
             for (step, fty) in self.children(ty) {
@@ -1329,21 +1365,35 @@ impl<'a> Cx<'a> {
     fn brought(&mut self, flow: &Flow, value: &Rvalue, dest_ty: TypeId) -> Brought {
         match value {
             Rvalue::Use(Operand::Place(p, _)) => self.brought_place(flow, p),
-            Rvalue::Aggregate {
-                kind: AggregateKind::Variant { index, .. },
-                ..
-            } => {
-                let index = *index as u32;
-                let mut vars = BTreeSet::new();
-                vars.insert(index);
-                let mut live = BTreeSet::new();
-                if self.linear_slots(dest_ty).contains(&index) {
-                    live.insert(index);
+            Rvalue::Aggregate { kind, fields, .. } => {
+                let mut out = Vec::new();
+                if let AggregateKind::Variant { index, .. } = kind {
+                    let v = *index as u32;
+                    let mut live = self.linear_slots(dest_ty);
+                    live.retain(|slot| *slot == v);
+                    out.push((
+                        Vec::new(),
+                        EnumState {
+                            vars: Some(BTreeSet::from([v])),
+                            live,
+                        },
+                    ));
                 }
-                Brought {
-                    vars: Some(vars),
-                    live,
+                for (i, field) in fields.iter().enumerate() {
+                    let step = match kind {
+                        AggregateKind::Struct(_) | AggregateKind::Closure(_) => {
+                            Step::Field(i as u32)
+                        }
+                        AggregateKind::Tuple => Step::Tuple(i as u32),
+                        AggregateKind::Variant { index, .. } => Step::Payload(*index as u32),
+                        AggregateKind::Array => break, // Elements share a path.
+                    };
+                    for (mut path, state) in self.brought_operand(flow, field) {
+                        path.insert(0, step);
+                        out.push((path, state));
+                    }
                 }
+                out
             }
             _ => self.fresh(dest_ty),
         }
@@ -1352,40 +1402,53 @@ impl<'a> Cx<'a> {
     fn brought_operand(&mut self, flow: &Flow, op: &Operand) -> Brought {
         match op {
             Operand::Place(p, _) => self.brought_place(flow, p),
-            Operand::Const(_) => self.fresh_empty(),
+            Operand::Const(_) => Vec::new(),
         }
     }
 
     fn brought_place(&mut self, flow: &Flow, place: &Place) -> Brought {
-        match path_key(place).zip(self.place_ty(place)) {
-            Some((path, ty)) => self.capture_path(flow, &path, ty),
-            None => self.fresh_empty(),
+        let Some(ty) = self.place_ty(place) else {
+            return Vec::new();
+        };
+        match path_key(place) {
+            Some(path) => self.capture_path(flow, &path, ty),
+            None => self.fresh(ty),
         }
     }
 
     fn capture_path(&mut self, flow: &Flow, path: &PathKey, ty: TypeId) -> Brought {
-        if self.is_enum(ty) {
-            Brought {
-                vars: flow.vars.get(path).cloned(),
-                live: flow.live.get(path).cloned().unwrap_or_default(),
-            }
-        } else {
-            self.fresh_empty()
+        let mut out = Vec::new();
+        if !path.tracks_variants() || (self.is_enum(ty) && !flow.live.contains_key(path)) {
+            return self.fresh(ty);
         }
+        // Keys under a path are contiguous in projection order.
+        for (src, live) in flow.live.range(path.clone()..) {
+            if src != path && !under(path, src) {
+                break;
+            }
+            let relative = &src.proj[path.proj.len()..];
+            out.push((
+                relative.to_vec(),
+                EnumState {
+                    vars: flow.vars.get(src).cloned(),
+                    live: live.clone(),
+                },
+            ));
+        }
+        out
     }
 
     fn fresh(&mut self, ty: TypeId) -> Brought {
-        Brought {
-            vars: None,
-            live: self.linear_slots(ty),
+        if !self.is_enum(ty) {
+            return Vec::new();
         }
-    }
-
-    fn fresh_empty(&self) -> Brought {
-        Brought {
-            vars: None,
-            live: BTreeSet::new(),
-        }
+        vec![(
+            Vec::new(),
+            EnumState {
+                vars: None,
+                live: self.linear_slots(ty),
+            },
+        )]
     }
 
     fn linear_slots(&mut self, ty: TypeId) -> BTreeSet<u32> {
@@ -1985,6 +2048,9 @@ fn join(a: &Flow, b: &Flow) -> Flow {
     lkeys.extend(a.live.keys().cloned());
     lkeys.extend(b.live.keys().cloned());
     for k in lkeys {
+        if a.unknown_projection(&k) || b.unknown_projection(&k) {
+            continue;
+        }
         let mut u = BTreeSet::new();
         if let Some(x) = a.live.get(&k) {
             u.extend(x.iter().copied());
@@ -1992,9 +2058,7 @@ fn join(a: &Flow, b: &Flow) -> Flow {
         if let Some(y) = b.live.get(&k) {
             u.extend(y.iter().copied());
         }
-        if !u.is_empty() {
-            out.live.insert(k, u);
-        }
+        out.live.insert(k, u);
     }
     let mut lkeys = BTreeSet::new();
     lkeys.extend(a.loops.keys().cloned());

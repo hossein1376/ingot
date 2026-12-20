@@ -1,0 +1,25 @@
+//! expect: accept
+//! section: 10, 11
+
+linear struct Token {
+    id: i64,
+}
+
+impl Token {
+    fn release(self: Token) {
+        let Token.{ id: _ } = self;
+    }
+}
+
+// One path transfers the whole optional value. On the other, the payload
+// has either been consumed or was absent. No token remains at the join.
+fn finish(pair: (Token, ?Token), hand_off: bool) -> ?Token {
+    pair.0.release();
+    var result: ?Token = .none;
+    if hand_off {
+        result = pair.1;
+    } else if let .some(t) = pair.1 {
+        t.release();
+    }
+    return result;
+}

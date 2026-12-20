@@ -365,6 +365,133 @@ fn one_arm(o: Tri) -> i32 {{
 }
 
 #[test]
+fn enum_obligations_follow_results_tuples_and_fields() {
+    let src = format!(
+        "{TOKEN}
+enum Value {{ token: Token, number: i64 }}
+enum Error {{ no }}
+linear struct Rejected {{ value: Value }}
+
+fn make() -> Value ! Error {{ return .token(Token.make(1)); }}
+fn by_catch() {{
+    let result = make() catch _ => {{ return; }};
+    _ = &result;
+}}
+fn from_pair(pair: (Value, i64), ok: bool) -> Value ! Error {{
+    let (root, _) = pair;
+    if !ok {{ fail .no; }}
+    return root;
+}}
+fn recover(f: Rejected) {{
+    let Rejected.{{ value }} = f;
+    _ = &value;
+}}
+fn valid_recovery(f: Rejected) {{
+    let Rejected.{{ value }} = f;
+    match value {{
+        .token(t) => {{ t.release(); }}
+        .number(_) => {{}}
+    }}
+}}
+fn known_number(flag: bool) {{
+    let maybe: ?Value = if flag {{ .some(.number(1)) }} else {{ .none }};
+    let n = maybe orelse {{ return; }};
+    _ = &n;
+}}
+"
+    );
+    expect(
+        "nested-enums",
+        &src,
+        &[
+            "E1003 `result` is not consumed; no consuming function `result` scope_end=`}`",
+            "E1003 `root` is not consumed; no consuming function `root` scope_end=`fail .no;`",
+            "E1003 `value` is not consumed; no consuming function `value` scope_end=`}`",
+        ],
+    );
+}
+
+#[test]
+fn an_unseen_optional_field_can_still_hold_a_token() {
+    let src = format!(
+        "{TOKEN}
+linear struct Pair {{ token: Token, maybe: ?Token }}
+fn partial(p: Pair, flag: bool) {{
+    p.token.release();
+    if flag {{
+        if let .some(t) = p.maybe {{ t.release(); }}
+    }}
+}}
+fn overwrite(p: &mut Pair) {{ p.maybe = .none; }}
+fn complete(p: Pair) {{
+    p.token.release();
+    if let .some(t) = p.maybe {{ t.release(); }}
+}}
+fn known_empty(t: Token) {{
+    let p = Pair.{{ token: t, maybe: .none }};
+    let x = p.maybe;
+    p.token.release();
+    _ = &x;
+}}
+"
+    );
+    expect(
+        "optional-field",
+        &src,
+        &[
+            "E1003 `p` is not consumed; no consuming function `p` scope_end=`}`",
+            "E1004 assignment overwrites a linear value `p.maybe = .none;`",
+        ],
+    );
+}
+
+#[test]
+fn mutation_and_index_aliases_do_not_preserve_an_empty_variant() {
+    let src = format!(
+        "{TOKEN}
+enum Item {{ empty, full: Token }}
+linear struct Pair {{ first: Token, other: Item }}
+fn take(x: Item) {{
+    match x {{
+        .empty => {{}}
+        .full(t) => {{ t.release(); }}
+    }}
+}}
+fn fill(x: &mut Item, t: Token) {{
+    take(@replace(&mut x.*, .full(t)));
+}}
+fn stale(x: Token, t: Token) {{
+    var p = Pair.{{ first: x, other: .empty }};
+    fill(&mut p.other, t);
+    p.first.release();
+}}
+fn aliases(x: Token) {{
+    var a = [2]Item.{{ Item.empty, Item.full(x) }};
+    take(@replace(&mut a[0], .empty));
+    let v = @replace(&mut a[1], .empty);
+    _ = &v;
+    for item in a {{ take(item); }}
+}}
+fn overwrite(x: Token) {{
+    var a = [2]Item.{{ Item.empty, Item.full(x) }};
+    take(@replace(&mut a[0], .empty));
+    a[1] = .empty;
+    for item in a {{ take(item); }}
+}}
+"
+    );
+    expect(
+        "variant-aliases",
+        &src,
+        &[
+            "E1003 `p` is not consumed; no consuming function `p` scope_end=`}`",
+            "E1003 `v` is not consumed; no consuming function `v` scope_end=`}`",
+            "E1004 assignment overwrites a linear value `a[1] = .empty;`",
+        ],
+    );
+}
+
+#[test]
 fn results_are_consumed_on_every_arm() {
     let src = format!(
         "{TOKEN}

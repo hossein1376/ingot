@@ -1,0 +1,44 @@
+//! expect: reject
+//! section: 10, 11
+
+linear struct Token {
+    id: i64,
+}
+
+impl Token {
+    fn release(self: Token) {
+        let Token.{ id: _ } = self;
+    }
+}
+
+enum Item {
+    number: i64,
+    row: Token,
+}
+
+enum Error {
+    missing,
+}
+
+fn read(item: Item) -> Item ! Error {
+    return item;
+}
+
+// Handling the outer result transfers the inner obligation to the caller.
+fn leak(item: Item) {
+    let value = read(item) catch _ => { return; }; //~ E1003
+    match &value {
+        .number(_) => {}
+        .row(_) => {}
+    }
+}
+
+// The untouched branch may still own the second token.
+fn partial(pair: (Token, ?Token), consume: bool) { //~ E1003
+    pair.0.release();
+    if consume {
+        if let .some(t) = pair.1 {
+            t.release();
+        }
+    }
+}

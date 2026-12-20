@@ -86,11 +86,17 @@ Transfer:
 | Statement | Effect |
 |---|---|
 | storage start of `x` | `x` is *moved* (it holds nothing yet). A parameter and a `scope` local arrive holding their value: *init* |
-| `π = ...` | `π` and everything under it become *init*. If the value is a variant aggregate of variant `v`, `π` may hold only `v`; otherwise it may hold every variant |
+| `π = ...` | `π` and everything under it become *init*. A constructor records its variant, a move transfers known variants, and an unknown value may hold every variant |
 | the variant record `π is v` (pipeline.md §5) | `π` may hold only `v` |
 | the variant record `π is not v` | `π` may no longer hold `v` |
 | a use of `π` marked **move** | `π` becomes *moved*. Everything under it too |
-| a use marked **copy**, or a borrow | no change |
+| a use marked **copy**, or a shared borrow | no change |
+| an exclusive borrow of `π` | forget known variants at and below `π` because the borrower can replace the value |
+
+Variant facts apply to locals and their by-value fields and payloads.
+All indices share the path `[_]`, and dereferences may alias. Treat
+values read through either as unknown. For example, replacing `a[0]`
+with `.none` tells the checker nothing about the old value of `a[1]`.
 
 **The payload of a variant that a path cannot hold is no value.** The checks below
 ignore `π.w` when `π` may not hold `w`, and an enum path stands for its payloads: an
@@ -103,6 +109,23 @@ That is why lowering moves the payload of the chosen variant of a `T ! E` (pipel
 arms, and so does `if let .some(t) = o { t.release(); }`, whose other path holds `none`.
 `o` stays usable in the `.none` arm. `let o: ?Token = .none;` needs no consuming,
 and a `?Token` returned by a call may hold either variant, so it must be consumed.
+
+Keep track of which variants still carry a linear obligation separately
+from which variants are possible. A field or payload that has never been
+inspected may contain any linear variant of its type. An explicitly empty
+set of obligations means that every possible payload is absent, consumed
+or discardable. At a join, take the union of the obligations from each
+incoming path, excluding paths where the enclosing variant is absent.
+Moving an aggregate transfers its nested obligations with
+it and leaves its siblings alone.
+
+For example, after moving the first field of `(Token, ?Token)`, the
+second field might still own a token. [Handling it on only one branch](../../conformance/ownership/nested_payload_leaked.ingot)
+can leak it. [Moving it on one branch and consuming any present token
+on the other](../../conformance/ownership/nested_payload_consumed.ingot)
+leaves no obligation in the pair. The Core [subtree move theorem](../../proofs/core/AggregatePlaces.v)
+specifies the transfer for concrete shapes. Compiler tests cover the
+approximation at joins.
 
 Checks:
 

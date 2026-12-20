@@ -29,6 +29,16 @@ fn through_field(r: &mut Pair) {
     r.*.t = Token.make(3); //~ E1004
 }
 
+enum Item {
+    number: i64,
+    row: Token,
+}
+
+// The borrowed slot may still hold a row, even when the new value is a number.
+fn through_enum(slot: &mut Item) {
+    slot.* = .number(0); //~ E1004
+}
+
 fn through_local_field() {
     var p = Pair.{ t: Token.make(1) };
     p.t = Token.make(4); //~ E1004
