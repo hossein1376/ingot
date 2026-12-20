@@ -3687,6 +3687,14 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 _ => TypeId(0),
             },
         };
+        // Ordinary uses of void locals need no storage. A borrow still
+        // needs a stable, non-null address, including the slot of @replace.
+        if ty == self.cg.program.decls.types.void && matches!(place.base, PlaceBase::Local(_)) {
+            let slot = format!("{addr} = alloca {{}}, align 1");
+            if !self.entry_allocas.contains(&slot) {
+                self.entry_allocas.push(slot);
+            }
+        }
         for proj in &place.proj {
             let next = self.project_type(ty, proj)?;
             let next = self.cg.resolve_ty(next);
@@ -4902,6 +4910,33 @@ impl<'a, 'p> FnGen<'a, 'p> {
         };
         let type_arg = type_arg.map(|t| self.cg.resolve_ty(t));
         match name {
+            "replace" => {
+                use ingot_cfg::BuiltinArg;
+                let [BuiltinArg::Place(slot), BuiltinArg::Value(new)] = args else {
+                    return Err(BuildError::Internal(
+                        "`@replace` requires a slot and a value".to_string(),
+                    ));
+                };
+                // Lowering has already checked the indices and snapshotted the
+                // operands. Use the slot's full in-memory type, including any
+                // enum payload or niche, without passing through a call ABI.
+                let ty = self.place_type(slot)?;
+                let ll = self.cg.llvm_ty(ty)?;
+                if self.cg.layout(ty)?.size == 0 {
+                    return Ok(("zeroinitializer".to_string(), ll));
+                }
+                let addr = self.place_addr(slot)?;
+                let (value, value_ll) = self.value(new)?;
+                if value_ll != ll || self.cg.llvm_ty(result_ty)? != ll {
+                    return Err(BuildError::Internal(
+                        "inconsistent types for `@replace`".to_string(),
+                    ));
+                }
+                let old = self.fresh_tmp();
+                self.emit(format!("{old} = load {ll}, ptr {addr}"));
+                self.emit(format!("store {ll} {value}, ptr {addr}"));
+                Ok((old, ll))
+            }
             "forget" => {
                 let op = arg(0)
                     .ok_or_else(|| BuildError::Internal("forget without a value".to_string()))?;

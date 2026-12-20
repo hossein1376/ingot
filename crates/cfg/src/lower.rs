@@ -5324,7 +5324,26 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             }
             "replace" => {
                 let target = args.first().copied()?;
-                let place = self.place_of_borrow_arg(target)?;
+                // Capture the checked address before the RHS. Borrow a named
+                // &mut argument again instead of moving it into the builtin.
+                let place = if self.is_place_expr(target) {
+                    self.expr_place(target)?.deref()
+                } else {
+                    self.place_of_borrow_arg(target)?
+                };
+                let slot = self.new_temp(self.ty(target), self.span(target));
+                self.cfg.replace_slots.insert(slot, place.clone());
+                self.emit_at(
+                    StmtKind::Assign {
+                        place: Place::local(slot),
+                        value: Rvalue::Borrow {
+                            place,
+                            mutability: Mutability::Mut,
+                            two_phase: true,
+                        },
+                    },
+                    self.span(target),
+                );
                 let v = args.get(1).copied()?;
                 let vt = self.ty(v);
                 let vop = self.lower_expr(v)?;
@@ -5334,7 +5353,10 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                         name: "replace".to_string(),
                         type_arg: Some(ty),
                         type_arg_name: Some(self.ty_name(ty)),
-                        args: vec![BuiltinArg::Place(place), BuiltinArg::Value(vop)],
+                        args: vec![
+                            BuiltinArg::Place(Place::local(slot).deref()),
+                            BuiltinArg::Value(vop),
+                        ],
                     },
                     ty,
                     span,

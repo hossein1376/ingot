@@ -1,0 +1,52 @@
+import std.Env;
+import std.sync.LoadOrder;
+
+fn indexed(xs: []mut i64, i: i64, value: i64) -> i64 {
+    return @replace(&mut xs[i], value);
+}
+
+fn next(counter: &mut i64) -> i64 {
+    counter.* += 1;
+    return counter.*;
+}
+
+fn replaced_order(p: *mut i64) -> i64 {
+    var order: LoadOrder = .relaxed;
+    _ = @replace(&mut order, .acquire);
+    unsafe("the caller passes a live aligned i64") {
+        return @atomic_load(p, order);
+    }
+}
+
+copy struct Empty {}
+
+fn tick(count: &mut i64) {
+    count.* += 1;
+}
+
+pub fn main(env: &Env) -> u8 {
+    var xs = [2]i64.{ 10, 20 };
+    if env.args.len > 1 {
+        _ = indexed(&mut xs[..], env.args.len, 42);
+        return 3;
+    }
+    var counter: i64 = 0;
+    let old = @replace(&mut xs[next(&mut counter)], next(&mut counter));
+    @assert(counter == 2 && old == 20 && xs[1] == 2);
+    @assert(indexed(&mut xs[..], 1, 42) == 2 && xs[1] == 42);
+
+    let n: i64 = 7;
+    var opt: ?&i64 = .some(&n);
+    let was = @replace(&mut opt, .none);
+    @assert((was orelse { return 1; }).* == 7);
+    if let .some(_) = opt {
+        return 2;
+    }
+    var empty = Empty.{};
+    _ = @replace(&mut empty, Empty.{});
+    var unit = tick(&mut counter);
+    @replace(&mut unit, tick(&mut counter));
+    @assert(counter == 4);
+    @assert(replaced_order(&mut xs[0] as *mut i64) == 10);
+    return 0;
+}

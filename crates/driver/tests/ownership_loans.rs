@@ -225,6 +225,86 @@ fn f(text: []u8) -> i64 {
 }
 
 #[test]
+fn replace_borrows_the_checked_slot_until_the_write() {
+    expect(
+        "replace-ok",
+        "fn read(x: &i64) -> i64 { return x.*; }
+linear struct Token { id: i32 }
+fn f(p: &mut i64) {
+    var x: i64 = 3;
+    for i in 0..3 {
+        _ = @replace(&mut x, read(&x) + i);
+        _ = @replace(p, p.* + x);
+    }
+    _ = @replace(p, 5);
+    var empty: ?Token = .none;
+    let old = @replace(&mut empty, .none);
+    _ = &old;
+}
+",
+        &[],
+    );
+    expect(
+        "replace-conflicts",
+        "fn retarget() {
+    var numbers = [2]i64.{ 1, 2 };
+    var fewer = [1]i64.{ 9 };
+    var xs = &mut numbers[..];
+    _ = @replace(&mut xs[1], @replace(&mut xs, &mut fewer[..])[0]);
+}
+fn compete(p: &mut i64) {
+    _ = @replace(p, @replace(p, 2));
+}
+fn existing() -> i64 {
+    var n: i64 = 3;
+    let alias = &n;
+    return @replace(&mut n, alias.*);
+}
+struct Node { n: i64, p: &i64 }
+fn survive() {
+    let seed: i64 = 0;
+    var x = Node.{ n: 1, p: &seed };
+    _ = @replace(&mut x, Node.{ n: 3, p: &x.n });
+}
+",
+        &[
+            "E1102 `xs` is borrowed exclusively while borrowed `&mut xs` borrow=`&mut xs[1]` later_use=`@replace(&mut xs[1], @replace(&mut xs, &mut fewer[..])[0])`",
+            "E1102 `p.*` is borrowed exclusively while borrowed `p` borrow=`p` later_use=`@replace(p, @replace(p, 2))`",
+            "E1102 `n` is borrowed exclusively while borrowed `&mut n` borrow=`&n` later_use=`alias.*`",
+            "E1102 `x` is borrowed exclusively while borrowed `&mut x` borrow=`&x.n` later_use=`@replace(&mut x, Node.{ n: 3, p: &x.n })`",
+        ],
+    );
+}
+
+#[test]
+fn exclusive_argument_reborrows_respect_shared_holders() {
+    let src = "struct Hold { slot: &mut i64, items: []mut i64 }
+fn set(x: &mut i64) { x.* = 3; }
+fn clear(xs: []mut i64) { xs[0] = 0; }
+fn edit(h: &Hold) {
+    _ = @replace(h.slot, 3);
+    set(h.slot);
+    clear(h.items);
+}
+";
+    let analysis = analyze_main("shared-holder", src);
+    let got: Vec<_> = analysis
+        .diagnostics
+        .iter()
+        .map(|d| (d.code, text_of(&analysis, &d.file, d.span)))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("E0610", "h.slot".to_string()),
+            ("E0610", "h.slot".to_string()),
+            ("E0610", "h.items".to_string()),
+        ]
+    );
+    expect("exclusive-holder", &src.replace("&Hold", "&mut Hold"), &[]);
+}
+
+#[test]
 fn two_phase_borrows() {
     expect(
         "two-ok",

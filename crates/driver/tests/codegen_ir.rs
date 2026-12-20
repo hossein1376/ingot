@@ -156,6 +156,15 @@ fn match_else_lowers_even_without_other_patterns() {
     }
 }
 
+#[test]
+fn replace_checks_the_slot_and_invalidates_the_old_known_variant() {
+    let ir = ir_of("replace.ingot");
+    let indexed = function_of(&ir, "indexed");
+    assert!(indexed.contains("std.sys.rt.trap"), "{indexed}");
+    let order = function_of(&ir, "replaced_order");
+    assert!(order.contains("acquire"), "{order}");
+}
+
 /// Pipeline section 7: an atomic builtin is one instruction with the given order, and
 /// an order that is not known becomes a branch over its values, one instruction each.
 #[test]

@@ -830,6 +830,31 @@ fn the_tests_of_a_dependency_are_not_built_or_run() {
 }
 
 #[test]
+fn replace_executes_once_and_preserves_bounds_checks() {
+    let dir = scratch("replace");
+    write(&dir, "ingot.toml", "name = \"prog\"\n");
+    write(&dir, "main.ingot", include_str!("ir/replace.ingot"));
+    for fast in BOTH {
+        let args = if fast {
+            &["build", "--fast"][..]
+        } else {
+            &["build"][..]
+        };
+        let output = command(args, &dir).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let exe = dir.join("target/ingot/prog");
+        let ok = Command::new(&exe).output().unwrap();
+        assert!(ok.status.success(), "{ok:?}");
+        let bad = Command::new(&exe).arg("out-of-bounds").output().unwrap();
+        assert_eq!(bad.status.code(), Some(101), "{bad:?}");
+        assert!(
+            String::from_utf8_lossy(&bad.stderr).contains("T01"),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
 fn build_and_run_still_build_no_test_code() {
     for fast in BOTH {
         let dir = scratch(&format!("noteststuff-{fast}"));

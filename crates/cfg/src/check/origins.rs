@@ -895,6 +895,10 @@ impl<'a> Cx<'a> {
         let Some(BuiltinArg::Place(slot)) = args.first() else {
             return OriginSet::new();
         };
+        let slot = slot
+            .root()
+            .and_then(|l| self.cfg.replace_slots.get(&l))
+            .unwrap_or(slot);
         let old = self.read_place(flow, slot);
         let vset = match args.get(1) {
             Some(BuiltinArg::Value(op)) => self.eval_operand(flow, op),
@@ -2730,6 +2734,7 @@ mod tests {
             error_name: None,
             params: Vec::new(),
             locals: Vec::new(),
+            replace_slots: Default::default(),
             blocks: Vec::new(),
             entry: 0,
             closure_ty: None,

@@ -321,7 +321,17 @@ impl Checker<'_, '_, '_> {
                 callee,
                 args,
                 args_span,
-            } => self.call(e, *callee, args, *args_span, hint),
+            } => {
+                let call = self.call(e, *callee, args, *args_span, hint);
+                if let ExprRes::Call(info) = &call.1
+                    && !matches!(info.callee, Callee::Variant(_))
+                {
+                    for &arg in args {
+                        self.check_reborrow(arg);
+                    }
+                }
+                call
+            }
             ExprKind::Index {
                 base,
                 index,

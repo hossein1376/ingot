@@ -298,8 +298,11 @@ A loan `L` is **live** at a point if it is in the least set satisfying:
 The second half matters: a borrow of a container keeps the container's own borrows
 alive, even though the container variable is never named again.
 
-A two-phase exclusive borrow counts as a **shared** loan from its creation until the
-call terminator that activates it, and as exclusive from then on.
+A two-phase exclusive borrow counts as a **shared** loan from its creation until
+activation, and as exclusive from then on. A call activates at its terminator.
+For `@replace`, the builtin statement activates the borrow of the destination.
+Its temporary holds the address only until that statement. The result carries
+the origins of the old value (§4.5).
 
 An ordinary automatic exclusive method receiver requests shared access at
 reservation. It also conflicts with any overlapping loan of exclusive kind,

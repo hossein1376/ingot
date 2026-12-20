@@ -438,6 +438,14 @@ impl<'a> Cx<'a> {
         if !loan.two_phase {
             return true;
         }
+        // The only use of this temporary is the @replace write. While
+        // evaluating its RHS the new loan permits reads, never other writes.
+        if held
+            .sole_holder
+            .is_some_and(|l| self.act.replacements.get(&l) == Some(&loan.id))
+        {
+            return false;
+        }
         let Some((act, after)) = self.act.by_loan.get(&loan.id) else {
             return true;
         };
@@ -841,6 +849,18 @@ impl<'a> Cx<'a> {
         }
         if name == "replace" {
             if let Some(BuiltinArg::Place(p)) = args.first() {
+                if let Some(id) = p.root().and_then(|l| self.act.replacements.get(&l)) {
+                    let loan = &self.origins.loans[*id as usize];
+                    out.push(Access {
+                        kind: Kind::Excl,
+                        local: loan.local,
+                        steps: loan.proj.clone(),
+                        name: types.loan_name(loan),
+                        span: loan.span,
+                        killed: BTreeSet::new(),
+                        except: Some(loan.id),
+                    });
+                }
                 self.place_access(types, p, Kind::Move, span, false, out);
                 self.place_access(types, p, Kind::Assign, span, true, out);
             }
@@ -1592,12 +1612,20 @@ struct Activations {
     by_loan: BTreeMap<u32, (usize, BTreeSet<usize>)>,
     /// Creation sites mapped to the temporary moved by their automatic receiver call.
     receivers: BTreeMap<(usize, usize), Local>,
+    /// @replace activates at its builtin statement, not a call terminator.
+    replacements: BTreeMap<Local, u32>,
 }
 
 fn activations(cfg: &Cfg, loans: &[Loan]) -> Activations {
     let mut out = Activations::default();
     for loan in loans {
         if !loan.two_phase || loan.kind != Mutability::Mut {
+            continue;
+        }
+        if let Some(holder) = creation_holder(cfg, loan)
+            && cfg.replace_slots.contains_key(&holder)
+        {
+            out.replacements.insert(holder, loan.id);
             continue;
         }
         let Some(block) = activation_block(cfg, loan) else {

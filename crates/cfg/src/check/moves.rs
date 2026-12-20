@@ -675,7 +675,7 @@ impl<'a> Cx<'a> {
         };
         // The overwrite and the move of the destination stay on the statement. A
         // copied place read is reported at the place, when lowering recorded one.
-        self.use_rvalue(flow, value, read_span.unwrap_or(span), defer);
+        self.use_rvalue(flow, place, value, read_span.unwrap_or(span), defer);
         if let Some(path) = path_key(place) {
             if let Some(ty) = dest_ty
                 && !through_raw(&path)
@@ -706,6 +706,10 @@ impl<'a> Cx<'a> {
         let Some(BuiltinArg::Place(slot)) = args.first() else {
             return;
         };
+        let slot = slot
+            .root()
+            .and_then(|l| self.cfg.replace_slots.get(&l))
+            .unwrap_or(slot);
         let new_val = args.get(1);
         // A slot behind a dereference is not a path this function owns, so the
         // value that comes out is a fresh value of the slot's type (any variant).
@@ -799,6 +803,7 @@ impl<'a> Cx<'a> {
     fn use_rvalue(
         &mut self,
         flow: &mut Flow,
+        dest: &Place,
         value: &Rvalue,
         span: Span,
         defer: Option<DeferCopy>,
@@ -816,10 +821,15 @@ impl<'a> Cx<'a> {
                 self.touch(flow, place, span, defer, Touch::Read { whole: true });
                 // The borrower may replace any part of the value. Invalidate
                 // the variants, leaving move and poison facts untouched.
+                // An @replace address cannot escape. Its one mutation is
+                // handled exactly at the builtin by assign_replace.
                 if let Rvalue::Borrow {
                     mutability: Mutability::Mut,
                     ..
                 } = value
+                    && !dest
+                        .root()
+                        .is_some_and(|l| self.cfg.replace_slots.contains_key(&l))
                     && let Some(path) = path_key(place)
                     && path.tracks_variants()
                 {

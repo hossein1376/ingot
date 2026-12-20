@@ -316,6 +316,12 @@ Lowering must do the following, because the checker's rules are stated on the re
   receiver, a `spawn` or `dispatch` argument or a `for` iterand becomes the two-phase
   reborrow `&mut p.*` in the same way (§12), whatever the place: a local, a field or a
   dereference.
+* **`@replace(&mut p, v)`** evaluates and checks the place once, then saves its
+  address in a fresh two-phase borrow before evaluating `v`. Passing an existing
+  `&mut T` reborrows its referent. The builtin statement activates the borrow,
+  reads the old value and stores the new one through the saved address. Keep the
+  original place for move, origin and range analysis. If evaluating `v` exits
+  early, the borrow ends without a write.
 * **`match`** becomes switches on tags and comparisons. Bindings are moves, copies or
   borrows of the payload place according to the scrutinee (`v`, `&v`, `&mut v`). An arm
   with a guard binds by shared borrow, tests the guard, and only then moves or copies
@@ -352,11 +358,12 @@ Facts the analysis tracks at each point, per local of integer type: a lower boun
 upper bound, each a constant, a constant generic parameter plus a constant, or
 `len(place) + constant`. A fact about a local dies when the local is assigned (except
 as below), and when a place rooted at it is borrowed exclusively. The borrow is a write
-the analysis does not follow. While its loan is live nothing else can read the local
+the analysis does not follow. While its loan is active nothing else can read the local
 (I2), so no new fact is made, and when the loan is dead nothing can write through it.
-A two-phase borrow kills the facts again at the terminator that activates it, since
-the local may be read in between. A fact about `len(place)` dies when the place is
-assigned, and when an overlapping path is borrowed exclusively, in the same two ways.
+A two-phase borrow kills the facts again at activation (the call terminator or the
+`@replace` statement), since the local may be read in between. A fact about
+`len(place)` dies when the place is assigned or an overlapping path is borrowed
+exclusively, with the same rules for activation.
 A rule-6 check dies with the facts about its operands. A raw pointer made from a
 borrow cannot change a local behind the analysis: its use ends at the local's next
 direct use (02-memory section 15), and every fact is made by such a use. Facts come

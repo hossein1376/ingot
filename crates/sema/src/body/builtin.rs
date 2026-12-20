@@ -449,6 +449,7 @@ impl Checker<'_, '_, '_> {
                 let p = self.expr(args[0], None);
                 match self.kind(p) {
                     TyKind::Ref(Mutability::Mut, t) => {
+                        self.check_reborrow(args[0]);
                         self.expect(args[1], t);
                         (t, None)
                     }
