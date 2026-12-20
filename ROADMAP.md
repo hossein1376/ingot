@@ -373,6 +373,22 @@ In [paired M4 Pro runs](packages/pgmblur/README.md#benchmark) of the same
 `pgmblur --simd` source, median speedups over the old compiler ranged
 from 1.41× to 1.95×. All images matched the scalar output byte for byte.
 
+## `bytehist` phase 1. Scalar and partitioned histograms
+
+The [library](packages/bytehist/README.md) counts arbitrary bytes in
+256 `u64` bins. Multiple input positions can select the same bin, so a
+shared output array would allow conflicting writes. Instead, each
+`par for` iteration borrows one caller-provided histogram exclusively
+and counts a consecutive slice. The caller combines the partials in
+slot order. The inline scheduler runs these iterations on one thread.
+
+The [package tests](packages/bytehist/tests.ingot) check partition
+boundaries, scratch reuse and an overflow in the last bin that must
+leave earlier bins unchanged. An [external client](conformance/programs/bytehist_client/main.ingot)
+compares scalar counting with two unevenly partitioned calls and a
+checked merge. The next step is to express the input partitions with
+read-only `chunks` and [`par.Split`](docs/03-concurrency.md#19-par-for).
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

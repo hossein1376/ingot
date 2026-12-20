@@ -95,9 +95,14 @@ conflicts](kernels/seq_borrow.ingot) and [reductions](kernels/seq_reduce.ingot).
 compares all subranges of two guard-page-backed slices with `exec.seq`.
 Further cases exercise [loops and early exits](kernels/simd_loops.ingot),
 [arithmetic](kernels/simd_arithmetic.ingot) and [reductions](kernels/simd_reduce.ingot).
+
+The [`bytehist` client](programs/bytehist_client/main.ingot) checks all
+256 counts after reusing a mutable scratch slice across two partitioned
+calls. Each byte has a distinct expected frequency.
+
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **794 cases**.
-The determinism check runs `ingot check --json` three times on 751 entries,
+all **795 cases**.
+The determinism check runs `ingot check --json` three times on 752 entries,
 excluding standalone fix results.
 
 ## Layout

@@ -1,0 +1,4 @@
+name = "bytehist_client"
+
+[deps]
+bytehist = { path = "../../../packages/bytehist" }

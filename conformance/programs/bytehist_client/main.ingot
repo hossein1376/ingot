@@ -1,0 +1,36 @@
+//! expect: run
+//! section: 19, 20
+
+import bytehist.CountErr;
+import bytehist.Histogram;
+import bytehist.count;
+import bytehist.count_partitioned;
+import std.Env;
+
+pub fn main(env: &Env) -> void ! CountErr {
+    // One zero, two ones, ... 256 copies of 255. Every bin has a
+    // distinct expected count, independent of either implementation.
+    var data: [32896]u8 = @zero;
+    var at: i64 = 0;
+    for b in 0..256 {
+        for _ in 0..b + 1 {
+            data[at] = @narrow(u8, b);
+            at += 1;
+        }
+    }
+    @assert(at == data.len);
+    let whole = count(&data[..]);
+
+    // Split inside a run, then reuse part of the same scratch. The
+    // first result must survive overwriting its partial histograms.
+    var scratch: [8]Histogram = @zero;
+    var total = try count_partitioned(&data[..12345], &mut scratch[1..]);
+    let rest = try count_partitioned(&data[12345..], &mut scratch[1..4]);
+    try total.merge(&rest);
+    for b in 0..256 {
+        let expected = @narrow(u64, b + 1);
+        @assert(whole.bins[b] == expected);
+        @assert(total.bins[b] == expected);
+        @assert(scratch[0].bins[b] == 0);
+    }
+}

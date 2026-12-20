@@ -1,0 +1,88 @@
+import bytehist.Histogram;
+import bytehist.count;
+import bytehist.count_partitioned;
+
+fn same(a: &Histogram, b: &Histogram) {
+    for i in 0..256 {
+        @assert(a.bins[i] == b.bins[i]);
+    }
+}
+
+test "only nonempty input requires scratch" {
+    var scratch: [1]Histogram = @zero;
+    scratch[0].bins[10] = 42;
+    let scalar = count("");
+    let empty = try count_partitioned("", &mut scratch[..0]);
+    let unused = try count_partitioned("", &mut scratch[..]);
+    for i in 0..256 {
+        @assert(scalar.bins[i] == 0);
+    }
+    same(&empty, &scalar);
+    same(&unused, &scalar);
+    @assert(scratch[0].bins[10] == 42);
+    match count_partitioned("a", &mut scratch[..0]) {
+        .err(.no_scratch) => {}
+        else => { @panic("expected no_scratch"); }
+    }
+}
+
+test "uneven partitions get consecutive bytes with the longer spans first" {
+    var parts: [3]Histogram = @zero;
+    let total = try count_partitioned("ababccb\0", &mut parts[..]);
+    let first = count("aba");
+    let second = count("bcc");
+    let third = count("b\0");
+    same(&parts[0], &first);
+    same(&parts[1], &second);
+    same(&parts[2], &third);
+    @assert(total.bins[0] == 1);
+    @assert(total.bins[97] == 2 && total.bins[98] == 3 && total.bins[99] == 2);
+}
+
+test "reusing scratch replaces active bins and preserves surplus slots" {
+    var parts: [4]Histogram = @zero;
+    let repeated = try count_partitioned(
+        "\xff\xff\xff\xff\xff\xff\xff\xff",
+        &mut parts[..],
+    );
+    @assert(repeated.bins[255] == 8);
+    let high = try count_partitioned("\x80\0", &mut parts[..]);
+    @assert(high.bins[128] == 1 && high.bins[0] == 1 && high.bins[255] == 0);
+    @assert(parts[0].bins[128] == 1 && parts[1].bins[0] == 1);
+    for i in 0..4 {
+        let expected: u64 = if i < 2 { 0 } else { 2 };
+        @assert(parts[i].bins[255] == expected);
+    }
+}
+
+test "all byte values agree for one or several partitions" {
+    var input: [1024]u8 = @zero;
+    for i in 0..input.len {
+        input[i] = @wrap(u8, i);
+    }
+    let scalar = count(&input[..]);
+    for i in 0..256 {
+        @assert(scalar.bins[i] == 4);
+    }
+    var scratch: [7]Histogram = @zero;
+    for n in 1..8 {
+        let total = try count_partitioned(&input[..], &mut scratch[..n]);
+        same(&total, &scalar);
+    }
+}
+
+test "merge accepts the exact limit and a later overflow changes no bin" {
+    var total = count("a\0a");
+    total.bins[255] = 0xffff_ffff_ffff_fffe;
+    let delta = count("\0a\xff");
+    try total.merge(&delta);
+    @assert(total.bins[255] == 0xffff_ffff_ffff_ffff);
+    @assert(total.bins[0] == 2 && total.bins[97] == 3);
+    match total.merge(&delta) {
+        .err(.overflow) => {}
+        else => { @panic("expected overflow"); }
+    }
+    @assert(total.bins[255] == 0xffff_ffff_ffff_ffff);
+    @assert(total.bins[0] == 2 && total.bins[97] == 3);
+    @assert(delta.bins[255] == 1);
+}

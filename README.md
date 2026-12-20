@@ -17,8 +17,9 @@ reading and `chunks`. For runnable examples, see
 [the word counter](conformance/programs/arena_list.ingot),
 [the JSON formatter](examples/jsonfmt/main.ingot),
 [the line counter](examples/linefreq/main.ingot),
-[the PCM analyzer](examples/pcmstat/main.ingot) and
-[the grayscale blur filter](examples/pgmblur/main.ingot).
+[the PCM analyzer](examples/pcmstat/main.ingot),
+[the grayscale blur filter](examples/pgmblur/main.ingot) and
+[the byte histogram client](conformance/programs/bytehist_client/main.ingot).
 
 ```ingot
 import std.Env;
@@ -114,7 +115,7 @@ The M4 back end supports [vector arithmetic and reductions](conformance/simd/ari
 and [zero-filled tail loads](conformance/simd/load_tail.ingot). Kernels
 can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
 reductions. The [conformance baseline](conformance/README.md) now
-lists all **794 cases**, including vector dispatch.
+lists all **795 cases**, including vector dispatch.
 
 ## Trying it
 
@@ -253,6 +254,16 @@ target/release/ingot test packages/pgmblur
 target/release/ingot test --opt packages/pgmblur
 target/release/ingot test examples/pgmblur
 target/release/ingot test --opt examples/pgmblur
+```
+
+The [`bytehist` library](packages/bytehist/README.md) counts raw bytes
+with a scalar loop or a `par for` over caller-provided histograms.
+Each partition writes its own counters. The current scheduler runs
+them on one thread.
+
+```sh
+target/release/ingot test packages/bytehist
+target/release/ingot test --opt packages/bytehist
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

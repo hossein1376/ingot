@@ -1,0 +1,64 @@
+// Exact counts for all byte values. No text decoding or allocation.
+pub struct Histogram {
+    pub bins: [256]u64,
+}
+
+pub copy enum CountErr {
+    no_scratch,
+    overflow,
+}
+
+impl Histogram {
+    /// Add another histogram. An overflow in any bin leaves all bins unchanged.
+    pub fn merge(self: &mut Histogram, other: &Histogram) -> void ! CountErr {
+        for i in 0..256 {
+            if self.bins[i] +% other.bins[i] < self.bins[i] {
+                fail .overflow;
+            }
+        }
+        for i in 0..256 {
+            self.bins[i] += other.bins[i];
+        }
+    }
+}
+
+/// Count the bytes of one slice. Even a single repeated byte can occur
+/// at most i64::MAX times, which fits a u64 bin.
+pub fn count(data: []u8) -> Histogram {
+    var result: Histogram = @zero;
+    for byte in data {
+        result.bins[byte as i64] += 1;
+    }
+    return result;
+}
+
+/// Split data among the first min(data.len, partials.len) scratch slots.
+/// Overwrite these slots with counts for consecutive nonempty partitions,
+/// leaving any remaining slots untouched. Only nonempty input needs scratch.
+pub fn count_partitioned(
+    data: []u8,
+    partials: []mut Histogram,
+) -> Histogram ! CountErr {
+    if data.len == 0 {
+        return @zero;
+    }
+    if partials.len == 0 {
+        fail .no_scratch;
+    }
+    let n = if partials.len < data.len { partials.len } else { data.len };
+    let width = data.len / n;
+    let extra = data.len % n;
+    // Each item already represents a whole partition of the input.
+    par (grain: 1) for k, local in partials[..n] {
+        // The first extra partitions each have one more byte. Both
+        // endpoints and every intermediate product are at most data.len.
+        let lo = k * width + if k < extra { k } else { extra };
+        let hi = lo + width + if k < extra { 1 } else { 0 };
+        local.* = count(data[lo..hi]);
+    }
+    var total: Histogram = @zero;
+    for k in 0..n {
+        try total.merge(&partials[k]);
+    }
+    return total;
+}

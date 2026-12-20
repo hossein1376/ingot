@@ -621,6 +621,7 @@ packages/reject_std_dependency/main.ingot
 packages/reject_transitive_import/main.ingot
 packages/run_two_packages/main.ingot
 programs/arena_list.ingot
+programs/bytehist_client/main.ingot
 programs/expr_eval.ingot
 programs/generic_sort_heap.ingot
 programs/json_client/main.ingot
