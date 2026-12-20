@@ -15,8 +15,9 @@ part of the language.
 The example below shows the language design. It still needs `std.simd`, file
 reading and `chunks`. For runnable examples, see
 [the word counter](conformance/programs/arena_list.ingot),
-[the JSON formatter](examples/jsonfmt/main.ingot) and
-[the line counter](examples/linefreq/main.ingot).
+[the JSON formatter](examples/jsonfmt/main.ingot),
+[the line counter](examples/linefreq/main.ingot) and
+[the PCM analyzer](examples/pcmstat/main.ingot).
 
 ```ingot
 import std.Env;
@@ -208,14 +209,27 @@ target/release/ingot test examples/linefreq
 target/release/ingot test --opt examples/linefreq
 ```
 
-The [`pcmstat` library](packages/pcmstat/README.md) streams raw mono
-signed 16-bit little-endian audio. It processes eight samples at a time
-to compute sample count, peak, RMS and rail hits with a fixed buffer
-and an exact integer sum of squares.
+The [`pcmstat` CLI](examples/pcmstat/main.ingot) reads raw mono signed
+16-bit little-endian PCM from stdin. These four bytes encode two samples,
++16384 and −16384.
+
+```sh
+target/release/ingot build examples/pcmstat -o target/pcmstat
+printf '\000\100\000\300' | target/pcmstat
+# samples=2 peak=0.5 rms=0.5 rail_hits=0
+```
+
+For a raw file, use `target/pcmstat - < audio.pcm`. The
+[library](packages/pcmstat/README.md) processes eight samples at a time
+with a fixed buffer and an exact integer sum of squares. See the
+[exit statuses](packages/pcmstat/README.md#command-line-use) and
+[scalar and SIMD benchmark](packages/pcmstat/README.md#benchmark).
 
 ```sh
 target/release/ingot test packages/pcmstat
 target/release/ingot test --opt packages/pcmstat
+target/release/ingot test examples/pcmstat
+target/release/ingot test --opt examples/pcmstat
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

@@ -1,0 +1,4 @@
+name = "pcmstat_cli"
+
+[deps]
+pcmstat = { path = "../../packages/pcmstat" }

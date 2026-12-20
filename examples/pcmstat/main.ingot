@@ -1,0 +1,45 @@
+import pcmstat.AnalyzeErr;
+import pcmstat.analyze;
+import std.Env;
+import std.mem.eq;
+
+fn diagnostic(error: AnalyzeErr) -> (u8, []u8) from static {
+    match error {
+        .truncated => { return (2, "pcmstat: truncated sample\n"); }
+        .overflow => { return (3, "pcmstat: sample count overflow\n"); }
+        .read(_) => { return (6, "pcmstat: failed to read stdin\n"); }
+    }
+}
+
+// Preserve the original status even when stderr is unavailable.
+fn report(env: &Env, status: u8, message: []u8) -> u8 {
+    env.stderr.write_all(message) catch _ => {};
+    return status;
+}
+
+pub fn main(env: &Env) -> u8 {
+    if env.args.len > 2 || (env.args.len == 2 && !eq(env.args[1], "-")) {
+        return report(env, 4, "usage: pcmstat [-]\n");
+    }
+
+    let stats = analyze(env.stdin) catch e => {
+        let (status, message) = diagnostic(e);
+        return report(env, status, message);
+    };
+    @format(
+        env.stdout,
+        "samples={} peak={} rms={} rail_hits={}\n",
+        stats.samples,
+        stats.peak,
+        stats.rms,
+        stats.rail_hits,
+    ) catch _ => {
+        return report(env, 5, "pcmstat: failed to write stdout\n");
+    };
+    return 0;
+}
+
+test "sample count overflow has a distinct diagnostic" {
+    let (status, message) = diagnostic(.overflow);
+    @assert(status == 3 && eq(message, "pcmstat: sample count overflow\n"));
+}

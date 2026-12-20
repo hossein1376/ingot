@@ -283,7 +283,22 @@ lanes, preserving the exact sum across reads. [Ingot tests](packages/pcmstat/tes
 compare all eight tail lengths and short read widths with a scalar
 reference. The [native client test](crates/driver/tests/cli.rs) compares
 the output bits with a `u128` reference across full buffers and rounding
-boundaries. The next application step is a standalone CLI.
+boundaries.
+
+## `pcmstat` phase 4. Standalone CLI and benchmark
+
+The [executable](examples/pcmstat/main.ingot) reads stdin through the
+public analyzer. Once analysis succeeds it prints one line with the
+sample count, peak, RMS and rail hits. The [driver tests](crates/driver/tests/cli.rs)
+check both build modes, including a partial final vector, an incomplete
+sample after a full buffer, invalid arguments and failed streams.
+
+The [benchmark](scripts/bench_pcmstat.py) builds the same CLI with the
+scalar library from `2d97b4c` and the current SIMD library. On an Apple
+M4 Pro the median paired speedup on 128 MiB inputs was about 2.5× for
+mixed PCM and silence, including process startup, cached file reads and output.
+The [measurements and instructions](packages/pcmstat/README.md#benchmark)
+record the input sizes and both runs.
 
 ## Core checkpoint
 
