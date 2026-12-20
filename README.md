@@ -180,9 +180,10 @@ target/release/ingot test packages/json
 target/release/ingot test --opt packages/json
 ```
 
-The [`linefreq` library](packages/linefreq/README.md) counts exact byte
-strings in a scalar hash table. Its [external client](conformance/programs/linefreq_client/main.ingot)
-reuses one input buffer and visits the resulting counts in first-seen order.
+The [`linefreq` library](packages/linefreq/README.md) counts LF-delimited
+byte strings in first-seen order. [`count_lines(env.stdin, env.heap)`](packages/linefreq/README.md#streaming-lines)
+reads incrementally with an 8 KiB buffer and reuses scratch space for lines
+that cross read boundaries.
 
 ```sh
 target/release/ingot test packages/linefreq

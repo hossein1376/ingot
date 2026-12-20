@@ -1,6 +1,8 @@
 // Exact byte counts for linefreq. Input buffers are borrowed only for the
 // duration of a lookup or increment.
 import std.hash.Hasher;
+import std.io.ReadErr;
+import std.io.Reader;
 import std.list.List;
 import std.mem.AllocErr;
 import std.mem.AllocFail;
@@ -11,6 +13,73 @@ import std.str.Str;
 pub copy enum CountErr {
     alloc: from AllocErr,
     overflow,
+}
+
+pub copy enum StreamErr {
+    read: from ReadErr,
+    count: from CountErr,
+}
+
+/// Count LF-delimited byte strings through EOF. Every LF terminates one
+/// line, possibly empty. A nonempty final line needs no terminator.
+/// All other bytes, including CR, belong to the key.
+pub fn count_lines[A: Allocator](
+    reader: &Reader,
+    allocator: A,
+) -> Table[A] ! StreamErr from allocator {
+    let read = fn [reader](buf: []mut u8) -> i64 ! ReadErr {
+        return try reader.read(buf);
+    };
+    return try count_with(read, allocator);
+}
+
+// Keep the read loop testable with short reads and late failures. Like
+// Reader.read, read returns the length of the filled prefix or zero at EOF.
+pub(pkg) fn count_with[A: Allocator, F: FnMut([]mut u8) -> i64 ! ReadErr](
+    read: F,
+    allocator: A,
+) -> Table[A] ! StreamErr from allocator {
+    var table = Table[A].init(allocator);
+    errdefer { table.deinit(); }
+    var partial = List[u8, A].init(allocator);
+    defer { partial.deinit(); }
+    var buf: [8192]u8 = @zero;
+    loop {
+        let n = try read(&mut buf[..]);
+        if n == 0 {
+            break;
+        }
+        try feed(&mut table, &mut partial, &buf[..n]);
+    }
+    if partial.len() > 0 {
+        _ = try table.increment(partial.items());
+    }
+    return table;
+}
+
+// Only the unfinished suffix needs to survive the next read. A line
+// wholly within this chunk goes straight to the table.
+fn feed[A: Allocator](
+    table: &mut Table[A],
+    partial: &mut List[u8, A],
+    chunk: []u8,
+) -> void ! CountErr {
+    var start: i64 = 0;
+    for i in 0..chunk.len {
+        if chunk[i] == 10 {
+            if partial.len() == 0 {
+                _ = try table.increment(chunk[start..i]);
+            } else {
+                try partial.extend(chunk[start..i]);
+                _ = try table.increment(partial.items());
+                partial.clear();
+            }
+            start = i + 1;
+        }
+    }
+    if start < chunk.len {
+        try partial.extend(chunk[start..]);
+    }
 }
 
 linear struct Entry[A: Allocator] {

@@ -2,7 +2,11 @@
 //! section: 12, 13.1
 
 import linefreq.CountErr;
+import linefreq.StreamErr;
 import linefreq.Table;
+import linefreq.count_lines;
+import std.io.Reader;
+import std.mem.FixedBuf;
 import std.mem.Heap;
 
 fn update(table: &mut Table[Heap]) -> i64 ! CountErr {
@@ -15,4 +19,12 @@ fn destroy(table: Table[Heap]) -> i64 {
     let item = table.entry(0); //~ related E1104 borrow
     table.deinit(); //~ E1104
     return item.0.len; //~ related E1104 later_use
+}
+
+fn reset_before_release(input: &Reader) -> void ! StreamErr {
+    var bytes: [1024]u8 = @zero;
+    var pool = FixedBuf.init(&mut bytes[..]);
+    let counts = try count_lines(input, &pool); //~ related E1102 borrow
+    pool.reset(); //~ E1102
+    counts.deinit(); //~ related E1102 later_use
 }

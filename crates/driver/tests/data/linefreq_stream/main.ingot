@@ -1,0 +1,31 @@
+import linefreq.count_lines;
+import std.Env;
+import std.io.WriteErr;
+import std.mem.FixedBuf;
+
+// This client counts a multi-megabyte stream with a fixed allocation
+// budget. A new scratch allocation for every split line would exhaust it.
+pub fn main(env: &Env) -> u8 ! WriteErr {
+    var storage: [131072]u8 = @zero;
+    let pool = FixedBuf.init(&mut storage[..]);
+    let counts = count_lines(env.stdin, &pool) catch e => {
+        match e {
+            .read(_) => { return 11; }
+            .count(reason) => {
+                match reason {
+                    .alloc(error) => {
+                        @assert(error == .out_of_memory);
+                        return 12;
+                    }
+                    .overflow => { @panic("unexpected count overflow"); }
+                }
+            }
+        }
+    };
+    defer { counts.deinit(); }
+    for i in 0..counts.len() {
+        let (key, n) = counts.entry(i);
+        try @format(env.stdout, "{}\t{}\n", n, key);
+    }
+    return 0;
+}

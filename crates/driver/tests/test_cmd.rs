@@ -808,14 +808,14 @@ fn the_json_package_runs_its_ownership_and_conversion_tests_in_both_pipelines() 
 }
 
 #[test]
-fn linefreq_runs_its_table_and_failure_tests_in_both_pipelines() {
+fn linefreq_runs_its_table_and_stream_tests_in_both_pipelines() {
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/linefreq");
     for opt in BOTH {
         let run = ingot_test(&package, &[], opt);
         assert_eq!(run.code, 0, "opt={opt}: {}{}", run.stdout, run.stderr);
-        // Cover the private probe and overflow tests as well as the
-        // public package tests, including allocator failure injection.
-        assert!(int(run.summary(), "passed") >= 5, "{}", run.stdout);
+        // Five table tests and four streaming tests span the root and
+        // tests modules. A missing module can still produce a zero exit.
+        assert!(int(run.summary(), "passed") >= 9, "{}", run.stdout);
         assert_eq!(int(run.summary(), "failed"), 0, "{}", run.stdout);
     }
 }

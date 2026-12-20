@@ -213,9 +213,19 @@ account for every allocation at destruction. An [external client](conformance/pr
 exercises wraparound and growth. The [borrow checks](conformance/packages/reject_linefreq_borrow/main.ingot)
 reject mutation and destruction while an entry key is still in use.
 
-Next comes streaming input. A complete line within a read can go straight
-to `increment`. A line spanning reads needs a scratch buffer. The CLI can
-then use `entry` to print results in first-seen order.
+## `linefreq` phase 3. Streaming lines
+
+[`count_lines`](packages/linefreq/README.md#streaming-lines) reads through
+EOF and returns an owned table. LF is the only separator. A complete line
+within a read goes straight to `increment`. Lines spanning reads share
+one scratch list. On a read or counting error the library releases both
+the list and the partial table.
+
+The [package tests](packages/linefreq/tests.ingot) vary read sizes and
+inject failures during growth and at EOF. A [separate client](crates/driver/tests/data/linefreq_stream/main.ingot)
+checks real streams under a fixed allocation budget. The next milestone
+is a CLI that prints the table in first-seen order and reports input,
+counting and output failures.
 
 ## Core checkpoint
 

@@ -1,4 +1,4 @@
-//! Command-line checks, build errors and the native JSON formatter.
+//! Command-line checks, build errors and native stream clients.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -440,11 +440,33 @@ fn cost_prints_diagnostics_and_filters_to_one_file() {
     );
 }
 
-#[test]
-fn jsonfmt_writes_one_document_or_a_diagnostic() {
+fn build_native(source: &Path, exe: &Path, fast: bool) {
+    let mut build = Command::new(env!("CARGO_BIN_EXE_ingot"));
+    build.arg("build");
+    if fast {
+        build.arg("--fast");
+    }
+    let built = build.arg(source).arg("-o").arg(exe).output().unwrap();
+    assert!(built.status.success(), "{built:?}");
+}
+
+fn pipe_through(exe: &Path, bytes: &[u8]) -> Output {
     use std::io::Write;
     use std::process::Stdio;
 
+    let mut child = Command::new(exe)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Both clients read through EOF before writing any output.
+    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn jsonfmt_writes_one_document_or_a_diagnostic() {
     fn expect(run: Output, code: i32, out: &str, err: &str) {
         assert_eq!(run.status.code(), Some(code), "{run:?}");
         assert_eq!(run.stdout, out.as_bytes());
@@ -455,29 +477,13 @@ fn jsonfmt_writes_one_document_or_a_diagnostic() {
     let dir = scratch("jsonfmt");
     let exe = dir.join("jsonfmt");
     for fast in [true, false] {
-        let mut build = Command::new(env!("CARGO_BIN_EXE_ingot"));
-        build.arg("build");
-        if fast {
-            build.arg("--fast");
-        }
-        let built = build.arg(&source).arg("-o").arg(&exe).output().unwrap();
-        assert!(built.status.success(), "{built:?}");
+        build_native(&source, &exe, fast);
 
         let check = |args: &[&str], code: i32, out: &str, err: &str| {
             let run = Command::new(&exe).args(args).output().unwrap();
             expect(run, code, out, err);
         };
-        let piped = |bytes: &[u8]| {
-            let mut child = Command::new(&exe)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            // Close the input before waiting. The formatter reads through EOF.
-            child.stdin.take().unwrap().write_all(bytes).unwrap();
-            child.wait_with_output().unwrap()
-        };
+        let piped = |bytes: &[u8]| pipe_through(&exe, bytes);
         expect(
             piped(br#"{ "value": 1.2500, "enabled": true }"#),
             0,
@@ -558,6 +564,60 @@ fn jsonfmt_writes_one_document_or_a_diagnostic() {
             .output()
             .unwrap();
         expect(failed, 5, "", "jsonfmt: failed to write stdout\n");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn linefreq_streams_exact_bytes_with_a_fixed_allocation_budget() {
+    fn expect(run: Output, code: i32, bytes: &[u8]) {
+        assert_eq!(run.status.code(), Some(code), "{run:?}");
+        assert!(run.stderr.is_empty(), "{run:?}");
+        assert_eq!(run.stdout, bytes);
+    }
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/linefreq_stream");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("linefreq-stream");
+    let exe = dir.join("stream");
+    let file = dir.join("input");
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        expect(pipe_through(&exe, b""), 0, b"");
+        expect(pipe_through(&exe, b"\n\n"), 0, b"2\t\n");
+        expect(
+            pipe_through(&exe, b"a\r\na\n\xff\0\n\na\r\n\xff\0"),
+            0,
+            b"2\ta\r\n1\ta\n2\t\xff\0\n1\t\n",
+        );
+
+        // The 128 KiB allocator cannot hold the input or a fresh scratch
+        // allocation for every occurrence of this multi-read line.
+        let line = "x".repeat(2 * 8192 + 1);
+        let stream = format!("{line}\n").repeat(128);
+        expect(
+            pipe_through(&exe, stream.as_bytes()),
+            0,
+            format!("128\t{line}\n").as_bytes(),
+        );
+
+        // A regular file puts an LF at the end of the first read, and
+        // another at the start of the third read. The last line has no LF.
+        let a = "a".repeat(8191);
+        let b = "b".repeat(8192);
+        let read = |input: fs::File| Command::new(&exe).stdin(input).output().unwrap();
+        fs::write(&file, format!("{a}\n{b}\n\n{a}")).unwrap();
+        expect(
+            read(fs::File::open(&file).unwrap()),
+            0,
+            format!("2\t{a}\n1\t{b}\n1\t\n").as_bytes(),
+        );
+
+        // Neither a read error nor a failed allocation returns partial counts.
+        expect(read(fs::File::create(&file).unwrap()), 11, b"");
+        fs::write(&file, format!("ok\n{}", "z".repeat(1 << 18))).unwrap();
+        expect(read(fs::File::open(&file).unwrap()), 12, b"");
     }
     fs::remove_dir_all(dir).unwrap();
 }

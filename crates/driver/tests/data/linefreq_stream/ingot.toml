@@ -1,0 +1,4 @@
+name = "stream_client"
+
+[deps]
+linefreq = { path = "../../../../../packages/linefreq" }

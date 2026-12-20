@@ -68,6 +68,8 @@ The [`linefreq` client](programs/linefreq_client/main.ingot) forces 32
 different keys to probe from the same slot through repeated growth.
 The [borrow checks](packages/reject_linefreq_borrow/main.ingot) reject
 mutation and destruction while a borrowed entry key is still in use.
+They also reject resetting an allocator still borrowed by a table
+returned from `count_lines`.
 
 The current compiler passes **779 of 783 cases**.
 The determinism check runs `ingot check --json` three times on 740 entries,

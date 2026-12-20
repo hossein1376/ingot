@@ -1,8 +1,8 @@
 # Counting byte strings in Ingot
 
-[`Table[A]`](main.ingot) counts occurrences of exact byte strings. It accepts
-empty keys, embedded zeros and arbitrary non-UTF-8 bytes. The caller decides
-where lines end and which bytes belong to the key.
+[`count_lines`](main.ingot) counts LF-delimited byte strings from a reader.
+Use `Table[A]` directly for other record boundaries. Both accept empty keys,
+embedded zeros and arbitrary non-UTF-8 bytes.
 
 ## Using the package
 
@@ -12,6 +12,53 @@ For a program under `examples/`, add the dependency to its `ingot.toml`.
 [deps]
 linefreq = { path = "../../packages/linefreq" }
 ```
+
+## Streaming lines
+
+```ingot
+import linefreq.StreamErr;
+import linefreq.count_lines;
+import std.Env;
+import std.io.WriteErr;
+
+enum Err {
+    input: from StreamErr,
+    write: from WriteErr,
+}
+
+pub fn main(env: &Env) -> void ! Err {
+    let counts = try count_lines(env.stdin, env.heap);
+    defer { counts.deinit(); }
+    for i in 0..counts.len() {
+        let (line, n) = counts.entry(i);
+        try @format(env.stdout, "{}\t{}\n", n, line);
+    }
+}
+```
+
+Each LF ends one line. At EOF a nonempty remainder counts once. All other
+bytes belong to the key, including the CR in a CRLF pair.
+
+| Input bytes | Keys and counts in first-seen order |
+|---|---|
+| `""` | No entries |
+| `"\n\n"` | `""` × 2 |
+| `"dog\ncat\ndog"` | `"dog"` × 2, `"cat"` × 1 |
+| `"x\r\nx\n"` | `"x\r"` × 1, `"x"` × 1 |
+
+The reader fills an 8 KiB buffer. Each read processes only the bytes it
+returned. A complete line goes straight to the table. A suffix without
+an LF goes into a reusable scratch list until the next LF or EOF. Peak
+storage depends on the distinct keys and longest split line. Repeated
+occurrences of an existing key need no new table space.
+
+On success, the caller owns the table and must release it with `deinit`.
+The table retains its allocator. It can outlive the reader. On failure,
+`count_lines` releases the scratch list and the partial table. It returns
+`StreamErr.read(e)` for a read failure or `StreamErr.count(e)` for an
+allocation failure or count overflow. Bytes already read remain consumed.
+
+## Counting individual keys
 
 The input buffer can be reused as soon as `increment` returns.
 
@@ -72,6 +119,9 @@ The [tests](tests.ingot) inject failures into the index, key and entry
 allocations, retry each insertion and count live blocks through destruction.
 A [separate client](../../conformance/programs/linefreq_client/main.ingot)
 forces wraparound while growing the index with a borrowed allocator.
+The [stream client](../../crates/driver/tests/data/linefreq_stream/main.ingot)
+uses a 128 KiB allocator for a stream over 2 MiB. The [driver tests](../../crates/driver/tests/cli.rs)
+exercise pipes, redirected files, read errors and exhausted storage.
 
 ```sh
 target/release/ingot check --all-targets packages/linefreq
