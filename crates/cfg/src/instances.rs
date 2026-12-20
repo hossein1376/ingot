@@ -6,15 +6,13 @@
 //! `(body, arguments)`. Depths are shortest distances from the roots; a depth above
 //! 64 is E0809. The finished set is sorted by [`Instance::mangled`].
 
-use crate::model::{
-    BodyKey, CallTarget, Cfg, CfgId, Cfgs, Operand, PlaceBase, Terminator, ValueKind,
-};
+use crate::model::{BodyKey, CallTarget, Cfg, Cfgs, Operand, PlaceBase, Terminator, ValueKind};
 use ingot_diag::diagnostic::Diagnostic;
 use ingot_diag::source::{Sources, Span};
 use ingot_sema::defs::{DefId, DefKind, ModuleId, Sema};
 use ingot_sema::sigs::{Bound, Declarations, ItemSig};
 use ingot_sema::ty::{ConstArg, ConstValue, GenericArg, Subst, TyKind, TypeId};
-use ingot_sema::typed::{Bodies, ExprRes, FnDynCoercion, FnRef, FnSource, InterfaceVia};
+use ingot_sema::typed::{Bodies, ExprRes, FnDynCoercion, FnRef, FnSource, InterfaceVia, TypedBody};
 use ingot_sema::value::Value as SemValue;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -94,7 +92,10 @@ pub struct Instances {
     pub not_implemented: Vec<String>,
 }
 
-/// Discover the instances of the checked packages.
+type LoadBody<'a> = dyn FnMut(DefId, &mut Declarations) -> Option<TypedBody> + 'a;
+
+/// Discover the instances of the checked packages. Follow reachable library
+/// calls using the linked CFGs or, on check, bodies supplied on demand.
 #[allow(clippy::too_many_arguments)]
 pub fn discover(
     sources: &Sources,
@@ -103,6 +104,8 @@ pub fn discover(
     bodies: &Bodies,
     packages: &[ingot_sema::hir::Package],
     cfgs: &Cfgs,
+    linked: &[Cfg],
+    load_body: &mut LoadBody<'_>,
     roots: Roots,
     root: Option<usize>,
     test_module: Option<ModuleId>,
@@ -114,9 +117,17 @@ pub fn discover(
         bodies,
         packages,
         cfgs,
+        load_body,
         root,
         test_module,
-        index: cfgs.iter().map(|(id, cfg)| (cfg.key, id)).collect(),
+        // A generic library call may reach an impl in a checked package.
+        // Index linked bodies for traversal, but never add them as roots.
+        index: cfgs
+            .iter()
+            .map(|(_, cfg)| cfg)
+            .chain(linked)
+            .map(|cfg| (cfg.key, cfg))
+            .collect(),
         depth: BTreeMap::new(),
         parent: BTreeMap::new(),
         overflow: BTreeMap::new(),
@@ -142,12 +153,13 @@ struct Discovery<'a> {
     decls: &'a mut Declarations,
     bodies: &'a Bodies,
     cfgs: &'a Cfgs,
+    load_body: &'a mut LoadBody<'a>,
     packages: &'a [ingot_sema::hir::Package],
     /// The root package of the build (`Roots::Build`).
     root: Option<usize>,
     /// `Roots::Test`: only the tests of this module.
     test_module: Option<ModuleId>,
-    index: BTreeMap<crate::model::CfgKey, CfgId>,
+    index: BTreeMap<crate::model::CfgKey, &'a Cfg>,
     depth: BTreeMap<InstanceKey, usize>,
     /// The use that gave an instance its depth: (parent, span in the parent).
     parent: BTreeMap<InstanceKey, (InstanceKey, Span)>,
@@ -156,7 +168,7 @@ struct Discovery<'a> {
     queue: VecDeque<InstanceKey>,
     /// Edges of one instance, computed on demand.
     edge_cache: BTreeMap<InstanceKey, Vec<(InstanceKey, Span)>>,
-    /// CFGs lowered on demand for a `const` or `static` root.
+    /// CFGs lowered on demand for library calls or a `const` or `static` root.
     extra_cfgs: BTreeMap<crate::model::CfgKey, Cfg>,
     /// The source span of a method table, for its methods' `instantiation` labels.
     table_spans: BTreeMap<InstanceKey, Span>,
@@ -432,8 +444,7 @@ impl<'a> Discovery<'a> {
         self.sema.def(def).file.unwrap_or(0)
     }
 
-    /// The CFG key and CFG of one instance body, when it has one.
-    fn cfg_of(&self, key: &InstanceKey) -> Option<(crate::model::CfgKey, CfgId, &Cfg)> {
+    fn cfg_of(&self, key: &InstanceKey) -> Option<&Cfg> {
         let body = match key.body {
             InstanceBody::Item => BodyKey::Item,
             InstanceBody::Closure(e) => BodyKey::Closure(e),
@@ -444,10 +455,10 @@ impl<'a> Discovery<'a> {
             owner: key.owner,
             body,
         };
-        if let Some(id) = self.index.get(&k).copied() {
-            return Some((k, id, self.cfgs.get(id)));
-        }
-        self.extra_cfgs.get(&k).map(|c| (k, CfgId(u32::MAX), c))
+        self.index
+            .get(&k)
+            .copied()
+            .or_else(|| self.extra_cfgs.get(&k))
     }
 
     fn edges(&mut self, key: &InstanceKey) -> Vec<(InstanceKey, Span)> {
@@ -469,7 +480,7 @@ impl<'a> Discovery<'a> {
         if self.cfg_of(key).is_none() {
             self.lower_extra(key.owner);
         }
-        let Some((_, _, cfg)) = self.cfg_of(key).map(|(k, id, c)| (k, id, c.clone())) else {
+        let Some(cfg) = self.cfg_of(key).cloned() else {
             return edges;
         };
         let subst = key.subst.clone();
@@ -486,9 +497,14 @@ impl<'a> Discovery<'a> {
                     }
                 }
                 Terminator::ParFor { body, .. } => {
-                    let Some((_, _, child_cfg)) = self.cfg_by_id(*body) else {
+                    // Linked and on-demand bodies were lowered in separate
+                    // CFG sets. Their local ids cannot index the checked set.
+                    if !self.cfgs.has(*body) || self.cfgs.get(*body).key.owner != key.owner {
+                        self.not_implemented
+                            .push(format!("par for in separately lowered {}", cfg.name));
                         continue;
-                    };
+                    }
+                    let child_cfg = self.cfgs.get(*body);
                     edges.push((
                         InstanceKey {
                             owner: key.owner,
@@ -665,31 +681,27 @@ impl<'a> Discovery<'a> {
     }
 
     fn lower_extra(&mut self, owner: DefId) {
+        use ingot_sema::typed::BodyKind;
         if self.extra_cfgs.keys().any(|k| k.owner == owner) {
             return;
         }
-        let Some(body) = self.bodies.bodies.get(&owner).cloned() else {
-            return;
+        let body = match self.bodies.bodies.get(&owner) {
+            Some(b) if matches!(b.kind, BodyKind::Const | BodyKind::Static) => Some(b.clone()),
+            Some(_) => None,
+            None => (self.load_body)(owner, self.decls),
         };
-        if !matches!(
-            body.kind,
-            ingot_sema::typed::BodyKind::Const | ingot_sema::typed::BodyKind::Static
-        ) {
-            return;
-        }
-        if let Ok(cfgs) =
-            crate::lower_for_eval(self.sources, self.sema, self.packages, self.decls, &body)
-        {
-            for (_, cfg) in cfgs.iter() {
-                self.extra_cfgs.insert(cfg.key, cfg.clone());
+        let Some(body) = body else { return };
+        match crate::lower_for_eval(self.sources, self.sema, self.packages, self.decls, &body) {
+            Ok(cfgs) => {
+                for cfg in cfgs.into_vec() {
+                    self.extra_cfgs.insert(cfg.key, cfg);
+                }
             }
+            // Initializers can be evaluated directly without a CFG (e.g.
+            // `@target.os`). Library calls need a body to discover callbacks.
+            Err(_) if matches!(body.kind, BodyKind::Const | BodyKind::Static) => {}
+            Err(what) => self.not_implemented.push(format!("lowering: {what}")),
         }
-    }
-
-    fn cfg_by_id(&self, id: CfgId) -> Option<(crate::model::CfgKey, CfgId, &Cfg)> {
-        self.cfgs
-            .has(id)
-            .then(|| (self.cfgs.get(id).key, id, self.cfgs.get(id)))
     }
 
     fn call_edges(

@@ -237,6 +237,55 @@ fn build_test_and_check_have_their_own_roots() {
 }
 
 #[test]
+fn check_an_impl_called_only_from_generic_std_code() {
+    use ingot_cfg::instances::Roots;
+    let source = r#"
+import std.Env;
+import std.mem.eq;
+
+struct Item[const n: i64] { value: i64 }
+
+impl[const n: i64] Eq for Item[n] {
+    fn eq(self: &Item[n], other: &Item[n]) -> bool {
+        @static_assert(n > 0, "positive");
+        return self.value == other.value;
+    }
+}
+
+fn same() -> bool {
+    let xs = [1]Item[0].{ Item[0].{ value: 1 } };
+    return eq(&xs[..], &xs[..]);
+}
+
+pub fn main(env: &Env) -> u8 {
+    @assert(same());
+    return 0;
+}
+
+test "library callback" {
+    @assert(same());
+}
+"#;
+    for roots in [Roots::Build, Roots::Test, Roots::Check] {
+        let a = analyze_roots("std-callback", source, roots);
+        assert!(a.not_implemented.is_empty(), "{:?}", a.not_implemented);
+        let [d] = a.diagnostics.as_slice() else {
+            panic!(
+                "{roots:?}: expected one diagnostic, got {:?}",
+                a.diagnostics
+            );
+        };
+        assert_eq!(d.code, "E0810", "{roots:?}: {d:?}");
+        // main or test -> same -> std.mem.eq[Item[0]] -> Item's Eq method.
+        // Under Check, same is itself a root.
+        let chain = labels(d);
+        assert_eq!(chain.len(), if roots == Roots::Check { 2 } else { 3 });
+        assert_eq!(chain[0].file, "std/mem.ingot");
+        assert_eq!(chain[1].file, "main.ingot");
+    }
+}
+
+#[test]
 fn monomorphic_generic_recursion_is_not_e0809() {
     let analysis = analyze(
         "monomorphic",

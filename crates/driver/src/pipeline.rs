@@ -97,7 +97,8 @@ pub struct Analysis {
     pub instances: Vec<ingot_cfg::instances::Instance>,
     /// Bodies of `std` the back end links but the checked packages do not own.
     /// They are lowered by `lower_for_eval` and are not part of `cfgs`, so phase 9,
-    /// phase 10 and instance discovery do not see them.
+    /// phase 10 for checked packages do not see them. Discovery can follow calls
+    /// through them to an impl or closure in a checked package.
     pub extra_cfgs: Vec<ingot_cfg::Cfg>,
     /// The `[link]` tables of the build's packages, unioned in package order.
     pub link: BTreeMap<String, crate::manifest::Link>,
@@ -349,8 +350,8 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
         cfgs = lowered.cfgs;
         // A build links the runtime core, whose bodies are `std`'s and are not a
         // checked package's. Type them here and lower every body phase 7 accepted
-        // for the back end; reachability picks what is emitted. `ingot check` does
-        // not need them.
+        // for the back end; reachability picks what is emitted. `ingot check`
+        // types just the library bodies reached by instance discovery below.
         if options.roots != ingot_cfg::instances::Roots::Check
             && let Some(std_feed) = std_feed
         {
@@ -457,6 +458,36 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
                 (source.path == file).then_some(module.id)
             })
         });
+        // A generic std function can call back into a checked package. For
+        // check, reuse the interpreter's on-demand typing and body cache
+        // instead of eagerly lowering the whole library.
+        let mut load_body = |owner: ingot_sema::DefId, decls: &mut ingot_sema::Declarations| {
+            use ingot_sema::interp::Host;
+            let std = std_feed?;
+            let def = output.sema.def(owner);
+            if options.roots != ingot_cfg::instances::Roots::Check
+                || def.kind != ingot_sema::DefKind::Fn
+                || output.sema.module(def.module).package.0 as usize != std
+            {
+                return None;
+            }
+            let mut cx = ingot_sema::lowering::Cx::resume(
+                std::mem::take(decls),
+                &output.sema,
+                &output.packages,
+                &all,
+                &target,
+                &[std],
+                Some(&evaluator),
+            );
+            let first_diag = cx.d.diagnostics.len();
+            let first_gap = cx.d.not_implemented.len();
+            let body = cx.typed_body(owner);
+            diagnostics.extend(cx.d.diagnostics.drain(first_diag..));
+            not_implemented.extend(cx.d.not_implemented.drain(first_gap..));
+            *decls = cx.d;
+            body.filter(|b| !b.failed)
+        };
         // Phase 11a: instance discovery, depth (E0809) and mangled names. Later
         // per-instance checks run on this set (part 2).
         let discovered = ingot_cfg::instances::discover(
@@ -466,6 +497,8 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
             &bodies.bodies,
             &output.packages,
             &cfgs,
+            &extra_cfgs,
+            &mut load_body,
             options.roots,
             graph.root.map(|index| feed_of[&index]),
             test_module,

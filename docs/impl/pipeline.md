@@ -416,6 +416,12 @@ temporary. A size that depends on a type parameter is skipped in the generic bod
   with type and constant arguments; a closure or `par for` body with its owner's
   arguments; a method table for each `(type, interface)` pair that is converted to
   `&dyn`; a `spawn` thunk. A call through a bound is resolved to the impl's method here.
+* **Calls through the standard library.** Follow reachable library bodies when
+  resolving a call back into the application. For example, `List.deinit` can
+  reach the application allocator's `free`, and `std.mem.eq` can reach a
+  user-defined `Eq.eq`. Each edge contributes to the instantiation chain.
+  Run the ordinary per-instance checks on those implementations before
+  code generation. Linking the library does not make every method a root.
 * **Order and depth.** A worklist from the roots, in canonical order (section 2). The
   depth of a root is 0, and of any other instance one more than the smallest depth of
   an instance that uses it, so depth does not depend on the order of discovery. A depth

@@ -54,8 +54,9 @@ Section 33 of the specification lists the commands. This file fixes their output
 
 ### `ingot check [PATH] [--target T | --all-targets]`
 
-Runs the front end and the ownership checker (pipeline phases 1 to 10). `PATH` is a
-package directory or a single file. The default is the current package.
+Runs the front end, ownership checker and [instance discovery](pipeline.md#6a-instance-discovery-phase-11a)
+(phases 1 to 10 and 11a). `PATH` is a package directory or a single file.
+The default is the current package.
 
 ```json
 {"type":"diagnostic","code":"E1104","name":"move_while_borrowed",
