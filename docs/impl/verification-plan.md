@@ -2,7 +2,9 @@
 
 **Two compiler replays complete.** The [guarded reads](../../proofs/core/replay.md)
 cover phase 10 at `520fd39`. The [borrowing comparison](../../proofs/core/borrowing/replay.md)
-covers three phase 9 graphs at `2d29a10`. Continue to prioritize
+covers three phase 9 graphs at `2d29a10`. Four [receiver reservation
+graphs](../../proofs/core/borrowing/reservation/README.md) at `5613576`
+await independent replay. Continue to prioritize
 compiler integration over independent expansion of the model. Keep the
 bootstrap compiler as the reference for measurements
 and the [specification](../README.md) as the authority for language
@@ -156,8 +158,12 @@ access. The [dynamic graph](../../proofs/core/DynGraph.v) conservatively
 requires an idle receiver for `TestIndex`. [PhaseContracts.v](../../proofs/core/PhaseContracts.v)
 proves that a fresh shared sibling can read the count while the view
 remains valid. A suspended exclusive parent cannot read directly.
-The existing two pop cases agree at creation and activation. Next compare
-a competing loan whose last use falls between them.
+The two pop cases agree at creation and activation. In
+[push_between](../../proofs/core/borrowing/reservation/push_between.ingot)
+the final view read falls between them. The compiler reports E1102 at
+reservation alone. [Replay the four push cases](../../proofs/core/borrowing/reservation/README.md#rocq-handoff)
+to compare immediate exclusion with allowing a shared reader until
+activation. Section 12 leaves the reservation permission open for review.
 
 ## When to change the language
 

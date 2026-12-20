@@ -6,6 +6,10 @@ command, theorem statements, mutation results and trust boundary.
 decisions and relates them to execution under explicit method contracts.
 The compiler observations below are comparison targets only.
 
+The [reservation handoff](reservation/README.md) covers four additional
+push graphs in `ingot.borrow.v2`. The same commands check or regenerate
+all seven snapshots. The replay and v1 grammar below cover the first three.
+
 | Program | Phase 9 snapshot | Compiler decision |
 |---|---|---|
 | [Shared length read](shared_len.ingot) | [shared_len.json](shared_len.json) | Accept `xs.len()` while `view` is live |
@@ -203,5 +207,6 @@ the two pop examples agree at creation and activation. They cannot
 settle how to handle a competing loan that dies between those sites.
 
 The [results](replay.md) cover these three inputs and the controls.
-Compiler exports with explicit aliases, loop back edges and nested
-receiver arguments remain future comparisons.
+The [push graphs](reservation/README.md) include a nested receiver
+argument and distinguish the two conflict sites. Explicit aliases and
+loop back edges remain future compiler comparisons.
