@@ -1,9 +1,9 @@
-# Sequential kernel dispatch
+# CPU kernel dispatch
 
 [Section 27](../04-hardware.md#27-kernels) defines the language contract.
-On the M4, `exec.seq` runs an increasing loop on the current task. The
-compiler resolves a generic `E: Executor` at each instantiation. Native
-builds that reach `exec.simd` or `exec.par` report the missing executor.
+On the M4, `exec.seq` runs an increasing scalar loop and `exec.simd` runs
+masked batches on the current task. The compiler resolves a generic
+`E: Executor` at each instantiation. Native `exec.par` remains open.
 
 ## Before the first iteration
 
@@ -25,14 +25,14 @@ builds that reach `exec.simd` or `exec.par` report the missing executor.
 
 The [native emitter](../../crates/codegen/src/kernel.rs) builds a
 `KernelPlan` from the resolved kernel, arguments, bounds, reduction and
-continuation. It packs the arguments once and calls the checked kernel
-body with an absolute `i32` position at each iteration. Reusing the
-ordinary CFG preserves control flow, helper calls and early returns.
-Returning from the body finishes one index.
+continuation. On `exec.seq` it packs the arguments once and calls the
+checked kernel body with an absolute `i32` position at each iteration.
+Returning from the body finishes one index. On `exec.simd` the compiler
+widens the checked body and its helpers into vector operations.
 
 ## Why the accesses are in bounds
 
-The loop starts at `lo` and maintains `lo ≤ i ≤ hi`. A body runs only
+The scalar loop starts at `lo` and maintains `lo ≤ i ≤ hi`. A body runs only
 when `i < hi`, so `0 ≤ i < hi ≤ len` on every covered buffer. The
 increment satisfies `i + 1 ≤ hi`. Both the position and the next index
 fit in signed 32 bits. The checker admits `buf[i]` only with the original
@@ -40,15 +40,57 @@ index parameter on a kernel buffer. CFG lowering therefore emits no T01
 for that access. With `lo == hi` the body never runs.
 
 An executing iteration also implies `len > 0`. Each `offset` saturates
-at the signed `i32` limits. Neighbor reads sign-extend that position and
-clamp the load address to `[0, len − 1]` of the **full input slice**.
+at the signed `i32` limits. Neighbor reads sign-extend that position.
+`at_clamped` clamps it to `[0, len − 1]` of the **full input slice**.
 `at_or` selects its default if the original position was negative or at
 least `len`. Both methods require a kernel input parameter. A static or
 computed slice could be empty even after the caller checked every argument.
 
-This argument assumes valid, initialized slice storage and the usual
-loan guarantees. It justifies the bounds calculation. It is not a
-machine-checked proof of native lowering.
+## Masked batches
+
+The [SIMD emitter](../../crates/codegen/src/kernel/simd.rs) uses four
+lanes for 32-bit values and two when the kernel or a helper needs a
+64-bit value. It broadcasts uniforms once and keeps slice descriptors
+shared across the batch. It supports primitive integers, floats and
+booleans in the kernel subset. Native builds report unsupported forms
+such as struct, enum or explicit vector elements. They never substitute
+`exec.seq` for `exec.simd`.
+
+For width `W`, batch `k` starts at `b = lo + k * W`. Enter only when
+`b < hi`. Lane `r` represents index `b + r` and is active if `b + r < hi`.
+These batches partition `[lo, hi)`. T16 covers every active position.
+The loop increment and comparison use `i64` because inactive positions
+can exceed `i32::MAX`. Inactive positions become zero before narrowing
+to `Idx`. A subrange can begin at any element, so its start has only the
+element's alignment guarantee.
+
+An `if` splits its incoming mask into lanes taking each branch. A join
+keeps values from the predecessor each lane took. A returned lane
+contributes its result once and takes no further part in the body.
+The emitter visits reachable blocks in reverse postorder. In a loop,
+lanes going back to an earlier block carry their local values and masks
+into the next pass. The batch finishes when no such lanes remain.
+A [looping helper](../../conformance/kernels/simd_loops.ingot) saves
+each lane's return value until all its active lanes finish. The caller
+then resumes with the mask it had at the call.
+
+Own-index loads and stores use the current mask. Neighbor gathers still
+use the full input length. For `at_or` the emitter intersects the current
+mask with the lanes in bounds and supplies the default to the other
+lanes. The [guard-page case](../../conformance/kernels/simd_masks.ingot)
+compares all 210 subranges of 19 elements with `exec.seq`. Both slices
+end at an inaccessible page, so a full load or store followed by a
+selection would fail even if the selected values were correct.
+
+Every arithmetic instruction must also be defined on inactive lanes.
+For example, `@div_or` and `@rem_or` replace zero divisors and signed
+overflow cases with a safe divisor before the operation, then select the
+fallback. The [arithmetic case](../../conformance/kernels/simd_arithmetic.ingot)
+also covers saturating multiplication and conversions.
+
+These arguments assume stable descriptors, initialized storage and the
+usual loan guarantees. They explain the arithmetic and masks. Native
+lowering has no machine-checked proof.
 
 ## Reductions
 
@@ -59,7 +101,10 @@ start with the first result to preserve a single negative zero and avoid
 injecting infinity into an all-NaN minimum or maximum. Subsequent minima
 and maxima use the same LLVM intrinsics as the vector builtins.
 
-Future vector and parallel executors must preserve the checked domain,
-buffer captures and indexing rules. They may choose a different reduction
-order under §27.1. Masked control flow and the GPU representation remain
-separate implementation work.
+On `exec.simd`, each lane accumulates results spaced `W` indices apart, preserving its
+previous accumulator on an inactive tail. At exit, the emitter combines
+the lanes that received at least one result in lane order. For an empty
+range, lane zero still holds the identity. The first active floating
+value seeds each lane. This order can change floating-point rounding
+under §27.1. [Reduction cases](../../conformance/kernels/simd_reduce.ingot)
+cover empty ranges, partial vectors, early returns and signed zero.

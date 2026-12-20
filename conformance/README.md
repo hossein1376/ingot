@@ -90,9 +90,14 @@ from zero through 65 bytes with a 64-lane load.
 [Sequential dispatch](kernels/seq.ingot) covers nonzero ranges, neighbor
 reads and argument evaluation order. Separate cases check [alias
 conflicts](kernels/seq_borrow.ingot) and [reductions](kernels/seq_reduce.ingot).
+
+[SAXPY](kernels/saxpy.ingot) now runs on `exec.simd`. The [mask case](kernels/simd_masks.ingot)
+compares all subranges of two guard-page-backed slices with `exec.seq`.
+Further cases exercise [loops and early exits](kernels/simd_loops.ingot),
+[arithmetic](kernels/simd_arithmetic.ingot) and [reductions](kernels/simd_reduce.ingot).
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-**789 of 790 cases**. [Vector dispatch](kernels/saxpy.ingot) needs `exec.simd`.
-The determinism check runs `ingot check --json` three times on 747 entries,
+all **794 cases**.
+The determinism check runs `ingot check --json` three times on 751 entries,
 excluding standalone fix results.
 
 ## Layout

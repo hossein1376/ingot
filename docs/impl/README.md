@@ -11,7 +11,7 @@ written so that an agent can follow them without having been part of the design.
 | [glossary.md](glossary.md) | One definition per term, with the section that owns it | nothing: it only points |
 | [diagnostics.md](diagnostics.md) | Every error code and trap: the exact condition, the primary span, related spans, the fix | the specification's wording of *when* an error is reported, never *whether* |
 | [pipeline.md](pipeline.md) | Compiler phases, what each may assume, required behavior that is not about language meaning (ordering, determinism, recovery, lowering, code generation) | nothing in the specification |
-| [kernels.md](kernels.md) | Dispatch checks, indexing and sequential execution | nothing in the specification |
+| [kernels.md](kernels.md) | Dispatch checks, indexing, sequential execution and masked SIMD batches | nothing in the specification |
 | [checker.md](checker.md) | The ownership checker as algorithms over a control-flow graph | nothing: it must accept and reject exactly what sections 10 to 13 and 18 to 20 say |
 | [decisions.md](decisions.md) | Why the rules changed since the first draft: each decision of the design reviews, its reason, what was rejected, and the open risks | nothing: it only explains |
 | [core.md](core.md) | Design for the next compiler and the scope of the first machine-checked proofs | nothing in the current specification |

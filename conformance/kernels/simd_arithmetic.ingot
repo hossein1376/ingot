@@ -1,0 +1,44 @@
+//! expect: run
+//! section: 5.2, 5.4, 27.1, 27.2
+
+import std.Env;
+import std.exec;
+
+kernel fn arithmetic(i: Idx, xs: []i32, ds: []i32, ys: []mut i32) {
+    let x = xs[i];
+    let d = ds[i];
+    if d == 2 {
+        ys[i] = x *| d;
+        return;
+    }
+    // Zero divisors and MIN / -1 must select the fallback without trapping.
+    let a = @div_or(x, d, 40);
+    let b = @rem_or(x, d, 2);
+    ys[i] = a +% b;
+}
+
+kernel fn convert(i: Idx, xs: []f32, ys: []mut u32) {
+    let n = @sat(i32, xs[i]);
+    let r = @nearest(f32, n);
+    ys[i] = @bits(u32, r) ^ @wrap(u32, n);
+}
+
+pub fn main(env: &Env) {
+    let xs = [7]i32.{ 2147483647, -2147483648, -2147483648, -17, 7, 17, 8 };
+    let ds = [7]i32.{ 2, 2, -1, 4, 0, -4, 2 };
+    var ys: [7]i32 = @zero;
+    dispatch arithmetic(&xs[..], &ds[..], &mut ys[..]) over 0..7 on exec.simd;
+    @assert(ys[0] == 2147483647 && ys[1] == -2147483648);
+    @assert(ys[2] == 42 && ys[3] == -5 && ys[4] == 42);
+    @assert(ys[5] == -3 && ys[6] == 16);
+
+    let neg: f32 = -1.0;
+    let values = [5]f32.{ @sqrt(neg), -1.0e30, 1.0e30, -1.5, 2.9 };
+    var result: [5]u32 = @zero;
+    dispatch convert(&values[..], &mut result[..]) over 0..5 on exec.simd;
+    for j in 0..5 {
+        let n = @sat(i32, values[j]);
+        let bits = @bits(u32, @nearest(f32, n));
+        @assert(result[j] == (bits ^ @wrap(u32, n)));
+    }
+}

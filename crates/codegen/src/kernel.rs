@@ -3,6 +3,8 @@
 //! one-time domain check, argument snapshots, iteration and reduction.
 use super::*;
 
+mod simd;
+
 struct KernelPlan<'a> {
     kernel: InstanceKey,
     params: Vec<TypeId>,
@@ -24,6 +26,32 @@ struct Reduction {
 enum Combine {
     Binary(&'static str),
     Intrinsic(String),
+}
+
+impl Reduction {
+    /// Use the same operation inside a SIMD batch and across scalar results.
+    fn apply(&self, f: &mut FnGen<'_, '_>, a: &str, b: &str, lanes: Option<u32>) -> String {
+        let ll = match lanes {
+            Some(n) => format!("<{n} x {}>", self.ll),
+            None => self.ll.clone(),
+        };
+        match &self.combine {
+            Combine::Binary(op) => {
+                let out = f.fresh_tmp();
+                f.emit(format!("{out} = {op} {ll} {a}, {b}"));
+                out
+            }
+            Combine::Intrinsic(name) => {
+                let name = if let Some(n) = lanes {
+                    let (base, suffix) = name.rsplit_once('.').unwrap();
+                    format!("{base}.v{n}{suffix}")
+                } else {
+                    name.clone()
+                };
+                f.numeric_intrinsic(&name, &ll, &ll, &[a, b])
+            }
+        }
+    }
 }
 
 impl FnGen<'_, '_> {
@@ -116,7 +144,7 @@ impl FnGen<'_, '_> {
         };
         match exec.name.as_str() {
             "Seq" => self.dispatch_seq(&plan),
-            "Simd" => self.cg.ni("dispatch on exec.simd"),
+            "Simd" => self.dispatch_simd(&plan),
             "Par" => self.cg.ni("dispatch on exec.par"),
             _ => self.cg.ni("dispatch on this executor"),
         }
@@ -156,14 +184,7 @@ impl FnGen<'_, '_> {
             let value = self.fresh_tmp();
             let ll = &r.ll;
             self.emit(format!("{value} = call {ll} {callee}(i32 {pos}{args})"));
-            let combined = match &r.combine {
-                Combine::Binary(op) => {
-                    let out = self.fresh_tmp();
-                    self.emit(format!("{out} = {op} {ll} {acc}, {value}"));
-                    out
-                }
-                Combine::Intrinsic(name) => self.numeric_intrinsic(name, ll, ll, &[&acc, &value]),
-            };
+            let combined = r.apply(self, &acc, &value, None);
             // The empty identity must not affect a nonempty floating fold:
             // adding +0 loses -0, and min/max of only NaNs must stay NaN.
             if r.float {

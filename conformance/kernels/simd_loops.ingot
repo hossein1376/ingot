@@ -1,0 +1,51 @@
+//! expect: run
+//! section: 27.1, 27.2
+
+import std.Env;
+import std.exec;
+
+kernel fn accumulate(n: i32) -> i32 {
+    var j: i32 = 0;
+    var x: i32 = 0;
+    while j < n {
+        j = j +% 1;
+        if j == 2 {
+            continue;
+        }
+        if j == 5 {
+            return x +% 100;
+        }
+        x = x +% j;
+    }
+    return x;
+}
+
+kernel fn visit(i: Idx, limits: []i32, out: []mut i32) -> i32 reduce(+) {
+    let n = limits[i];
+    var j: i32 = 0;
+    loop {
+        if j >= n {
+            break;
+        }
+        j = j +% 1;
+        if j == 4 {
+            return 20;
+        }
+        out[i] = out[i] +% accumulate(j);
+    }
+    return accumulate(n +% 2);
+}
+
+pub fn main(env: &Env) {
+    // Lanes take different numbers of iterations. A return in the
+    // helper finishes that call, while a return in visit ends the lane.
+    let limits = [9]i32.{ 5, 1, 0, 2, 4, 3, 5, 1, 2 };
+    var want: [9]i32 = @zero;
+    var got: [9]i32 = @zero;
+    let a = dispatch visit(&limits[..], &mut want[..]) over 1..8 on exec.seq;
+    let b = dispatch visit(&limits[..], &mut got[..]) over 1..8 on exec.simd;
+    @assert(a == 165 && a == b);
+    for j in 0..9 {
+        @assert(want[j] == got[j]);
+    }
+}

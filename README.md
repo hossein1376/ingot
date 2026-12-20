@@ -111,9 +111,9 @@ writer semantics](docs/std/plan.md#standard-output-and-formatting).
 The M4 back end supports [vector arithmetic and reductions](conformance/simd/arithmetic.ingot),
 [comparisons and masks](conformance/simd/vector_values.ingot), full loads
 and [zero-filled tail loads](conformance/simd/load_tail.ingot). Kernels
-can run on [`exec.seq`](docs/impl/kernels.md), including reductions.
-The [conformance baseline](conformance/README.md) now covers **789 of 790
-cases**. The remaining case exercises `exec.simd` dispatch.
+can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
+reductions. The [conformance baseline](conformance/README.md) now
+lists all **794 cases**, including vector dispatch.
 
 ## Trying it
 
@@ -235,7 +235,7 @@ target/release/ingot test --opt examples/pcmstat
 
 The [`pgmblur` library](packages/pgmblur/README.md) filters a binary P5
 grayscale image as it streams from a reader to a writer. Its 3×3 blur
-runs two kernels on `exec.seq`, replicates edge pixels and rounds once
+runs two kernels on `exec.simd`, replicates edge pixels and rounds once
 after both passes. Five rows of storage suffice for any image height.
 
 ```sh
@@ -255,7 +255,7 @@ target/release/ingot conformance
 checks that survived check removal, `build` writes an executable, `test` builds and
 runs the `test` blocks, `fmt` puts source in the canonical layout, and `conformance`
 runs the whole suite. Native builds and tests need Homebrew's `llvm@22`
-(`brew install llvm@22`). The `exec.simd` case makes `conformance` exit 1.
+(`brew install llvm@22`).
 Run `scripts/verify.sh` to check formatting, Clippy, the workspace tests, the
 exact set of passing cases and deterministic diagnostics.
 

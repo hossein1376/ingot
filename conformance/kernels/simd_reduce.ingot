@@ -1,0 +1,62 @@
+//! expect: run
+//! section: 27.1, 27.2
+
+import std.Env;
+import std.exec;
+
+kernel fn count(i: Idx) -> i32 reduce(+) {
+    if i.pos() == 2147483646 {
+        return 10;
+    }
+    return 1;
+}
+
+kernel fn total(i: Idx, xs: []i64) -> i64 reduce(+) {
+    if xs[i] < 0 {
+        return 0;
+    }
+    return xs[i];
+}
+
+kernel fn product(i: Idx, xs: []u32) -> u32 reduce(*) {
+    return xs[i];
+}
+
+kernel fn least(i: Idx, xs: []f32) -> f32 reduce(min) {
+    return xs[i];
+}
+
+kernel fn both(i: Idx, xs: []bool) -> bool reduce(&) {
+    return xs[i];
+}
+
+pub fn main(env: &Env) {
+    // The next batch base and some inactive positions exceed i32::MAX.
+    let empty = dispatch count() over 2147483647..2147483647 on exec.simd;
+    let one = dispatch count() over 2147483646..2147483647 on exec.simd;
+    let five = dispatch count() over 2147483642..2147483647 on exec.simd;
+    @assert(empty == 0 && one == 10 && five == 14);
+
+    let xs = [6]i64.{ 13, 0x1_0000_0000, -5, 11, 3, 1 };
+    let sum = dispatch total(&xs[..]) over 1..6 on exec.simd;
+    @assert(sum == 0x1_0000_000f);
+
+    let factors = [6]u32.{ 0, 2, 3, 4, 5, 0xffff_ffff };
+    let p = dispatch product(&factors[..]) over 1..6 on exec.simd;
+    let id = dispatch product(&factors[..]) over 6..6 on exec.simd;
+    @assert(p == 0xffff_ff88 && id == 1);
+
+    let negative: f32 = -1.0;
+    let nan = @sqrt(negative);
+    let nums = [5]f32.{ nan, nan, 0.0, 1.0, -0.0 };
+    let inf = dispatch least(&nums[..]) over 0..0 on exec.simd;
+    let invalid = dispatch least(&nums[..]) over 0..2 on exec.simd;
+    let min = dispatch least(&nums[..]) over 0..5 on exec.simd;
+    @assert(@bits(u32, inf) == 0x7f80_0000 && invalid != invalid);
+    @assert(@bits(u32, min) == 0x8000_0000);
+
+    let flags = [5]bool.{ true, true, true, true, false };
+    let all = dispatch both(&flags[..]) over 0..3 on exec.simd;
+    let some = dispatch both(&flags[..]) over 0..5 on exec.simd;
+    @assert(all && !some);
+}

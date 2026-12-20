@@ -161,6 +161,47 @@ fn seq_dispatch_checks_coverage_outside_the_kernel() {
 }
 
 #[test]
+fn simd_dispatch_emits_vector_arithmetic_and_masked_memory_accesses() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kernels/saxpy.ingot");
+    let ir = ir_at(&source);
+    let main = function_of(&ir, "main");
+    for op in [
+        "@llvm.masked.load.v4f32",
+        "fmul <4 x float>",
+        "fadd <4 x float>",
+        "@llvm.masked.store.v4f32",
+    ] {
+        assert!(main.contains(op), "missing SAXPY operation: {op}");
+    }
+    assert!(!main.contains(".saxpy\"("), "called the scalar kernel");
+}
+
+#[test]
+fn pgmblur_vectorizes_both_row_kernels() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pgmblur_stream");
+    let ir = ir_at(&source);
+    for op in [
+        "@llvm.masked.gather.v4i32",
+        "mul <4 x i32>",
+        "add <4 x i32>",
+        "lshr <4 x i32>",
+    ] {
+        assert!(ir.contains(op), "missing blur operation: {op}");
+    }
+    let stores = ir.matches("call void @llvm.masked.store.v4i32").count();
+    assert_eq!(stores, 2, "one masked output per pass");
+    for kernel in ["horizontal", "vertical"] {
+        assert!(
+            !ir.lines()
+                .any(|line| line.contains("call void")
+                    && line.contains(&format!("pgmblur.{kernel}\"("))),
+            "called the scalar {kernel} kernel"
+        );
+    }
+}
+
+#[test]
 fn simd_loads_use_vector_ir_without_assuming_vector_alignment() {
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/simd/vector_values.ingot");

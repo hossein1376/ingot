@@ -2,7 +2,7 @@
 
 [`pgmblur.blur`](main.ingot) reads one binary PGM image and writes a
 blurred image with the same dimensions and maximum sample value. The
-filter uses two sequential kernels and space proportional to the width,
+filter uses two masked SIMD kernels and space proportional to the width,
 independent of height.
 
 ## Using the library
@@ -54,8 +54,10 @@ pixel. This also works for a single row, column or pixel.
 1  2  1
 ```
 
-Both kernels run on [`exec.seq`](../../docs/impl/kernels.md) over
-`0..width`. The horizontal kernel reads its neighbors with `at_clamped`
+Both kernels run on [`exec.simd`](../../docs/impl/kernels.md#masked-batches)
+over `0..width`. On the M4 each batch handles four columns. A mask
+limits loads and stores in the last batch to the remaining pixels.
+Rows need no padding. The horizontal kernel reads its neighbors with `at_clamped`
 and adds the left sample, twice the center and the right sample.
 The vertical kernel applies the same weights to three horizontal sums.
 It rounds once with `(sum + 8) >> 4`. The maximum sums are 1020 and
@@ -91,12 +93,14 @@ output. Discard that output if `blur` fails.
 The [package tests](tests.ingot) exercise short reads, edge handling and
 failures. A [separate client](../../crates/driver/tests/data/pgmblur_stream/main.ingot)
 uses a 192 KiB fixed buffer. The [driver test](../../crates/driver/tests/cli.rs)
-compares the output byte for byte with a direct nine-sample calculation,
-including a raster larger than that buffer.
+compares the output byte for byte with a direct nine-sample calculation
+for widths 1 through 9 and larger images, including a raster larger than
+that buffer. The [IR test](../../crates/driver/tests/codegen_ir.rs) checks
+that both passes use vector arithmetic and masked stores.
 
 ```sh
 target/release/ingot check --all-targets packages/pgmblur
 target/release/ingot test packages/pgmblur
 target/release/ingot test --opt packages/pgmblur
-cargo test --release --locked -p ingot-driver --test cli --test test_cmd pgmblur
+cargo test --release --locked -p ingot-driver --test cli --test test_cmd --test codegen_ir pgmblur
 ```

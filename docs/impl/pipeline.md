@@ -617,8 +617,8 @@ so that earlier work does not rule it out.
 * The runtime's design is drafted in `docs/std/rt.md` (the compiler boundary) and
   `docs/std/sched.md` (the scheduler's three stages); the deque, wait-queue and timer
   algorithms and the I/O layer per operating system are not chosen yet.
-* [Sequential dispatch](kernels.md) uses the checked kernel CFG. The structured
-  representation for masked vector code, Metal Shading Language and SPIR-V
+* [Sequential and masked SIMD dispatch](kernels.md) use the checked kernel
+  CFG. The structured representation for Metal Shading Language and SPIR-V
   remains open. COMPILER.md records the cross-executor requirements.
 * R2 implements the `Mutex` operations named in §8 and reports their lock costs.
   The `RwLock` operations and task parking remain open.

@@ -223,7 +223,7 @@ fn filter_row(bytes: []u8, scratch: []mut u32, dst: []mut u32) {
     for i in 0..bytes.len {
         scratch[i] = bytes[i] as u32;
     }
-    dispatch horizontal(scratch.shared(), dst) over 0..bytes.len on exec.seq;
+    dispatch horizontal(scratch.shared(), dst) over 0..bytes.len on exec.simd;
 }
 
 // The callbacks have Reader.read and Writer.write_all semantics.
@@ -272,7 +272,7 @@ pub(pkg) fn blur_with[
             curr.items(),
             below,
             scratch.items_mut(),
-        ) over 0..h.width on exec.seq;
+        ) over 0..h.width on exec.simd;
         let row = pixels.items_mut();
         let result = scratch.items();
         for i in 0..h.width {

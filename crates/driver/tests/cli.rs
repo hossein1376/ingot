@@ -848,11 +848,18 @@ fn pgmblur_matches_a_direct_3x3_filter_with_fixed_storage() {
         build_native(&source, &exe, fast);
         // Regular files allow the child to write before EOF even for images
         // larger than a pipe. The tall raster alone exceeds the 192 KiB pool.
+        // Cover every tail length both inside and after a four-lane batch.
         for (w, h, max) in [
             (1, 1, 255),
             (1, 13, 1),
-            (9, 1, 17),
             (2, 2, 255),
+            (3, 4, 255),
+            (4, 3, 255),
+            (5, 2, 127),
+            (6, 3, 255),
+            (7, 4, 255),
+            (8, 5, 255),
+            (9, 1, 17),
             (31, 23, 127),
             (8193, 4, 255),
             (257, 1201, 255),
@@ -923,25 +930,48 @@ fn pgmblur_matches_a_direct_3x3_filter_with_fixed_storage() {
 }
 
 #[test]
-fn seq_dispatch_does_not_substitute_for_other_executors() {
-    for executor in ["simd", "par"] {
-        let dir = package(
-            executor,
-            "name = \"app\"\n",
-            &format!(
-                "import std.Env;\nimport std.exec;\n\n\
-                 kernel fn visit(i: Idx) {{}}\n\n\
-                 pub fn main(env: &Env) {{ dispatch visit() over 0..1 on exec.{executor}; }}\n"
-            ),
-        );
-        let o = ingot(&["build"], &dir);
-        assert_eq!(o.status.code(), Some(2), "{o:?}");
-        assert!(
-            stderr(&o).contains(&format!("not implemented: dispatch on exec.{executor}")),
-            "{o:?}"
-        );
-        fs::remove_dir_all(dir).unwrap();
-    }
+fn simd_dispatch_reports_unsupported_vector_elements() {
+    let dir = package(
+        "simd-elements",
+        "name = \"app\"\n",
+        r#"import std.Env;
+import std.exec;
+
+kernel fn twice(i: Idx, xs: []mut f32x4) {
+    xs[i] = xs[i] + xs[i];
+}
+
+pub fn main(env: &Env) {
+    var xs: [4]f32x4 = @zero;
+    dispatch twice(&mut xs[..]) over 0..4 on exec.simd;
+}
+"#,
+    );
+    let o = ingot(&["build"], &dir);
+    assert_eq!(o.status.code(), Some(2), "{o:?}");
+    assert!(
+        stderr(&o).contains("not implemented: dispatch on exec.simd: non-scalar value"),
+        "{o:?}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dispatch_on_exec_par_reports_the_missing_executor() {
+    let dir = package(
+        "par",
+        "name = \"app\"\n",
+        "import std.Env;\nimport std.exec;\n\n\
+         kernel fn visit(i: Idx) {}\n\n\
+         pub fn main(env: &Env) { dispatch visit() over 0..1 on exec.par; }\n",
+    );
+    let o = ingot(&["build"], &dir);
+    assert_eq!(o.status.code(), Some(2), "{o:?}");
+    assert!(
+        stderr(&o).contains("not implemented: dispatch on exec.par"),
+        "{o:?}"
+    );
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

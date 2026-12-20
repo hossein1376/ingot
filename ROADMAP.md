@@ -328,9 +328,24 @@ each of the five allocation sites.
 [Native dispatch](docs/impl/kernels.md) checks the captured domain and
 each slice once (T16). Only the caller pays a bounds check for accesses
 at the kernel's own index. The compiler also checks that neighbor reads
-use covered inputs. The next step is masked `exec.simd` dispatch for
-[saxpy](conformance/kernels/saxpy.ingot) and the same blur kernels,
-including image widths that leave a partial vector.
+use covered inputs.
+
+## `pgmblur` phase 3. Masked SIMD dispatch
+
+The [same row kernels](packages/pgmblur/main.ingot) now run on
+`exec.simd`. Each batch handles up to four columns. Masked stores
+preserve the original row sizes, so the filter still requests 17 bytes
+per column. The [driver tests](crates/driver/tests/cli.rs) cover widths
+1 through 9 and larger rasters. The [IR tests](crates/driver/tests/codegen_ir.rs)
+check vector arithmetic and masked memory operations in both the filter
+and [SAXPY](conformance/kernels/saxpy.ingot).
+
+[The emitter](docs/impl/kernels.md#masked-batches) widens the kernel and
+helper CFGs. Each lane can branch, loop, return and contribute to a
+reduction independently. Native SIMD currently supports primitive scalar
+values. Aggregate and explicit vector elements remain open. The checker
+now rejects constant shifts outside the lane width so these kernels
+cannot trap on an invalid shift count.
 
 ## Core checkpoint
 
@@ -385,7 +400,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 
 | Area | What remains |
 |---|---|
-| SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining vector operations, including stores, gathers, scatters, shuffles and conversions. Implement `exec.simd` for `kernels/saxpy` and `pgmblur`. |
+| SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
 | Runtime (R3–R4) | Pass the manifest's link inputs to the linker so the runtime can use stack-switch assembly. Add parking, wait queues, channels, timers, `select` and seeded scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
 | Library (R5) | Add reusable buffered stream wrappers and the rest of §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
@@ -426,9 +441,9 @@ implemented.
 5. **R1 complete.** The macOS layer supports `std.mem`, including `Heap`, `Vm`,
    `Arena`, `FixedBuf` and `Box`. `std.list` and `std.str` use those allocators.
    The [library plan](docs/std/plan.md) tracks the remaining modules.
-6. **B4–B5 in progress.** Native vector loads, masks, arithmetic,
-   reductions and sequential kernel dispatch work. Vector writes,
-   indexed memory operations and masked kernel dispatch remain open.
+6. **B4–B5 in progress.** Native vector loads, masks, arithmetic and
+   reductions work. Kernels run on `exec.seq` and `exec.simd`. Explicit
+   vector writes and indexed memory builtins remain open.
 7. **R2 complete.** Atomics, `Cell`, `Mutex`, `Guard`, scopes, spawning, joining,
    cancellation and `par for` over ranges and slices work on one thread. Tasks
    share a stack and chunks execute in order. Task stacks, workers and kqueue I/O

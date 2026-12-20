@@ -451,8 +451,14 @@ test "unsigned maximum" { _ = unsigned_shift(0xffff_ffff_ffff_ffff); }
 }
 
 #[test]
-fn seq_dispatch_checks_the_whole_domain_and_each_buffer_at_the_call() {
-    let dir = scratch("seq-bounds");
+fn dispatch_checks_the_whole_domain_and_each_buffer_at_the_call() {
+    for executor in ["exec.seq", "exec.simd"] {
+        check_dispatch_bounds(executor);
+    }
+}
+
+fn check_dispatch_bounds(executor: &str) {
+    let dir = scratch("dispatch-bounds");
     write(&dir, "ingot.toml", "name = \"coverage\"\n");
     let source = r#"import std.exec;
 
@@ -463,7 +469,7 @@ kernel fn copy(i: Idx, src: []i32, dst: []mut i32) {
 fn run(lo: i64, hi: i64, n: i64, m: i64) {
     let xs = [4]i32.{ 1, 2, 3, 4 };
     var ys: [4]i32 = @zero;
-    dispatch copy(&xs[..n], &mut ys[..m]) over lo..hi on exec.seq;
+    dispatch copy(&xs[..n], &mut ys[..m]) over lo..hi on EXECUTOR;
     @assert(ys[0] == 0 && ys[3] == 0);
 }
 
@@ -478,8 +484,9 @@ test "short input" { run(2, 4, 3, 4); }
 test "short output" { run(1, 4, 4, 3); }
 test "both short" { run(0, 4, 2, 1); }
 test "empty past end" { run(3, 3, 2, 4); }
-"#;
-    write(&dir, "main.ingot", source);
+"#
+    .replace("EXECUTOR", executor);
+    write(&dir, "main.ingot", &source);
     for opt in BOTH {
         let run = ingot_test(&dir, &[], opt);
         assert_eq!(run.code, 1, "opt={opt}: {}{}", run.stdout, run.stderr);
@@ -498,7 +505,7 @@ test "empty past end" { run(3, 3, 2, 4); }
             let line = by_name(&run, name);
             assert_eq!(text(line, "status"), "trapped", "{line:?}");
             let trap = line.get("trap").expect("trap details");
-            assert_eq!(text(trap, "code"), "T16", "{name} (opt={opt})");
+            assert_eq!(text(trap, "code"), "T16", "{executor} {name} (opt={opt})");
             let reason = match len {
                 Some(n) => format!("exceeds a buffer of length {n}"),
                 None => "is outside 0..2147483647".into(),

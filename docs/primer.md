@@ -345,8 +345,10 @@ let w = @select(m, v, @splat(f32x4, 0.0));
 * Vector types are `f32x4`, `u8x16`, `i32x8` and so on, up to 512 bits. `simd.F32`,
   `simd.U8` are the widest native ones, and `@lanes(V)` is the lane count.
 * Integer vectors have no trapping `+`: write `+%` or `+|`.
-* A `kernel fn` is applied to every index of a range and may run on SIMD, threads or a
-  GPU: `dispatch saxpy(2.0, xs, ys) over 0..xs.len on exec.par;`. Inside one: write only
+* A `kernel fn` is applied to every index of a range. For example,
+  `dispatch saxpy(2.0, xs, ys) over 0..xs.len on exec.simd;` runs a
+  [masked vector loop](impl/kernels.md). Use `exec.seq` for a scalar
+  loop on the same task. In a kernel, write only
   `out[i]`, read `in[i]` or `in.at_clamped(j)`, and use only non-trapping arithmetic.
   It may call only kernel helpers: a `kernel fn` whose first parameter is not an index,
   which follows the same rules and takes and returns plain values.

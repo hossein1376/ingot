@@ -1,0 +1,72 @@
+//! expect: run
+//! section: 27.1, 27.2
+
+import std.Env;
+import std.exec;
+import std.mem.AllocErr;
+
+kernel fn adjust(x: i32, bias: i32) -> i32 {
+    if x < 0 {
+        return x -% bias;
+    }
+    return x +% bias;
+}
+
+kernel fn filter(i: Idx, src: []i32, dst: []mut i32) {
+    let x = src[i];
+    if x == 0 {
+        return;
+    }
+    var y = src.at_clamped(i.offset(x));
+    if x > 0 {
+        y = src.at_or(i.offset(x), 100);
+    } else {
+        dst[i] = x;
+    }
+    dst[i] = dst[i] +% adjust(y, i.pos());
+}
+
+fn run[E: Executor](e: E, src: []i32, dst: []mut i32, lo: i64, hi: i64) {
+    dispatch filter(src, dst) over lo..hi on e;
+}
+
+fn compare(src: []i32, dst: []mut i32) {
+    var reference: [19]i32 = @zero;
+    for lo in 0..src.len + 1 {
+        for hi in lo..src.len + 1 {
+            for j in 0..dst.len {
+                reference[j] = 42;
+                dst[j] = 42;
+            }
+            run(exec.seq, src, &mut reference[..], lo, hi);
+            run(exec.simd, src, dst, lo, hi);
+            // Also check untouched lanes on both sides of the subrange.
+            for j in 0..dst.len {
+                @assert(dst[j] == reference[j]);
+            }
+        }
+    }
+}
+
+pub fn main(env: &Env) -> void ! AllocErr {
+    // End both slices at inaccessible pages. An unmasked tail load or
+    // store would fault even if the visible elements had the right values.
+    let vm = env.vm;
+    let page = vm.page_size();
+    @assert(page >= 19 * 4);
+    let base = try vm.reserve(4 * page);
+    unsafe("commit disjoint pages and initialize their last 19 aligned elements before the call, then release the reservation") {
+        @assert(vm.commit(base, page));
+        @assert(vm.commit(@offset(base, 2 * page), page));
+        let src = @offset(base, page - 19 * 4) as *mut i32;
+        let dst = @offset(base, 3 * page - 19 * 4) as *mut i32;
+        for j in 0..19 {
+            @offset(src, j).* = @narrow(i32, j % 5 - 2);
+            @offset(dst, j).* = 0;
+        }
+        @offset(src, 7).* = 2147483647;
+        @offset(src, 8).* = -2147483648;
+        compare(@slice_from_raw(src as *i32, 19), @slice_from_raw(dst, 19));
+        vm.release(base, 4 * page);
+    }
+}
