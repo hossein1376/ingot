@@ -1,0 +1,33 @@
+//! expect: reject
+//! section: 10, 11
+
+linear struct Token {
+    id: i64,
+}
+
+impl Token {
+    fn release(self: Token) {
+        let Token.{ id: _ } = self;
+    }
+}
+
+// The default arm is the only way to reach the end of the loop.
+fn leak(t: Token, tag: u8) { //~ E1003
+    loop {
+        match tag {
+            0 => {
+                t.release();
+                return;
+            }
+            else => { break; }
+        }
+    }
+}
+
+fn release_twice(t: Token, tag: u8) {
+    match tag {
+        0 => {}
+        else => { t.release(); }
+    }
+    t.release(); //~ E1001
+}

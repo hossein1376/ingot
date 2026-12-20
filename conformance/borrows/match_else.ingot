@@ -1,0 +1,15 @@
+//! expect: reject
+//! section: 12
+
+// The default arm must keep the borrow live through its last read.
+fn read(tag: u8) -> i64 {
+    var value: i64 = 0;
+    let view = &value;
+    return match tag {
+        0 => view.*,
+        else => {
+            value = 1; //~ E1101
+            return view.*;
+        }
+    };
+}

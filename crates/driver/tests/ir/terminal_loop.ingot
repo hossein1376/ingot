@@ -1,0 +1,33 @@
+import std.Env;
+
+fn plain() -> i64 {
+    loop {
+        return 1;
+    }
+}
+
+fn fallible(ok: bool) -> i64 ! i64 {
+    loop {
+        if ok {
+            return 2;
+        }
+        fail 3;
+    }
+}
+
+fn labeled() -> i64 {
+    outer: loop {
+        loop {
+            break outer;
+        }
+    }
+    return 4;
+}
+
+pub fn main(env: &Env) -> u8 {
+    @assert(plain() == 1);
+    let n = fallible(true) catch _ => { return 1; };
+    @assert(n == 2);
+    @assert(labeled() == 4);
+    return 0;
+}

@@ -31,6 +31,7 @@ borrows/growing_while_sliced.ingot
 borrows/last_use_ends_borrow.ingot
 borrows/loop_local_borrow_escapes.ingot
 borrows/loop_local_borrow_inside.ingot
+borrows/match_else.ingot
 borrows/move_while_borrowed.ingot
 borrows/mut_borrow_of_temporary.ingot
 borrows/mut_receiver_on_temporary.ingot
@@ -554,6 +555,7 @@ ownership/linear_not_consumed.ingot
 ownership/linear_overwritten.ingot
 ownership/linear_overwritten_through_borrow.ingot
 ownership/linear_temporary_not_consumed.ingot
+ownership/match_else.ingot
 ownership/move_in_loop.ingot
 ownership/move_in_one_branch.ingot
 ownership/move_out_of_borrow.ingot

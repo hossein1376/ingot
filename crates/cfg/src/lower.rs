@@ -303,6 +303,7 @@ struct LoopEntry {
     /// Index in `frames` of the loop's per-iteration frame.
     frame: usize,
     break_block: Block,
+    has_break: bool,
     continue_block: Block,
 }
 
@@ -1280,6 +1281,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     self.fail("a `break` with no loop");
                     return;
                 };
+                entry.has_break = true;
                 let (frame, dest) = (entry.frame, entry.break_block);
                 self.exit(frame, ExitKind::Goto(dest));
             }
@@ -1402,10 +1404,10 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         }
     }
 
-    fn find_loop(&self, target: Option<StmtId>) -> Option<&LoopEntry> {
+    fn find_loop(&mut self, target: Option<StmtId>) -> Option<&mut LoopEntry> {
         match target {
-            Some(t) => self.loops.iter().find(|l| l.stmt == Some(t)),
-            None => self.loops.last(),
+            Some(t) => self.loops.iter_mut().find(|l| l.stmt == Some(t)),
+            None => self.loops.last_mut(),
         }
     }
 
@@ -1463,6 +1465,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             stmt: Some(stmt),
             frame,
             break_block: exit,
+            has_break: false,
             continue_block: head,
         });
         let body_block = self.new_block();
@@ -1506,6 +1509,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             stmt: Some(stmt),
             frame,
             break_block: exit,
+            has_break: false,
             continue_block: head,
         });
         let falls = self.lower_block(body);
@@ -1515,10 +1519,11 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             self.goto(head);
         }
         self.cur = exit;
-        self.reachable = true;
+        // Unlike a while or for, only a break targeting this loop can
+        // reach its exit. Otherwise run_item would emit a valueless return.
+        self.reachable = self.loops.pop().is_some_and(|l| l.has_break);
         self.stmt_span = span;
         self.frames.pop();
-        self.loops.pop();
     }
 
     /// End the per-iteration storage of the loop frame (temporaries and the variables
@@ -2640,8 +2645,11 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             self.reachable = true;
             let this_arm_next = self.new_block();
             let mut alt_entry = arm_entry;
-            let n_alts = arm.patterns.len().max(1);
-            for (i, pat) in arm.patterns.iter().enumerate() {
+            // An `else` arm has no patterns in HIR. It still has one
+            // unconditional alternative, without tests, bindings or a guard.
+            let n_alts = if arm.is_else { 1 } else { arm.patterns.len() };
+            for i in 0..n_alts {
+                let pat = arm.patterns.get(i).copied();
                 let last = i + 1 == n_alts;
                 let alt_next = if last {
                     this_arm_next
@@ -2652,7 +2660,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.reachable = true;
                 // The tests are their own storage region.
                 self.push_frame(arm.span);
-                self.test_pattern(*pat, place.clone(), alt_next);
+                if let Some(pat) = pat {
+                    self.test_pattern(pat, place.clone(), alt_next);
+                }
                 let test_temps = self
                     .frames
                     .last()
@@ -2664,14 +2674,14 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 // The arm body.
                 self.reachable = true;
                 self.push_frame(arm.span);
-                let mut body_ready = true;
-                if let Some(guard) = arm.guard {
-                    match self.bind_guard(*pat, place.clone(), guard, this_arm_next) {
-                        Some(_) => self.bind_pattern(*pat, place.clone()),
-                        None => body_ready = false,
-                    }
-                } else {
-                    self.bind_pattern(*pat, place.clone());
+                let body_ready = match (pat, arm.guard) {
+                    (Some(pat), Some(guard)) => self
+                        .bind_guard(pat, place.clone(), guard, this_arm_next)
+                        .is_some(),
+                    _ => true,
+                };
+                if body_ready && let Some(pat) = pat {
+                    self.bind_pattern(pat, place.clone());
                 }
                 if body_ready {
                     let body_reach = self.lower_arm_body(arm, dest);
@@ -3874,6 +3884,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             stmt: Some(stmt),
             frame: loop_frame,
             break_block: exit,
+            has_break: false,
             continue_block: increment,
         });
         let falls = self.lower_block(body);
@@ -4091,6 +4102,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             stmt: Some(stmt),
             frame: loop_frame,
             break_block: exit,
+            has_break: false,
             continue_block: increment,
         });
         let falls = self.lower_block(body);
@@ -4224,6 +4236,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             stmt: Some(stmt),
             frame: loop_frame,
             break_block: exit,
+            has_break: false,
             continue_block: next_iter,
         });
         let falls = self.lower_block(body);

@@ -135,6 +135,27 @@ fn function_of<'a>(ir: &'a str, name: &str) -> &'a str {
     &ir[from..from + len]
 }
 
+#[test]
+fn only_a_break_reaches_the_end_of_an_unconditional_loop() {
+    // An extra return without a value or result payload would fail IR emission.
+    let ir = ir_of("terminal_loop.ingot");
+    for name in ["plain", "labeled"] {
+        let body = function_of(&ir, name);
+        assert_eq!(body.matches("ret i64").count(), 1, "{body}");
+    }
+    let body = function_of(&ir, "fallible");
+    assert_eq!(body.matches("ret ").count(), 2, "{body}");
+}
+
+#[test]
+fn match_else_lowers_even_without_other_patterns() {
+    let ir = ir_of("match_else.ingot");
+    for (name, value) in [("statement", 17), ("expression", 19), ("only", 23)] {
+        let body = function_of(&ir, name);
+        assert!(body.contains(&format!("i64 {value}")), "{body}");
+    }
+}
+
 /// Pipeline section 7: an atomic builtin is one instruction with the given order, and
 /// an order that is not known becomes a branch over its values, one instruction each.
 #[test]

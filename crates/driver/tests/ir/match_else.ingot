@@ -1,0 +1,28 @@
+import std.Env;
+
+fn statement(n: u8) -> i64 {
+    match n {
+        1..=9 => { return 1; }
+        else => { return 17; }
+    }
+}
+
+fn expression(n: u8) -> i64 {
+    return match n {
+        0 => 0,
+        else => 19,
+    };
+}
+
+fn only(n: u8) -> i64 {
+    return match n {
+        else => 23,
+    };
+}
+
+pub fn main(env: &Env) -> u8 {
+    @assert(statement(2) == 1 && statement(0) == 17);
+    @assert(expression(0) == 0 && expression(2) == 19);
+    @assert(only(42) == 23);
+    return 0;
+}
