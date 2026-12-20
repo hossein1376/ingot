@@ -27,7 +27,9 @@ add eleven passing cases to this baseline. The [loop](borrows/reservation_loop.i
 [live alias](borrows/reservation_loop_alias.ingot) and [list growth](borrows/reservation_loop_growth.ingot)
 cases cover repeated reservations. The [JSON example](programs/json_int_array.ingot)
 checks UTF-8 and escape handling, ordered object members with duplicate
-names, and serialization into a separate buffer. Its allocator forces
+names, and serialization into a separate buffer. Its numeric cases cover
+rounding ties, long decimal inputs, signed zero, subnormals, overflow
+and bit-for-bit floating-point round trips. Its allocator forces
 failures while reading a value and while inserting a complete member
 into a growing list. Both paths must release the key and any owned values.
 The nested payload cases cover

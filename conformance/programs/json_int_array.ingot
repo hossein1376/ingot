@@ -1,5 +1,5 @@
 //! expect: run
-//! section: 4.3, 5.2, 5.6, 5.7, 6, 7.2, 10, 13.1, 13.3, 14.1, 14.3
+//! section: 4.3, 5.2, 5.3, 5.4, 5.6, 5.7, 6, 7.2, 10, 13.1, 13.3, 14.1, 14.3
 
 import std.Env;
 import std.list.List;
@@ -15,6 +15,8 @@ import std.sync.Atomic;
 
 /// Byte offsets start at zero. Syntax errors point at the offending byte
 /// or src.len at EOF. Invalid surrogate units point at their backslash.
+/// Integer overflow points at the first overflowing digit. Floating-point
+/// overflow points at the start of the number, including a leading minus.
 pub copy enum ParseErr {
     syntax: i64,
     range: i64,
@@ -122,6 +124,253 @@ pub fn parse[A: Allocator](src: []u8, a: A) -> List[i64, A] ! ParseErr from a {
     }
     try finish(src, i + 1);
     return values;
+}
+
+/// Finite binary64. Keep the wire format free of NaNs and infinities.
+pub copy struct JsonFloat {
+    value: f64,
+}
+
+const sign_bit: i64 = -9223372036854775808;
+const hidden_bit: i64 = 1 << 52;
+const infinity: i64 = 0x7ff0_0000_0000_0000;
+
+impl JsonFloat {
+    pub fn from_f64(x: f64) -> ?JsonFloat {
+        if (@bits(i64, x) & infinity) == infinity {
+            return .none;
+        }
+        return .some(JsonFloat.{ value: x });
+    }
+
+    pub fn as_f64(self: JsonFloat) -> f64 {
+        return self.value;
+    }
+}
+
+// Unsigned base 2^30 arithmetic for the two exact conversions. The largest
+// input denominator is 10^1091 (768 digits, first digit at 10^-324). After
+// binary normalization both operands, including doubled remainders, fit
+// in 3626 bits. Output needs fewer than 1200. Use 128 * 30 = 3840 bits.
+copy struct Wide {
+    words: [128]i64,
+    used: i64,
+}
+
+const radix: i64 = 1 << 30;
+
+impl Wide {
+    fn init(n: i64) -> Wide {
+        var w: Wide = @zero;
+        var x = n;
+        while x != 0 {
+            w.words[w.used] = x & (radix - 1);
+            w.used += 1;
+            x = x >> 30;
+        }
+        return w;
+    }
+
+    // factor <= radix and carry < radix, so products fit in 60 bits.
+    fn mul_add(self: &mut Wide, factor: i64, add: i64) {
+        var carry = add;
+        for i in 0..self.used {
+            let x = self.words[i] * factor + carry;
+            self.words[i] = x & (radix - 1);
+            carry = x >> 30;
+        }
+        if carry != 0 {
+            self.words[self.used] = carry;
+            self.used += 1;
+        }
+    }
+
+    fn scale(self: &mut Wide, base: i64, power: i64) {
+        var left = power;
+        let limit = radix / base;
+        while left > 0 {
+            var factor: i64 = 1;
+            while left > 0 && factor <= limit {
+                factor *= base;
+                left -= 1;
+            }
+            self.mul_add(factor, 0);
+        }
+    }
+
+    fn bits(self: &Wide) -> i64 {
+        var count = (self.used - 1) * 30;
+        var word = self.words[self.used - 1];
+        while word != 0 {
+            count += 1;
+            word = word >> 1;
+        }
+        return count;
+    }
+
+    fn compare(self: &Wide, other: &Wide) -> i64 {
+        if self.used != other.used {
+            return self.used - other.used;
+        }
+        var i = self.used;
+        while i > 0 {
+            i -= 1;
+            if self.words[i] != other.words[i] {
+                return self.words[i] - other.words[i];
+            }
+        }
+        return 0;
+    }
+
+    // Requires self >= other.
+    fn subtract(self: &mut Wide, other: &Wide) {
+        var borrow: i64 = 0;
+        for i in 0..self.used {
+            var x = self.words[i] - borrow;
+            if i < other.used {
+                x -= other.words[i];
+            }
+            borrow = if x < 0 { 1 } else { 0 };
+            self.words[i] = x & (radix - 1);
+        }
+        while self.used > 0 && self.words[self.used - 1] == 0 {
+            self.used -= 1;
+        }
+    }
+}
+
+// Convert the unsigned mantissa and signed decimal exponent to binary64
+// magnitude bits. Infinity signals overflow to the caller.
+fn magnitude(src: []u8, first: i64, dot: i64, end: i64, exponent: i64) -> i64 {
+    // Every binary64 rounding boundary is a midpoint m * 2^k with m < 2^54
+    // and k >= -1075. The longest decimal coefficient, bounded by 2^54 *
+    // 5^1075, has 768 digits. No midpoint can lie strictly inside a decimal
+    // prefix this long. A nonzero tail matters only at an exact tie.
+    var num = Wide.init(0);
+    var leading: i64 = 0;
+    var digits: i64 = 0;
+    var sticky = false;
+    for i in first..end {
+        if src[i] != '.' {
+            let d = (src[i] - '0') as i64;
+            if digits == 0 && d == 0 {
+                leading += 1;
+            } else if digits < 768 {
+                num.mul_add(10, d);
+                digits += 1;
+            } else if d != 0 {
+                sticky = true;
+            }
+        }
+    }
+    let decade = (dot - first - leading - 1) +| exponent;
+    if digits == 0 || decade < -324 {
+        return 0;
+    }
+    if decade > 308 {
+        return infinity;
+    }
+    let power = decade + 1 - digits;
+    var den = Wide.init(1);
+    if power >= 0 {
+        num.scale(10, power);
+    } else {
+        den.scale(10, -power);
+    }
+
+    // Normalize to 1 <= num / den < 2 and extract the significand. At the
+    // subnormal boundary the last retained bit always represents 2^-1074.
+    var e = num.bits() - den.bits();
+    if e >= 0 {
+        den.scale(2, e);
+    } else {
+        num.scale(2, -e);
+    }
+    if num.compare(&den) < 0 {
+        num.mul_add(2, 0);
+        e -= 1;
+    }
+    if e >= 1024 {
+        return infinity;
+    }
+    if e < -1075 {
+        return 0;
+    }
+    let count = if e >= -1022 { 53 } else { e + 1075 };
+    var sig: i64 = 0;
+    for _ in 0..count {
+        sig *= 2;
+        if num.compare(&den) >= 0 {
+            num.subtract(&den);
+            sig += 1;
+        }
+        num.mul_add(2, 0);
+    }
+    let cmp = num.compare(&den);
+    if cmp > 0 || cmp == 0 && (sticky || sig % 2 != 0) {
+        sig += 1;
+    }
+    // The implicit bit contributes one to the exponent field. Adding also
+    // handles rounding up into a new binade, the first normal, or infinity.
+    if e >= -1022 {
+        return ((e + 1022) << 52) + sig;
+    }
+    return sig;
+}
+
+// Look past the integer part before committing to i64 range checks. A
+// fraction or exponent selects binary64 even for a huge integer part.
+fn float_token(src: []u8, start: i64) -> ?(JsonFloat, i64) ! ParseErr {
+    let negative = src[start] == '-';
+    let first = if negative { start + 1 } else { start };
+    if first == src.len || !digit(src[first]) {
+        fail .syntax(first);
+    }
+    var i = first + 1;
+    if src[first] != '0' {
+        while i < src.len && digit(src[i]) {
+            i += 1;
+        }
+    }
+    let dot = i;
+    if i < src.len && src[i] == '.' {
+        i += 1;
+        if i == src.len || !digit(src[i]) {
+            fail .syntax(i);
+        }
+        while i < src.len && digit(src[i]) {
+            i += 1;
+        }
+    }
+    let end = i;
+    var exponent: i64 = 0;
+    if i < src.len && (src[i] == 'e' || src[i] == 'E') {
+        i += 1;
+        let minus = i < src.len && src[i] == '-';
+        if minus || i < src.len && src[i] == '+' {
+            i += 1;
+        }
+        if i == src.len || !digit(src[i]) {
+            fail .syntax(i);
+        }
+        // Saturate only at i64::MAX. At most src.len <= 2^62 places can
+        // cancel the exponent, so saturation cannot affect a finite result.
+        while i < src.len && digit(src[i]) {
+            exponent = exponent *| 10 +| ((src[i] - '0') as i64);
+            i += 1;
+        }
+        if minus {
+            exponent = -exponent;
+        }
+    } else if dot == end {
+        return .none;
+    }
+    var bits = magnitude(src, first, dot, end, exponent);
+    if negative {
+        bits = bits | sign_bit;
+    }
+    let f = JsonFloat.from_f64(@bits(f64, bits)) orelse { fail .range(start); };
+    return .some((f, i));
 }
 
 /// Owned Unicode text. The private buffer contains only valid UTF-8.
@@ -296,6 +545,7 @@ pub enum Value[A: Allocator] {
     null,
     boolean: bool,
     int: i64,
+    float: JsonFloat,
     string: JsonString[A],
     array: List[Value[A], A],
     object: List[Member[A], A],
@@ -317,7 +567,7 @@ impl[A: Allocator] Member[A] {
 impl[A: Allocator] Value[A] {
     pub fn deinit(self: Value[A]) {
         match self {
-            .null | .boolean(_) | .int(_) => {}
+            .null | .boolean(_) | .int(_) | .float(_) => {}
             .string(s) => { s.deinit(); }
             .array(items) => { deinit_array(items); }
             .object(members) => { deinit_object(members); }
@@ -435,6 +685,9 @@ fn element[A: Allocator](
             return try read_object(src, start, depth + 1, a);
         }
         else => {
+            if let .some(pair) = try float_token(src, start) {
+                return (.float(pair.0), pair.1);
+            }
             let (n, end) = try integer(src, start);
             return (.int(n), end);
         }
@@ -452,8 +705,9 @@ fn document[A: Allocator](
     return root;
 }
 
-/// Parse one JSON value. Numbers must be decimal i64 integers. The caller
-/// owns the tree and must deinit it. Only the allocator is retained.
+/// Parse one JSON value. A fraction or exponent selects finite binary64,
+/// otherwise a number must fit i64. The caller owns the tree and must
+/// deinit it. Only the allocator is retained.
 pub fn parse_value[A: Allocator](
     src: []u8,
     a: A,
@@ -488,6 +742,143 @@ fn write_integer[B: Allocator](out: &mut Str[B], n: i64) -> void ! AllocErr {
         digits[i] = '-';
     }
     try out.append(&digits[i..]);
+}
+
+// Shortest decimal coefficient and power of ten for positive, finite,
+// nonzero bits. Generate digits until a candidate is in the exact interval
+// that rounds to the input. Track both margins to the adjacent midpoints.
+fn shortest(bits: i64) -> (i64, i64) {
+    let field = bits >> 52;
+    var m = bits & (hidden_bit - 1);
+    var k: i64 = -1074;
+    if field != 0 {
+        m += hidden_bit;
+        k = field - 1075;
+    }
+    // m * 2^k. At powers of two above the smallest normal, the previous
+    // float is only half as far away as the next one.
+    let even = m % 2 == 0;
+    let asymmetric = field > 1 && m == hidden_bit;
+    var num = Wide.init(4 * m);
+    var den = Wide.init(4);
+    var lower = Wide.init(if asymmetric { 1 } else { 2 });
+    var upper = Wide.init(2);
+    if k >= 0 {
+        num.scale(2, k);
+        lower.scale(2, k);
+        upper.scale(2, k);
+    } else {
+        den.scale(2, -k);
+    }
+
+    // Estimate the first decimal place, then correct by exact comparisons
+    // until 1 <= num / den < 10.
+    var power = (num.bits() - den.bits()) * 3 / 10;
+    if power >= 0 {
+        den.scale(10, power);
+    } else {
+        num.scale(10, -power);
+        lower.scale(10, -power);
+        upper.scale(10, -power);
+    }
+    while num.compare(&den) >= 0 {
+        den.mul_add(10, 0);
+        power += 1;
+    }
+    while num.compare(&den) < 0 {
+        num.mul_add(10, 0);
+        lower.mul_add(10, 0);
+        upper.mul_add(10, 0);
+        power -= 1;
+    }
+
+    // Seventeen significant digits suffice for every binary64, so the
+    // coefficient fits i64. Even significands include the interval ends.
+    var coeff: i64 = 0;
+    loop {
+        coeff *= 10;
+        while num.compare(&den) >= 0 {
+            num.subtract(&den);
+            coeff += 1;
+        }
+        var gap = den;
+        gap.subtract(&num);
+        let lo = num.compare(&lower);
+        let hi = gap.compare(&upper);
+        let down = lo < 0 || lo == 0 && even;
+        let up = hi < 0 || hi == 0 && even;
+        if down || up {
+            // If both candidates round back, choose the nearer decimal,
+            // breaking exact ties in favor of an even final digit.
+            let cmp = num.compare(&gap);
+            if up && (!down || cmp > 0 || cmp == 0 && coeff % 2 != 0) {
+                coeff += 1;
+            }
+            while coeff % 10 == 0 {
+                coeff /= 10;
+                power += 1;
+            }
+            return (coeff, power);
+        }
+        num.mul_add(10, 0);
+        lower.mul_add(10, 0);
+        upper.mul_add(10, 0);
+        power -= 1;
+    }
+}
+
+fn write_float[B: Allocator](
+    out: &mut Str[B],
+    f: JsonFloat,
+) -> void ! AllocErr {
+    let bits = @bits(i64, f.as_f64());
+    if bits < 0 {
+        try out.push('-');
+    }
+    let magnitude_bits = bits & 0x7fff_ffff_ffff_ffff;
+    if magnitude_bits == 0 {
+        try out.append("0.0");
+        return;
+    }
+
+    let (coeff, power) = shortest(magnitude_bits);
+    var digits: [17]u8 = @zero;
+    var rest = coeff;
+    var i = digits.len;
+    while rest != 0 {
+        i -= 1;
+        digits[i] = '0' + @narrow(u8, rest % 10);
+        rest /= 10;
+    }
+    // Fixed notation for exponents -4 through 15. Always keep a point
+    // or exponent so reparsing retains the float tag.
+    let exponent = power + digits.len - i - 1;
+    if exponent < -4 || exponent >= 16 {
+        try out.push(digits[i]);
+        if i + 1 < digits.len {
+            try out.push('.');
+            try out.append(&digits[i + 1..]);
+        }
+        try out.push('e');
+        try write_integer(out, exponent);
+    } else if exponent < 0 {
+        try out.append("0.");
+        for _ in 0..(-exponent - 1) {
+            try out.push('0');
+        }
+        try out.append(&digits[i..]);
+    } else if power < 0 {
+        let split = digits.len + power;
+        try out.append(&digits[i..split]);
+        try out.push('.');
+        try out.append(&digits[split..]);
+    } else {
+        try out.append(&digits[i..]);
+        for _ in 0..power {
+            try out.push('0');
+        }
+        try out.append(".0");
+    }
 }
 
 fn write_string[B: Allocator](
@@ -533,6 +924,7 @@ fn write_value[A: Allocator, B: Allocator](
             }
         }
         .int(n) => { try write_integer(out, n.*); }
+        .float(f) => { try write_float(out, f.*); }
         .string(s) => { try write_string(out, s.bytes()); }
         .array(items) => {
             try out.push('[');
@@ -930,6 +1322,100 @@ fn compact(heap: Heap, src: []u8, expected: []u8) {
     text.deinit();
 }
 
+fn float_round_trip(heap: Heap, bits: i64) {
+    let f = JsonFloat.from_f64(@bits(f64, bits)) orelse @panic("finite");
+    let root: Value[Heap] = .float(f);
+    let text = stringify(&root, heap) catch _ => { @panic("float output"); };
+    root.deinit();
+    let back = parse_value(text.bytes(), heap) catch _ => {
+        @panic("reparse float");
+    };
+    text.deinit();
+    match &back {
+        .float(x) => { @assert(@bits(i64, x.as_f64()) == bits); }
+        _ => { @panic("expected float tag"); }
+    }
+    back.deinit();
+}
+
+fn float_checks(heap: Heap) {
+    value_syntax(heap, ".1", 0, 0);
+    value_syntax(heap, "-.5", 1, 0);
+    value_syntax(heap, "+1.0", 0, 0);
+    value_syntax(heap, "00e2", 1, 0);
+    value_syntax(heap, "1.", 2, 0);
+    value_syntax(heap, "1.e1", 2, 0);
+    value_syntax(heap, "1E", 2, 0);
+    value_syntax(heap, "-1.2e+", 6, 0);
+    value_syntax(heap, "1e--1", 3, 0);
+    value_syntax(heap, "[1.2, {\"a\": 1e-}]", 15, 2);
+    value_syntax(heap, "NaN", 0, 0);
+    value_syntax(heap, "Infinity", 0, 0);
+    match nested_error(heap, "[1.0,{\"a\":-1.7976931348623159e308}]", 2) {
+        .range(i) => { @assert(i == 10); }
+        _ => { @panic("expected float overflow"); }
+    }
+    match nested_error(heap, " 1e99999999999999999999999", 0) {
+        .range(i) => { @assert(i == 1); }
+        _ => { @panic("expected exponent overflow"); }
+    }
+    compact(heap, "[-0,-0.0,-0e2,0E+0,1.20e-02]", "[0,-0.0,-0.0,0.0,0.012]");
+    compact(
+        heap,
+        "[1e-5,1e-4,1e15,1e16]",
+        "[1e-5,0.0001,1000000000000000.0,1e16]",
+    );
+    compact(heap, "10000000000000000001e-19", "1.0");
+    compact(heap, "10000000000000000001.1", "1e19");
+    compact(heap, "9007199254740993.0", "9007199254740992.0");
+    compact(heap, "9007199254740995e0", "9007199254740996.0");
+    compact(heap, "1.7976931348623158e308", "1.7976931348623157e308");
+    compact(heap, "2.2250738585072012e-308", "2.2250738585072014e-308");
+    compact(heap, "2.4703282292062328e-324", "5e-324");
+    compact(heap, "-2.4703282292062327e-324", "-0.0");
+    compact(heap, "-1e-99999999999999999999999", "-0.0");
+    compact(heap, "0e99999999999999999999999", "0.0");
+
+    // Midpoint between 1 and its successor. A final nonzero digit well
+    // beyond the retained prefix must still change the rounding direction.
+    let tie = "1.00000000000000011102230246251565404236316680908203125";
+    var long: [1207]u8 = @zero;
+    fill(&mut long[..], '0');
+    for i in 0..tie.len {
+        long[i] = tie[i];
+    }
+    compact(heap, &long[..], "1.0");
+    long[long.len - 1] = '1';
+    compact(heap, &long[..], "1.0000000000000002");
+
+    // The exponent can cancel thousands of digits before conversion.
+    fill(&mut long[..], '0');
+    long[0] = '1';
+    let suffix = "e-1200";
+    for i in 0..suffix.len {
+        long[1201 + i] = suffix[i];
+    }
+    compact(heap, &long[..], "1.0");
+
+    for bits in [3]i64.{ infinity, infinity | sign_bit, infinity + 1 } {
+        if let .some(_) = JsonFloat.from_f64(@bits(f64, bits)) {
+            @panic("accepted nonfinite float");
+        }
+    }
+    for bits in [7]i64.{
+        0,
+        1,
+        hidden_bit - 1,
+        hidden_bit,
+        0x3fb9_9999_9999_999a,
+        0x3ff0_0000_0000_0000,
+        infinity - 1,
+    } {
+        float_round_trip(heap, bits);
+        float_round_trip(heap, bits | sign_bit);
+    }
+}
+
 fn object_checks(heap: Heap) {
     compact(heap, " \tnull\n", "null");
     compact(heap, "true", "true");
@@ -1047,8 +1533,8 @@ fn stringify_checks(heap: Heap) {
     @assert(decimal.eq("-17"));
     decimal.deinit();
 
-    let src = " [ [], { \"a\\n\": [-0, 1000, true, null, false] }, [ [ -9223372036854775808 ] ], 9223372036854775807, \"\", [\"a\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0000\\u001F\", \"\\u00e9\\u20AC\\uD83D\\uDE03\", \"雪\"] ]\n";
-    let expected = "[[],{\"a\\n\":[0,1000,true,null,false]},[[-9223372036854775808]],9223372036854775807,\"\",[\"a\\\"\\\\/\\b\\f\\n\\r\\t\\u0000\\u001f\",\"é€😃\",\"雪\"]]";
+    let src = " [ [], { \"a\\n\": [-0, 1000, 1.7976931348623157e308, true, null, false] }, [ [ -9223372036854775808 ] ], 9223372036854775807, \"\", [\"a\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0000\\u001F\", \"\\u00e9\\u20AC\\uD83D\\uDE03\", \"雪\"] ]\n";
+    let expected = "[[],{\"a\\n\":[0,1000,1.7976931348623157e308,true,null,false]},[[-9223372036854775808]],9223372036854775807,\"\",[\"a\\\"\\\\/\\b\\f\\n\\r\\t\\u0000\\u001f\",\"é€😃\",\"雪\"]]";
     let tree = parse_nested(src, heap) catch _ => { @panic("valid array"); };
     let allocations = Atomic[i64].init(0);
     let frees = Atomic[i64].init(0);
@@ -1123,6 +1609,7 @@ pub fn main(env: &Env) -> u8 {
         nested_checks(env.heap);
         string_checks(env.heap);
         object_checks(env.heap);
+        float_checks(env.heap);
         stringify_checks(env.heap);
         separate_buffers();
         return 0;

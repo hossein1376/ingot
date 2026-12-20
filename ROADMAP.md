@@ -68,8 +68,7 @@ earlier pattern matches. Omitting that arm also hid
 
 `parse_value` and the validator accept a single value, including a scalar
 at the root. Arrays and objects together may nest 64 levels deep.
-`.boolean` holds a `bool`, and `.null` has no payload. Numbers remain
-limited to decimal `i64` integers.
+`.boolean` holds a `bool`, and `.null` has no payload.
 
 An object owns a `List[Member[A], A]`. Each member owns a decoded
 `JsonString[A]` key and a `Value[A]`. Keeping a list preserves order and
@@ -93,6 +92,31 @@ during that evaluation leaves the member intact. The
 [borrow tests](crates/driver/tests/ownership_loans.rs) check that callers
 can reuse a mutable reference and that a shared borrow of a containing
 value blocks exclusive access through its fields.
+
+## JSON floating-point numbers
+
+The [tree parser](conformance/programs/json_int_array.ingot) reads the
+whole number before choosing a type. Plain integers must fit `i64`. A
+decimal point or exponent selects a finite binary64 value, even when the
+integer part alone would overflow. Integer overflow points to the first
+overflowing digit. Float overflow points to the start of the token,
+including its sign. The flat integer parser still rejects both fractions
+and exponents.
+
+`JsonFloat` keeps its `f64` private. Its checked constructor excludes NaN
+and infinities, so `stringify` still only needs to report allocation
+failures. Both conversions use fixed-size integer buffers in Ingot.
+The parser retains up to 768 significant decimal digits, enough to express
+every midpoint between adjacent binary64 values. It records whether any
+discarded digit was nonzero to distinguish an exact tie from a value
+just above it. It rounds once to nearest, breaking ties toward even,
+including at the boundary between zero and the smallest subnormal.
+
+The writer finds the shortest sequence of significant digits that rounds
+back to the same bits. It uses fixed notation for decimal exponents
+from −4 through 15 and lowercase `e` elsewhere. It keeps a decimal point
+or exponent so the next parse preserves the float tag, including for
+`1.0` and `-0.0`.
 
 ## Core checkpoint
 

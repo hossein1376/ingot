@@ -121,10 +121,10 @@ target/fibonacci
 ```
 
 The [JSON example](conformance/programs/json_int_array.ingot) validates
-one object, array, string, integer, boolean or `null`. Numbers are limited
-to signed 64-bit decimal integers. Objects and arrays share a nesting limit
-of 64 levels, counting the outer container. Without arguments the example
-tests parsing, serialization, round trips and cleanup on failure.
+one object, array, string, number, boolean or `null`. Objects and arrays
+share a nesting limit of 64 levels, counting the outer container. Without
+arguments the example tests parsing, serialization, round trips and
+cleanup on failure.
 
 ```sh
 target/release/ingot build conformance/programs/json_int_array.ingot -o target/json_int_array
@@ -133,20 +133,28 @@ target/json_int_array '[-9223372036854775808, 0, 42]'
 target/json_int_array '[[1, 2], [], -4, [[5], 6]]'
 target/json_int_array '["hello", ["雪", "\uD83D\uDE03"], 42]'
 target/json_int_array '{"enabled":true,"limits":[1,2,null],"options":{}}'
+target/json_int_array '{"scale":1.25e-3,"samples":[-0.0,2.5,1E+20]}'
 target/json_int_array 'false'
 ```
 
 The validator is silent. Its exit status is 0 for success, 1 for syntax
-or excessive depth, 2 for an out-of-range integer, 3 for allocation failure
+or excessive depth, 2 for numeric overflow, 3 for allocation failure
 and 4 for extra arguments.
 
 In Ingot, `parse_value(src, allocator)` returns an owned `Value` tree.
-The scalar variants are `.null`, `.boolean(bool)`, `.int(i64)` and
-`.string(JsonString)`. An `.array` holds a list of children.
-An `.object` holds a list of `Member` values in input order, including
-duplicate keys. Each member owns a `JsonString` key and a `Value`. Use
-`member.key.bytes()` to borrow the decoded UTF-8 bytes. You can reuse
-the input immediately and release the entire tree with `tree.deinit()`.
+The scalar variants are `.null`, `.boolean(bool)`, `.int(i64)`,
+`.float(JsonFloat)` and `.string(JsonString)`. An `.array` holds a list
+of children. An `.object` holds a list of `Member` values in input order,
+including duplicate keys. Each member owns a `JsonString` key and a
+`Value`. Use `member.key.bytes()` to borrow the decoded UTF-8 bytes.
+You can reuse the input immediately and release the entire tree with
+`tree.deinit()`.
+
+Plain integers must fit `i64`. A fraction or exponent selects `f64`, so
+`1` is an integer and both `1.0` and `1e0` are floats. Conversion rounds
+to nearest with ties to even. Tiny magnitudes can round to signed zero.
+Use `value.as_f64()` to read a `JsonFloat`. To build one, use
+`JsonFloat.from_f64(x)`, which returns `.none` for NaN and infinities.
 
 `parse_nested` requires an array at the root and allows any supported
 value inside it. The flat `parse` function accepts only arrays of integers.
@@ -158,11 +166,11 @@ tree's allocator. The following example releases the tree before reading
 the output. The enclosing function can propagate `ParseErr`.
 
 ```ingot
-let tree = try parse_value("{ \"ok\": true, \"data\": [-0, null, \"\\u96ea\"] }", heap);
+let tree = try parse_value("{ \"data\": [-0, -0.0, 1e0, 2.50, \"\\u96ea\"] }", heap);
 errdefer { tree.deinit(); }
 let text = try stringify(&tree, heap);
 tree.deinit();
-@assert(text.eq("{\"ok\":true,\"data\":[0,null,\"雪\"]}"));
+@assert(text.eq("{\"data\":[0,-0.0,1.0,2.5,\"雪\"]}"));
 text.deinit();
 ```
 
