@@ -633,6 +633,7 @@ impl<'a> Cx<'a> {
                 let target = CallTarget::Fn {
                     fn_ref: Box::new(fn_ref),
                     name: kernel_name.clone(),
+                    automatic_exclusive: false,
                 };
                 self.transfer_call(flow, &target, &operands, dest.as_ref());
             }

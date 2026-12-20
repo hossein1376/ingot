@@ -112,7 +112,7 @@ struct Cx<'a> {
     cfg: &'a Cfg,
     origins: &'a Origins,
     source: &'a Source,
-    act: &'a BTreeMap<u32, (usize, BTreeSet<usize>)>,
+    act: &'a Activations,
     /// Loan ids rooted at each local, in id order.
     by_root: &'a [Vec<u32>],
     diags: Vec<Diagnostic>,
@@ -123,6 +123,8 @@ struct Cx<'a> {
 enum Kind {
     Copy,
     Shared,
+    /// Shared permission with a unique claim to activate (§12).
+    Reserve,
     Excl,
     Assign,
     Move,
@@ -176,7 +178,7 @@ impl<'a> Cx<'a> {
             if let Some(trace) = &mut self.trace {
                 let kind = match access.kind {
                     Kind::Copy => "copy",
-                    Kind::Shared => "shared",
+                    Kind::Shared | Kind::Reserve => "shared",
                     Kind::Excl => "exclusive",
                     Kind::Assign => "assign",
                     Kind::Move => "move",
@@ -224,7 +226,7 @@ impl<'a> Cx<'a> {
         let Some(own_loan) = self.origins.loans.get(own as usize) else {
             return false;
         };
-        let here = |id: u32| self.act.get(&id).is_some_and(|(b, _)| *b == block);
+        let here = |id: u32| self.act.by_loan.get(&id).is_some_and(|(b, _)| *b == block);
         here(own) && here(loan.id) && (loan.block, loan.stmt) > (own_loan.block, own_loan.stmt)
     }
 
@@ -261,7 +263,10 @@ impl<'a> Cx<'a> {
         // Assigning, moving or exclusively borrowing a `par for` capture is
         // E1407 (`check::tasks`), not E1101, E1102 or E1104.
         if self.par_for_capture(access.local)
-            && matches!(access.kind, Kind::Assign | Kind::Excl | Kind::Move)
+            && matches!(
+                access.kind,
+                Kind::Assign | Kind::Excl | Kind::Reserve | Kind::Move
+            )
         {
             return;
         }
@@ -272,7 +277,10 @@ impl<'a> Cx<'a> {
                 }
                 "E1103"
             }
-            Kind::Excl => "E1102",
+            // Another pending exclusive loan also counts here, even though
+            // it permits intervening reads. Only ordinary readers can coexist.
+            Kind::Reserve if loan.kind == Mutability::Shared => return,
+            Kind::Reserve | Kind::Excl => "E1102",
             Kind::Assign => {
                 if access.killed.contains(&loan.id) {
                     return;
@@ -430,7 +438,7 @@ impl<'a> Cx<'a> {
         if !loan.two_phase {
             return true;
         }
-        let Some((act, after)) = self.act.get(&loan.id) else {
+        let Some((act, after)) = self.act.by_loan.get(&loan.id) else {
             return true;
         };
         if after.contains(&block) {
@@ -548,7 +556,7 @@ impl<'a> Cx<'a> {
             if !loan.two_phase || loan.kind != Mutability::Mut {
                 continue;
             }
-            let Some((act, _)) = self.act.get(&loan.id) else {
+            let Some((act, _)) = self.act.by_loan.get(&loan.id) else {
                 continue;
             };
             if *act != block {
@@ -741,12 +749,18 @@ impl<'a> Cx<'a> {
                 self.operand_access(types, rhs, span, out);
             }
             Rvalue::Borrow {
-                place, mutability, ..
+                place,
+                mutability,
+                two_phase,
             } => {
-                let kind = if *mutability == Mutability::Mut {
-                    Kind::Excl
-                } else {
-                    Kind::Shared
+                let kind = match mutability {
+                    Mutability::Shared => Kind::Shared,
+                    Mutability::Mut
+                        if *two_phase && self.act.receivers.contains(&(block, index)) =>
+                    {
+                        Kind::Reserve
+                    }
+                    Mutability::Mut => Kind::Excl,
                 };
                 self.place_access(types, place, kind, span, false, out);
             }
@@ -1565,9 +1579,16 @@ fn successors(term: &Terminator) -> Vec<Block> {
     }
 }
 
-/// `(activation block, blocks strictly after that terminator)`.
-fn activations(cfg: &Cfg, loans: &[Loan]) -> BTreeMap<u32, (usize, BTreeSet<usize>)> {
-    let mut out = BTreeMap::new();
+#[derive(Default)]
+struct Activations {
+    /// Loan id to (activation block, blocks reachable after that terminator).
+    by_loan: BTreeMap<u32, (usize, BTreeSet<usize>)>,
+    /// Creation sites with a matching automatic receiver call.
+    receivers: BTreeSet<(usize, usize)>,
+}
+
+fn activations(cfg: &Cfg, loans: &[Loan]) -> Activations {
+    let mut out = Activations::default();
     for loan in loans {
         if !loan.two_phase || loan.kind != Mutability::Mut {
             continue;
@@ -1576,7 +1597,26 @@ fn activations(cfg: &Cfg, loans: &[Loan]) -> BTreeMap<u32, (usize, BTreeSet<usiz
             continue;
         };
         let after = blocks_after(cfg, block);
-        out.insert(loan.id, (block, after));
+        out.by_loan.insert(loan.id, (block, after));
+        // Only relax creation when the actual activation consumes this fresh
+        // temporary as its implicit receiver. Missing activation, argument
+        // reborrows and task operations keep the original exclusive check.
+        if let Terminator::Call {
+            target:
+                CallTarget::Fn {
+                    automatic_exclusive: true,
+                    ..
+                },
+            args,
+            ..
+        } = &cfg.blocks[block].term
+            && let Some(Operand::Place(p, PlaceUse::Move)) = args.first()
+            && let Some(holder) = creation_holder(cfg, loan)
+            && whole_local(p) == Some(holder)
+        {
+            out.receivers
+                .insert((loan.block as usize, loan.stmt as usize));
+        }
     }
     out
 }

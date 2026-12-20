@@ -682,7 +682,13 @@ pub struct SelectOperation {
 #[derive(Clone, Debug)]
 pub enum CallTarget {
     /// A function known at compile time.
-    Fn { fn_ref: Box<FnRef>, name: String },
+    Fn {
+        fn_ref: Box<FnRef>,
+        name: String,
+        /// Argument zero is an automatic exclusive method receiver. An explicit
+        /// call like T.method(&mut x, ...) can have the very same signature.
+        automatic_exclusive: bool,
+    },
     /// A call of a `fn` pointer, a closure, a type parameter with an `Fn` bound, or a
     /// `&dyn Fn(..)`.
     Value {

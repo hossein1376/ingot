@@ -4178,6 +4178,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             target: CallTarget::Fn {
                 fn_ref: Box::new(next),
                 name: next_name,
+                automatic_exclusive: false,
             },
             args: vec![recv],
             dest: Some(Place::local(dest)),
@@ -4421,6 +4422,10 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             (Callee::Fn(f), _) => CallTarget::Fn {
                 fn_ref: Box::new(f.clone()),
                 name: self.fn_name(f),
+                automatic_exclusive: info
+                    .receiver
+                    .as_ref()
+                    .is_some_and(|r| r.mode == ReceiverMode::Exclusive),
             },
             (Callee::Value(_), Some(t)) => t,
             (Callee::Value(_), None) => {

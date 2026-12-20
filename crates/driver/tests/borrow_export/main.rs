@@ -83,13 +83,29 @@ fn borrow_export() {
         ("pop_live", Some("view[i]")),
         ("pop_after", None),
         ("reservation/push_before", None),
-        ("reservation/push_between", Some("view[0]")),
+        ("reservation/push_between", None),
         ("reservation/push_through", Some("view[0]")),
         ("reservation/push_len", None),
     ] {
         let text = generate(name, witness);
         assert_eq!(text, generate(name, witness));
-        files.push((root().join(format!("{name}.json")), text));
+        // Both policies must observe the same programs. Never bless the
+        // independent replay baseline with current compiler observations.
+        let file = format!("{name}.json");
+        let baseline = std::fs::read_to_string(root().join("baseline").join(&file)).unwrap();
+        let old = json::parse(&baseline).unwrap();
+        let new = json::parse(&text).unwrap();
+        for field in [
+            "schema",
+            "target",
+            "phase",
+            "interface",
+            "body",
+            "source_map",
+        ] {
+            assert_eq!(old.get(field), new.get(field), "{name} changed {field}");
+        }
+        files.push((root().join(file), text));
     }
     for (path, text) in files {
         if std::env::var_os("INGOT_BLESS").is_some() {
@@ -158,11 +174,16 @@ fn distinguish_creation_from_activation_and_storage_end() {
             assert!(p.origins[&4].contains(&trace::Origin::Loan(0)));
             assert_eq!(p.use_live.contains(&4), blocked);
             assert_eq!(p.live.iter().any(|x| x.0 == 0), blocked);
-            let access = p.accesses.iter().find(|a| a.kind == "exclusive").unwrap();
+            let kind = if activation.is_some() {
+                "exclusive"
+            } else {
+                "shared"
+            };
+            let access = p.accesses.iter().find(|a| a.kind == kind).unwrap();
             assert_eq!(access.activation, activation);
             assert_eq!(access.local, 0);
             assert_eq!(access.steps, [trace::LoanStep::Deref]);
-            if blocked {
+            if blocked && activation.is_some() {
                 assert_eq!(access.conflicts, [(0, "E1102")]);
                 assert_eq!(access.span, t.diagnostics[0].span);
             } else {
@@ -195,7 +216,7 @@ fn refuse_unsupported_or_incomplete_observations() {
 
 #[test]
 fn view_last_use_distinguishes_reservation_and_activation() {
-    for (name, read, reserve, call, at_reserve, at_call) in [
+    for (name, read, reserve, call, reader_at_reserve, reader_at_call) in [
         ("push_before", 6, 8, 12, false, false),
         ("push_between", 8, 5, 10, true, false),
         ("push_through", 8, 5, 10, true, true),
@@ -215,9 +236,9 @@ fn view_last_use_distinguishes_reservation_and_activation() {
         };
         assert!(view_live(read - 2)); // T01
         assert!(view_live(read)); // indexed copy
-        assert_eq!(view_live(read + 1), at_call);
-        assert_eq!(view_live(reserve), at_reserve);
-        assert_eq!(view_live(call), at_call);
+        assert_eq!(view_live(read + 1), reader_at_call);
+        assert_eq!(view_live(reserve), reader_at_reserve);
+        assert_eq!(view_live(call), reader_at_call);
         for i in reserve + 1..=call {
             assert!(
                 point(i)
@@ -240,6 +261,10 @@ fn view_last_use_distinguishes_reservation_and_activation() {
                 .is_none_or(|set| set.is_empty())
         );
         assert!(t.moves[&(5, 0)].contains(&(trace::MovePath::Local(receiver.local), "moved")));
+        let reservation = &point(reserve).accesses[0];
+        assert_eq!((reservation.kind, reservation.activation), ("shared", None));
+        assert!(reservation.conflicts.is_empty());
+        assert_eq!((activate.kind, activate.local), ("exclusive", 0));
         let conflicts: Vec<_> = t
             .points
             .iter()
@@ -247,39 +272,23 @@ fn view_last_use_distinguishes_reservation_and_activation() {
                 p.accesses
                     .iter()
                     .filter(|a| !a.conflicts.is_empty())
-                    .map(move |a| (site, a))
+                    .map(move |_| site)
             })
             .collect();
-        assert_eq!(
-            conflicts.len(),
-            usize::from(at_reserve) + usize::from(at_call)
-        );
-        for ((b, i), access) in conflicts {
-            assert_eq!(
-                (b, i),
-                (
-                    4,
-                    if access.activation.is_some() {
-                        call
-                    } else {
-                        reserve
-                    }
-                )
-            );
-            assert_eq!((access.kind, access.local), ("exclusive", 0));
-            assert_eq!(access.conflicts, [(0, "E1102")]);
-            assert_eq!(access.span, t.diagnostics[0].span);
+        if reader_at_reserve {
+            assert_eq!(point(reserve).live[0].2, g.blocks[4][read].span);
         }
-        if at_reserve {
-            let first = point(reserve).live[0].2;
-            assert_eq!(first, g.blocks[4][read].span);
-            assert_eq!(t.diagnostics[0].related[1].span, first);
-            if at_call {
-                let later = point(call).live[0].2;
-                assert_ne!(later, first);
-                assert_eq!(later, g.blocks[8][5].span); // check on success only
-                assert!(t.points[&(7, 0)].live.is_empty());
-            }
+        if reader_at_call {
+            assert_eq!(conflicts, [(4, call)]);
+            assert_eq!(activate.conflicts, [(0, "E1102")]);
+            assert_eq!(activate.span, t.diagnostics[0].span);
+            let later = point(call).live[0].2;
+            assert_ne!(later, point(reserve).live[0].2);
+            assert_eq!(later, g.blocks[8][5].span); // check on success only
+            assert_eq!(t.diagnostics[0].related[1].span, later);
+            assert!(t.points[&(7, 0)].live.is_empty());
+        } else {
+            assert!(conflicts.is_empty());
         }
     }
 }
@@ -289,7 +298,7 @@ fn nested_len_reads_during_reservation() {
     let mut a = analyze("reservation/push_len");
     let (_, t) = replay(&mut a).unwrap();
     assert!(t.loans[0].two_phase);
-    assert_eq!(t.points[&(0, 2)].accesses[0].kind, "exclusive");
+    assert_eq!(t.points[&(0, 2)].accesses[0].kind, "shared");
     assert_eq!(t.points[&(0, 4)].accesses[0].kind, "shared");
     assert!(matches!(
         t.points[&(0, 6)].live.as_slice(),
@@ -326,4 +335,57 @@ fn push_consumes_the_selected_payload_and_requires_a_copied_item() {
     };
     *usage = ingot_cfg::PlaceUse::Move;
     assert!(matches!(replay(&mut a),Err(e) if e.contains("copied item")));
+}
+
+#[test]
+fn reservation_needs_its_own_implicit_receiver_activation() {
+    use ingot_cfg::{CallTarget, Operand, PlaceUse, Terminator};
+    for implicit in [false, true] {
+        let mut a = analyze("reservation/push_between");
+        let (_, cfg) = a.cfgs.iter_mut().next().unwrap();
+        let Terminator::Call {
+            target:
+                CallTarget::Fn {
+                    automatic_exclusive,
+                    ..
+                },
+            args,
+            ..
+        } = &mut cfg.blocks[4].term
+        else {
+            panic!()
+        };
+        // Either remove the implicit-receiver marker or break the consuming move.
+        if implicit {
+            let Operand::Place(_, usage) = &mut args[0] else {
+                panic!()
+            };
+            *usage = PlaceUse::Copy;
+        } else {
+            *automatic_exclusive = false;
+        }
+        let f = a.front_end.as_mut().unwrap();
+        assert!(body::project(f, cfg).is_err());
+        let t = trace::observe(&f.resolved.sema, &mut f.declarations, &a.sources, cfg).unwrap();
+        assert_eq!(t.points[&(4, 5)].accesses[0].conflicts, [(0, "E1102")]);
+    }
+}
+
+#[test]
+fn nested_exclusive_receiver_conflicts_already_at_reservation() {
+    let file = root().join("../../../conformance/borrows/reservation_compete.ingot");
+    let mut a = pipeline::analyze_path(&file).unwrap();
+    let (_, cfg) = a
+        .cfgs
+        .iter()
+        .find(|(_, cfg)| cfg.name.ends_with(".f"))
+        .unwrap();
+    let f = a.front_end.as_mut().unwrap();
+    let t = trace::observe(&f.resolved.sema, &mut f.declarations, &a.sources, cfg).unwrap();
+    let inner = &t.loans[1];
+    let site = (inner.block as usize, inner.stmt as usize);
+    let point = &t.points[&site];
+    assert!(matches!(point.live.as_slice(), [(0, false, _)]));
+    assert_eq!(point.accesses[0].activation, None);
+    assert_eq!(point.accesses[0].conflicts, [(0, "E1102")]);
 }

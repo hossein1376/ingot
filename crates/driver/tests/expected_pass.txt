@@ -34,9 +34,12 @@ borrows/loop_local_borrow_inside.ingot
 borrows/move_while_borrowed.ingot
 borrows/mut_borrow_of_temporary.ingot
 borrows/mut_receiver_on_temporary.ingot
+borrows/push_alias.ingot
 borrows/push_before.ingot
+borrows/push_between.ingot
 borrows/push_len.ingot
 borrows/push_len_two_phase.ingot
+borrows/push_through.ingot
 borrows/read_while_mutably_borrowed.ingot
 borrows/reborrow_argument.ingot
 borrows/reborrow_then_reuse.ingot

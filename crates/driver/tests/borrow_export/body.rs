@@ -158,7 +158,12 @@ fn term(
             n(default),
         ])),
         Terminator::Call {
-            target: CallTarget::Fn { fn_ref, .. },
+            target:
+                CallTarget::Fn {
+                    fn_ref,
+                    automatic_exclusive,
+                    ..
+                },
             args,
             dest: Some(out),
             next,
@@ -221,6 +226,8 @@ fn term(
             if !fn_ref.args.is_empty()
                 || sig.parent != Some(*impl_def)
                 || !sig.is_method()
+                // This wire fragment only represents implicit exclusive receivers.
+                || *automatic_exclusive != (receiver == "&mut List")
                 || sig.mods.unsafe_
                 || sig.variadic
                 || sig.mods.waitable
