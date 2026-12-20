@@ -4949,6 +4949,34 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 self.emit(format!("store {ll} {value}, ptr {addr}"));
                 Ok((old, ll))
             }
+            "swap" => {
+                use ingot_cfg::BuiltinArg;
+                let [BuiltinArg::Place(a), BuiltinArg::Place(b)] = args else {
+                    return Err(BuildError::Internal(
+                        "`@swap` requires two slots".to_string(),
+                    ));
+                };
+                let ty = self.place_type(a)?;
+                if self.place_type(b)? != ty {
+                    return Err(BuildError::Internal(
+                        "inconsistent types for `@swap`".to_string(),
+                    ));
+                }
+                // Both checked addresses are saved in argument order. Exchange
+                // the full memory representations, including tags and payloads.
+                if self.cg.layout(ty)?.size != 0 {
+                    let ll = self.cg.llvm_ty(ty)?;
+                    let a = self.place_addr(a)?;
+                    let b = self.place_addr(b)?;
+                    let x = self.fresh_tmp();
+                    let y = self.fresh_tmp();
+                    self.emit(format!("{x} = load {ll}, ptr {a}"));
+                    self.emit(format!("{y} = load {ll}, ptr {b}"));
+                    self.emit(format!("store {ll} {y}, ptr {a}"));
+                    self.emit(format!("store {ll} {x}, ptr {b}"));
+                }
+                Ok(("zeroinitializer".to_string(), "{}".to_string()))
+            }
             "forget" => {
                 let op = arg(0)
                     .ok_or_else(|| BuildError::Internal("forget without a value".to_string()))?;

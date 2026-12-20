@@ -24,8 +24,17 @@ fn tick(count: &mut i64) {
     count.* += 1;
 }
 
+fn exchange[T](a: &mut T, b: &mut T) {
+    @swap(a, b);
+}
+
 pub fn main(env: &Env) -> u8 {
     var xs = [2]i64.{ 10, 20 };
+    if env.args.len > 2 {
+        var n: i64 = 0;
+        @swap(&mut n, &mut xs[env.args.len]);
+        return 4;
+    }
     if env.args.len > 1 {
         _ = indexed(&mut xs[..], env.args.len, 42);
         return 3;
@@ -48,5 +57,18 @@ pub fn main(env: &Env) -> u8 {
     @replace(&mut unit, tick(&mut counter));
     @assert(counter == 4);
     @assert(replaced_order(&mut xs[0] as *mut i64) == 10);
+
+    var ys = [3]i64.{ 50, 60, 70 };
+    counter = 0;
+    @swap(&mut xs[next(&mut counter)], &mut ys[next(&mut counter)]);
+    @assert(counter == 2 && xs[1] == 70 && ys[2] == 42);
+    var other: ?&i64 = .some(&n);
+    exchange(&mut opt, &mut other);
+    @assert((opt orelse { return 5; }).* == 7);
+    if let .some(_) = other {
+        return 6;
+    }
+    var another = Empty.{};
+    exchange(&mut empty, &mut another);
     return 0;
 }

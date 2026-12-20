@@ -55,10 +55,10 @@ pub struct Cfg {
     pub params: Vec<Local>,
     /// Every local, by index; `locals[i]` is `%i`.
     pub locals: Vec<CfgLocal>,
-    /// Fresh, nonescaping `@replace` address temporaries and the places they
+    /// Fresh, nonescaping `@replace` and `@swap` temporaries and the places they
     /// borrow. Runtime access uses the saved address. Ownership and range
     /// facts still transfer to and from the original place at the write.
-    pub replace_slots: std::collections::BTreeMap<Local, Place>,
+    pub builtin_slots: std::collections::BTreeMap<Local, Place>,
     pub blocks: Vec<BlockData>,
     pub entry: Block,
     /// Set on a closure body: the capture record `C`. `None` on every other CFG.
@@ -85,6 +85,13 @@ impl Cfg {
 
     pub fn local(&self, id: Local) -> &CfgLocal {
         &self.locals[id as usize]
+    }
+
+    /// Recover the original place for ownership transfer through a saved address.
+    pub(crate) fn builtin_slot<'a>(&'a self, slot: &'a Place) -> &'a Place {
+        slot.root()
+            .and_then(|l| self.builtin_slots.get(&l))
+            .unwrap_or(slot)
     }
 
     pub fn block(&self, id: Block) -> &BlockData {
@@ -752,7 +759,7 @@ impl Cfgs {
             error_name,
             params: Vec::new(),
             locals: Vec::new(),
-            replace_slots: Default::default(),
+            builtin_slots: Default::default(),
             blocks: Vec::new(),
             entry: 0,
             closure_ty: None,

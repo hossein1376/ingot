@@ -29,7 +29,8 @@ cases cover repeated reservations.
 
 The [JSON client](programs/json_client/main.ingot) imports the independent
 [library](../packages/json/) by path. It tests ownership across packages,
-different tree and string allocators and retry after serialization fails.
+different tree and string allocators, swapping owned subtrees and retry
+after serialization fails.
 The [representation checks](packages/reject_json_representation/main.ingot)
 reject unchecked construction of a float and mutation of a string's
 private storage. The [package tests](../packages/json/tests.ingot) cover

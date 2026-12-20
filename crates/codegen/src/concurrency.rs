@@ -221,7 +221,7 @@ impl<'p> Codegen<'p> {
             error: None,
             error_name: None,
             params: (0..params as Local).collect(),
-            replace_slots: Default::default(),
+            builtin_slots: Default::default(),
             locals: locals
                 .into_iter()
                 .map(|ty| CfgLocal {

@@ -174,7 +174,7 @@ impl<'a> Cx<'a> {
             trace.points.insert((block, index), point);
             self.trace = Some(trace);
         }
-        for access in accesses {
+        for (i, access) in accesses.iter().enumerate() {
             #[cfg(feature = "ownership-trace")]
             if let Some(trace) = &mut self.trace {
                 let kind = match access.kind {
@@ -204,29 +204,19 @@ impl<'a> Cx<'a> {
                 if access.except == Some(loan.id) {
                     continue;
                 }
-                if self.activated_later(&access, loan, block) {
+                if !self.hit(access, loan) {
                     continue;
                 }
-                if !self.hit(&access, loan) {
+                // Loans activated together (a call, dispatch or @swap) conflict
+                // in pairs. Report each pair once, at the later argument.
+                if access.except.is_some()
+                    && accesses[i + 1..].iter().any(|a| a.except == Some(loan.id))
+                {
                     continue;
                 }
-                self.report(&access, held, block, index, map, live);
+                self.report(access, held, block, index, map, live);
             }
         }
-    }
-
-    /// Two-phase loans that activate at the same terminator (`dispatch` of one
-    /// slice twice) are checked in creation order: an activation conflicts with
-    /// the loans created before it, so a pair is reported once, at the later one.
-    fn activated_later(&self, access: &Access, loan: &Loan, block: usize) -> bool {
-        let Some(own) = access.except else {
-            return false;
-        };
-        let Some(own_loan) = self.origins.loans.get(own as usize) else {
-            return false;
-        };
-        let here = |id: u32| self.act.by_loan.get(&id).is_some_and(|(b, _)| *b == block);
-        here(own) && here(loan.id) && (loan.block, loan.stmt) > (own_loan.block, own_loan.stmt)
     }
 
     fn hit(&self, access: &Access, loan: &Loan) -> bool {
@@ -438,11 +428,11 @@ impl<'a> Cx<'a> {
         if !loan.two_phase {
             return true;
         }
-        // The only use of this temporary is the @replace write. While
-        // evaluating its RHS the new loan permits reads, never other writes.
+        // The only use of this temporary is the builtin write. While
+        // evaluating later arguments the new loan permits reads, never other writes.
         if held
             .sole_holder
-            .is_some_and(|l| self.act.replacements.get(&l) == Some(&loan.id))
+            .is_some_and(|l| self.act.slot_loans.get(&l) == Some(&loan.id))
         {
             return false;
         }
@@ -847,9 +837,16 @@ impl<'a> Cx<'a> {
             }
             return;
         }
-        if name == "replace" {
-            if let Some(BuiltinArg::Place(p)) = args.first() {
-                if let Some(id) = p.root().and_then(|l| self.act.replacements.get(&l)) {
+        if matches!(name, "replace" | "swap") {
+            for arg in args {
+                let p = match arg {
+                    BuiltinArg::Place(p) => p,
+                    BuiltinArg::Value(op) => {
+                        self.operand_access(types, op, span, out);
+                        continue;
+                    }
+                };
+                if let Some(id) = p.root().and_then(|l| self.act.slot_loans.get(&l)) {
                     let loan = &self.origins.loans[*id as usize];
                     out.push(Access {
                         kind: Kind::Excl,
@@ -863,18 +860,6 @@ impl<'a> Cx<'a> {
                 }
                 self.place_access(types, p, Kind::Move, span, false, out);
                 self.place_access(types, p, Kind::Assign, span, true, out);
-            }
-            if let Some(BuiltinArg::Value(op)) = args.get(1) {
-                self.operand_access(types, op, span, out);
-            }
-            return;
-        }
-        if name == "swap" {
-            for a in args.iter().take(2) {
-                if let BuiltinArg::Place(p) = a {
-                    self.place_access(types, p, Kind::Move, span, false, out);
-                    self.place_access(types, p, Kind::Assign, span, true, out);
-                }
             }
             return;
         }
@@ -1612,8 +1597,8 @@ struct Activations {
     by_loan: BTreeMap<u32, (usize, BTreeSet<usize>)>,
     /// Creation sites mapped to the temporary moved by their automatic receiver call.
     receivers: BTreeMap<(usize, usize), Local>,
-    /// @replace activates at its builtin statement, not a call terminator.
-    replacements: BTreeMap<Local, u32>,
+    /// @replace and @swap activate at their builtin statement.
+    slot_loans: BTreeMap<Local, u32>,
 }
 
 fn activations(cfg: &Cfg, loans: &[Loan]) -> Activations {
@@ -1623,9 +1608,9 @@ fn activations(cfg: &Cfg, loans: &[Loan]) -> Activations {
             continue;
         }
         if let Some(holder) = creation_holder(cfg, loan)
-            && cfg.replace_slots.contains_key(&holder)
+            && cfg.builtin_slots.contains_key(&holder)
         {
-            out.replacements.insert(holder, loan.id);
+            out.slot_loans.insert(holder, loan.id);
             continue;
         }
         let Some(block) = activation_block(cfg, loan) else {

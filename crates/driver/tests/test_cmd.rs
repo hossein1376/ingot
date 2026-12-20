@@ -1095,7 +1095,7 @@ pub fn main(env: &Env) -> void ! ReadErr {
 }
 
 #[test]
-fn replace_executes_once_and_preserves_bounds_checks() {
+fn replace_and_swap_execute_once_and_preserve_bounds_checks() {
     let dir = scratch("replace");
     write(&dir, "ingot.toml", "name = \"prog\"\n");
     write(&dir, "main.ingot", include_str!("ir/replace.ingot"));
@@ -1110,12 +1110,14 @@ fn replace_executes_once_and_preserves_bounds_checks() {
         let exe = dir.join("target/ingot/prog");
         let ok = Command::new(&exe).output().unwrap();
         assert!(ok.status.success(), "{ok:?}");
-        let bad = Command::new(&exe).arg("out-of-bounds").output().unwrap();
-        assert_eq!(bad.status.code(), Some(101), "{bad:?}");
-        assert!(
-            String::from_utf8_lossy(&bad.stderr).contains("T01"),
-            "{bad:?}"
-        );
+        for args in [&["replace"][..], &["swap", "out-of-bounds"][..]] {
+            let bad = Command::new(&exe).args(args).output().unwrap();
+            assert_eq!(bad.status.code(), Some(101), "{bad:?}");
+            assert!(
+                String::from_utf8_lossy(&bad.stderr).contains("T01"),
+                "{bad:?}"
+            );
+        }
     }
 }
 

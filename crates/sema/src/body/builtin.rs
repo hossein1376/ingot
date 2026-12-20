@@ -490,6 +490,7 @@ impl Checker<'_, '_, '_> {
                         );
                         return (self.void(), None);
                     }
+                    self.check_reborrow(x);
                 }
                 if a != b {
                     self.mismatch(args[1], b, a);

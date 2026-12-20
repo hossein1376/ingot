@@ -29,27 +29,29 @@ pub fn main(env: &Env) -> void ! json.ParseErr {
         }
         _ => { @panic("expected object"); }
     }
-    let child = match &mut root {
+    // Move the array out, then exchange it with a value in another slot.
+    var child = match &mut root {
         .object(members) => @replace(&mut members.get_mut(1).value, .null),
         _ => @panic("expected object"),
     };
-    root.deinit();
+    @swap(&mut root, &mut child);
+    child.deinit();
 
     // A failed serialization leaves the borrowed subtree available to retry.
     var tiny: [1]u8 = @zero;
     let limited = FixedBuf.init(&mut tiny[..]);
-    match json.stringify(&child, &limited) {
+    match json.stringify(&root, &limited) {
         .ok(s) => {
             s.deinit();
             @panic("expected allocation failure");
         }
         .err(e) => { @assert(e == .out_of_memory); }
     }
-    let output = json.stringify(&child, env.heap) catch e => {
-        child.deinit();
+    let output = json.stringify(&root, env.heap) catch e => {
+        root.deinit();
         fail .alloc(e);
     };
-    child.deinit();
+    root.deinit();
     fill(&mut storage[..], 0);
     @assert(output.eq("[\"雪\",-0.0,1.25]"));
     output.deinit();

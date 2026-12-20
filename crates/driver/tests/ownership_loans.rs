@@ -277,11 +277,62 @@ fn survive() {
 }
 
 #[test]
+fn swap_activates_both_exclusive_slots_together() {
+    expect(
+        "swap-ok",
+        "struct Pair { a: i64, b: i64 }
+fn trade(pair: &mut Pair, p: &mut i64, xs: []mut i64) {
+    @swap(&mut pair.a, &mut pair.b);
+    @swap(p, &mut xs[p.*]);
+    @swap(&mut pair.a, p);
+}
+",
+        &[],
+    );
+    expect(
+        "swap-conflicts",
+        "fn same() {
+    var x: i64 = 0;
+    @swap(&mut x, &mut x);
+}
+fn repeat(p: &mut i64) {
+    @swap(p, p);
+}
+fn indexed(xs: []mut i64) {
+    @swap(&mut xs[0], &mut xs[1]);
+}
+fn conflict(p: &mut i64, xs: []mut i64) {
+    @swap(p, &mut xs[@replace(p, 0)]);
+}
+fn moved_loan() -> i64 {
+    var x: i64 = 4;
+    let y: i64 = 1;
+    var a = &x;
+    var b = &y;
+    @swap(&mut a, &mut b);
+    x = 5;
+    return b.*;
+}
+",
+        &[
+            "E1102 `x` is borrowed exclusively while borrowed `&mut x` borrow=`&mut x` later_use=`@swap(&mut x, &mut x)`",
+            "E1102 `p.*` is borrowed exclusively while borrowed `p` borrow=`p` later_use=`@swap(p, p)`",
+            "E1102 `xs[_]` is borrowed exclusively while borrowed `&mut xs[1]` borrow=`&mut xs[0]` later_use=`@swap(&mut xs[0], &mut xs[1])`",
+            "E1102 `p.*` is borrowed exclusively while borrowed `p` borrow=`p` later_use=`@swap(p, &mut xs[@replace(p, 0)])`",
+            "E1101 `x` is assigned while borrowed `x = 5;` borrow=`&x` later_use=`b.*`",
+        ],
+    );
+}
+
+#[test]
 fn exclusive_argument_reborrows_respect_shared_holders() {
     let src = "struct Hold { slot: &mut i64, items: []mut i64 }
 fn set(x: &mut i64) { x.* = 3; }
 fn clear(xs: []mut i64) { xs[0] = 0; }
 fn edit(h: &Hold) {
+    var tmp: i64 = 0;
+    @swap(h.slot, &mut tmp);
+    @swap(&mut tmp, h.slot);
     _ = @replace(h.slot, 3);
     set(h.slot);
     clear(h.items);
@@ -296,6 +347,8 @@ fn edit(h: &Hold) {
     assert_eq!(
         got,
         [
+            ("E0610", "h.slot".to_string()),
+            ("E0610", "h.slot".to_string()),
             ("E0610", "h.slot".to_string()),
             ("E0610", "h.slot".to_string()),
             ("E0610", "h.items".to_string()),

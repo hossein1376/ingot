@@ -300,9 +300,18 @@ alive, even though the container variable is never named again.
 
 A two-phase exclusive borrow counts as a **shared** loan from its creation until
 activation, and as exclusive from then on. A call activates at its terminator.
-For `@replace`, the builtin statement activates the borrow of the destination.
-Its temporary holds the address only until that statement. The result carries
-the origins of the old value (§4.5).
+`@replace` and `@swap` evaluate each destination address once, in argument
+order. A fresh temporary holds each address until the builtin statement,
+which activates all its destination loans together. The two `@swap` loans
+must be disjoint. Two indexed elements of the same slice still overlap
+under the checker's index rule. Distinct fields can be exchanged.
+
+Ownership and origin transfers use the original places (§4.5).
+`@replace` returns the old value's origins. `@swap` reads both values'
+origins and move states before storing either, so a retained borrow or
+linear obligation follows its value. Invalidate range facts about both
+places at the write, including facts learned while evaluating the second
+argument.
 
 An ordinary automatic exclusive method receiver requests shared access at
 reservation. It also conflicts with any overlapping loan of exclusive kind,

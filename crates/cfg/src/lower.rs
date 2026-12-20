@@ -5326,27 +5326,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 ))
             }
             "replace" => {
-                let target = args.first().copied()?;
-                // Capture the checked address before the RHS. Borrow a named
-                // &mut argument again instead of moving it into the builtin.
-                let place = if self.is_place_expr(target) {
-                    self.expr_place(target)?.deref()
-                } else {
-                    self.place_of_borrow_arg(target)?
-                };
-                let slot = self.new_temp(self.ty(target), self.span(target));
-                self.cfg.replace_slots.insert(slot, place.clone());
-                self.emit_at(
-                    StmtKind::Assign {
-                        place: Place::local(slot),
-                        value: Rvalue::Borrow {
-                            place,
-                            mutability: Mutability::Mut,
-                            two_phase: true,
-                        },
-                    },
-                    self.span(target),
-                );
+                let slot = self.builtin_slot(*args.first()?)?;
                 let v = args.get(1).copied()?;
                 let vt = self.ty(v);
                 let vop = self.lower_expr(v)?;
@@ -5356,10 +5336,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                         name: "replace".to_string(),
                         type_arg: Some(ty),
                         type_arg_name: Some(self.ty_name(ty)),
-                        args: vec![
-                            BuiltinArg::Place(Place::local(slot).deref()),
-                            BuiltinArg::Value(vop),
-                        ],
+                        args: vec![BuiltinArg::Place(slot), BuiltinArg::Value(vop)],
                     },
                     ty,
                     span,
@@ -5368,8 +5345,8 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             "swap" => {
                 let a = args.first().copied()?;
                 let b = args.get(1).copied()?;
-                let pa = self.place_of_borrow_arg(a)?;
-                let pb = self.place_of_borrow_arg(b)?;
+                let pa = self.builtin_slot(a)?;
+                let pb = self.builtin_slot(b)?;
                 Some(self.materialize(
                     Rvalue::Builtin {
                         name: "swap".to_string(),
@@ -5540,6 +5517,30 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             ty,
             span,
         ))
+    }
+
+    /// Capture one checked address before evaluating the next argument.
+    /// Reborrow a named `&mut` argument instead of moving it into the builtin.
+    fn builtin_slot(&mut self, target: ExprId) -> Option<Place> {
+        let place = if self.is_place_expr(target) {
+            self.expr_place(target)?.deref()
+        } else {
+            self.place_of_borrow_arg(target)?
+        };
+        let slot = self.new_temp(self.ty(target), self.span(target));
+        self.cfg.builtin_slots.insert(slot, place.clone());
+        self.emit_at(
+            StmtKind::Assign {
+                place: Place::local(slot),
+                value: Rvalue::Borrow {
+                    place,
+                    mutability: Mutability::Mut,
+                    two_phase: true,
+                },
+            },
+            self.span(target),
+        );
+        Some(Place::local(slot).deref())
     }
 
     /// The place behind `&mut p` or a `&mut` value used by `@replace`/`@swap`.

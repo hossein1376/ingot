@@ -895,10 +895,7 @@ impl<'a> Cx<'a> {
         let Some(BuiltinArg::Place(slot)) = args.first() else {
             return OriginSet::new();
         };
-        let slot = slot
-            .root()
-            .and_then(|l| self.cfg.replace_slots.get(&l))
-            .unwrap_or(slot);
+        let slot = self.cfg.builtin_slot(slot);
         let old = self.read_place(flow, slot);
         let vset = match args.get(1) {
             Some(BuiltinArg::Value(op)) => self.eval_operand(flow, op),
@@ -915,6 +912,13 @@ impl<'a> Cx<'a> {
         let Some(BuiltinArg::Place(b)) = args.get(1) else {
             return;
         };
+        let a = self.cfg.builtin_slot(a);
+        let b = self.cfg.builtin_slot(b);
+        // Both slots have the same type. Swapping e.g. two borrowed i64s
+        // cannot transfer either address into the other referent (§4.5).
+        if self.place_ty(a).is_some_and(|ty| !self.carries(ty)) {
+            return;
+        }
         let sa = self.read_place(flow, a);
         let sb = self.read_place(flow, b);
         self.store_place(flow, a, &sb, false);
@@ -2734,7 +2738,7 @@ mod tests {
             error_name: None,
             params: Vec::new(),
             locals: Vec::new(),
-            replace_slots: Default::default(),
+            builtin_slots: Default::default(),
             blocks: Vec::new(),
             entry: 0,
             closure_ty: None,

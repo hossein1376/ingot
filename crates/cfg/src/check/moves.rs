@@ -706,10 +706,7 @@ impl<'a> Cx<'a> {
         let Some(BuiltinArg::Place(slot)) = args.first() else {
             return;
         };
-        let slot = slot
-            .root()
-            .and_then(|l| self.cfg.replace_slots.get(&l))
-            .unwrap_or(slot);
+        let slot = self.cfg.builtin_slot(slot);
         let new_val = args.get(1);
         // A slot behind a dereference is not a path this function owns, so the
         // value that comes out is a fresh value of the slot's type (any variant).
@@ -760,6 +757,8 @@ impl<'a> Cx<'a> {
         let Some(BuiltinArg::Place(b)) = args.get(1) else {
             return;
         };
+        let a = self.cfg.builtin_slot(a);
+        let b = self.cfg.builtin_slot(b);
         let ba = self.brought_place(flow, a);
         let bb = self.brought_place(flow, b);
         self.touch(flow, a, span, defer, Touch::Read { whole: true });
@@ -821,15 +820,15 @@ impl<'a> Cx<'a> {
                 self.touch(flow, place, span, defer, Touch::Read { whole: true });
                 // The borrower may replace any part of the value. Invalidate
                 // the variants, leaving move and poison facts untouched.
-                // An @replace address cannot escape. Its one mutation is
-                // handled exactly at the builtin by assign_replace.
+                // An @replace or @swap address cannot escape. Its mutation is
+                // handled exactly at the builtin.
                 if let Rvalue::Borrow {
                     mutability: Mutability::Mut,
                     ..
                 } = value
                     && !dest
                         .root()
-                        .is_some_and(|l| self.cfg.replace_slots.contains_key(&l))
+                        .is_some_and(|l| self.cfg.builtin_slots.contains_key(&l))
                     && let Some(path) = path_key(place)
                     && path.tracks_variants()
                 {

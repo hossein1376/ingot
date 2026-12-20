@@ -437,13 +437,13 @@ impl Engine<'_> {
             } => {
                 self.kill_exclusive_borrow(cfg, state, base);
             }
-            Rvalue::Builtin { name, args, .. } if name == "replace" => {
-                // The RHS can establish fresh facts after the address was
+            Rvalue::Builtin { name, args, .. } if matches!(name.as_str(), "replace" | "swap") => {
+                // Later arguments can establish fresh facts after the address was
                 // reserved. Invalidate them at the actual mutation too.
-                if let Some(BuiltinArg::Place(slot)) = args.first()
-                    && let Some(p) = slot.root().and_then(|l| cfg.replace_slots.get(&l))
-                {
-                    self.kill_exclusive_borrow(cfg, state, p);
+                for arg in args {
+                    if let BuiltinArg::Place(slot) = arg {
+                        self.kill_exclusive_borrow(cfg, state, cfg.builtin_slot(slot));
+                    }
                 }
             }
             _ => {}

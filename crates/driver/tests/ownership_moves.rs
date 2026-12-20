@@ -639,6 +639,17 @@ fn taken(p: &mut ?Token) -> i32 {{
 "
     );
     expect("builtins", &src, &[]);
+    expect(
+        "swapped-obligation",
+        "linear struct Token { id: i32 }
+fn leak(t: Token) {
+    var a: ?Token = .some(t);
+    var b: ?Token = .none;
+    @swap(&mut a, &mut b);
+}
+",
+        &["E1003 `b` is not consumed; no consuming function `b` scope_end=`}`"],
+    );
 }
 
 #[test]
