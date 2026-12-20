@@ -39,13 +39,28 @@ pub fn check_ownership(
     let mut not_implemented = Vec::new();
     let mut from_fixes = Vec::new();
     for (_, cfg) in cfgs.iter() {
-        diagnostics.extend(moves::check_cfg(sema, decls, sources, cfg));
+        diagnostics.extend(moves::check_cfg(
+            sema,
+            decls,
+            sources,
+            cfg,
+            #[cfg(feature = "ownership-trace")]
+            None,
+        ));
         let out = origins::check_cfg(sema, decls, sources, cfg);
         diagnostics.extend(out.diagnostics);
         not_implemented.extend(out.not_implemented);
         from_fixes.extend(out.from_fixes);
         if !out.origins.diverged {
-            let loans = loans::check_cfg(sema, decls, sources, cfg, &out.origins);
+            let loans = loans::check_cfg(
+                sema,
+                decls,
+                sources,
+                cfg,
+                &out.origins,
+                #[cfg(feature = "ownership-trace")]
+                None,
+            );
             diagnostics.extend(loans.diagnostics);
             not_implemented.extend(loans.not_implemented);
         }
@@ -78,3 +93,6 @@ pub fn attach_from_fixes(diagnostics: &mut [Diagnostic], fixes: &[FromFix]) {
         );
     }
 }
+
+#[cfg(feature = "ownership-trace")]
+pub mod trace;

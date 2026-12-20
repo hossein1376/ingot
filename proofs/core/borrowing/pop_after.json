@@ -1,0 +1,385 @@
+{
+  "schema": "ingot.borrow.v1",
+  "target": "aarch64-macos-m4",
+  "phase": 9,
+  "interface": {
+    "function": "pop_after.first",
+    "List": "std.list.List[i64,std.mem.Heap]",
+    "params": [[0,"&mut List"],[1,"i64"]],
+    "return": "i64",
+    "callees": {
+      "std.list.impl.items": {"receiver":"&List","return":"[]i64","from":0},
+      "std.list.impl.len": {"receiver":"&List","return":"i64","from":null},
+      "std.list.impl.pop": {"receiver":"&mut List","return":"?i64","from":null}
+    }
+  },
+  "body": {
+    "entry": 0,
+    "locals": [
+      ["param","&mut List"],
+      ["param","i64"],
+      ["temp","&List"],
+      ["temp","[]i64"],
+      ["user","[]i64"],
+      ["temp","i64"],
+      ["temp","bool"],
+      ["temp","bool"],
+      ["temp","bool"],
+      ["temp","i64"],
+      ["temp","&List"],
+      ["temp","i64"],
+      ["temp","i64"],
+      ["temp","bool"],
+      ["temp","bool"],
+      ["temp","bool"],
+      ["temp","i64"],
+      ["user","i64"],
+      ["temp","&mut List"],
+      ["temp","?i64"],
+      ["temp","i64"]
+    ],
+    "blocks": [
+      [
+        [0,["start",0]],
+        [1,["start",1]],
+        [2,["start",2]],
+        [3,["assign",2,["borrow","shared",false,["deref",0]]]],
+        [4,["start",3]],
+        [5,["call","std.list.impl.items",["copy",2],3,1]]
+      ],
+      [
+        [0,["start",4]],
+        [1,["assign",4,["use",["copy",3]]]],
+        [2,["end",3]],
+        [3,["end",2]],
+        [4,["start",5]],
+        [5,["assign",5,["use",["copy",1]]]],
+        [6,["start",6]],
+        [7,["assign",6,["<",["copy",5],["i64","0"]]]],
+        [8,["start",7]],
+        [9,["assign",7,["use",["copy",6]]]],
+        [10,["start",8]],
+        [11,["branch",["copy",7],5,4]]
+      ],
+      [
+        [0,["end",15]],
+        [1,["end",8]],
+        [2,["end",7]],
+        [3,["end",6]],
+        [4,["end",5]],
+        [5,["end",4]],
+        [6,["end",1]],
+        [7,["end",0]],
+        [8,["return",["i64","-1"],null]]
+      ],
+      [[0,["goto",8]]],
+      [
+        [0,["start",9]],
+        [1,["assign",9,["use",["copy",1]]]],
+        [2,["start",10]],
+        [3,["assign",10,["borrow","shared",false,["deref",0]]]],
+        [4,["start",11]],
+        [5,["call","std.list.impl.len",["copy",10],11,7]]
+      ],
+      [[0,["assign",8,["use",["bool",true]]]],[1,["goto",6]]],
+      [[0,["start",15]],[1,["assign",15,["use",["copy",8]]]],[2,["branch",["copy",15],2,3]]],
+      [
+        [0,["start",12]],
+        [1,["assign",12,["use",["copy",11]]]],
+        [2,["start",13]],
+        [3,["assign",13,[">=",["copy",9],["copy",12]]]],
+        [4,["start",14]],
+        [5,["assign",14,["use",["copy",13]]]],
+        [6,["assign",8,["use",["copy",14]]]],
+        [7,["end",14]],
+        [8,["end",13]],
+        [9,["end",12]],
+        [10,["end",11]],
+        [11,["end",10]],
+        [12,["end",9]],
+        [13,["goto",6]]
+      ],
+      [
+        [0,["end",15]],
+        [1,["end",8]],
+        [2,["end",7]],
+        [3,["end",6]],
+        [4,["end",5]],
+        [5,["start",16]],
+        [6,["assign",16,["use",["copy",1]]]],
+        [7,["check","T01",4,["copy",16]]],
+        [8,["start",17]],
+        [9,["assign",17,["copy_index",4,["copy",16]]]],
+        [10,["end",16]],
+        [11,["start",18]],
+        [12,["assign",18,["borrow","exclusive",true,["deref",0]]]],
+        [13,["start",19]],
+        [14,["call","std.list.impl.pop",["move",18],19,9]]
+      ],
+      [
+        [0,["discard",["copy",19]]],
+        [1,["end",19]],
+        [2,["end",18]],
+        [3,["start",20]],
+        [4,["assign",20,["use",["copy",17]]]],
+        [5,["end",17]],
+        [6,["end",4]],
+        [7,["end",1]],
+        [8,["end",0]],
+        [9,["return",["copy",20],20]]
+      ]
+    ]
+  },
+  "evidence": {
+    "sha256": "14897799a00e2d925dfcd1faba74dea46d30238bd8cfad95170ceffd5e9cce1d",
+    "decision": "accepted",
+    "diagnostics": [],
+    "loans": [
+      {
+        "id": 0,
+        "site": [0,3],
+        "seq": 0,
+        "root": 0,
+        "path": ["deref"],
+        "mode": "shared",
+        "two_phase": false,
+        "on_local": false,
+        "span": [115,117]
+      },
+      {
+        "id": 1,
+        "site": [4,3],
+        "seq": 0,
+        "root": 0,
+        "path": ["deref"],
+        "mode": "shared",
+        "two_phase": false,
+        "on_local": false,
+        "span": [148,150]
+      },
+      {
+        "id": 2,
+        "site": [8,12],
+        "seq": 0,
+        "root": 0,
+        "path": ["deref"],
+        "mode": "exclusive",
+        "two_phase": true,
+        "on_local": false,
+        "span": [205,207]
+      }
+    ],
+    "points": [
+      [
+        [0,[],[[0,[["param",0]]]],[0,1],[],[]],
+        [1,[],[[0,[["param",0]]]],[0,1],[],[]],
+        [2,[],[[0,[["param",0]]]],[0,1],[],[]],
+        [3,[[2,"moved"]],[[0,[["param",0]]]],[0,1],[],[["shared",0,["deref"],null,[],[115,117]],["assign",2,[],null,[],[115,117]]]],
+        [4,[],[[0,[["param",0]]],[2,[["loan",0],["param",0]]]],[0,1,2],[[0,false,[104,126]]],[]],
+        [5,[[3,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]]],[0,1,2],[[0,false,[104,126]]],[["copy",2,[],null,[],[104,126]]]]
+      ],
+      [
+        [0,[],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]]],[0,1,3],[[0,false,[104,126]]],[]],
+        [1,[[4,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]]],[0,1,3],[[0,false,[104,126]]],[["copy",3,[],null,[],[104,126]],["assign",4,[],null,[],[104,126]]]],
+        [2,[],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4],[[0,false,[188,195]]],[["end",3,[],null,[],[115,125]]]],
+        [3,[[3,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4],[[0,false,[188,195]]],[["end",2,[],null,[],[115,117]]]],
+        [4,[[2,"moved"],[3,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4],[[0,false,[188,195]]],[]],
+        [5,[[2,"moved"],[3,"moved"],[5,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4],[[0,false,[188,195]]],[["copy",1,[],null,[],[134,135]],["assign",5,[],null,[],[134,135]]]],
+        [6,[[2,"moved"],[3,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4,5],[[0,false,[188,195]]],[]],
+        [7,[[2,"moved"],[3,"moved"],[6,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4,5],[[0,false,[188,195]]],[["copy",5,[],null,[],[134,139]],["assign",6,[],null,[],[134,139]]]],
+        [8,[[2,"moved"],[3,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4,6],[[0,false,[188,195]]],[]],
+        [9,[[2,"moved"],[3,"moved"],[7,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4,6],[[0,false,[188,195]]],[["copy",6,[],null,[],[134,139]],["assign",7,[],null,[],[134,139]]]],
+        [10,[[2,"moved"],[3,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4,7],[[0,false,[188,195]]],[]],
+        [11,[[2,"moved"],[3,"moved"],[8,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4,7],[[0,false,[188,195]]],[["copy",7,[],null,[],[131,171]]]]
+      ],
+      [
+        [0,[[2,"moved"],[3,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[],[],[["end",15,[],null,[],[134,156]]]],
+        [1,[[2,"moved"],[3,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[],[],[["end",8,[],null,[],[134,139]]]],
+        [2,[[2,"moved"],[3,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[],[],[["end",7,[],null,[],[134,139]]]],
+        [3,[[2,"moved"],[3,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[],[],[["end",6,[],null,[],[134,139]]]],
+        [4,[[2,"moved"],[3,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[],[],[["end",5,[],null,[],[134,135]]]],
+        [5,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[],[],[["end",4,[],null,[],[108,112]]]],
+        [6,[[2,"moved"],[3,"moved"],[4,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[],[],[["end",1,[],null,[],[83,84]]]],
+        [7,[[1,"moved"],[2,"moved"],[3,"moved"],[4,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[],[],[["end",0,[],null,[],[57,59]]]],
+        [8,[[0,"moved"],[1,"moved"],[2,"moved"],[3,"moved"],[4,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[],[],[]]
+      ],
+      [
+        [0,[[2,"moved"],[3,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4],[[0,false,[188,195]]],[]]
+      ],
+      [
+        [0,[[2,"moved"],[3,"moved"],[8,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4],[[0,false,[188,195]]],[]],
+        [1,[[2,"moved"],[3,"moved"],[8,"moved"],[9,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4],[[0,false,[188,195]]],[["copy",1,[],null,[],[143,144]],["assign",9,[],null,[],[143,144]]]],
+        [2,[[2,"moved"],[3,"moved"],[8,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4,9],[[0,false,[188,195]]],[]],
+        [3,[[2,"moved"],[3,"moved"],[8,"moved"],[10,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4,9],[[0,false,[188,195]]],[["shared",0,["deref"],null,[],[148,150]],["assign",10,[],null,[],[148,150]]]],
+        [4,[[2,"moved"],[3,"moved"],[8,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,9,10],[[0,false,[188,195]],[1,false,[131,171]]],[]],
+        [5,[[2,"moved"],[3,"moved"],[8,"moved"],[11,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,9,10],[[0,false,[188,195]],[1,false,[131,171]]],[["copy",10,[],null,[],[131,171]]]]
+      ],
+      [
+        [0,[[2,"moved"],[3,"moved"],[8,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4],[[0,false,[188,195]]],[["assign",8,[],null,[],[131,171]]]],
+        [1,[[2,"moved"],[3,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]]],[0,1,4,8],[[0,false,[188,195]]],[]]
+      ],
+      [
+        [0,[[2,"moved"],[3,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,8],[[0,false,[188,195]]],[]],
+        [1,[[2,"moved"],[3,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,8],[[0,false,[188,195]]],[["copy",8,[],null,[],[134,156]],["assign",15,[],null,[],[134,156]]]],
+        [2,[[2,"moved"],[3,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,15],[[0,false,[188,195]]],[["copy",15,[],null,[],[131,171]]]]
+      ],
+      [
+        [0,[[2,"moved"],[3,"moved"],[8,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,9,11],[[0,false,[188,195]]],[]],
+        [1,[[2,"moved"],[3,"moved"],[8,"moved"],[12,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,9,11],[[0,false,[188,195]]],[["copy",11,[],null,[],[148,156]],["assign",12,[],null,[],[148,156]]]],
+        [2,[[2,"moved"],[3,"moved"],[8,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,9,12],[[0,false,[188,195]]],[]],
+        [3,[[2,"moved"],[3,"moved"],[8,"moved"],[13,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,9,12],[[0,false,[188,195]]],[["copy",9,[],null,[],[143,156]],["copy",12,[],null,[],[143,156]],["assign",13,[],null,[],[143,156]]]],
+        [4,[[2,"moved"],[3,"moved"],[8,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,13],[[0,false,[188,195]]],[]],
+        [5,[[2,"moved"],[3,"moved"],[8,"moved"],[14,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,13],[[0,false,[188,195]]],[["copy",13,[],null,[],[143,156]],["assign",14,[],null,[],[143,156]]]],
+        [6,[[2,"moved"],[3,"moved"],[8,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,14],[[0,false,[188,195]]],[["copy",14,[],null,[],[131,171]],["assign",8,[],null,[],[131,171]]]],
+        [7,[[2,"moved"],[3,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,8],[[0,false,[188,195]]],[["end",14,[],null,[],[143,156]]]],
+        [8,[[2,"moved"],[3,"moved"],[14,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,8],[[0,false,[188,195]]],[["end",13,[],null,[],[143,156]]]],
+        [9,[[2,"moved"],[3,"moved"],[13,"moved"],[14,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,8],[[0,false,[188,195]]],[["end",12,[],null,[],[148,156]]]],
+        [10,[[2,"moved"],[3,"moved"],[12,"moved"],[13,"moved"],[14,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,8],[[0,false,[188,195]]],[["end",11,[],null,[],[148,156]]]],
+        [11,[[2,"moved"],[3,"moved"],[11,"moved"],[12,"moved"],[13,"moved"],[14,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,8],[[0,false,[188,195]]],[["end",10,[],null,[],[148,150]]]],
+        [12,[[2,"moved"],[3,"moved"],[10,"moved"],[11,"moved"],[12,"moved"],[13,"moved"],[14,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,8],[[0,false,[188,195]]],[["end",9,[],null,[],[143,144]]]],
+        [13,[[2,"moved"],[3,"moved"],[9,"moved"],[10,"moved"],[11,"moved"],[12,"moved"],[13,"moved"],[14,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4,8],[[0,false,[188,195]]],[]]
+      ],
+      [
+        [0,[[2,"moved"],[3,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4],[[0,false,[188,195]]],[["end",15,[],null,[],[134,156]]]],
+        [1,[[2,"moved"],[3,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4],[[0,false,[188,195]]],[["end",8,[],null,[],[134,139]]]],
+        [2,[[2,"moved"],[3,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4],[[0,false,[188,195]]],[["end",7,[],null,[],[134,139]]]],
+        [3,[[2,"moved"],[3,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4],[[0,false,[188,195]]],[["end",6,[],null,[],[134,139]]]],
+        [4,[[2,"moved"],[3,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4],[[0,false,[188,195]]],[["end",5,[],null,[],[134,135]]]],
+        [5,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4],[[0,false,[188,195]]],[]],
+        [6,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,1,4],[[0,false,[188,195]]],[["copy",1,[],null,[],[193,194]],["assign",16,[],null,[],[193,194]]]],
+        [7,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,4,16],[[0,false,[188,195]]],[]],
+        [8,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,4,16],[[0,false,[176,196]]],[]],
+        [9,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[17,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,4,16],[[0,false,[176,196]]],[["copy",16,[],null,[],[176,196]],["copy",4,["deref"],null,[],[176,196]],["assign",17,[],null,[],[176,196]]]],
+        [10,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,17],[],[["end",16,[],null,[],[193,194]]]],
+        [11,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,17],[],[]],
+        [12,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"],[18,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]]],[0,17],[],[["exclusive",0,["deref"],null,[],[205,207]],["assign",18,[],null,[],[205,207]]]],
+        [13,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]],[18,[["loan",2],["param",0]]]],[17,18],[[2,false,[201,214]]],[]],
+        [14,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"],[19,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]],[18,[["loan",2],["param",0]]]],[17,18],[[2,true,[201,214]]],[["move",18,[],null,[],[201,214]],["exclusive",0,["deref"],2,[],[205,207]]]]
+      ],
+      [
+        [0,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"],[18,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]],[18,[["loan",2],["param",0]]]],[17,19],[],[["copy",19,[],null,[],[201,214]]]],
+        [1,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"],[18,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]],[18,[["loan",2],["param",0]]]],[17],[],[["end",19,[],null,[],[205,213]]]],
+        [2,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"],[18,"moved"],[19,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]],[18,[["loan",2],["param",0]]]],[17],[],[["end",18,[],null,[],[205,207]]]],
+        [3,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"],[18,"moved"],[19,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]],[18,[["loan",2],["param",0]]]],[17],[],[]],
+        [4,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"],[18,"moved"],[19,"moved"],[20,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]],[18,[["loan",2],["param",0]]]],[17],[],[["copy",17,[],null,[],[219,232]],["assign",20,[],null,[],[219,232]]]],
+        [5,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"],[18,"moved"],[19,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]],[18,[["loan",2],["param",0]]]],[20],[],[["end",17,[],null,[],[180,185]]]],
+        [6,[[2,"moved"],[3,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"],[17,"moved"],[18,"moved"],[19,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]],[18,[["loan",2],["param",0]]]],[20],[],[["end",4,[],null,[],[108,112]]]],
+        [7,[[2,"moved"],[3,"moved"],[4,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"],[17,"moved"],[18,"moved"],[19,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]],[18,[["loan",2],["param",0]]]],[20],[],[["end",1,[],null,[],[83,84]]]],
+        [8,[[1,"moved"],[2,"moved"],[3,"moved"],[4,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"],[17,"moved"],[18,"moved"],[19,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]],[18,[["loan",2],["param",0]]]],[20],[],[["end",0,[],null,[],[57,59]]]],
+        [9,[[0,"moved"],[1,"moved"],[2,"moved"],[3,"moved"],[4,"moved"],[5,"moved"],[6,"moved"],[7,"moved"],[8,"moved"],[9,"maybe"],[10,"maybe"],[11,"maybe"],[12,"maybe"],[13,"maybe"],[14,"maybe"],[15,"moved"],[16,"moved"],[17,"moved"],[18,"moved"],[19,"moved"]],[[0,[["param",0]]],[2,[["loan",0],["param",0]]],[3,[["loan",0],["param",0],["inner",0]]],[4,[["loan",0],["param",0],["inner",0]]],[10,[["loan",1],["param",0]]],[18,[["loan",2],["param",0]]]],[20],[],[["copy",20,[],null,[],[219,232]],["end",20,[],null,[],[219,232]]]]
+      ]
+    ]
+  },
+  "source_map": {
+    "file": "pop_after.ingot",
+    "sha256": "ca8eeedbf17b72a58ab9da7fccf6a62b02c905c169d0e8a911811cc6c3c3e355",
+    "function": [44,234],
+    "locals": [
+      ["xs",[57,59],[57,59]],
+      ["i",[83,84],[83,84]],
+      [null,[115,117],[115,117]],
+      [null,[115,125],[115,125]],
+      ["view",[108,112],[104,126]],
+      [null,[134,135],[134,135]],
+      [null,[134,139],[134,139]],
+      [null,[134,139],[134,139]],
+      [null,[134,139],[134,139]],
+      [null,[143,144],[143,144]],
+      [null,[148,150],[148,150]],
+      [null,[148,156],[148,156]],
+      [null,[148,156],[148,156]],
+      [null,[143,156],[143,156]],
+      [null,[143,156],[143,156]],
+      [null,[134,156],[134,156]],
+      [null,[193,194],[193,194]],
+      ["value",[180,185],[176,196]],
+      [null,[205,207],[205,207]],
+      [null,[205,213],[205,213]],
+      [null,[219,232],[219,232]]
+    ],
+    "sites": [
+      [[[57,59],null],[[83,84],null],[[115,117],null],[[115,117],null],[[115,125],null],[[104,126],null]],
+      [
+        [[108,112],null],
+        [[104,126],null],
+        [[115,125],null],
+        [[115,117],null],
+        [[134,135],null],
+        [[134,135],null],
+        [[134,139],null],
+        [[134,139],null],
+        [[134,139],null],
+        [[134,139],null],
+        [[134,139],null],
+        [[131,171],null]
+      ],
+      [
+        [[134,156],null],
+        [[134,139],null],
+        [[134,139],null],
+        [[134,139],null],
+        [[134,135],null],
+        [[108,112],null],
+        [[83,84],null],
+        [[57,59],null],
+        [[159,169],null]
+      ],
+      [[[131,171],null]],
+      [
+        [[143,144],null],
+        [[143,144],null],
+        [[148,150],null],
+        [[148,150],null],
+        [[148,156],null],
+        [[131,171],null]
+      ],
+      [[[131,171],null],[[131,171],null]],
+      [[[134,156],null],[[134,156],null],[[131,171],null]],
+      [
+        [[148,156],null],
+        [[148,156],null],
+        [[143,156],null],
+        [[143,156],null],
+        [[143,156],null],
+        [[143,156],null],
+        [[131,171],null],
+        [[143,156],null],
+        [[143,156],null],
+        [[148,156],null],
+        [[148,156],null],
+        [[148,150],null],
+        [[143,144],null],
+        [[131,171],null]
+      ],
+      [
+        [[134,156],null],
+        [[134,139],null],
+        [[134,139],null],
+        [[134,139],null],
+        [[134,135],null],
+        [[193,194],null],
+        [[193,194],null],
+        [[188,195],null],
+        [[180,185],null],
+        [[176,196],[188,195]],
+        [[193,194],null],
+        [[205,207],null],
+        [[205,207],null],
+        [[205,213],null],
+        [[201,214],null]
+      ],
+      [
+        [[201,214],null],
+        [[205,213],null],
+        [[205,207],null],
+        [[219,232],null],
+        [[219,232],null],
+        [[180,185],null],
+        [[108,112],null],
+        [[83,84],null],
+        [[57,59],null],
+        [[219,232],null]
+      ]
+    ]
+  }
+}

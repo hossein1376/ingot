@@ -13,3 +13,7 @@ path = "src/lib.rs"
 ingot-diag = { path = "../diag" }
 ingot-sema = { path = "../sema" }
 ingot-syntax = { path = "../syntax" }
+
+[features]
+# Enabled by the driver's verification tests only.
+ownership-trace = []

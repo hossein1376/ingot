@@ -32,12 +32,15 @@ pub(super) fn check_cfg(
     decls: &mut Declarations,
     sources: &Sources,
     cfg: &Cfg,
+    #[cfg(feature = "ownership-trace")] trace: Option<&mut super::trace::Trace>,
 ) -> Vec<Diagnostic> {
     let Some(source) = sources.files.get(cfg.file) else {
         return Vec::new();
     };
     let owner_module = sema.def(cfg.key.owner).module;
     let mut cx = Cx {
+        #[cfg(feature = "ownership-trace")]
+        trace,
         sema,
         decls,
         cfg,
@@ -240,6 +243,8 @@ struct RawDiag {
 }
 
 struct Cx<'a> {
+    #[cfg(feature = "ownership-trace")]
+    trace: Option<&'a mut super::trace::Trace>,
     sema: &'a Sema,
     decls: &'a mut Declarations,
     cfg: &'a Cfg,
@@ -313,14 +318,37 @@ impl<'a> Cx<'a> {
         entry
     }
 
+    #[cfg(feature = "ownership-trace")]
+    fn observe_moves(&mut self, flow: &Flow, block: usize, index: usize) {
+        if self.report
+            && let Some(trace) = &mut self.trace
+        {
+            let mut facts = Vec::new();
+            for (path, fact) in &flow.facts {
+                if path.proj.is_empty() {
+                    match fact.st {
+                        St::Moved => facts.push((path.local, "moved")),
+                        St::Maybe => facts.push((path.local, "maybe")),
+                        St::Init => {}
+                    }
+                }
+            }
+            trace.moves.insert((block, index), facts);
+        }
+    }
+
     fn transfer_block(&mut self, flow: &mut Flow, block: usize) {
         let stmts = self.cfg.blocks[block].stmts.clone();
         let n = stmts.len();
         for (i, stmt) in stmts.iter().enumerate() {
+            #[cfg(feature = "ownership-trace")]
+            self.observe_moves(flow, block, i);
             self.transfer_stmt(flow, block, i, stmt);
         }
         let term = self.cfg.blocks[block].term.clone();
         let term_span = self.cfg.blocks[block].term_span;
+        #[cfg(feature = "ownership-trace")]
+        self.observe_moves(flow, block, n);
         self.transfer_term(flow, block, &term, term_span, n);
     }
 

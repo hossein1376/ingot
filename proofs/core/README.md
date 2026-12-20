@@ -159,6 +159,10 @@ grant, misalignment, signed extremes, an interior view and an empty sentinel.
 
 ## Compare with the bootstrap compiler
 
+For the phase 9 comparison, see the [borrowing snapshots and proof
+handoff](borrowing/README.md). These include an intentionally rejected
+program. They are separate from the guarded-read proofs below.
+
 [read_at.ingot](read_at.ingot) and [read_split.ingot](read_split.ingot)
 exercise the combined and split guards. Rocq proves `same_core` for the
 two hand translations. The [exported graphs](graphs/) preserve the

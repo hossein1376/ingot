@@ -29,6 +29,7 @@ pub(super) fn check_cfg(
     sources: &Sources,
     cfg: &Cfg,
     origins: &Origins,
+    #[cfg(feature = "ownership-trace")] trace: Option<&mut super::trace::Trace>,
 ) -> Output {
     let Some(source) = sources.files.get(cfg.file) else {
         return Output {
@@ -67,6 +68,8 @@ pub(super) fn check_cfg(
     }
     let mut types = Types { cfg, decls };
     let mut cx = Cx {
+        #[cfg(feature = "ownership-trace")]
+        trace,
         cfg,
         origins,
         source,
@@ -104,6 +107,8 @@ struct Live {
 }
 
 struct Cx<'a> {
+    #[cfg(feature = "ownership-trace")]
+    trace: Option<&'a mut super::trace::Trace>,
     cfg: &'a Cfg,
     origins: &'a Origins,
     source: &'a Source,
@@ -146,7 +151,51 @@ impl<'a> Cx<'a> {
     ) {
         let loans = self.live_loans(map, live);
         let accesses = self.accesses_at(types, block, index, nstmt);
+        #[cfg(feature = "ownership-trace")]
+        if let Some(trace) = self.trace.take() {
+            let point = super::trace::Point {
+                origins: map.clone(),
+                use_live: live.locals.clone(),
+                live: loans
+                    .iter()
+                    .map(|&(id, span)| {
+                        (
+                            id,
+                            self.exclusive_now(&self.origins.loans[id as usize], block, index),
+                            span,
+                        )
+                    })
+                    .collect(),
+                accesses: Vec::new(),
+            };
+            trace.points.insert((block, index), point);
+            self.trace = Some(trace);
+        }
         for access in accesses {
+            #[cfg(feature = "ownership-trace")]
+            if let Some(trace) = &mut self.trace {
+                let kind = match access.kind {
+                    Kind::Copy => "copy",
+                    Kind::Shared => "shared",
+                    Kind::Excl => "exclusive",
+                    Kind::Assign => "assign",
+                    Kind::Move => "move",
+                    Kind::End => "end",
+                };
+                trace
+                    .points
+                    .get_mut(&(block, index))
+                    .unwrap()
+                    .accesses
+                    .push(super::trace::Access {
+                        kind,
+                        local: access.local,
+                        steps: access.steps.clone(),
+                        span: access.span,
+                        activation: access.except,
+                        conflicts: Vec::new(),
+                    });
+            }
             for (id, span) in &loans {
                 let Some(loan) = self.origins.loans.get(*id as usize) else {
                     continue;
@@ -240,6 +289,18 @@ impl<'a> Cx<'a> {
                 "E1105"
             }
         };
+        #[cfg(feature = "ownership-trace")]
+        if let Some(trace) = &mut self.trace {
+            trace
+                .points
+                .get_mut(&(block, index))
+                .unwrap()
+                .accesses
+                .last_mut()
+                .unwrap()
+                .conflicts
+                .push((loan.id, code));
+        }
         let primary = if access.kind == Kind::End {
             if loan.span == Span::default() {
                 access.span

@@ -116,6 +116,14 @@ an operation. Native tests remain regression evidence for Level 3.
 
 ## Second milestone — compare borrow decisions
 
+The [phase 9 handoff](../../proofs/core/borrowing/README.md) includes
+the first three compiler snapshots, their schema and the open replay
+questions. Run `cargo test -p ingot-driver --test borrow_export` to
+compare fresh bodies and checker observations with the committed files.
+The live-view pop conflicts at both creation and activation, with one
+E1102 after diagnostic deduplication. The accepted pop still has storage
+for the view after its last use. Formal correspondence remains open.
+
 Use the same body and site mapping for [moves](../../crates/cfg/src/check/moves.rs),
 [origins](../../crates/cfg/src/check/origins.rs) and
 [loan liveness](../../crates/cfg/src/check/loans.rs). Start with a shared

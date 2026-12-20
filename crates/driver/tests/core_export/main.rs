@@ -1,5 +1,7 @@
 //! Regenerate with INGOT_BLESS=1 cargo test -p ingot-driver --test core_export
 mod export;
+#[path = "../support/graph.rs"]
+mod graph;
 
 use ingot_cfg::*;
 use ingot_diag::json::{self, Json};

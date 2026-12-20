@@ -1,45 +1,11 @@
 //! Test-only projection of the typed CFG pair. See docs/impl/core-export.md.
+use super::graph::*;
 use ingot_cfg::*;
 use ingot_diag::json::Json;
 use ingot_diag::source::Span;
-use ingot_driver::{pipeline::Analysis, sha256};
+use ingot_driver::pipeline::Analysis;
 use ingot_sema::sigs::{Declarations, ItemSig};
 use ingot_sema::ty::{IntTy, Mutability, TyKind, TypeId};
-use ingot_syntax::ast::BinOp;
-
-type Result<T> = std::result::Result<T, String>;
-
-fn obj<const N: usize>(fields: [(&str, Json); N]) -> Json {
-    Json::Object(
-        fields
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    )
-}
-
-fn s(text: &str) -> Json {
-    Json::String(text.into())
-}
-
-fn n(value: impl ToString) -> Json {
-    Json::Number(value.to_string())
-}
-
-fn span(value: Span) -> Json {
-    Json::Array(vec![n(value.start), n(value.end)])
-}
-
-fn digest(bytes: &[u8]) -> Json {
-    s(&sha256::hex(&sha256::digest(bytes)))
-}
-
-fn local(place: &Place) -> Result<Local> {
-    match place.base {
-        PlaceBase::Local(id) if place.proj.is_empty() => Ok(id),
-        _ => Err(format!("unsupported place {place:?}")),
-    }
-}
 
 fn ty(d: &Declarations, error: TypeId, id: TypeId) -> Result<Json> {
     match d.types.kind(id) {
@@ -53,118 +19,6 @@ fn ty(d: &Declarations, error: TypeId, id: TypeId) -> Result<Json> {
         TyKind::Adt(..) if id == error => Ok(s("error")),
         other => Err(format!("unsupported type {other:?}")),
     }
-}
-
-fn operand(d: &Declarations, op: &Operand) -> Result<Json> {
-    Ok(Json::Array(match op {
-        Operand::Place(p, PlaceUse::Copy) => vec![s("copy"), n(local(p)?)],
-        Operand::Const(Const::Bool(b)) => vec![s("bool"), Json::Bool(*b)],
-        Operand::Const(Const::Int { ty, value })
-            if matches!(d.types.kind(*ty), TyKind::Int(IntTy::I64))
-                && IntTy::I64.contains(*value) =>
-        {
-            vec![s("i64"), s(&value.to_string())]
-        }
-        _ => return Err(format!("unsupported operand {op:?}")),
-    }))
-}
-
-// Only one projection form is expressible. Keep the actual index operand,
-// including the copy from the snapshot local, independent of the check.
-fn rvalue(d: &Declarations, error: TypeId, value: &Rvalue) -> Result<Json> {
-    Ok(Json::Array(match value {
-        Rvalue::Use(Operand::Place(p, PlaceUse::Copy))
-            if let (PlaceBase::Local(base), [Projection::Index(index)]) =
-                (&p.base, p.proj.as_slice()) =>
-        {
-            vec![s("copy_index"), n(base), operand(d, index)?]
-        }
-        Rvalue::Use(op) => vec![s("use"), operand(d, op)?],
-        Rvalue::SliceLen(p) => vec![s("len"), n(local(p)?)],
-        Rvalue::Binary {
-            op: op @ (BinOp::Lt | BinOp::Ge),
-            lhs,
-            rhs,
-        } => vec![s(op.symbol()), operand(d, lhs)?, operand(d, rhs)?],
-        Rvalue::Aggregate {
-            kind: AggregateKind::Variant { index: 0, enum_ty },
-            ty,
-            fields,
-            ..
-        } if *enum_ty == error && *ty == error && fields.is_empty() => {
-            vec![s("variant"), s("error"), n(0)]
-        }
-        _ => return Err(format!("unsupported rvalue {value:?}")),
-    }))
-}
-
-fn statement(d: &Declarations, error: TypeId, stmt: &Stmt) -> Result<Json> {
-    if stmt.defer.is_some() {
-        return Err("unsupported deferred statement".into());
-    }
-    Ok(Json::Array(match &stmt.kind {
-        StmtKind::StorageStart(l) => vec![s("start"), n(l)],
-        StmtKind::StorageEnd(l) => vec![s("end"), n(l)],
-        StmtKind::Assign { place, value } => {
-            vec![s("assign"), n(local(place)?), rvalue(d, error, value)?]
-        }
-        StmtKind::Check(Check {
-            kind: kind @ CheckKind::Bounds(BoundsKind::Index),
-            place: Some(base),
-            lo: Some(index),
-            hi: None,
-            operands,
-            places,
-            ty: None,
-            ty_name: None,
-            op: None,
-            span,
-        }) if operands.is_empty() && places.is_empty() && *span == stmt.span => vec![
-            s("check"),
-            s(check_trap(*kind).code()),
-            n(local(base)?),
-            operand(d, index)?,
-        ],
-        other => return Err(format!("unsupported statement {other:?}")),
-    }))
-}
-
-fn terminator(d: &Declarations, term: &Terminator) -> Result<Json> {
-    Ok(Json::Array(match term {
-        Terminator::Goto(b) => vec![s("goto"), n(b)],
-        Terminator::Branch {
-            cond,
-            then_block,
-            else_block,
-        } => vec![s("branch"), operand(d, cond)?, n(then_block), n(else_block)],
-        Terminator::Return {
-            value: Some(value),
-            is_error,
-            end: Some(end),
-        } => vec![
-            s(if *is_error { "fail" } else { "return" }),
-            operand(d, value)?,
-            n(end),
-        ],
-        _ => return Err(format!("unsupported terminator {term:?}")),
-    }))
-}
-
-#[derive(PartialEq)]
-struct Instruction {
-    op: Json,
-    span: Span,
-    read: Option<Span>,
-}
-
-#[derive(PartialEq)]
-struct Graph {
-    interface: Json,
-    entry: Block,
-    locals: Json,
-    blocks: Vec<Vec<Instruction>>,
-    local_map: Json,
-    function_span: Span,
 }
 
 fn interface(
@@ -278,8 +132,8 @@ fn project(a: &Analysis, cfg: &Cfg) -> Result<Graph> {
     for (b, block) in cfg.blocks.iter().enumerate() {
         let mut code = vec![];
         for (i, stmt) in block.stmts.iter().enumerate() {
-            let op =
-                statement(d, error, stmt).map_err(|e| format!("block {b} statement {i}: {e}"))?;
+            let op = statement(d, Some(error), stmt)
+                .map_err(|e| format!("block {b} statement {i}: {e}"))?;
             code.push(Instruction {
                 op,
                 span: stmt.span,
@@ -306,90 +160,6 @@ fn project(a: &Analysis, cfg: &Cfg) -> Result<Graph> {
         local_map: Json::Array(local_map),
         function_span,
     })
-}
-
-type Site = (usize, usize);
-
-impl Graph {
-    // Phase 10 leaves a hole at the original site when the check disappears.
-    fn body(&self, gap: Option<Site>) -> Json {
-        let blocks = self
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(b, block)| {
-                Json::Array(
-                    block
-                        .iter()
-                        .enumerate()
-                        .map(|(i, inst)| {
-                            let shift = gap.is_some_and(|(block, pos)| b == block && i >= pos);
-                            Json::Array(vec![n(i + usize::from(shift)), inst.op.clone()])
-                        })
-                        .collect(),
-                )
-            })
-            .collect();
-        obj([
-            ("entry", n(self.entry)),
-            ("locals", self.locals.clone()),
-            ("blocks", Json::Array(blocks)),
-        ])
-    }
-
-    // Both artifacts use the original site table, even for a deleted check.
-    fn source_map(&self, a: &Analysis, file: usize) -> Json {
-        let src = a.sources.get(file);
-        let sites = self
-            .blocks
-            .iter()
-            .map(|block| {
-                Json::Array(
-                    block
-                        .iter()
-                        .map(|inst| {
-                            Json::Array(vec![span(inst.span), inst.read.map_or(Json::Null, span)])
-                        })
-                        .collect(),
-                )
-            })
-            .collect();
-        obj([
-            ("file", s(&src.path)),
-            ("sha256", digest(src.text.as_bytes())),
-            ("function", span(self.function_span)),
-            ("locals", self.local_map.clone()),
-            ("sites", Json::Array(sites)),
-        ])
-    }
-}
-
-// Keep short rows together for review, using the repository's JSON writer
-// for every string and scalar.
-fn pretty(value: &Json, depth: usize) -> String {
-    let compact = value.to_text();
-    if compact.len() <= 100 {
-        return compact;
-    }
-    let (left, items, right): (_, Vec<_>, _) = match value {
-        Json::Array(values) => (
-            "[",
-            values.iter().map(|v| pretty(v, depth + 1)).collect(),
-            "]",
-        ),
-        Json::Object(fields) => (
-            "{",
-            fields
-                .iter()
-                .map(|(k, v)| format!("{}: {}", s(k).to_text(), pretty(v, depth + 1)))
-                .collect(),
-            "}",
-        ),
-        _ => return compact,
-    };
-    let pad = "  ".repeat(depth);
-    let lines = items.join(&format!(",\n{pad}  "));
-    format!("{left}\n{pad}  {lines}\n{pad}{right}")
 }
 
 pub fn pair(a: &Analysis, before: &Cfg, after: &Cfg) -> Result<[String; 2]> {

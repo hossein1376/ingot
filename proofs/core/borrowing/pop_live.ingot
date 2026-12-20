@@ -1,0 +1,9 @@
+import std.list.List;
+import std.mem.Heap;
+
+pub fn first(xs: &mut List[i64, Heap], i: i64) -> i64 {
+    let view = xs.items();
+    if i < 0 || i >= xs.len() { return -1; }
+    _ = xs.pop();
+    return view[i];
+}
