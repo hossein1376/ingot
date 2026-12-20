@@ -278,6 +278,16 @@ alive, even though the container variable is never named again.
 A two-phase exclusive borrow counts as a **shared** loan from its creation until the
 call terminator that activates it, and as exclusive from then on.
 
+An ordinary automatic exclusive method receiver requests shared access at
+reservation. It also conflicts with any overlapping loan of exclusive kind,
+including another pending reservation (E1102). The new loan retains its
+exclusive kind. At the activating call, check the exclusive request against
+all other overlapping live loans after evaluating the arguments. This includes
+loans held by the arguments themselves. Keep the ordinary exclusive creation
+check for other two-phase borrows. A shared loan that ends during argument
+evaluation can therefore block neither access. A surviving reader is reported
+at activation, with the use that still keeps it live.
+
 ### 5.2 Access checks
 
 At every statement and terminator, each access to a path `π` is checked against every

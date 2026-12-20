@@ -141,6 +141,18 @@ code alone.
 
 ## 4. Ownership and borrows
 
+* **Delay exclusivity for automatic method receivers** ([§12](../02-memory.md#12-borrows)).
+  A shared reader can supply the last scalar read of an argument whether it was
+  created before or after the receiver was evaluated. Saving that word in a local
+  should make no difference. Requiring an idle receiver up front rejected only the
+  earlier reader. The [four push replays](../../proofs/core/borrowing/reservation/README.md#rocq-results)
+  justify this change for their scalar list contracts. They also show why an
+  alias surviving activation is dangerous even if its index still fits after a
+  resize. Keep the receiver pending and unique until its own call. Retain the
+  creation checks for explicit arguments and task operations, whose authority
+  and lifetime need separate justification. Phase 10 continues to invalidate
+  facts at both sites.
+
 * **Every local has an origin set** (review 1, O1). A self-contained `Arena` hands out
   `&mut` into memory it reaches through a raw pointer, so storing a view through that
   borrow must widen the arena's set.

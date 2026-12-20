@@ -124,9 +124,34 @@ exclusive borrow stored in the referent can only be reborrowed as shared.
 inside one, has no origins, as `from static`. `&mut` of a static is E0610 and moving out
 of one is E1002.
 
-**Call arguments.** All arguments of a call are evaluated left to right first. Borrows
-written directly as arguments, and the automatic receiver borrow, become active when the
-call begins. `list.push(list.len())` is accepted.
+**Call arguments.** Evaluate the receiver first, then the arguments from left to
+right. Borrows written directly as arguments and automatic receiver borrows become
+active when the call begins. An explicit exclusive argument still requires exclusive
+permission when created.
+
+**Automatic exclusive receivers.** In an ordinary method call with an implicit
+`&mut` receiver, evaluating the receiver reserves its place. The place must support
+an exclusive borrow, but reservation requires only shared access and no overlapping
+exclusive reservation. An existing shared loan may remain live. This exception is
+specific to the automatic receiver of an ordinary call. It does not apply to explicit
+borrows, other arguments, task creation, dispatch or wait operations.
+
+* Until activation, shared reads and shared borrows are permitted. The pending
+  receiver belongs to this call alone. It cannot be copied, used to mutate, passed
+  elsewhere or stored. No overlapping exclusive borrow or reservation may begin.
+  The reserved place must remain valid and cannot be written, moved, replaced or
+  destroyed. If argument evaluation exits without making the call, release the
+  reservation without activating it.
+* At the start of the call, require exclusive access to the reserved place,
+  excluding only this reservation itself. A conflicting loan needed by any call
+  operand or on any continuation blocks activation, even if only the success arm
+  uses it. Apply the ordinary exclusive loan and origin rules from here on.
+
+Thus `list.push(list.len())` is accepted. For a nonempty `List[i64, Heap]` with
+`let view = list.items();`, `list.push(view[0])` is also allowed when the indexed
+read is the last use of the loan. The copied word carries no borrow. A later use
+of `view` or of any alias holding that loan prevents the call. Both examples must
+handle the possible allocation error.
 
 **Lifetime.** A place cannot be moved, reassigned as a whole, or go out of scope while a
 loan on it is live.

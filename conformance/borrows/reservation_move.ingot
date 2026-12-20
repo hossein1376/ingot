@@ -1,0 +1,21 @@
+//! expect: reject
+//! section: 12
+
+struct Counter {
+    n: i64,
+}
+
+impl Counter {
+    fn set(self: &mut Counter, n: i64) {
+        self.n = n;
+    }
+}
+
+fn take(c: Counter) -> i64 {
+    return c.n;
+}
+
+fn f() {
+    var c = Counter.{ n: 1 };
+    c.set(take(c)); //~ E1104
+}

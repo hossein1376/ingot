@@ -1,0 +1,21 @@
+//! expect: reject
+//! section: 12
+
+struct Counter {
+    n: i64,
+}
+
+impl Counter {
+    fn set(self: &mut Counter, n: i64) {
+        self.n = n;
+    }
+}
+
+fn reset(n: &mut i64) -> i64 {
+    n.* = 0;
+    return 1;
+}
+
+fn f(c: &mut Counter) {
+    c.set(reset(&mut c.n)); //~ E1102
+}

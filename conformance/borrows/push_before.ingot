@@ -1,0 +1,13 @@
+//! expect: accept
+//! section: 12, 13.1
+
+import std.list.List;
+import std.mem.Heap;
+
+pub fn append(xs: &mut List[i64, Heap]) -> i64 {
+    let view = xs.items();
+    if view.len < 1 { return 0; }
+    let value = view[0];
+    xs.push(value) catch _ => { return -1; };
+    return 1;
+}
