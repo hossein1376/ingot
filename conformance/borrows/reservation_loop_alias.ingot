@@ -1,0 +1,24 @@
+//! expect: reject
+//! section: 12
+
+struct Counter {
+    n: i64,
+}
+
+impl Counter {
+    fn set(self: &mut Counter, n: i64) {
+        self.n = n;
+    }
+}
+
+fn f(c: &mut Counter) -> i64 {
+    for i in 0..3 {
+        let r = &c.n; //~ related E1102 borrow
+        let alias = r;
+        c.set(r.* + i); //~ E1102
+        if i == 2 {
+            return alias.*; //~ related E1102 later_use
+        }
+    }
+    return 0;
+}

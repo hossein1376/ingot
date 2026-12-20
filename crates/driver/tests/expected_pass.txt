@@ -47,6 +47,9 @@ borrows/reservation_argument.ingot
 borrows/reservation_compete.ingot
 borrows/reservation_exclusive.ingot
 borrows/reservation_explicit.ingot
+borrows/reservation_loop.ingot
+borrows/reservation_loop_alias.ingot
+borrows/reservation_loop_growth.ingot
 borrows/reservation_move.ingot
 borrows/reservation_mutate.ingot
 borrows/shared_keeps_borrowed.ingot

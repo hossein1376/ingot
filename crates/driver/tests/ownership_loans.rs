@@ -284,6 +284,75 @@ fn f() -> i64 {
 }
 
 #[test]
+fn automatic_receiver_phases_across_back_edges() {
+    let counter = "\
+struct Counter { n: i64 }
+
+impl Counter {
+    fn get(self: &Counter) -> i64 { return self.n; }
+    fn slot(self: &mut Counter, n: i64) -> &mut i64 from self {
+        self.n = n;
+        return &mut self.n;
+    }
+}
+";
+    // Either argument branch can read the pending receiver. Its result
+    // holds the activated loan until the write, then the next trip is fresh.
+    expect(
+        "receiver-loop",
+        &format!(
+            "{counter}
+fn f(c: &mut Counter) {{
+    for i in 0..3 {{
+        let slot = c.slot(if i == 1 {{ c.get() }} else {{ c.n + i }});
+        slot.* = i;
+    }}
+}}
+"
+        ),
+        &[],
+    );
+    expect(
+        "receiver-result",
+        &format!(
+            "{counter}
+fn f(c: &mut Counter) {{
+    for i in 0..3 {{
+        let slot = c.slot(c.get() + i);
+        let n = c.n;
+        slot.* = n;
+    }}
+}}
+"
+        ),
+        &[
+            "E1103 `c.*.n` is used while exclusively borrowed `let n = c.n;` borrow=`c` later_use=`slot.* = n;`",
+        ],
+    );
+    // The previous result and the new reservation have the same loan id.
+    // The old result still excludes reads during argument evaluation.
+    expect(
+        "receiver-carried",
+        &format!(
+            "{counter}
+fn f(c: &mut Counter, seed: &mut i64) {{
+    var out: &mut i64 = seed;
+    for i in 0..3 {{
+        let slot = c.slot(c.get() + i);
+        out.* = i;
+        out = slot;
+    }}
+}}
+"
+        ),
+        &[
+            "E1102 `c.*` is borrowed exclusively while borrowed `c` borrow=`c` later_use=`out.* = i;`",
+            "E1103 `c.*` is used while exclusively borrowed `c` borrow=`c` later_use=`out.* = i;`",
+        ],
+    );
+}
+
+#[test]
 fn granularity_of_fields_and_elements() {
     expect(
         "fields",

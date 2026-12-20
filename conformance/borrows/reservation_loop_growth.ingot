@@ -1,0 +1,23 @@
+//! expect: run
+//! section: 12, 13.1
+
+import std.Env;
+import std.list.List;
+import std.mem.Heap;
+
+pub fn main(env: &Env) -> u8 {
+    var terms = List[i64, Heap].init(env.heap);
+    defer { terms.deinit(); }
+    terms.push(0) catch _ => { return 1; };
+    terms.push(1) catch _ => { return 1; };
+    // Both reads finish before push can grow the list. The next trip
+    // uses a fresh receiver reservation and reads from the current buffer.
+    for i in 2..21 {
+        terms.push(terms.get(i - 1).* + terms.get(i - 2).*) catch _ => {
+            return 1;
+        };
+    }
+    @assert(terms.len() == 21);
+    @assert(terms.get(20).* == 6765);
+    return 0;
+}

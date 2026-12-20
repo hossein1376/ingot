@@ -91,7 +91,7 @@ diagnostics with fixes, cost and API reports, queries and an LSP adapter. See
 [COMPILER.md](COMPILER.md#steps) for the milestones and [LSP.md](LSP.md) for
 editor coverage.
 
-On the M4, **748 of 753 [conformance cases](conformance/README.md) pass**. The five
+On the M4, **762 of 767 [conformance cases](conformance/README.md) pass**. The five
 remaining cases cover SIMD code generation, kernel dispatch and `@format`.
 
 ## Trying it
@@ -110,6 +110,14 @@ target/release/ingot cost conformance/cost/call_borrow_keeps_second_check.ingot
 
 ```sh
 target/release/ingot build conformance/types/aggregate_arguments.ingot -o target/aggregate_arguments
+```
+
+Run a [growing list](conformance/borrows/reservation_loop_growth.ingot) that
+reads two elements while preparing each push and checks the result at runtime.
+
+```sh
+target/release/ingot build conformance/borrows/reservation_loop_growth.ingot -o target/fibonacci
+target/fibonacci
 ```
 
 ```sh

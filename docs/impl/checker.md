@@ -288,6 +288,16 @@ check for other two-phase borrows. A shared loan that ends during argument
 evaluation can therefore block neither access. A surviving reader is reported
 at activation, with the use that still keeps it live.
 
+On a loop back edge, a previous call can reach the next execution of its
+own reservation site. Both iterations share a static loan ID. Track the
+live holders of that ID, including those reached through other loans.
+Before activation, treat the reservation as pending if its only live
+holder is the receiver temporary moved by the matching automatic call.
+The move consumes that temporary. A result or alias surviving the call
+keeps exclusive access, even when the next iteration reuses the site.
+The [loop cases](../../crates/driver/tests/ownership_loans.rs) cover both
+the fresh reservation and a result carried across the back edge.
+
 ### 5.2 Access checks
 
 At every statement and terminator, each access to a path `π` is checked against every

@@ -106,6 +106,13 @@ struct Live {
     spans: BTreeMap<Local, Span>,
 }
 
+struct LiveLoan<'a> {
+    loan: &'a Loan,
+    later: Span,
+    /// None if multiple live locals carry this static loan id.
+    sole_holder: Option<Local>,
+}
+
 struct Cx<'a> {
     #[cfg(feature = "ownership-trace")]
     trace: Option<&'a mut super::trace::Trace>,
@@ -160,13 +167,7 @@ impl<'a> Cx<'a> {
                 use_live: live.locals.clone(),
                 live: loans
                     .iter()
-                    .map(|&(id, span)| {
-                        (
-                            id,
-                            self.exclusive_now(&self.origins.loans[id as usize], block, index),
-                            span,
-                        )
-                    })
+                    .map(|l| (l.loan.id, self.exclusive_now(l, block, index), l.later))
                     .collect(),
                 accesses: Vec::new(),
             };
@@ -198,11 +199,9 @@ impl<'a> Cx<'a> {
                         conflicts: Vec::new(),
                     });
             }
-            for (id, span) in &loans {
-                let Some(loan) = self.origins.loans.get(*id as usize) else {
-                    continue;
-                };
-                if access.except == Some(*id) {
+            for held in &loans {
+                let loan = held.loan;
+                if access.except == Some(loan.id) {
                     continue;
                 }
                 if self.activated_later(&access, loan, block) {
@@ -211,7 +210,7 @@ impl<'a> Cx<'a> {
                 if !self.hit(&access, loan) {
                     continue;
                 }
-                self.report(&access, loan, *span, block, index, map, live);
+                self.report(&access, held, block, index, map, live);
             }
         }
     }
@@ -245,17 +244,17 @@ impl<'a> Cx<'a> {
         self.cfg.params.first().copied() == Some(local)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn report(
         &mut self,
         access: &Access,
-        loan: &Loan,
-        later: Span,
+        held: &LiveLoan<'_>,
         block: usize,
         index: usize,
         map: &OriginMap,
         live: &Live,
     ) {
+        let loan = held.loan;
+        let later = held.later;
         if access.kind == Kind::End && held_by_scope(self.cfg, loan.id, map, live) {
             self.report_1403(access, loan);
             return;
@@ -272,7 +271,7 @@ impl<'a> Cx<'a> {
         }
         let code = match access.kind {
             Kind::Copy | Kind::Shared => {
-                if !self.exclusive_now(loan, block, index) {
+                if !self.exclusive_now(held, block, index) {
                     return;
                 }
                 "E1103"
@@ -428,10 +427,11 @@ impl<'a> Cx<'a> {
         !self
             .live_loans(map, &reduced)
             .iter()
-            .any(|(id, _)| *id == loan_id)
+            .any(|l| l.loan.id == loan_id)
     }
 
-    fn exclusive_now(&self, loan: &Loan, block: usize, index: usize) -> bool {
+    fn exclusive_now(&self, held: &LiveLoan<'_>, block: usize, index: usize) -> bool {
+        let loan = held.loan;
         if loan.kind != Mutability::Mut {
             return false;
         }
@@ -441,26 +441,33 @@ impl<'a> Cx<'a> {
         let Some((act, after)) = self.act.by_loan.get(&loan.id) else {
             return true;
         };
-        if after.contains(&block) {
-            return true;
-        }
         let nstmt = self
             .cfg
             .blocks
             .get(block)
             .map(|d| d.stmts.len())
             .unwrap_or(0);
-        *act == block && index == nstmt
+        if *act == block && index == nstmt {
+            return true;
+        }
+        // A back edge can reach the next reservation from the previous call.
+        // Only the fresh automatic receiver temporary is pending. The call
+        // moves it, so any surviving result or alias has a different holder.
+        let site = (loan.block as usize, loan.stmt as usize);
+        after.contains(&block)
+            && !held
+                .sole_holder
+                .is_some_and(|holder| self.act.receivers.get(&site) == Some(&holder))
     }
 
     /// One walk from the use-live locals. Each local is expanded once; each live
     /// loan then queues its root, whose set is expanded the same way. `by_root`
     /// is id order, so a root reached only through loans takes the span of the
     /// lowest id among those already live.
-    fn live_loans(&self, map: &OriginMap, live: &Live) -> Vec<(u32, Span)> {
+    fn live_loans(&self, map: &OriginMap, live: &Live) -> Vec<LiveLoan<'a>> {
         let nloans = self.origins.loans.len();
         let nloc = self.by_root.len();
-        let mut span_of: Vec<Option<Span>> = vec![None; nloans];
+        let mut held: Vec<Option<LiveLoan<'a>>> = (0..nloans).map(|_| None).collect();
         let mut seen = vec![false; nloc];
         let mut queue = VecDeque::new();
         for &local in map.keys() {
@@ -483,7 +490,7 @@ impl<'a> Cx<'a> {
             let via = if direct {
                 None
             } else {
-                self.via_span(local, &span_of)
+                self.via_span(local, &held)
             };
             let span = via.unwrap_or(span);
             let Some(set) = map.get(&local) else {
@@ -494,13 +501,19 @@ impl<'a> Cx<'a> {
                     continue;
                 };
                 let iu = id as usize;
-                if iu >= nloans || span_of[iu].is_some() {
-                    continue;
-                }
-                span_of[iu] = Some(span);
                 let Some(loan) = self.origins.loans.get(iu) else {
                     continue;
                 };
+                if let Some(existing) = &mut held[iu] {
+                    // Each local is visited once, including indirect holders.
+                    existing.sole_holder = None;
+                    continue;
+                }
+                held[iu] = Some(LiveLoan {
+                    loan,
+                    later: span,
+                    sole_holder: Some(local),
+                });
                 let root = loan.local as usize;
                 if root >= nloc || seen[root] || !map.contains_key(&loan.local) {
                     continue;
@@ -509,21 +522,15 @@ impl<'a> Cx<'a> {
                 queue.push_back((loan.local, span, false));
             }
         }
-        let mut out = Vec::new();
-        for (id, span) in span_of.into_iter().enumerate() {
-            if let Some(span) = span {
-                out.push((id as u32, span));
-            }
-        }
-        out
+        held.into_iter().flatten().collect()
     }
 
     /// Span of the lowest-id live loan rooted at `local`.
-    fn via_span(&self, local: Local, span_of: &[Option<Span>]) -> Option<Span> {
+    fn via_span(&self, local: Local, held: &[Option<LiveLoan<'_>>]) -> Option<Span> {
         let ids = self.by_root.get(local as usize)?;
         for id in ids {
-            if let Some(span) = span_of.get(*id as usize).and_then(|s| *s) {
-                return Some(span);
+            if let Some(Some(l)) = held.get(*id as usize) {
+                return Some(l.later);
             }
         }
         None
@@ -756,7 +763,7 @@ impl<'a> Cx<'a> {
                 let kind = match mutability {
                     Mutability::Shared => Kind::Shared,
                     Mutability::Mut
-                        if *two_phase && self.act.receivers.contains(&(block, index)) =>
+                        if *two_phase && self.act.receivers.contains_key(&(block, index)) =>
                     {
                         Kind::Reserve
                     }
@@ -1583,8 +1590,8 @@ fn successors(term: &Terminator) -> Vec<Block> {
 struct Activations {
     /// Loan id to (activation block, blocks reachable after that terminator).
     by_loan: BTreeMap<u32, (usize, BTreeSet<usize>)>,
-    /// Creation sites with a matching automatic receiver call.
-    receivers: BTreeSet<(usize, usize)>,
+    /// Creation sites mapped to the temporary moved by their automatic receiver call.
+    receivers: BTreeMap<(usize, usize), Local>,
 }
 
 fn activations(cfg: &Cfg, loans: &[Loan]) -> Activations {
@@ -1615,7 +1622,7 @@ fn activations(cfg: &Cfg, loans: &[Loan]) -> Activations {
             && whole_local(p) == Some(holder)
         {
             out.receivers
-                .insert((loan.block as usize, loan.stmt as usize));
+                .insert((loan.block as usize, loan.stmt as usize), holder);
         }
     }
     out

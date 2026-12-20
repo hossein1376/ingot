@@ -1,0 +1,21 @@
+//! expect: accept
+//! section: 12
+
+struct Counter {
+    n: i64,
+}
+
+impl Counter {
+    fn get(self: &Counter) -> i64 {
+        return self.n;
+    }
+    fn set(self: &mut Counter, n: i64) {
+        self.n = n;
+    }
+}
+
+fn f(c: &mut Counter) {
+    for i in 0..3 {
+        c.set(c.get() + i);
+    }
+}

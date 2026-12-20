@@ -23,8 +23,10 @@ prints this result for information. The [ratchet test](../crates/driver/tests/co
 compares the passing cases with [expected_pass.txt](../crates/driver/tests/expected_pass.txt).
 A lost pass, a new pass absent from the list or a skipped case fails verification.
 The [§12 reservation cases](../proofs/core/borrowing/reservation/README.md)
-add eleven passing cases to this baseline. The separate determinism
-check runs `ingot check --json` three times on 721 entries,
+add eleven passing cases to this baseline. The [loop](borrows/reservation_loop.ingot),
+[live alias](borrows/reservation_loop_alias.ingot) and [list growth](borrows/reservation_loop_growth.ingot)
+cases bring the total to **762 of 767 passing**. The separate determinism
+check runs `ingot check --json` three times on 724 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -111,7 +113,7 @@ expects `accept`.
 
 ## What is covered
 
-The 764 cases comprise 172 `accept`, 440 `reject`, 86 `run`, 6 `trap` and 60 `cost`.
+The 767 cases comprise 173 `accept`, 441 `reject`, 87 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 
