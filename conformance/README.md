@@ -25,8 +25,10 @@ A lost pass, a new pass absent from the list or a skipped case fails verificatio
 The [§12 reservation cases](../proofs/core/borrowing/reservation/README.md)
 add eleven passing cases to this baseline. The [loop](borrows/reservation_loop.ingot),
 [live alias](borrows/reservation_loop_alias.ingot) and [list growth](borrows/reservation_loop_growth.ingot)
-cases bring the total to **762 of 767 passing**. The separate determinism
-check runs `ingot check --json` three times on 724 entries,
+cases cover repeated reservations. The [integer array parser](programs/json_int_array.ingot)
+exercises callbacks from `std.list` into an application allocator and
+brings the total to **763 of 768 passing**. The separate determinism
+check runs `ingot check --json` three times on 725 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -113,7 +115,7 @@ expects `accept`.
 
 ## What is covered
 
-The 767 cases comprise 173 `accept`, 441 `reject`, 87 `run`, 6 `trap` and 60 `cost`.
+The 768 cases comprise 173 `accept`, 441 `reject`, 88 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

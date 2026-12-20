@@ -1,11 +1,21 @@
 # Roadmap
 
-## Next milestone
+## Parser milestone
 
-Use the compiler on larger programs. Start with a parser that reads a
-slice and builds a list. Exercise successful input, malformed input,
-growth and cleanup. Run it under both native pipelines. Turn any
-disagreement into a small compiler regression before expanding the model.
+The [integer array parser](conformance/programs/json_int_array.ingot)
+reads a byte slice and returns an owned `List[i64, A]`. The list keeps
+the allocator and can outlive the input bytes. One `errdefer` releases
+the partial list on syntax, range and allocation errors. Both native
+pipelines run the example with a tracking allocator that forces relocation
+and can fail during growth. The [compiler regression](crates/driver/tests/phase11_entries.rs)
+checks that instance discovery follows calls from generic standard library
+code back into application methods.
+
+This exercises one owned collection with scalar elements. The next
+cleanup question is what changes when each element owns storage too,
+such as a list of rows where the last row can fail partway through.
+
+## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
 bounds check. The [current borrow comparison](proofs/core/borrowing/reservation/README.md#current-comparison)

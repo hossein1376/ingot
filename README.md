@@ -91,7 +91,7 @@ diagnostics with fixes, cost and API reports, queries and an LSP adapter. See
 [COMPILER.md](COMPILER.md#steps) for the milestones and [LSP.md](LSP.md) for
 editor coverage.
 
-On the M4, **762 of 767 [conformance cases](conformance/README.md) pass**. The five
+On the M4, **763 of 768 [conformance cases](conformance/README.md) pass**. The five
 remaining cases cover SIMD code generation, kernel dispatch and `@format`.
 
 ## Trying it
@@ -119,6 +119,21 @@ reads two elements while preparing each push and checks the result at runtime.
 target/release/ingot build conformance/borrows/reservation_loop_growth.ingot -o target/fibonacci
 target/fibonacci
 ```
+
+The [integer array parser](conformance/programs/json_int_array.ingot) reads one
+JSON array of signed 64-bit decimal integers. Without arguments it tests
+parsing, list growth and cleanup on failure. Pass a quoted array to validate it.
+
+```sh
+target/release/ingot build conformance/programs/json_int_array.ingot -o target/json_int_array
+target/json_int_array
+target/json_int_array '[-9223372036854775808, 0, 42]'
+```
+
+The validator is silent. Its exit status is 0 for success, 1 for syntax,
+2 for an out-of-range integer, 3 for allocation failure and 4 for extra
+arguments. The Ingot `parse` function returns the list on success and
+reports a byte offset for syntax and range errors.
 
 ```sh
 target/release/ingot test std

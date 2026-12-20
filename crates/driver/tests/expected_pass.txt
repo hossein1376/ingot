@@ -605,6 +605,7 @@ packages/run_two_packages/main.ingot
 programs/arena_list.ingot
 programs/expr_eval.ingot
 programs/generic_sort_heap.ingot
+programs/json_int_array.ingot
 programs/sha256.ingot
 simd/bad_lane_index.ingot
 simd/bad_vector_type.ingot
