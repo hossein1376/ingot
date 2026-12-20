@@ -1,0 +1,11 @@
+//! expect: reject
+//! section: 5.1, 12, 26.3
+
+fn overwrite(xs: []mut u8) -> i64 {
+    xs[0] = 9;
+    return 0;
+}
+
+fn conflict(xs: []mut u8) -> u8x16 {
+    return @load(u8x16, xs, overwrite(xs)); //~ E1102
+}

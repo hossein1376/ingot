@@ -417,10 +417,15 @@ absent from a program that never reaches it, and the entry calls `rt.start` or
 `docs/std/sched.md`.
 
 **SIMD and kernels.**
-- A vector type is an LLVM vector; a 256- or 512-bit one on NEON is split by LLVM's
-  legalizer (the "two or four registers" of §26.1). A mask is a vector of bits in
-  registers and `N` bytes in memory (§25), converted at loads and stores. `@lookup` and
-  the exact shuffles need per-target intrinsics: keep a table per target.
+- [Vector lowering](crates/codegen/src/simd.rs) uses fixed-width LLVM vectors.
+  LLVM splits 256- and 512-bit vectors on NEON (§26.1). Comparisons produce
+  `<N x i1>` predicates. Masks use `<N x i8>` with one 0 or 1 per lane for
+  storage and calls (§25). Lane zero supplies bit zero for mask queries.
+- Full-width `@load` uses an element offset and `align 1`. A surviving CFG
+  check traps with T14 when `i < 0` or `i > len - lanes`. Subtracting from
+  the nonnegative length avoids overflowing even at the maximum index.
+  The [loop case](conformance/cost/load_has_no_check.ingot) exercises §31.
+- `@lookup` and the exact shuffles need per-target intrinsics.
 - SME is not in the first back end. The routines of `arch.aarch64.sme` are whole
   routines that enter and leave streaming mode themselves, written in assembly first.
   When they arrive, state the rule that a streaming routine calls nothing that can park.
@@ -552,7 +557,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R1a | Sonnet | What R1 needs from the compiler: a type parameter that reached the back end unsubstituted, `@offset` in the checker and the back end, no E1004 through a raw pointer, `align` as a contextual keyword | done (b471845) |
 | R1b | Sonnet | `std.mem` (`Heap` on the system allocator, `Vm`, `Arena`, `FixedBuf`, `Box`, `copy`, `fill`, `eq`) with `test` blocks; `ingot test std` in the gate | done (73bb77d) |
 | R1c | Sonnet | `std.list` and `std.str` (`docs/std/list.md`, `str.md`) with `test` blocks | done (b5a9da4) |
-| B4 | — | Vectors, masks, the §26 builtins and T14/T15 checks | Specification and LLVM investigation started. Code generation pending for `simd/dot`, `simd/mask_count` and `simd/load_out_of_bounds` |
+| B4 | — | Vectors, masks, the §26 builtins and T14/T15 checks | Native calls, `@load` with T14, splats, lane reads, comparisons and masks work. `simd/dot` needs arithmetic and reduction. Tail operations, stores and indexed memory operations remain open. |
 | B5 | — | Kernel IR, `exec.seq` and `exec.simd` | Pending, including `kernels/saxpy` |
 | R2a | Sonnet | Atomics in the back end: every `@atomic_*` builtin and `@fence`, typed orders (a constant order is one instruction, a variable one a branch over its values); a `static` whose type contains a `Cell` as a writable global | done (2983f3e) |
 | R2b | Sonnet | The inline scheduler (`sched.md` stage 1) and its compiler side: `rt`'s `scope_enter`, `task_spawn`, `task_join`, `scope_wait`, cancellation, `par_for_range` and `start_tasks`; `std.task`'s `Scope` and `Task.join`; spawn thunks and the `par for` chunk function (a range or a slice) in the back end | done (f34564f) |

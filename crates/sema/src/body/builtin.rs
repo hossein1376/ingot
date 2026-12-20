@@ -1413,7 +1413,9 @@ impl Checker<'_, '_, '_> {
         }
         match self.kind(t) {
             TyKind::Int(_) | TyKind::Float(_) | TyKind::RawPtr(..) => true,
-            TyKind::Vector(..) | TyKind::Mask(_) => true,
+            TyKind::Vector(..) => true,
+            // A mask has one byte per lane, but only 0 and 1 are valid (§25).
+            TyKind::Mask(_) => false,
             TyKind::Array(el, _) => self.every_pattern_valid(el, depth + 1),
             TyKind::Tuple(ts) => ts
                 .into_iter()

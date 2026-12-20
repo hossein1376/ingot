@@ -1,0 +1,86 @@
+//! expect: run
+//! section: 5.1, 25, 26
+
+import std.Env;
+
+fn block(xs: []f32, at: i64) -> f32x4 {
+    return @load(f32x4, xs, at);
+}
+
+fn lane[const n: i64](v: f32x4) -> f32 {
+    return v[n];
+}
+
+fn compare(v: f32x4, limit: f32) -> boolx4 {
+    return v < @splat(f32x4, limit);
+}
+
+fn inspect(m: boolx4) {
+    let bytes = @bits([4]u8, m);
+    @assert(bytes[0] == 1 && bytes[1] == 0 && bytes[2] == 0 && bytes[3] == 1);
+    @assert(@count(m) == 2 && @mask_bits(!m) == 6);
+    @assert(@any(m) && !@all(m));
+    @assert(@all(m ^ !m) && @first(m & !m) == 4);
+}
+
+fn shrink(xs: &mut []u8) -> i64 {
+    xs.* = "x";
+    return 1;
+}
+
+fn last_block(xs: []mut u8) -> u8x64 {
+    let v = @load(u8x64, xs, xs.len - @lanes(u8x64));
+    xs[1] = 0;
+    return v;
+}
+
+fn rail_hits(xs: []i16) -> i64 {
+    var total: i64 = 0;
+    let width = @lanes(i16x8);
+    var i: i64 = 0;
+    while i + width <= xs.len {
+        let v = @load(i16x8, xs, i);
+        let lo = v == @splat(i16x8, -32768);
+        let hi = v == @splat(i16x8, 32767);
+        total += @count(lo | hi);
+        i += width;
+    }
+    return total;
+}
+
+pub fn main(env: &Env) {
+    let bits: u32 = 0x7fc0_0000;
+    let nan = @bits(f32, bits);
+    let xs = [5]f32.{ 9.0, -2.0, nan, 4.0, -0.0 };
+    // The last legal load starts one element past the array base.
+    let v = block(&xs[..], 1);
+    @assert(lane.[0](v) == -2.0 && lane.[2](v) == 4.0);
+    @assert(@bits(u32, v[3]) == 0x8000_0000);
+    inspect(compare(v, 1.0));
+    @assert(@count(v != v) == 1 && @count(v == v) == 3);
+    @assert(@count(v >= @splat(f32x4, 0.0)) == 2);
+
+    // Both the check and the load must use the slice evaluated first.
+    var text: []u8 = "0123456789abcdefg";
+    let captured = @load(u8x16, text, shrink(&mut text));
+    @assert(text.len == 1 && captured[0] == '1' && captured[15] == 'g');
+
+    var pcm: [16]i16 = @zero;
+    pcm[0] = -32768;
+    pcm[7] = 32767;
+    pcm[8] = -32767;
+    pcm[15] = 32767;
+    @assert(rail_hits(&pcm[..]) == 3);
+    let signed = @load(i16x8, &pcm[..], 0);
+    @assert(@count(signed < @splat(i16x8, 0)) == 1);
+
+    var bytes: [65]u8 = @zero;
+    bytes[1] = 128;
+    bytes[64] = 255;
+    let wide = last_block(&mut bytes[..]);
+    @assert(bytes[1] == 0 && wide[0] == 128 && wide[63] == 255);
+    let high = wide > @splat(u8x64, 127);
+    @assert(@count(high) == 2 && @mask_bits(high) == 0x8000_0000_0000_0001);
+    @assert(@first(wide == @splat(u8x64, 255)) == 63);
+    @assert(@count(wide == wide) == 64);
+}

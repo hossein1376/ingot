@@ -342,6 +342,61 @@ fn failed_tests_carry_the_error_of_their_own_try() {
 }
 
 #[test]
+fn simd_load_reports_the_original_index_and_length_without_overflow() {
+    let dir = scratch("simd-bounds");
+    write(&dir, "ingot.toml", "name = \"bounds\"\n");
+    write(
+        &dir,
+        "main.ingot",
+        r#"fn block(xs: []u8, i: i64) -> u8x16 {
+    return @load(u8x16, xs, i);
+}
+
+test "last full block" {
+    let v = block("0123456789abcdefg", 1);
+    @assert(v[0] == '1' && v[15] == 'g');
+}
+test "one short" { _ = block("0123456789abcdefg", 2); }
+test "empty" { _ = block("", 0); }
+test "negative" { _ = block("0123456789abcdefg", -1); }
+test "minimum" { _ = block("0123456789abcdefg", -9223372036854775808); }
+test "maximum" { _ = block("0123456789abcdefg", 9223372036854775807); }
+test "changed lane count" {
+    var width = @lanes(u8x16);
+    width -= 1;
+    let xs = "0123456789abcde";
+    if width <= xs.len {
+        _ = @load(u8x16, xs, 0);
+    }
+}
+"#,
+    );
+    for opt in BOTH {
+        let run = ingot_test(&dir, &[], opt);
+        assert_eq!(run.code, 1, "opt={opt}: {}{}", run.stdout, run.stderr);
+        assert_eq!(int(run.summary(), "passed"), 1, "{}", run.stdout);
+        for (name, index, len) in [
+            ("one short", 2, 17),
+            ("empty", 0, 0),
+            ("negative", -1, 17),
+            ("minimum", i64::MIN, 17),
+            ("maximum", i64::MAX, 17),
+            ("changed lane count", 0, 15),
+        ] {
+            let line = by_name(&run, name);
+            assert_eq!(text(line, "status"), "trapped", "{line:?}");
+            let trap = line.get("trap").expect("trap details");
+            assert_eq!(text(trap, "code"), "T14", "{name} (opt={opt})");
+            assert_eq!(
+                text(trap, "text"),
+                format!("vector access at {index} out of bounds for length {len}")
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_trap_names_its_code_text_and_position() {
     for opt in BOTH {
         let dir = fixture(&format!("trap-{opt}"));

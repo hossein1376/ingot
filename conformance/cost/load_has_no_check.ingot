@@ -7,3 +7,15 @@ fn load(xs: []f32, i: i64) -> f32x4 {
     @assert(i + 4 <= xs.len);
     return @load(f32x4, xs, i);
 }
+
+// The guard covers one vector. A wider load at the same index still
+// needs its own check, even immediately after the first load.
+fn blocks(xs: []i16) {
+    let width = @lanes(i16x8);
+    var i: i64 = 0;
+    while i + width <= xs.len { //~ overflow_check
+        _ = @load(i16x8, xs, i);
+        _ = @load(i16x16, xs, i); //~ bounds_check
+        i += width;
+    }
+}

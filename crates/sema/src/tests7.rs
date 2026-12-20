@@ -932,6 +932,17 @@ fn a_static_assert_condition_that_depends_on_a_generic_is_left_for_instantiation
 }
 
 #[test]
+fn bits_can_read_masks_but_cannot_construct_invalid_mask_bytes() {
+    let b = build(
+        "struct Pair { lanes: [2]boolx4 }\n\
+         fn read(m: boolx4) -> [4]u8 { return @bits([4]u8, m); }\n\
+         fn direct(v: u32) -> boolx4 { return @bits(boolx4, v); }\n\
+         fn nested(v: u64) -> Pair { return @bits(Pair, v); }\n",
+    );
+    assert_eq!(b.only_codes(), ["E0408", "E0408"]);
+}
+
+#[test]
 fn vector_conversions_and_lane_indices() {
     let b = build(
         "fn widen(v: u8x16) -> u16x16 { return v as u16x16; }\nfn sat(v: f32x4) -> i32x4 { return @sat(i32x4, v); }\nfn wrap(v: u8x16) -> u16x16 { return @wrap(u16x16, v); }\nfn near(v: i32x4) -> f32x4 { return @nearest(f32x4, v); }\nfn same(v: u8x16) -> [16]u8 { return @bits([16]u8, v); }\nfn pick(m: boolx4, a: f32x4, b: f32x4) -> f32x4 { return @select(m, a, b); }\nfn lane(v: f32x4) -> f32 { return v[2]; }\nfn ins(v: f32x4) -> f32x4 { return @insert(v, 2, 1.0); }\n",

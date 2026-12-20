@@ -627,12 +627,16 @@ simd/gather_scatter.ingot
 simd/instance_dispatch.ingot
 simd/instance_dispatch_i32.ingot
 simd/lanes_index.ingot
+simd/load_borrow.ingot
+simd/load_out_of_bounds.ingot
 simd/lookup.ingot
 simd/lookup_bad.ingot
+simd/mask_count.ingot
 simd/shuffle.ingot
 simd/shuffle_bad_width.ingot
 simd/shuffle_out_of_range.ingot
 simd/vector_shape_mismatch.ingot
+simd/vector_values.ingot
 syntax/align_is_contextual.ingot
 syntax/block_has_no_value.ingot
 syntax/branch_block_leaves.ingot

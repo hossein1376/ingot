@@ -3410,6 +3410,8 @@ impl<'a> Parser<'a> {
     }
 
     fn builtin_first_type(&mut self, name: &str) -> Option<Ty> {
+        // Only builtins with a leading type argument may treat ambiguous
+        // prefixes such as `&mut` and `(` as the start of a type.
         let type_first = matches!(
             name,
             "bits"
@@ -3418,11 +3420,8 @@ impl<'a> Parser<'a> {
                 | "offsetof"
                 | "lanes"
                 | "load"
-                | "store"
                 | "load_tail"
-                | "store_tail"
                 | "gather"
-                | "scatter"
                 | "splat"
                 | "narrow"
                 | "wrap"
@@ -3431,8 +3430,6 @@ impl<'a> Parser<'a> {
                 | "enum"
                 | "uninit"
                 | "zero"
-                | "shuffle"
-                | "mask_bits"
                 | "iota"
                 | "unchecked_load"
                 | "unchecked_narrow"
@@ -4325,6 +4322,27 @@ mod tests {
             panic!("expected a function");
         };
         f.body.clone().expect("a body").stmts
+    }
+
+    #[test]
+    fn value_first_simd_builtins_keep_borrows_and_parentheses_as_expressions() {
+        for (call, arity) in [
+            ("@mask_bits((v == v))", 1),
+            ("@shuffle((v), idx)", 2),
+            ("@store(&mut bytes[..], 0, v)", 3),
+            ("@store_tail(&mut bytes[..], 0, v)", 3),
+            ("@scatter(&mut bytes[..], idx, v)", 3),
+        ] {
+            let stmts = fn_body(&format!("fn f() {{ {call}; }}"));
+            let Stmt::Expr { expr, .. } = &stmts[0] else {
+                panic!("expected an expression for {call}");
+            };
+            let ExprKind::Builtin { type_arg, args, .. } = &expr.kind else {
+                panic!("expected a builtin for {call}");
+            };
+            assert!(type_arg.is_none(), "{call}");
+            assert_eq!(args.len(), arity, "{call}");
+        }
     }
 
     /// A member list that meets the start of an item must end instead of looping.

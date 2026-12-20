@@ -107,8 +107,10 @@ floats, booleans, byte slices and structured values. They also support
 binary, octal and hexadecimal conversions. See [supported formats and
 writer semantics](docs/std/plan.md#standard-output-and-formatting).
 
-On the M4, **779 of 783 [conformance cases](conformance/README.md) pass**.
-The four remaining cases cover SIMD code generation and kernel dispatch.
+The M4 back end supports [fixed-width vector loads, comparisons and
+mask operations](conformance/simd/vector_values.ingot). The
+[conformance baseline](conformance/README.md) now covers **783 of 785 cases**.
+The two remaining cases exercise a vector dot product and kernel dispatch.
 
 ## Trying it
 
@@ -226,7 +228,7 @@ target/release/ingot conformance
 checks that survived check removal, `build` writes an executable, `test` builds and
 runs the `test` blocks, `fmt` puts source in the canonical layout, and `conformance`
 runs the whole suite. Native builds and tests need Homebrew's `llvm@22`
-(`brew install llvm@22`). The four known failures make `conformance` exit 1.
+(`brew install llvm@22`). The two known failures make `conformance` exit 1.
 Run `scripts/verify.sh` to check formatting, Clippy, the workspace tests, the
 exact set of passing cases and deterministic diagnostics.
 

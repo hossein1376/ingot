@@ -71,8 +71,19 @@ mutation and destruction while a borrowed entry key is still in use.
 They also reject resetting an allocator still borrowed by a table
 returned from `count_lines`.
 
-The current compiler passes **779 of 783 cases**.
-The determinism check runs `ingot check --json` three times on 740 entries,
+Both native builds now run [mask counting](simd/mask_count.ingot) and
+report [T14 for a short vector load](simd/load_out_of_bounds.ingot).
+The [vector calls](simd/vector_values.ingot) cover signed and unsigned
+comparisons, floating-point NaNs, mask bytes and PCM rail counts.
+The [borrow case](simd/load_borrow.ingot) rejects conflicting mutation
+of the source while evaluating a load index.
+The [cost case](cost/load_has_no_check.ingot) checks that a loop guarded
+by `@lanes` removes the matching bounds check and keeps a wider one.
+
+The [passing list](../crates/driver/tests/expected_pass.txt) now includes
+**783 of 785 cases**. [Dot product](simd/dot.ingot) and
+[kernel dispatch](kernels/saxpy.ingot) remain open.
+The determinism check runs `ingot check --json` three times on 742 entries,
 excluding standalone fix results.
 
 ## Layout

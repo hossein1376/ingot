@@ -25,7 +25,7 @@ use ingot_diag::source::{Sources, Span};
 use ingot_sema::defs::{DefId, DefKind, ModuleId, Sema};
 use ingot_sema::sigs::{Declarations, FnSig, ItemSig, Layout, LayoutKind, ParamSig, Tri};
 use ingot_sema::ty::{
-    ConstArg, ConstValue, FloatTy, GenericArg, IntTy, Mutability, Subst, TyKind, TypeId,
+    ConstArg, ConstValue, FloatTy, GenericArg, IntTy, Lane, Mutability, Subst, TyKind, TypeId,
 };
 use ingot_sema::value::{AllocRef, PackElems, PathComp, SliceSource, Value as SemValue};
 use ingot_syntax::ast::BinOp;
@@ -38,6 +38,7 @@ mod format;
 mod hash;
 pub mod llvm;
 mod show;
+mod simd;
 
 /// A reason the back end cannot produce an executable.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -992,7 +993,7 @@ struct TypeInfo {
 
 #[derive(Clone, Debug)]
 enum Shape {
-    /// An integer, float, bool, void, or pointer. `name` is the literal type.
+    /// A direct LLVM value, including a vector. `name` is the literal type.
     Scalar,
     Aggregate {
         fields: Vec<FieldInfo>,
@@ -1029,6 +1030,8 @@ fn align_type(align: u64) -> Option<String> {
         4 => "[0 x i32]".to_string(),
         8 => "[0 x i64]".to_string(),
         16 => "[0 x <2 x i64>]".to_string(),
+        32 => "[0 x <4 x i64>]".to_string(),
+        64 => "[0 x <8 x i64>]".to_string(),
         _ => return None,
     })
 }
@@ -1479,7 +1482,24 @@ impl<'p> Codegen<'p> {
                 );
                 Ok(())
             }
-            TyKind::Vector(..) | TyKind::Mask(_) => self.ni("vectors (B4)"),
+            TyKind::Vector(_, n) | TyKind::Mask(n) => {
+                // Masks use their byte-lane representation in memory and across
+                // calls. Computations convert to and from <N x i1> (simd.rs).
+                let elem = if let TyKind::Vector(lane, _) = kind {
+                    let ty = self.lane_ty(lane);
+                    self.llvm_ty(ty)?
+                } else {
+                    "i8".to_string()
+                };
+                self.types.insert(
+                    ty,
+                    TypeInfo {
+                        name: format!("<{n} x {elem}>"),
+                        shape: Shape::Scalar,
+                    },
+                );
+                Ok(())
+            }
             TyKind::Closure(def, index, args) => {
                 let layout = self.layout(ty)?;
                 let field_tys = self
@@ -1926,6 +1946,8 @@ impl<'p> Codegen<'p> {
                 TyKind::Void | TyKind::Never => {}
                 TyKind::Int(_)
                 | TyKind::Float(_)
+                | TyKind::Vector(..)
+                | TyKind::Mask(_)
                 | TyKind::Bool
                 | TyKind::Ref(..)
                 | TyKind::RawPtr(..)
@@ -2652,8 +2674,19 @@ impl<'a, 'p> FnGen<'a, 'p> {
         match rvalue {
             Rvalue::Use(op) => self.value(op),
             Rvalue::Unary { op, operand } => {
+                let operand_ty = self.operand_ty(operand)?;
                 let (v, ll) = self.value(operand)?;
                 let out = self.fresh_tmp();
+                match *self.cg.program.decls.types.kind(operand_ty) {
+                    TyKind::Mask(n) if *op == ingot_syntax::ast::UnOp::Not => {
+                        self.emit(format!("{out} = icmp eq {ll} {v}, zeroinitializer"));
+                        return Ok(self.mask_bytes(&out, n));
+                    }
+                    TyKind::Vector(..) | TyKind::Mask(_) => {
+                        return self.cg.ni("unary vector arithmetic (B4)");
+                    }
+                    _ => {}
+                }
                 match op {
                     ingot_syntax::ast::UnOp::Neg | ingot_syntax::ast::UnOp::NegWrap => {
                         if ll.starts_with('i') {
@@ -3709,6 +3742,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 .copied()
                 .ok_or_else(|| BuildError::Internal("a tuple field out of range".to_string())),
             (Projection::Index(_), TyKind::Array(elem, _) | TyKind::Slice(_, elem)) => Ok(elem),
+            (Projection::Index(_), TyKind::Vector(lane, _)) => Ok(self.cg.lane_ty(lane)),
             (Projection::Deref, TyKind::Ref(_, inner) | TyKind::RawPtr(_, inner)) => Ok(inner),
             (Projection::DerefRaw, TyKind::RawPtr(_, inner)) => Ok(inner),
             (Projection::Payload { variant }, _) => {
@@ -3780,6 +3814,12 @@ impl<'a, 'p> FnGen<'a, 'p> {
                             let p = self.fresh_tmp();
                             self.emit(format!("{p} = load ptr, ptr {addr}"));
                             self.emit(format!("{out} = getelementptr {e}, ptr {p}, i64 {idx}"));
+                        }
+                        TyKind::Vector(..) => {
+                            let elem = self.cg.llvm_ty(next)?;
+                            self.emit(format!(
+                                "{out} = getelementptr {elem}, ptr {addr}, i64 {idx}"
+                            ));
                         }
                         _ => {
                             return Err(BuildError::Internal(
@@ -3869,6 +3909,19 @@ impl<'a, 'p> FnGen<'a, 'p> {
         match op {
             Operand::Place(p, _) => {
                 let ty = self.place_type(p)?;
+                if let Some((Projection::Index(index), prefix)) = p.proj.split_last() {
+                    let base = Place {
+                        base: p.base.clone(),
+                        proj: prefix.to_vec(),
+                    };
+                    let base_ty = self.place_type(&base)?;
+                    if matches!(
+                        self.cg.program.decls.types.kind(base_ty),
+                        TyKind::Vector(..)
+                    ) {
+                        return self.vector_lane(&base, base_ty, index, ty);
+                    }
+                }
                 if ty == self.cg.program.decls.types.void || ty == self.cg.program.decls.types.never
                 {
                     return Ok(("zeroinitializer".to_string(), "{}".to_string()));
@@ -4396,7 +4449,14 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let lty = self.operand_ty(lhs)?;
         let (a, all) = self.value(lhs)?;
         let (b, bll) = self.value(rhs)?;
-        let float = matches!(self.cg.program.decls.types.kind(lty), TyKind::Float(_));
+        let kind = self.cg.program.decls.types.kind(lty);
+        let lanes = match *kind {
+            TyKind::Vector(_, n) if op.is_comparison() => Some(n),
+            TyKind::Vector(..) => return self.cg.ni("vector arithmetic (B4)"),
+            TyKind::Mask(n) => return self.mask_binary(op, &a, &b, n),
+            _ => None,
+        };
+        let float = matches!(kind, TyKind::Float(_) | TyKind::Vector(Lane::Float(_), _));
         let out = self.fresh_tmp();
         match op {
             BinOp::Add
@@ -4576,6 +4636,9 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     };
                     self.emit(format!("{out} = icmp {pred} {all} {a}, {b}"));
                 }
+                if let Some(n) = lanes {
+                    return Ok(self.mask_bytes(&out, n));
+                }
                 Ok((out, "i1".to_string()))
             }
         }
@@ -4600,7 +4663,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
     fn int_signed(&self, ty: TypeId) -> bool {
         matches!(
             self.cg.program.decls.types.kind(ty),
-            TyKind::Int(i) if i.signed()
+            TyKind::Int(i) | TyKind::Vector(Lane::Int(i), _) if i.signed()
         )
     }
 
@@ -4755,6 +4818,11 @@ impl<'a, 'p> FnGen<'a, 'p> {
     ) -> Result<(String, String), BuildError> {
         let sty = self.operand_ty(operand)?;
         let target = self.cg.resolve_ty(target);
+        if matches!(self.cg.program.decls.types.kind(sty), TyKind::Vector(..))
+            && !matches!(kind, CastKind::Identity)
+        {
+            return self.cg.ni("vector conversions (B4)");
+        }
         let (v, sll) = self.value(operand)?;
         let tll = self.cg.llvm_ty(target)?;
         let out = self.fresh_tmp();
@@ -4957,6 +5025,9 @@ impl<'a, 'p> FnGen<'a, 'p> {
             |i| arg(i).ok_or_else(|| BuildError::Internal(format!("missing @{name} operand {i}")));
         let type_arg = type_arg.map(|t| self.cg.resolve_ty(t));
         match name {
+            "load" => self.vector_load(args, result_ty),
+            "splat" => self.vector_splat(result_ty, operand(0)?),
+            "any" | "all" | "count" | "first" | "mask_bits" => self.mask_query(name, operand(0)?),
             "replace" => {
                 use ingot_cfg::BuiltinArg;
                 let [BuiltinArg::Place(slot), BuiltinArg::Value(new)] = args else {
@@ -5608,6 +5679,9 @@ impl<'a, 'p> FnGen<'a, 'p> {
     ) -> Result<(String, String), BuildError> {
         let sty = self.operand_ty(operand)?;
         let target = self.cg.resolve_ty(target);
+        if name != "bits" && matches!(self.cg.program.decls.types.kind(sty), TyKind::Vector(..)) {
+            return self.cg.ni("vector conversions (B4)");
+        }
         let (v, sll) = self.value(operand)?;
         let tll = self.cg.llvm_ty(target)?;
         match name {
@@ -5619,6 +5693,22 @@ impl<'a, 'p> FnGen<'a, 'p> {
             "bits" => {
                 if sll == tll {
                     Ok((v, tll))
+                } else if self.cg.aggregate_size(sty)?.is_some()
+                    || self.cg.aggregate_size(target)?.is_some()
+                {
+                    // LLVM bitcast excludes arrays and structs. The checker
+                    // guarantees equal sizes and no padding. Reinterpret one
+                    // entry-block slot aligned for both memory types.
+                    let align = self
+                        .cg
+                        .layout(sty)?
+                        .align
+                        .max(self.cg.layout(target)?.align);
+                    let tmp = self.alloca(&sll, align);
+                    let out = self.fresh_tmp();
+                    self.emit(format!("store {sll} {v}, ptr {tmp}"));
+                    self.emit(format!("{out} = load {tll}, ptr {tmp}"));
+                    Ok((out, tll))
                 } else {
                     let out = self.fresh_tmp();
                     self.emit(format!("{out} = bitcast {sll} {v} to {tll}"));
@@ -5908,8 +5998,29 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 let text = b"slice \x01..\x02 out of bounds for length \x03";
                 self.guard(&cond, Trap::T02, text, at, &[lo, hi, len])?;
             }
-            CheckKind::Bounds(BoundsKind::Vector { .. }) => {
-                return self.cg.ni("vector accesses (B4)");
+            CheckKind::Bounds(BoundsKind::Vector { width, tail: false }) => {
+                let (Some(slice), Some(index)) = (&check.place, &check.lo) else {
+                    return Err(BuildError::Internal(
+                        "vector check without slice or index".into(),
+                    ));
+                };
+                let len = self.container_len(slice)?;
+                let i = self.index_i64(index)?;
+                // Subtract from the nonnegative length, avoiding i + width
+                // overflow. A negative last index rejects even index zero.
+                let last = self.fresh_tmp();
+                let negative = self.fresh_tmp();
+                let past = self.fresh_tmp();
+                let bad = self.fresh_tmp();
+                self.emit(format!("{last} = sub i64 {len}, {width}"));
+                self.emit(format!("{negative} = icmp slt i64 {i}, 0"));
+                self.emit(format!("{past} = icmp sgt i64 {i}, {last}"));
+                self.emit(format!("{bad} = or i1 {negative}, {past}"));
+                let text = b"vector access at \x01 out of bounds for length \x02";
+                self.guard(&bad, Trap::T14, text, at, &[i, len])?;
+            }
+            CheckKind::Bounds(BoundsKind::Vector { tail: true, .. }) => {
+                return self.cg.ni("vector tail accesses (B4)");
             }
             CheckKind::Overflow => {
                 let ty = self.cg.resolve_ty(check.ty.ok_or_else(|| {

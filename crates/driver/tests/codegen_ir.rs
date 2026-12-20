@@ -97,12 +97,15 @@ fn the_same_program_gives_byte_identical_ir() {
 
 /// The IR of one of `tests/ir/*.ingot`.
 fn ir_of(name: &str) -> String {
-    let path = dir().join(name);
+    ir_at(&dir().join(name))
+}
+
+fn ir_at(path: &Path) -> String {
     let options = pipeline::Options {
         roots: ingot_cfg::instances::Roots::Build,
         ..pipeline::Options::default()
     };
-    let mut analysis = pipeline::analyze_path_with(&path, &options).expect("analyze");
+    let mut analysis = pipeline::analyze_path_with(path, &options).expect("analyze");
     assert!(
         analysis.diagnostics.is_empty(),
         "{:?}",
@@ -133,6 +136,26 @@ fn function_of<'a>(ir: &'a str, name: &str) -> &'a str {
     let from: usize = ir.lines().take(start).map(|l| l.len() + 1).sum();
     let len = ir[from..].find("\n}\n").expect("an unterminated function");
     &ir[from..from + len]
+}
+
+#[test]
+fn simd_loads_use_vector_ir_without_assuming_vector_alignment() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/simd/vector_values.ingot");
+    let ir = ir_at(&source);
+    let block = function_of(&ir, "block");
+    assert!(block.contains("ret <4 x float>"), "{block}");
+    assert_eq!(block.matches("std.sys.rt.trap").count(), 1, "{block}");
+    assert!(
+        block.lines().any(|line| line.contains("load <4 x float>,")
+            && (line.ends_with("align 1") || line.ends_with("align 4"))),
+        "{block}"
+    );
+    let compare = function_of(&ir, "compare");
+    assert!(compare.contains("fcmp olt <4 x float>"), "{compare}");
+    let rails = function_of(&ir, "rail_hits");
+    assert!(rails.contains("load <8 x i16>,"), "{rails}");
+    assert!(rails.contains("icmp eq <8 x i16>"), "{rails}");
 }
 
 #[test]

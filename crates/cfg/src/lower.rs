@@ -325,6 +325,9 @@ struct Lowerer<'a, 'b> {
     frames: Vec<Frame>,
     loops: Vec<LoopEntry>,
     local_map: BTreeMap<LocalId, Local>,
+    /// Immutable names for concrete @lanes constants (§26.2). Only
+    /// by-value reads substitute the constant, never a place or a borrow.
+    lane_counts: BTreeMap<LocalId, i128>,
     capture_places: BTreeMap<LocalId, Place>,
     copy: Option<DeferCopy>,
     /// Nonzero while lowering a direct call argument: a borrow written there is
@@ -357,6 +360,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             frames: Vec::new(),
             loops: Vec::new(),
             local_map: BTreeMap::new(),
+            lane_counts: BTreeMap::new(),
             capture_places: BTreeMap::new(),
             copy: None,
             arg_depth: 0,
@@ -1191,7 +1195,12 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         let stmt = self.pkg.stmt(id);
         let mark = self.temp_mark();
         match &stmt.kind {
-            HirStmt::Let { pattern, init, .. } => {
+            HirStmt::Let {
+                pattern,
+                init,
+                mutable,
+                ..
+            } => {
                 self.let_span = Some(stmt.span);
                 let ty = self.ty(*init);
                 let Some(op) = self.lower_expr(*init) else {
@@ -1204,6 +1213,12 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     let init_span = self.span(*init);
                     let read_span = self.copied_place_span(&op, init_span);
                     let l = self.declare_binding(*local);
+                    if !*mutable
+                        && let Operand::Const(Const::Int { value, .. }) = &op
+                        && matches!(&self.pkg.expr(self.unparen(*init)).kind, ExprKind::Builtin { name, .. } if name == "lanes")
+                    {
+                        self.lane_counts.insert(*local, *value);
+                    }
                     let value = match op {
                         Operand::Place(p, use_) => Rvalue::Use(Operand::Place(p, use_)),
                         op => Rvalue::Use(op),
@@ -2021,6 +2036,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         let span = self.span(e);
         match self.res(e) {
             ExprRes::Local(l) => {
+                if let Some(&value) = self.lane_counts.get(&l) {
+                    return Some(Operand::Const(Const::Int { ty, value }));
+                }
                 let place = self.local_place(l);
                 let read = self.read_place_at(e, place, ty);
                 Some(read)
@@ -5301,6 +5319,18 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let name = self.ty_name(ty);
                 Some(Operand::Const(Const::Uninit { ty, name }))
             }
+            // @lanes is a constant (§26). Expose concrete widths to the
+            // ordinary integer bounds analysis just like literal steps.
+            "lanes" => {
+                let (TyKind::Vector(_, n) | TyKind::Mask(n)) = self.kind(type_arg?) else {
+                    self.fail("a lane count for a type without lanes");
+                    return None;
+                };
+                Some(Operand::Const(Const::Int {
+                    ty,
+                    value: i128::from(n),
+                }))
+            }
             "load" | "load_tail" | "unchecked_load" => self.lower_load(e, name, args, ty, span),
             "store" | "store_tail" | "unchecked_store" => self.lower_store(name, args, ty, span),
             "unchecked_slice" => {
@@ -5444,6 +5474,20 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         }
     }
 
+    // A plain index expression cannot change the slice. Keep its original
+    // place visible to §31 for guards such as i + @lanes(V) <= xs.len.
+    fn simple_index(&self, index: ExprId) -> bool {
+        match &self.pkg.expr(self.unparen(index)).kind {
+            ExprKind::Int { .. } | ExprKind::Path(_) => true,
+            ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => self.simple_index(*expr),
+            ExprKind::Binary { lhs, rhs, .. } => self.simple_index(*lhs) && self.simple_index(*rhs),
+            ExprKind::Builtin { name, .. } => {
+                matches!(name.as_str(), "lanes" | "sizeof" | "alignof")
+            }
+            _ => false,
+        }
+    }
+
     fn lower_load(
         &mut self,
         _e: ExprId,
@@ -5455,6 +5499,31 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         let base_expr = args.first().copied()?;
         let base = self.value_place(base_expr)?;
         let idx = args.get(1).copied()?;
+        let base = if self.simple_index(idx) {
+            base
+        } else {
+            // Evaluate the slice before any effects of the index (§5.1).
+            // Copy a shared descriptor. A mutable slice cannot be copied,
+            // so keep its place shared until the load has read it.
+            let ty = self.ty(base_expr);
+            let at = self.span(base_expr);
+            if self.is_copy(ty) {
+                let saved = self.snapshot(Operand::Place(base, PlaceUse::Copy), ty, at);
+                self.place_of_operand(saved, ty, at)
+            } else {
+                let rty = self.ref_ty(Mutability::Shared, ty);
+                let saved = self.materialize(
+                    Rvalue::Borrow {
+                        place: base,
+                        mutability: Mutability::Shared,
+                        two_phase: false,
+                    },
+                    rty,
+                    at,
+                );
+                self.place_of_operand(saved, rty, at).deref()
+            }
+        };
         let idx_ty = self.ty(idx);
         let idx_op = self.lower_expr(idx)?;
         let idx_op = self.snapshot(idx_op, idx_ty, self.span(idx));
