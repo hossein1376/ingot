@@ -300,6 +300,29 @@ mixed PCM and silence, including process startup, cached file reads and output.
 The [measurements and instructions](packages/pcmstat/README.md#benchmark)
 record the input sizes and both runs.
 
+## `pgmblur` phase 1. Scalar image processing
+
+The [scalar filter](packages/pgmblur/README.md) reads and writes one
+binary P5 image. It computes a 3×3 blur in two passes, replicates the
+edges and rounds once. Three horizontal sum rows rotate as the image
+advances. A fourth row holds the input bytes and then the output bytes.
+The [driver test](crates/driver/tests/cli.rs) checks both native builds
+against a direct nine-sample calculation with a fixed allocation budget.
+
+The error tests exposed a false E1003 on `.err(.read(e))`. The compiler
+now moves the chosen result payload before destructuring a nested pattern,
+after the guard succeeds. The [move tests](crates/driver/tests/ownership_moves.rs)
+also cover intact tuples whose optional payload is known absent. Unknown
+values and live siblings retain their obligations.
+
+The next step is sequential kernel dispatch with the §27 range and
+buffer checks (T16). The scalar row functions provide the reference
+for `exec.seq` and later `exec.simd`. The scalar implementation uses
+byte pixels and 16-bit intermediate sums. The current
+[kernel subset](docs/04-hardware.md#271-rules-for-a-kernel) requires
+wider integer elements, so the kernel implementation will need to
+account for those conversions.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

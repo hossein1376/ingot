@@ -1,0 +1,23 @@
+import pgmblur.blur;
+import std.Env;
+import std.mem.FixedBuf;
+
+// A monotonic budget catches per-row allocations on a tall image.
+pub fn main(env: &Env) -> u8 {
+    var storage: [131072]u8 = @zero;
+    let pool = FixedBuf.init(&mut storage[..]);
+    blur(env.stdin, env.stdout, &pool) catch e => {
+        match e {
+            .read(_) => { return 11; }
+            .write(_) => { return 12; }
+            .alloc(_) => { return 13; }
+            .header => { return 14; }
+            .dimensions => { return 15; }
+            .maxval => { return 16; }
+            .truncated => { return 17; }
+            .sample => { return 18; }
+            .trailing => { return 19; }
+        }
+    };
+    return 0;
+}

@@ -232,6 +232,16 @@ target/release/ingot test examples/pcmstat
 target/release/ingot test --opt examples/pcmstat
 ```
 
+The [`pgmblur` library](packages/pgmblur/README.md) filters a binary P5
+grayscale image as it streams from a reader to a writer. Its scalar 3×3
+blur uses four rows of storage, replicates edge pixels and rounds once
+after both passes.
+
+```sh
+target/release/ingot test packages/pgmblur
+target/release/ingot test --opt packages/pgmblur
+```
+
 Run the standard library tests, formatting check and conformance suite together.
 
 ```sh

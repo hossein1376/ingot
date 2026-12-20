@@ -815,6 +815,114 @@ fn pcmstat_matches_a_wide_integer_reference_in_both_pipelines() {
 }
 
 #[test]
+fn pgmblur_matches_a_direct_3x3_filter_with_fixed_storage() {
+    // Use all nine pixels independently of the library's rolling, separable passes.
+    fn reference(pixels: &[u8], w: usize, h: usize, max: u8) -> Vec<u8> {
+        let weights = [[1u32, 2, 1], [2, 4, 2], [1, 2, 1]];
+        let mut out = format!("P5\n{w} {h}\n{max}\n").into_bytes();
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = 0;
+                for (dy, row) in weights.iter().enumerate() {
+                    let yy = (y + dy).saturating_sub(1).min(h - 1);
+                    for (dx, weight) in row.iter().enumerate() {
+                        let xx = (x + dx).saturating_sub(1).min(w - 1);
+                        sum += weight * u32::from(pixels[yy * w + xx]);
+                    }
+                }
+                out.push(((sum + 8) / 16) as u8);
+            }
+        }
+        out
+    }
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pgmblur_stream");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("pgmblur");
+    let exe = dir.join("blur");
+    let file = dir.join("source.pgm");
+    // Cross a buffer boundary in a comment as well as in the raster.
+    let comment = "x".repeat(8192);
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        // Regular files allow the child to write before EOF even for images
+        // larger than a pipe. The tall raster alone exceeds the 128 KiB pool.
+        for (w, h, max) in [
+            (1, 1, 255),
+            (1, 13, 1),
+            (9, 1, 17),
+            (2, 2, 255),
+            (31, 23, 127),
+            (8193, 4, 255),
+            (257, 1201, 255),
+        ] {
+            let mut state = 42u32;
+            let pixels: Vec<u8> = (0..w * h)
+                .map(|_| {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    ((state >> 16) % (u32::from(max) + 1)) as u8
+                })
+                .collect();
+            let mut pgm = format!("P5\n#{comment}\r\n0{w}\t{h}\n{max}\n").into_bytes();
+            pgm.extend_from_slice(&pixels);
+            fs::write(&file, pgm).unwrap();
+            let run = Command::new(&exe)
+                .stdin(fs::File::open(&file).unwrap())
+                .output()
+                .unwrap();
+            let want = reference(&pixels, w, h, max);
+            assert!(run.status.success(), "{w}x{h}: {}", stderr(&run));
+            assert!(run.stderr.is_empty(), "{}", stderr(&run));
+            assert_eq!(run.stdout.len(), want.len(), "{w}x{h}");
+            if let Some(i) = run.stdout.iter().zip(&want).position(|(a, b)| a != b) {
+                panic!(
+                    "{w}x{h} at byte {i}: got {}, want {}",
+                    run.stdout[i], want[i]
+                );
+            }
+        }
+
+        // Check the public error variants, including failures from the real streams.
+        for (input, code) in [
+            (&b"P2\n1 1\n255\n0"[..], 14),
+            (b"P5\n1 0\n255\n", 15),
+            (b"P5\n2 9223372036854775807\n255\n", 15),
+            (b"P5\n1 1\n256\n", 16),
+            (b"P5\n2 1\n255\n\xff", 17),
+            (b"P5\n1 1\n7\n\x08", 18),
+        ] {
+            expect_filter(pipe_through(&exe, input), code, b"", "");
+        }
+        // A late error leaves a prefix. The final row waits for EOF.
+        expect_filter(
+            pipe_through(&exe, b"P5\n1 2\n255\n##\n"),
+            19,
+            b"P5\n1 2\n255\n#",
+            "",
+        );
+        let unreadable = fs::File::create(dir.join("write-only")).unwrap();
+        let bad = Command::new(&exe).stdin(unreadable).output().unwrap();
+        expect_filter(bad, 11, b"", "");
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let bad = Command::new(&exe)
+            .stdin(fs::File::open(&file).unwrap())
+            .stdout(writer)
+            .output()
+            .unwrap();
+        expect_filter(bad, 12, b"", "");
+        let mut wide = b"P5\n131073 1\n255\n".to_vec();
+        wide.resize(wide.len() + 131073, 0);
+        fs::write(&file, wide).unwrap();
+        let input = fs::File::open(&file).unwrap();
+        let bad = Command::new(&exe).stdin(input).output().unwrap();
+        expect_filter(bad, 13, b"", "");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn building_for_another_target_is_not_implemented() {
     let dir = package(
         "build-target",

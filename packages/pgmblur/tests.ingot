@@ -1,0 +1,210 @@
+import pgmblur.BlurErr;
+import pgmblur.blur_with;
+import std.io.ReadErr;
+import std.io.WriteErr;
+import std.mem.AllocErr;
+import std.mem.Allocator;
+import std.mem.Heap;
+import std.mem.copy;
+import std.mem.eq;
+import std.sync.Atomic;
+
+// Refuse allocation number budget + 1 and account for every live block.
+struct Tracked {
+    heap: Heap,
+    budget: i64,
+    allocations: Atomic[i64],
+    frees: Atomic[i64],
+}
+
+impl Allocator for &Tracked {
+    fn alloc(self: &Tracked, size: i64, align: i64) -> *mut u8 ! AllocErr {
+        if self.allocations.load(.relaxed) >= self.budget {
+            fail .out_of_memory;
+        }
+        let ptr = try self.heap.alloc(size, align);
+        _ = self.allocations.add(1, .relaxed);
+        return ptr;
+    }
+
+    unsafe fn resize(
+        self: &Tracked,
+        ptr: *mut u8,
+        old: i64,
+        new: i64,
+        align: i64,
+    ) -> bool {
+        return false;
+    }
+
+    unsafe fn free(self: &Tracked, ptr: *mut u8, size: i64, align: i64) {
+        unsafe("alloc forwarded this block to heap with the same size and alignment") {
+            self.heap.free(ptr, size, align);
+        }
+        _ = self.frees.add(1, .relaxed);
+    }
+}
+
+// Read at most step bytes, optionally fail in place of EOF. Writing past
+// the destination simulates a failed output stream.
+fn run(
+    heap: Heap,
+    input: []u8,
+    step: i64,
+    read_error: bool,
+    output: []mut u8,
+    budget: i64,
+) -> i64 ! BlurErr {
+    let a = Tracked.{
+        heap: heap,
+        budget: budget,
+        allocations: Atomic[i64].init(0),
+        frees: Atomic[i64].init(0),
+    };
+    var at: i64 = 0;
+    let read = fn [input, step, read_error, &mut at](
+        buf: []mut u8,
+    ) -> i64 ! ReadErr {
+        if read_error && at.* == input.len {
+            fail .failed;
+        }
+        var n: i64 = 0;
+        while n < step && n < buf.len && at.* < input.len {
+            buf[n] = input[at.*];
+            n += 1;
+            at.* += 1;
+        }
+        return n;
+    };
+    var dst = output;
+    var used: i64 = 0;
+    let write = fn [&mut dst, &mut used](bytes: []u8) -> void ! WriteErr {
+        if bytes.len > dst.len - used.* {
+            fail .failed;
+        }
+        copy(dst.*[used.*..], bytes);
+        used.* += bytes.len;
+    };
+    let result = blur_with(read, write, &a);
+    @assert(a.allocations.load(.relaxed) == a.frees.load(.relaxed));
+    _ = try result;
+    @assert(a.allocations.load(.relaxed) == 4);
+    return used;
+}
+
+fn check(heap: Heap, input: []u8, want: []u8) -> void ! BlurErr {
+    var output: [64]u8 = @zero;
+    for step in 1..input.len + 1 {
+        let n = try run(heap, input, step, false, &mut output[..], 4);
+        @assert(eq(&output[..n], want));
+    }
+}
+
+test "header comments, whitespace and literal first samples across short reads" {
+    let heap = @test_env().env.heap;
+    try check(heap, "P5#hi\r\n0001\x0b#width\n1\x0c255 #", "P5\n1 1\n255\n#");
+    try check(heap, "P5 1 1 255\r\n", "P5\n1 1\n255\n\n");
+    try check(heap, "P5 1 1 255#comment\n ", "P5\n1 1\n255\n ");
+    try check(heap, "P5 1 1 1\t\x01", "P5\n1 1\n1\n\x01");
+}
+
+test "single rows and columns replicate the nearest edge, rounding once" {
+    let heap = @test_env().env.heap;
+    try check(heap, "P5 4 1 255\n#\t\0\xff", "P5\n4 1\n255\n\x1d\rB\xbf");
+    try check(heap, "P5 1 4 255\n#\t\0\xff", "P5\n1 4\n255\n\x1d\rB\xbf");
+    // Rounding the horizontal pass would give [0, 1, 1, 2].
+    try check(heap, "P5 2 2 2\n\0\0\0\x02", "P5\n2 2\n2\n\0\0\0\x01");
+    try check(heap, "P5 2 1 2\n\0\x02", "P5\n2 1\n2\n\x01\x02");
+}
+
+test "rotating workspaces preserve row order without allocating each row" {
+    let heap = @test_env().env.heap;
+    try check(
+        heap,
+        "P5 3 5 14\n\0\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e",
+        "P5\n3 5\n14\n\x01\x02\x03\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\x0c\r",
+    );
+}
+
+fn rejected(heap: Heap, input: []u8) -> BlurErr {
+    var output: [64]u8 = @zero;
+    _ = run(heap, input, 1, false, &mut output[..], 4) catch e => { return e; };
+    @panic("expected rejection");
+}
+
+test "invalid header, dimension arithmetic and unsupported depth" {
+    let heap = @test_env().env.heap;
+    for input in [6][]u8.{
+        "",
+        "P2 1 1 1\n",
+        "P51 1 1\n",
+        "P5 #",
+        "P5 -1 1 1\n",
+        "P5 1 1 1x",
+    } {
+        match rejected(heap, input) {
+            .header => {}
+            else => { @panic("expected malformed header"); }
+        }
+    }
+    for input in [5][]u8.{
+        "P5 0 1 1\n",
+        "P5 1 0 1\n",
+        "P5 2147483648 1 1\n",
+        "P5 1 9223372036854775808 1\n",
+        "P5 2 4611686018427387904 1\n",
+    } {
+        match rejected(heap, input) {
+            .dimensions => {}
+            else => { @panic("expected bad dimensions"); }
+        }
+    }
+    for input in [3][]u8.{ "P5 1 1 0\n", "P5 1 1 256\n", "P5 1 1 65535\n" } {
+        match rejected(heap, input) {
+            .maxval => {}
+            else => { @panic("expected unsupported depth"); }
+        }
+    }
+}
+
+test "short, out-of-range and trailing raster data release every buffer" {
+    let heap = @test_env().env.heap;
+    match rejected(heap, "P5 2 3 255\nabcde") {
+        .truncated => {}
+        else => { @panic("expected truncation"); }
+    }
+    match rejected(heap, "P5 2 3 101\nabcdef") {
+        .sample => {}
+        else => { @panic("expected out-of-range sample"); }
+    }
+    match rejected(heap, "P5 2 3 255\nabcdef\n") {
+        .trailing => {}
+        else => { @panic("expected trailing data"); }
+    }
+}
+
+test "each allocation failure and late I/O failure releases every buffer" {
+    let heap = @test_env().env.heap;
+    let input = "P5 2 3 255\nabcdef";
+    var dst: [32]u8 = @zero;
+    for budget in 0..4 {
+        _ = run(heap, input, 1, false, &mut dst[..], budget) catch e => {
+            match e {
+                .alloc(a) => { @assert(a == .out_of_memory); }
+                else => { @panic("expected allocation failure"); }
+            }
+            continue;
+        };
+        @panic("allocation unexpectedly succeeded");
+    }
+    match run(heap, input, 2, true, &mut dst[..], 4) {
+        .err(.read(r)) => { @assert(r == .failed); }
+        else => { @panic("expected read failure"); }
+    }
+    for limit in [2]i64.{ 0, 15 } {
+        match run(heap, input, 3, false, &mut dst[..limit], 4) {
+            .err(.write(w)) => { @assert(w == .failed); }
+            else => { @panic("expected write failure"); }
+        }
+    }
+}

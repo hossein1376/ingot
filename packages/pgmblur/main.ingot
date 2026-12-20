@@ -1,0 +1,258 @@
+// A separable 1-2-1 blur for raw, one-byte PGM images.
+import std.io.ReadErr;
+import std.io.Reader;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.Allocator;
+import std.mem.FixedBuf;
+import std.str.Str;
+import std.text.append_i64;
+
+pub copy enum BlurErr {
+    header,
+    dimensions,
+    maxval,
+    truncated,
+    sample,
+    trailing,
+    read: from ReadErr,
+    write: from WriteErr,
+    alloc: from AllocErr,
+}
+
+/// Read exactly one P5 image through EOF and write its blurred pixels
+/// with the original dimensions and maxval. An error can leave a prefix
+/// on the output stream. Working storage is independent of height.
+pub fn blur[A: Allocator](
+    reader: &Reader,
+    writer: &Writer,
+    alloc: A,
+) -> void ! BlurErr {
+    let read = fn [reader](buf: []mut u8) -> i64 ! ReadErr {
+        return try reader.read(buf);
+    };
+    let write = fn [writer](bytes: []u8) -> void ! WriteErr {
+        try writer.write_all(bytes);
+    };
+    try blur_with(read, write, alloc);
+}
+
+copy struct Header {
+    width: i64,
+    height: i64,
+    maxval: u8,
+}
+
+fn space(c: u8) -> bool {
+    return c == 32 || (c >= 9 && c <= 13);
+}
+
+// One buffer spans header and raster, even when a read splits a token.
+struct Input[R: FnMut([]mut u8) -> i64 ! ReadErr] {
+    read: R,
+    buf: [8192]u8,
+    at: i64,
+    end: i64,
+}
+
+impl[R: FnMut([]mut u8) -> i64 ! ReadErr] Input[R] {
+    fn available(self: &mut Input[R]) -> bool ! ReadErr {
+        if self.at == self.end {
+            self.end = try (self.read)(&mut self.buf[..]);
+            self.at = 0;
+        }
+        return self.at < self.end;
+    }
+
+    fn required(self: &mut Input[R]) -> u8 ! BlurErr {
+        if !(try self.available()) {
+            fail .header;
+        }
+        let c = self.buf[self.at];
+        self.at += 1;
+        return c;
+    }
+
+    // A comment ends immediately before CR or LF. That one whitespace
+    // byte serves as the separator, including after the last field.
+    fn separator(self: &mut Input[R], first: u8) -> void ! BlurErr {
+        if first == '#' {
+            loop {
+                let c = try self.required();
+                if c == 10 || c == 13 {
+                    return;
+                }
+            }
+        }
+        if !space(first) {
+            fail .header;
+        }
+    }
+
+    fn number(
+        self: &mut Input[R],
+        limit: i64,
+        error: BlurErr,
+    ) -> i64 ! BlurErr {
+        var c = try self.required();
+        while space(c) || c == '#' {
+            try self.separator(c);
+            c = try self.required();
+        }
+        if c < '0' || c > '9' {
+            fail .header;
+        }
+        var value: i64 = 0;
+        while c >= '0' && c <= '9' {
+            let digit = (c - '0') as i64;
+            if value > (limit - digit) / 10 {
+                fail error;
+            }
+            value = value * 10 + digit;
+            c = try self.required();
+        }
+        try self.separator(c);
+        if value == 0 {
+            fail error;
+        }
+        return value;
+    }
+
+    fn header(self: &mut Input[R]) -> Header ! BlurErr {
+        if try self.required() != 'P' || try self.required() != '5' {
+            fail .header;
+        }
+        let first = try self.required();
+        try self.separator(first);
+        // A row must fit the i32 index domain. The full raster length
+        // must fit i64 even though only one row of bytes is buffered.
+        let width = try self.number(2147483647, .dimensions);
+        let height = try self.number(9223372036854775807 / width, .dimensions);
+        let maxval = try self.number(255, .maxval);
+        // number consumed exactly one separator after maxval. Even '#'
+        // and whitespace are now literal sample bytes.
+        return Header.{
+            width: width,
+            height: height,
+            maxval: @narrow(u8, maxval),
+        };
+    }
+
+    fn row[A: Allocator](
+        self: &mut Input[R],
+        pixels: &mut List[u8, A],
+        h: Header,
+    ) -> void ! BlurErr {
+        pixels.clear();
+        while pixels.len() < h.width {
+            if !(try self.available()) {
+                fail .truncated;
+            }
+            let rest = h.width - pixels.len();
+            let end = if self.at + rest < self.end {
+                self.at + rest
+            } else {
+                self.end
+            };
+            let bytes = &self.buf[self.at..end];
+            if h.maxval != 255 {
+                for sample in bytes {
+                    if sample > h.maxval {
+                        fail .sample;
+                    }
+                }
+            }
+            try pixels.extend(bytes);
+            self.at = end;
+        }
+    }
+}
+
+// The largest header fits easily: width and height have at most 10 and
+// 19 digits respectively, maxval has at most 3.
+fn encode(h: Header, text: &mut Str[&FixedBuf]) -> void ! AllocErr {
+    try text.append("P5\n");
+    try append_i64(text, h.width);
+    try text.push(' ');
+    try append_i64(text, h.height);
+    try text.push(10);
+    try append_i64(text, h.maxval as i64);
+    try text.push(10);
+}
+
+fn workspace[A: Allocator](
+    width: i64,
+    alloc: A,
+) -> List[u16, A] ! AllocErr from alloc {
+    var row = try List[u16, A].with_capacity(alloc, width);
+    errdefer { row.deinit(); }
+    for _ in 0..width {
+        try row.push(0);
+    }
+    return row;
+}
+
+// Keep the full horizontal sum (at most 1020) for the vertical pass.
+fn horizontal(src: []u8, dst: []mut u16) {
+    for x in 0..src.len {
+        let left = if x == 0 { x } else { x - 1 };
+        let right = if x + 1 == src.len { x } else { x + 1 };
+        dst[x] = src[left] as u16 + 2 * (src[x] as u16) + src[right] as u16;
+    }
+}
+
+fn vertical(above: []u16, center: []u16, below: []u16, dst: []mut u8) {
+    for x in 0..dst.len {
+        // Even at maxval 255 the sum including the rounding bias is <= 4088.
+        let sum = above[x] + 2 * center[x] + below[x];
+        dst[x] = @narrow(u8, (sum + 8) >> 4);
+    }
+}
+
+// The callbacks have Reader.read and Writer.write_all semantics.
+pub(pkg) fn blur_with[
+    A: Allocator,
+    R: FnMut([]mut u8) -> i64 ! ReadErr,
+    W: FnMut([]u8) -> void ! WriteErr,
+](read: R, write: W, alloc: A) -> void ! BlurErr {
+    var input = Input[R].{ read: read, buf: @zero, at: 0, end: 0 };
+    let h = try input.header();
+    var pixels = try List[u8, A].with_capacity(alloc, h.width);
+    defer { pixels.deinit(); }
+    // Only initialize the bytes we actually receive. Wait for a complete
+    // first row before allocating the three horizontal workspaces.
+    try input.row(&mut pixels, h);
+    var prev = try workspace(h.width, alloc);
+    defer { prev.deinit(); }
+    var curr = try workspace(h.width, alloc);
+    defer { curr.deinit(); }
+    var next = try workspace(h.width, alloc);
+    defer { next.deinit(); }
+    horizontal(pixels.items(), curr.items_mut());
+
+    var buffer: [64]u8 = @zero;
+    let arena = FixedBuf.init(&mut buffer[..]);
+    var text = Str[&FixedBuf].init(&arena);
+    defer { text.deinit(); }
+    try text.reserve(64);
+    try encode(h, &mut text);
+    try write(text.bytes());
+
+    for y in 0..h.height {
+        let last = y + 1 == h.height;
+        if !last {
+            try input.row(&mut pixels, h);
+            horizontal(pixels.items(), next.items_mut());
+        } else if try input.available() {
+            fail .trailing;
+        }
+        let above = if y == 0 { curr.items() } else { prev.items() };
+        let below = if last { curr.items() } else { next.items() };
+        vertical(above, curr.items(), below, pixels.items_mut());
+        try write(pixels.items());
+        @swap(&mut prev, &mut curr);
+        @swap(&mut curr, &mut next);
+    }
+}

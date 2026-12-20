@@ -1,0 +1,4 @@
+name = "pgmblur_stream"
+
+[deps]
+pgmblur = { path = "../../../../../packages/pgmblur" }
