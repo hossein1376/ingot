@@ -1,0 +1,27 @@
+//! expect: reject
+//! section: 12, 13.1, 19
+
+fn keep(xs: []mut i64) -> i64 {
+    let (left, right) = xs.shared().chunks(2).split_at(1);
+    xs[0] = 9; //~ E1101
+    return left.len() + right.len();
+}
+
+fn escape() -> ?[]i64 from static {
+    let a = [2]i64.{ 1, 2 };
+    var parts = (&a[..]).chunks(1);
+    return parts.next(); //~ E1203
+}
+
+fn reused(data: []u8) -> i64 {
+    let parts = data.chunks(2);
+    let (_, right) = parts.split_at(0);
+    return parts.len() + right.len(); //~ E1001
+}
+
+fn consumed(xs: []mut i64) -> i64 {
+    let parts = xs.shared().chunks(3);
+    xs[0] = 1; //~ E1101
+    par for _ in parts {}
+    return parts.len(); //~ E1001
+}

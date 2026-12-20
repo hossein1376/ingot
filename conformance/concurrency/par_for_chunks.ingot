@@ -1,0 +1,57 @@
+//! expect: run
+//! section: 19, 20
+
+import std.Env;
+import std.sync.Atomic;
+
+// T need not be Copy. The loop passes shared slices across the boundary.
+fn covered[T: Sync](xs: []T, width: i64, grain: i64) -> i64 {
+    let total = Atomic[i64].init(0);
+    par (grain: grain) for part in xs.chunks(width) {
+        _ = total.add(part.len, .relaxed);
+    }
+    return total.load(.relaxed);
+}
+
+struct Record {
+    n: i64,
+}
+
+pub fn main(env: &Env) {
+    let data: []u8 = "0123456789abcdefghijk";
+    for grain in 0..6 {
+        let seen = Atomic[u64].init(0);
+        par (grain: grain) for i, part in data.chunks(2) {
+            let bit: u64 = 1 << i;
+            @assert((seen.or(bit, .relaxed) & bit) == 0);
+            @assert(part.len == if i == 10 { 1 } else { 2 });
+            for j, b in part {
+                @assert(b == data[2 * i + j]);
+            }
+        }
+        @assert(seen.load(.relaxed) == 2047);
+    }
+    let records: [9]Record = @zero;
+    @assert(covered(&records[..], 4, 2) == 9);
+    @assert(covered(data[..0], 1, 1) == 0);
+    @assert(covered(data, 9223372036854775807, 1) == data.len);
+
+    let completed = Atomic[i64].init(0);
+    let odds = Atomic[i64].init(0);
+    par for i, _ in data.chunks(2) {
+        defer { _ = completed.add(1, .relaxed); }
+        if i % 2 == 0 {
+            continue;
+        }
+        _ = odds.add(i, .relaxed);
+    }
+    @assert(completed.load(.relaxed) == 11 && odds.load(.relaxed) == 25);
+
+    var storage: [5]u8 = @zero;
+    let parts = (&storage[..]).chunks(2);
+    par for chunk in parts {
+        @assert(chunk[0] == 0);
+    }
+    storage[0] = 1;
+    @assert(storage[0] == 1);
+}

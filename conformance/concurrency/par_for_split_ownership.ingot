@@ -1,0 +1,60 @@
+//! expect: reject
+//! section: 11, 19, 20
+
+import std.par.Split;
+
+linear struct Token {}
+
+impl Iter for Token {
+    type Item = i64;
+
+    fn next(self: &mut Token) -> ?i64 {
+        return .none;
+    }
+}
+
+impl Split for Token {
+    fn len(self: &Token) -> i64 {
+        return 0;
+    }
+
+    fn split_at(self: Token, mid: i64) -> (Token, Token) {
+        return (self, Token.{});
+    }
+}
+
+struct Source {}
+
+impl Iter for Source {
+    type Item = Token;
+
+    fn next(self: &mut Source) -> ?Token {
+        return .none;
+    }
+}
+
+impl Split for Source {
+    fn len(self: &Source) -> i64 {
+        return 0;
+    }
+
+    fn split_at(self: Source, mid: i64) -> (Source, Source) {
+        return (self, Source.{});
+    }
+}
+
+fn drop_items(src: Source) {
+    par for _ in src {} //~ E0414
+}
+
+fn not_send(xs: []*u8) {
+    par for chunk in xs.chunks(1) { //~ E1401
+        _ = chunk.len;
+    }
+}
+
+fn linear_state(it: Token) {
+    par for item in it { //~ E0414
+        _ = item;
+    }
+}

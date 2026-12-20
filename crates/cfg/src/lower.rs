@@ -12,7 +12,7 @@ use ingot_sema::hir::{
     self, BlockId, ExprId, ExprKind, LocalId, PatId, PatKind, StmtId, StmtKind as HirStmt,
 };
 use ingot_sema::sigs::{Bound, Declarations, PropBound, Tri};
-use ingot_sema::ty::{ConstArg, ConstValue, FnKind, IntTy, Mutability, TyKind, TypeId};
+use ingot_sema::ty::{ConstArg, ConstValue, FnKind, GenericArg, IntTy, Mutability, TyKind, TypeId};
 use ingot_sema::typed::{
     BindMode, Bodies, BodyKind, BodyRoot, CallMode, Callee, CaptureMode, ClosureInfo, ExprRes,
     FnRef, ForKind, IdxMethod, ReceiverMode, StmtInfo, TryConversion, TypedBody, ValueCall,
@@ -527,7 +527,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
 
     fn run_par_for(
         &mut self,
-        _stmt: StmtId,
+        stmt: StmtId,
         block: BlockId,
         vars: &[(LocalId, TypeId)],
         index: Option<(LocalId, TypeId)>,
@@ -554,6 +554,21 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             let place = Place::local(self_local).tuple_field(i).deref();
             self.capture_places.insert(*local, place);
         }
+        // A Split calls this body via fn(C, S.Item, i64) even when a
+        // binding is omitted. The ignored item still needs Send checking.
+        let split_item = match self.body.stmt(stmt) {
+            Some(StmtInfo::For(info)) if matches!(info.kind, ForKind::Iter { .. }) => {
+                Some(info.item)
+            }
+            _ => None,
+        };
+        if vars.is_empty()
+            && let Some(ty) = split_item
+        {
+            let l = self.new_local(LocalKind::Param, None, None, ty, span);
+            self.start_local(l, true);
+            self.cfg.params.push(l);
+        }
         for (local, ty) in vars {
             let name = self.pkg.local(*local).name.clone();
             let l = self.new_local(
@@ -579,6 +594,11 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             self.start_local(l, true);
             self.cfg.params.push(l);
             self.local_map.insert(local, l);
+        }
+        if index.is_none() && split_item.is_some() {
+            let l = self.new_local(LocalKind::Param, None, None, self.cx.decls.types.i64_, span);
+            self.start_local(l, true);
+            self.cfg.params.push(l);
         }
         self.lower_stmts(block);
         if self.reachable {
@@ -1302,7 +1322,21 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             }
             HirStmt::Continue { target, .. } => {
                 let Some(entry) = self.find_loop(*target) else {
-                    self.fail("a `continue` with no loop");
+                    // A par loop lowers one item to a function. Continuing
+                    // that loop exits this call, including normal cleanups.
+                    if let BodyKey::ParFor(stmt) = self.cfg.key.body
+                        && (target.is_none() || *target == Some(stmt))
+                    {
+                        self.exit(
+                            0,
+                            ExitKind::Return {
+                                value: None,
+                                is_error: false,
+                            },
+                        );
+                    } else {
+                        self.fail("a `continue` with no loop");
+                    }
                     return;
                 };
                 let (frame, dest) = (entry.frame, entry.continue_block);
@@ -3819,6 +3853,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             ForKind::Iter { next, .. } => self.lower_for_iter(
                 stmt,
                 vars.first().and_then(|v| v.local),
+                index.and_then(|v| v.local),
                 iter,
                 next.clone(),
                 body,
@@ -4186,6 +4221,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         &mut self,
         stmt: StmtId,
         var: Option<LocalId>,
+        index_var: Option<LocalId>,
         iter: ExprId,
         next: FnRef,
         body: BlockId,
@@ -4199,9 +4235,27 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         let op = self.snapshot(op, iter_ty, span);
         let iter_local = self.place_of_operand(op, iter_ty, span);
         let next_name = self.fn_name(&next);
-        let item_ty = var
-            .map(|v| self.local_ty(v))
-            .unwrap_or(self.cx.decls.types.poison);
+        // Iter.next returns ?Item of this iterand, not the generic
+        // interface's ?Self.Item or an impl's uninstantiated parameter.
+        let Some(StmtInfo::For(info)) = self.body.stmt(stmt) else {
+            self.fail("an iterator without an item type");
+            return;
+        };
+        let ret_ty = self.cx.decls.types.intern(TyKind::Optional(info.item));
+        // Advance only after next returns some. This handles continue and
+        // permits i64::MAX as the final index without overflowing at EOF.
+        let i64_ = self.i64_ty();
+        let counter = index_var.map(|var| {
+            let counter = self.new_temp(i64_, span);
+            self.emit(StmtKind::Assign {
+                place: Place::local(counter),
+                value: Rvalue::Use(Operand::Const(Const::Int {
+                    ty: i64_,
+                    value: -1,
+                })),
+            });
+            (var, counter)
+        });
         let loop_frame = self.frames.len();
         self.push_frame(self.pkg.block(body).span);
         let head = self.new_block();
@@ -4209,12 +4263,6 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         self.cur = head;
         self.reachable = true;
         // `next(&mut it)`
-        let ret_ty = self
-            .cx
-            .decls
-            .fn_sig(next.def)
-            .map(|s| s.ret)
-            .unwrap_or(item_ty);
         let recv_ty = self.ref_ty(Mutability::Mut, iter_ty);
         let recv = self.materialize(
             Rvalue::Borrow {
@@ -4270,6 +4318,29 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             self.emit(StmtKind::Assign {
                 place: Place::local(l),
                 value: Rvalue::Use(read),
+            });
+        }
+        if let Some((var, counter)) = counter {
+            let lhs = self.read_place(Place::local(counter), i64_);
+            let rhs = Operand::Const(Const::Int { ty: i64_, value: 1 });
+            let value = self.materialize(
+                Rvalue::Binary {
+                    op: BinOp::Add,
+                    lhs: lhs.clone(),
+                    rhs: rhs.clone(),
+                },
+                i64_,
+                span,
+            );
+            self.check_arith(BinOp::Add, &lhs, &rhs, i64_, span);
+            self.emit(StmtKind::Assign {
+                place: Place::local(counter),
+                value: Rvalue::Use(value.clone()),
+            });
+            let local = self.declare_binding(var);
+            self.emit(StmtKind::Assign {
+                place: Place::local(local),
+                value: Rvalue::Use(value),
             });
         }
         let next_iter = self.new_block();
@@ -5853,6 +5924,24 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             capture_tys.push(rty);
         }
         let tuple_ty = self.cx.decls.types.intern(TyKind::Tuple(capture_tys));
+        let split = if let ForKind::Iter { iter_ty, .. } = info.kind {
+            let sema = self.cx.sema;
+            let Some(&def) = sema
+                .module_paths
+                .get("std.sys.rt")
+                .and_then(|m| sema.module(*m).values.get("par_for_split"))
+            else {
+                self.fail("missing std.sys.rt.par_for_split");
+                return;
+            };
+            Some(Box::new(FnRef {
+                def,
+                args: vec![GenericArg::Ty(iter_ty), GenericArg::Ty(tuple_ty)],
+                source: ingot_sema::typed::FnSource::Free,
+            }))
+        } else {
+            None
+        };
         let body_ref = self.body;
         let index_spec = index_local.map(|l| (l, self.local_ty(l)));
         let binds_item = !var_locals.is_empty();
@@ -5882,6 +5971,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             capture_places,
             capture_names,
             iterand,
+            split,
             grain: grain_op,
             binds_item,
             binds_index,

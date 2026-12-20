@@ -622,10 +622,13 @@ pub enum Terminator {
         /// The names of the captures, parallel to `captures`.
         capture_names: Vec<String>,
         iterand: ParIterand,
+        /// The generic runtime call for a Split iterand, including the
+        /// concrete iterator and capture tuple types at this use site.
+        split: Option<Box<FnRef>>,
         grain: Option<Operand>,
-        /// Whether the body takes the loop variable (the item), and whether it takes
-        /// the index, after the capture record: a `_` binds neither. The body's
-        /// parameters are the record, then the item if there is one, then the index.
+        /// The item's and index's source bindings. For ranges and slices
+        /// these also determine the parameters after the capture tuple.
+        /// Split callbacks always receive both, even for a `_` or no index.
         binds_item: bool,
         binds_index: bool,
         next: Block,

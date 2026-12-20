@@ -106,31 +106,46 @@ fn histogram(data: []u8, bins: &[256]Atomic[i64]) {
     par for chunk in data.chunks(64 << 10) {
         var local: [256]i64 = @zero;
         for b in chunk { local[b as i64] += 1; }
-        for i in 0..256 { bins[i].add(local[i], .relaxed); }
+        for i in 0..256 { _ = bins[i].add(local[i], .relaxed); }
     }
 }
 ```
 
 * `par for` is a `for` loop whose iterations may run at the same time, in any order, on
   any worker. It ends when every iteration has.
-* The iterated expression must be a range, a slice, or a value implementing
-  `par.Split`: something that can be divided in two, such as `chunks`, `chunks_mut`,
-  `zip`, `enumerate`. The item of a `par for` over a `Split` is its `Self.Item`.
+* The iterated expression must be a range, a slice, or an iterator implementing
+  [`std.par.Split`](../std/par.ingot). Its item is `Iter.Item`. An optional
+  index counts from zero across the entire iteration, including after a split.
 
   ```ingot
   pub interface Split: Iter {
       fn len(self: &Self) -> i64;
-      fn split_at(self: Self, mid: i64) -> (Self, Self);
+      fn split_at(self: Self, mid: i64) -> (Self, Self) from self;
   }
   ```
 
-  The exact contract (minimum length, balance) is specified with the runtime.
+  `len()` counts the items remaining. For `0 <= mid <= len()`, `split_at`
+  consumes the iterator and returns its first `mid` remaining items and
+  the rest as two iterators in the original order. Both can borrow from
+  the original source. See the [runtime contract](std/rt.md#4-par-for).
+
+  On a shared slice `xs: []T`, `xs.chunks(width)` yields consecutive,
+  nonoverlapping `[]T` views. Only the last can be short. Empty input
+  yields no chunks. A nonpositive width or an out-of-range split index
+  traps T08. Width counts elements. The loop index and grain count chunks.
+  `T: Sync` suffices for parallel iteration, including over non-`Copy` elements.
+
+  A `Split` used in `par for` must be `Send` so a part can move to a task,
+  and `Discard` because the final `next` leaves an exhausted iterator.
+  Each item must be `Send` even if the loop ignores it. A linear item
+  needs a binding and must be consumed on every path.
 * The body is checked as a closure that is `Sync` and is called once per item: it may
   read outer variables through shared borrows of `Sync` types, and it may not assign to,
   move or exclusively borrow anything declared outside the loop. Each item (`x`,
   `chunk`) must be `Send` and is owned by its iteration, which is how disjoint mutable
   access is expressed.
-* `break`, `continue` to an outer loop, `return` and `try` are not allowed in the body.
+* `continue` on the parallel loop runs the iteration's deferred cleanup.
+  `break`, `continue` to an outer loop, `return` and `try` are not allowed in the body.
   `fail` is not allowed either. A fallible body uses `par.try_each`, which returns the
   first error and cancels the rest.
 * **Chunking.** The runtime splits the work recursively and lets idle workers steal

@@ -96,13 +96,17 @@ compares all subranges of two guard-page-backed slices with `exec.seq`.
 Further cases exercise [loops and early exits](kernels/simd_loops.ingot),
 [arithmetic](kernels/simd_arithmetic.ingot) and [reductions](kernels/simd_reduce.ingot).
 
-The [`bytehist` client](programs/bytehist_client/main.ingot) checks all
-256 counts after reusing a mutable scratch slice across two partitioned
-calls. Each byte has a distinct expected frequency.
+The [`bytehist` client](programs/bytehist_client/main.ingot) checks 256
+distinct expected frequencies across three counting paths.
+[Chunks](concurrency/chunks.ingot) tests splits of a partially consumed
+iterator. [Parallel iteration](concurrency/par_for_chunks.ingot) covers
+global indices, generics and cleanup. A [custom `Split`](concurrency/par_for_split.ingot)
+yields linear items. [E1406](concurrency/par_for_not_splittable.ingot)
+rejects an ordinary iterator and a similarly named user interface.
 
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **795 cases**.
-The determinism check runs `ingot check --json` three times on 752 entries,
+all **804 cases**.
+The determinism check runs `ingot check --json` three times on 761 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -189,7 +193,7 @@ expects `accept`.
 
 ## What is covered
 
-The 772 cases comprise 174 `accept`, 444 `reject`, 88 `run`, 6 `trap` and 60 `cost`.
+The 804 cases comprise 173 `accept`, 457 `reject`, 108 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 
@@ -211,13 +215,13 @@ as [mutex_deadlock](concurrency/mutex_deadlock.ingot) does for T13.
 | E11xx | 5 of 5 | |
 | E12xx | 6 of 7 | E1207 |
 | E13xx | 5 of 5 | |
-| E14xx | 9 of 10 | E1406 |
+| E14xx | 10 of 10 | |
 | E15xx | 13 of 14 | E1518 |
 | E16xx | 5 of 6 | E1605 |
 | E17xx | 11 of 12 | E1704 |
 | traps | 6 of 17 | T02, T05, T08, T09, T10, T11, T12, T13, T15, T16, T17 |
 
-Markers cover 174 of the 205 active catalog codes. The totals exclude retired
+Markers cover 175 of the 205 active catalog codes. The totals exclude retired
 codes E0512 and E0513.
 
 E1701 for a *missing* `ingot.toml` has no conformance test, because the harness supplies

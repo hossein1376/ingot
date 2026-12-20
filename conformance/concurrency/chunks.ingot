@@ -1,0 +1,65 @@
+//! expect: run
+//! section: 7.1, 13.1, 19
+
+import std.Env;
+import std.par.Chunks;
+
+fn check(parts: Chunks[u8], expected: []u8, width: i64) {
+    let n = parts.len();
+    var seen: i64 = 0;
+    var at: i64 = 0;
+    for i, part in parts {
+        @assert(i == seen && part.len > 0 && part.len <= width);
+        @assert(part.len == width || at + part.len == expected.len);
+        for b in part {
+            @assert(b == expected[at]);
+            at += 1;
+        }
+        seen += 1;
+    }
+    @assert(at == expected.len && seen == n);
+}
+
+pub fn main(env: &Env) {
+    let data: []u8 = "abcdefghijk";
+    for width in 1..14 {
+        let n = data.chunks(width).len();
+        for mid in 0..n + 1 {
+            let (left, right) = data.chunks(width).split_at(mid);
+            @assert(left.len() == mid && right.len() == n - mid);
+            let cut = if mid == n { data.len } else { mid * width };
+            check(left, data[..cut], width);
+            check(right, data[cut..], width);
+        }
+    }
+
+    // Returned slices borrow the input and survive consuming the iterator.
+    var rest = data.chunks(3);
+    let first = rest.next();
+    @assert(rest.len() == 3);
+    let (a, b) = rest.split_at(2);
+    check(a, "defghi", 3);
+    check(b, "jk", 3);
+    if let .some(xs) = first {
+        @assert(xs.len == 3 && xs[0] == 97 && xs[2] == 99);
+    } else {
+        @panic("missing first chunk");
+    }
+
+    let huge: i64 = 9223372036854775807;
+    let (all, tail) = data.chunks(huge).split_at(1);
+    check(all, data, huge);
+    check(tail, "", huge);
+    let (empty, also_empty) = data[..0].chunks(1).split_at(0);
+    check(empty, "", 1);
+    check(also_empty, "", 1);
+
+    var odds: i64 = 0;
+    for i, _ in data.chunks(2) {
+        if i % 2 == 0 {
+            continue;
+        }
+        odds += i;
+    }
+    @assert(odds == 9);
+}

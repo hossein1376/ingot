@@ -634,7 +634,17 @@ impl<'p> Codegen<'p> {
     ) -> Result<(), BuildError> {
         let target = match term {
             Terminator::Call { target, .. } | Terminator::Spawn { target, .. } => target,
-            Terminator::ParFor { body, .. } => {
+            Terminator::ParFor { body, split, .. } => {
+                if let Some(f) = split {
+                    let key = ingot_cfg::instances::callee_key(
+                        self.program.sema,
+                        self.program.decls,
+                        f,
+                        &caller_key.subst,
+                    )
+                    .ok_or_else(|| BuildError::Internal("missing split runtime instance".into()))?;
+                    self.add_instance(key, queue, seen)?;
+                }
                 // The per-item body of a `par for` is an instance of its own.
                 let owned = self.program.cfgs.get(*body);
                 if let ingot_cfg::BodyKey::ParFor(stmt) = owned.key.body {
@@ -2565,6 +2575,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 body,
                 captures,
                 iterand,
+                split,
                 grain,
                 binds_item,
                 binds_index,
@@ -2574,6 +2585,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 *body,
                 captures,
                 iterand,
+                split.as_deref(),
                 grain.as_ref(),
                 *binds_item,
                 *binds_index,

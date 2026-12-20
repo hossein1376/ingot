@@ -1,0 +1,11 @@
+//! expect: reject
+//! section: 19, 20
+
+fn bad(xs: []u8, dest: *mut u8) -> i64 {
+    var total: i64 = 0;
+    par for chunk in xs.chunks(2) {
+        total += chunk.len; //~ E1407
+        _ = dest; //~ E1402
+    }
+    return total;
+}

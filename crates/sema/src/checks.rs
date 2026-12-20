@@ -25,6 +25,11 @@ impl Cx<'_, '_> {
             ord: self.sema.builtin_def("Ord"),
             hash: self.sema.builtin_def("Hash"),
             iter: self.sema.builtin_def("Iter"),
+            split: self
+                .sema
+                .module_paths
+                .get("std.par")
+                .and_then(|m| self.sema.module(*m).types.get("Split").copied()),
             format: self.sema.builtin_def("Format"),
             executor: self.sema.builtin_def("Executor"),
             idx: self.sema.builtin_def("Idx"),

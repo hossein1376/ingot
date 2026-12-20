@@ -523,6 +523,8 @@ pub struct BuiltinNames {
     pub ord: Option<DefId>,
     pub hash: Option<DefId>,
     pub iter: Option<DefId>,
+    /// std.par.Split, the sized iterator interface for parallel loops.
+    pub split: Option<DefId>,
     pub format: Option<DefId>,
     pub executor: Option<DefId>,
     /// `Idx`, the 1-D kernel index type.

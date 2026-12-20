@@ -532,6 +532,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         body: CfgId,
         captures: &[Operand],
         iterand: &ParIterand,
+        split: Option<&ingot_sema::typed::FnRef>,
         grain: Option<&Operand>,
         binds_item: bool,
         binds_index: bool,
@@ -551,6 +552,58 @@ impl<'a, 'p> FnGen<'a, 'p> {
         };
         let param_ty = |i: usize| item_cfg.local(item_cfg.params[i]).ty;
         let tuple_ty = self.cg.resolve_ty(param_ty(0));
+        let item_key = InstanceKey {
+            owner: self.body.cfg.key.owner,
+            body: InstanceBody::ParFor(stmt),
+            subst: self.cg.subst.clone(),
+        };
+        let item_symbol = self.cg.symbols.get(&item_key).cloned().ok_or_else(|| {
+            BuildError::Internal("the body of a `par for` was not discovered".to_string())
+        })?;
+        if let Some(f) = split {
+            let ParIterand::Value(it) = iterand else {
+                return Err(BuildError::Internal(
+                    "a range with a Split runtime call".into(),
+                ));
+            };
+            let key = ingot_cfg::instances::callee_key(
+                self.cg.program.sema,
+                self.cg.program.decls,
+                f,
+                &self.cg.subst,
+            )
+            .ok_or_else(|| BuildError::Internal("missing split runtime instance".into()))?;
+            let runtime = self
+                .cg
+                .symbols
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| BuildError::Internal("undiscovered split runtime".into()))?;
+            // The iterator moves into the runtime once. The body receives
+            // only shared captures, the yielded item and its global index.
+            let mut types = Vec::new();
+            let mut values = Vec::new();
+            let ty = self.operand_ty(it)?;
+            let (v, ll) = self.value(it)?;
+            self.abi_arg(v, ll, ty, &mut types, &mut values)?;
+            types.extend(["i64".into(), "ptr".into()]);
+            values.push(match grain {
+                Some(g) => self.value(g)?.0,
+                None => "0".into(),
+            });
+            values.push(global_ref(&item_symbol));
+            let (v, ll) = self.aggregate(&AggregateKind::Tuple, tuple_ty, captures)?;
+            self.abi_arg(v, ll, tuple_ty, &mut types, &mut values)?;
+            self.emit_call(
+                &global_ref(&runtime),
+                &RetAbi::Plain { ll: "void".into() },
+                &mut types,
+                &mut values,
+                None,
+            )?;
+            self.emit(format!("br label %{}", self.label_of(next)));
+            return Ok(());
+        }
         let mut next_param = 1;
         let mut take = |wanted: bool| {
             wanted.then(|| {
@@ -583,7 +636,11 @@ impl<'a, 'p> FnGen<'a, 'p> {
                         },
                         vec![tuple_ty, slice_ty],
                     ),
-                    _ => return self.cg.ni("a `par for` over a `par.Split` (R4)"),
+                    _ => {
+                        return Err(BuildError::Internal(
+                            "a non-slice without a Split runtime call".into(),
+                        ));
+                    }
                 }
             }
         };
@@ -641,14 +698,6 @@ impl<'a, 'p> FnGen<'a, 'p> {
             None => "0".to_string(),
         };
 
-        let item_key = InstanceKey {
-            owner: self.body.cfg.key.owner,
-            body: InstanceBody::ParFor(stmt),
-            subst: self.cg.subst.clone(),
-        };
-        let item_symbol = self.cg.symbols.get(&item_key).cloned().ok_or_else(|| {
-            BuildError::Internal("the body of a `par for` was not discovered".to_string())
-        })?;
         let item_sig = self
             .cg
             .bodies

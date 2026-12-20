@@ -338,10 +338,16 @@ Lowering must do the following, because the checker's rules are stated on the re
   values inside the error still need consuming. A borrowed match leaves the
   original result available.
 * **`for`** over a range, array or slice becomes a counted loop with no check on the
-  element access. Over an `Iter` it becomes a loop of `next` calls. A `for` over
+  element access. Over an `Iter` it becomes a loop of `next` calls, with
+  the result typed as `?Item` for that iterator. A bound index advances
+  on each `.some`, including iterations that execute `continue`. A `for` over
   `[]mut T` reborrows the iterand once for the whole loop; each item holds that loan and
   takes no loan of its own. A `for` over an array value moves the whole array at loop
   entry.
+* **`par for`** over a `Split` records the [generic runtime call](../std/rt.md#4-par-for)
+  on the terminator. Instance discovery follows that call to the iterator's
+  `len`, `split_at` and `next` implementations. A `continue` targeting the
+  parallel loop exits the item callback through its ordinary cleanup path.
 * **`scope s { B }`** becomes: storage start of a local `σ: Scope`; `s = &σ`; `B`; the
   deferred code of the block; storage end of every local of `B`; a `scope_wait(σ)`
   terminator; storage end of `σ`. An error exit inserts the statement `cancel(σ)`

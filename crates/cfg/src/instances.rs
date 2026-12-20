@@ -496,7 +496,14 @@ impl<'a> Discovery<'a> {
                         }
                     }
                 }
-                Terminator::ParFor { body, .. } => {
+                Terminator::ParFor { body, split, .. } => {
+                    // Walk the actual generic runtime body so user len,
+                    // split_at and next implementations are reachable.
+                    if let Some(f) = split
+                        && let Some((callee, _)) = self.callee(f, &subst)
+                    {
+                        edges.push((callee, span));
+                    }
                     // Linked and on-demand bodies were lowered in separate
                     // CFG sets. Their local ids cannot index the checked set.
                     if !self.cfgs.has(*body) || self.cfgs.get(*body).key.owner != key.owner {

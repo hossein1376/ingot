@@ -2,8 +2,8 @@
 
 [`bytehist`](main.ingot) counts every byte in a slice, including NUL
 and invalid UTF-8. The result owns 256 `u64` counters. `bins[0]` counts
-`0x00` and `bins[255]` counts `0xff`. Neither counting path needs a
-heap allocator.
+`0x00` and `bins[255]` counts `0xff`. All three counting paths work
+without a heap allocator.
 
 For a package under `examples/`, add this dependency to `ingot.toml`.
 
@@ -16,6 +16,7 @@ bytehist = { path = "../../packages/bytehist" }
 import bytehist.CountErr;
 import bytehist.Histogram;
 import bytehist.count;
+import bytehist.count_chunked;
 import bytehist.count_partitioned;
 import std.Env;
 
@@ -27,6 +28,10 @@ pub fn main(env: &Env) -> void ! CountErr {
     @assert(total.bins[0] == 2);
     @assert(total.bins[97] == 4);
     @assert(total.bins[255] == 1);
+    let chunked = count_chunked("\0aa\xff\0aa", 3);
+    for i in 0..256 {
+        @assert(chunked.bins[i] == total.bins[i]);
+    }
 }
 ```
 
@@ -49,6 +54,19 @@ iteration reads the shared input and writes only its own slot. The
 caller merges in slot order after the loop. The current runtime runs
 the partitions on one thread.
 
+## Choosing the chunk width
+
+`count_chunked(data, width)` uses [`data.chunks(width)`](../../std/par.ingot)
+to divide the input into read-only slices. For example, a width of
+three splits seven bytes into groups of three, three and one. A width
+larger than the input yields a single chunk for nonempty input. Width
+must be positive, even for empty input. Invalid widths trap T08.
+
+Each iteration builds one private histogram, then takes a `Mutex` once
+to add its counts to the total. No caller scratch is needed. Smaller
+widths mean more locks and more 256-bin merges. The current scheduler
+runs the chunks in order on one thread.
+
 ## Combining inputs
 
 A single slice has at most `i64::MAX` bytes, so even a repeated byte
@@ -58,8 +76,8 @@ counter. If any sum exceeds `u64::MAX`, it returns `CountErr.overflow`
 and leaves both histograms unchanged.
 
 The [external client](../../conformance/programs/bytehist_client/main.ingot)
-reuses scratch across two input slices and checks a distinct expected
-count for every byte. Run it and the [package tests](tests.ingot) from
+checks all three paths against a distinct expected count for every byte.
+Run it and the [package tests](tests.ingot) from
 the repository root.
 
 ```sh

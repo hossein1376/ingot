@@ -1,0 +1,29 @@
+//! expect: reject
+//! section: 7.1, 19
+
+// A similarly named user interface does not confer parallel iteration.
+interface Split: Iter {}
+
+struct Counter {}
+
+impl Iter for Counter {
+    type Item = i64;
+
+    fn next(self: &mut Counter) -> ?i64 {
+        return .none;
+    }
+}
+
+impl Split for Counter {}
+
+fn f(xs: []u8) {
+    par for x in Counter.{} { //~ E1406
+        _ = x;
+    }
+    par for x in xs.refs() { //~ E1406
+        _ = x;
+    }
+    par for x in [1]i64.{ 1 } { //~ E1406
+        _ = x;
+    }
+}

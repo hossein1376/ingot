@@ -1,5 +1,6 @@
 import bytehist.Histogram;
 import bytehist.count;
+import bytehist.count_chunked;
 import bytehist.count_partitioned;
 
 fn same(a: &Histogram, b: &Histogram) {
@@ -85,4 +86,18 @@ test "merge accepts the exact limit and a later overflow changes no bin" {
     @assert(total.bins[255] == 0xffff_ffff_ffff_ffff);
     @assert(total.bins[0] == 2 && total.bins[97] == 3);
     @assert(delta.bins[255] == 1);
+}
+
+test "chunked counting covers empty, exact, short and oversized chunks" {
+    let empty = count_chunked("", 1);
+    let zero: Histogram = @zero;
+    same(&empty, &zero);
+    let bytes: []u8 = "\0\xffa\xff\x80aaaaaa\0";
+    let scalar = count(bytes);
+    for width in 1..bytes.len + 2 {
+        let chunked = count_chunked(bytes, width);
+        same(&chunked, &scalar);
+    }
+    let wide = count_chunked(bytes, 9223372036854775807);
+    same(&wide, &scalar);
 }

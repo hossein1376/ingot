@@ -1,0 +1,32 @@
+//! expect: reject
+//! section: 19, 20
+
+import std.par.Split;
+
+// The iterator is Send. Its item is not, even when unnamed.
+struct Pointers {}
+
+impl Iter for Pointers {
+    type Item = *mut u8;
+
+    fn next(self: &mut Pointers) -> ?*mut u8 {
+        return .none;
+    }
+}
+
+impl Split for Pointers {
+    fn len(self: &Pointers) -> i64 {
+        return 0;
+    }
+
+    fn split_at(self: Pointers, mid: i64) -> (Pointers, Pointers) {
+        return (self, Pointers.{});
+    }
+}
+
+fn bad() {
+    par for p in Pointers.{} { //~ E1401
+        _ = p;
+    }
+    par for _ in Pointers.{} {} //~ E1401
+}

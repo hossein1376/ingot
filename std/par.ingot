@@ -1,0 +1,55 @@
+// Parallel iteration (section 19).
+/// A sized iterator that can give its first mid remaining items to a
+/// separate iterator. The right part yields the rest in the original order.
+pub interface Split: Iter {
+    fn len(self: &Self) -> i64;
+    fn split_at(self: Self, mid: i64) -> (Self, Self) from self;
+}
+
+/// Consecutive nonempty views of a shared slice. Only the last can be short.
+pub struct Chunks[T] {
+    rest: []T,
+    width: i64,
+}
+
+impl[T] []T {
+    /// Borrow chunks of at most n elements. n must be positive.
+    pub fn chunks(self: []T, n: i64) -> Chunks[T] from self {
+        @assert(n > 0);
+        return Chunks[T].{ rest: self, width: n };
+    }
+}
+
+impl[T] Iter for Chunks[T] {
+    type Item = []T;
+
+    fn next(self: &mut Chunks[T]) -> ?[]T from self.* {
+        let xs = self.rest;
+        if xs.len == 0 {
+            return .none;
+        }
+        let n = if xs.len < self.width { xs.len } else { self.width };
+        self.rest = xs[n..];
+        return .some(xs[..n]);
+    }
+}
+
+impl[T] Split for Chunks[T] {
+    fn len(self: &Chunks[T]) -> i64 {
+        if self.rest.len == 0 {
+            return 0;
+        }
+        return 1 + (self.rest.len - 1) / self.width;
+    }
+
+    fn split_at(self: Chunks[T], mid: i64) -> (Chunks[T], Chunks[T]) from self {
+        let n = self.len();
+        @assert(mid >= 0 && mid <= n);
+        // The last chunk can be short. Only multiply for an interior split.
+        let at = if mid == n { self.rest.len } else { mid * self.width };
+        return (
+            self.rest[..at].chunks(self.width),
+            self.rest[at..].chunks(self.width),
+        );
+    }
+}

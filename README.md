@@ -12,8 +12,8 @@ no undefined behavior: memory errors and data races are compile errors, and bugs
 an out-of-range index or an integer overflow are deterministic traps. Parallelism is
 part of the language.
 
-The example below shows the language design. It still needs `std.simd`, file
-reading and `chunks`. For runnable examples, see
+The example below shows the language design. It still needs `std.simd` and file
+reading. For runnable examples, see
 [the word counter](conformance/programs/arena_list.ingot),
 [the JSON formatter](examples/jsonfmt/main.ingot),
 [the line counter](examples/linefreq/main.ingot),
@@ -87,7 +87,8 @@ interfaces, constants and ownership. Its LLVM 22 back end supports closures, `&d
 error returns, atomics and scoped tasks on the M4.
 
 The runtime uses **one thread**. A join or scope exit runs pending tasks on the
-current stack. `par for` runs chunks in order. Parking, channels, `select` at run
+current stack. `par for` supports ranges, slices and [`std.par.Split`](docs/03-concurrency.md#19-par-for)
+iterators, including read-only `chunks`. Parking, channels, `select` at run
 time and parallel workers remain open. The standard library includes allocators,
 `List`, `Str`, `Cell`, `Atomic`, `Mutex`, `Guard`, `Scope` and `Task`.
 [`std.text`](docs/std/text.md) handles UTF-8 validation and encoding
@@ -115,7 +116,7 @@ The M4 back end supports [vector arithmetic and reductions](conformance/simd/ari
 and [zero-filled tail loads](conformance/simd/load_tail.ingot). Kernels
 can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
 reductions. The [conformance baseline](conformance/README.md) now
-lists all **795 cases**, including vector dispatch.
+lists all **804 cases**, including vector dispatch and split iterators.
 
 ## Trying it
 
@@ -257,9 +258,9 @@ target/release/ingot test --opt examples/pgmblur
 ```
 
 The [`bytehist` library](packages/bytehist/README.md) counts raw bytes
-with a scalar loop or a `par for` over caller-provided histograms.
-Each partition writes its own counters. The current scheduler runs
-them on one thread.
+with a scalar loop or a `par for`. Choose a fixed number of scratch
+histograms or a [chunk width](packages/bytehist/README.md#choosing-the-chunk-width)
+in bytes.
 
 ```sh
 target/release/ingot test packages/bytehist

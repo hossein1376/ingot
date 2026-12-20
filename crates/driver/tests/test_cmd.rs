@@ -525,6 +525,66 @@ test "empty past end" { run(3, 3, 2, 4); }
 }
 
 #[test]
+fn split_rejects_invalid_chunk_sizes_boundaries_and_iterator_lengths() {
+    let dir = scratch("split-contract");
+    write(&dir, "ingot.toml", "name = \"bad_split\"\n");
+    write(
+        &dir,
+        "main.ingot",
+        r#"import std.par.Split;
+
+struct Bad {
+    n: i64,
+    extra: bool,
+}
+
+impl Iter for Bad {
+    type Item = i64;
+    fn next(self: &mut Bad) -> ?i64 {
+        if self.extra {
+            self.extra = false;
+            return .some(1);
+        }
+        return .none;
+    }
+}
+
+impl Split for Bad {
+    fn len(self: &Bad) -> i64 { return self.n; }
+    fn split_at(self: Bad, mid: i64) -> (Bad, Bad) {
+        return (self, Bad.{ n: 0, extra: false });
+    }
+}
+
+fn run(n: i64, extra: bool) {
+    let bad = Bad.{ n: n, extra: extra };
+    par for _ in bad {}
+}
+
+test "zero width on empty input" { _ = "".chunks(0); }
+test "negative width" { _ = "a".chunks(-1); }
+test "negative split" { _ = "a".chunks(1).split_at(-1); }
+test "split past last chunk" { _ = "abc".chunks(2).split_at(3); }
+test "negative length" { run(-1, false); }
+test "invalid halves" { run(2, false); }
+test "early end" { run(1, false); }
+test "extra item" { run(0, true); }
+"#,
+    );
+    for opt in BOTH {
+        let run = ingot_test(&dir, &[], opt);
+        assert_eq!(run.code, 1, "opt={opt}: {}{}", run.stdout, run.stderr);
+        assert_eq!(run.tests().len(), 8, "{}", run.stdout);
+        for case in run.tests() {
+            assert_eq!(text(case, "status"), "trapped", "{case:?}");
+            let trap = case.get("trap").expect("trap details");
+            assert_eq!(text(trap, "code"), "T08", "{case:?}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_trap_names_its_code_text_and_position() {
     for opt in BOTH {
         let dir = fixture(&format!("trap-{opt}"));
@@ -1054,12 +1114,12 @@ fn pgmblur_runs_its_stream_and_cli_tests_in_both_pipelines() {
 }
 
 #[test]
-fn bytehist_runs_its_scalar_partition_and_merge_tests_in_both_pipelines() {
+fn bytehist_runs_its_counting_and_merge_tests_in_both_pipelines() {
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/bytehist");
     for opt in BOTH {
         let run = ingot_test(&package, &[], opt);
         assert_eq!(run.code, 0, "opt={opt}: {}{}", run.stdout, run.stderr);
-        assert!(int(run.summary(), "passed") >= 5, "{}", run.stdout);
+        assert!(int(run.summary(), "passed") >= 6, "{}", run.stdout);
         assert_eq!(int(run.summary(), "failed"), 0, "{}", run.stdout);
     }
 }

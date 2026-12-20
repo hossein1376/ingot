@@ -4,6 +4,7 @@
 import bytehist.CountErr;
 import bytehist.Histogram;
 import bytehist.count;
+import bytehist.count_chunked;
 import bytehist.count_partitioned;
 import std.Env;
 
@@ -20,6 +21,7 @@ pub fn main(env: &Env) -> void ! CountErr {
     }
     @assert(at == data.len);
     let whole = count(&data[..]);
+    let chunked = count_chunked(&data[..], 257);
 
     // Split inside a run, then reuse part of the same scratch. The
     // first result must survive overwriting its partial histograms.
@@ -30,6 +32,7 @@ pub fn main(env: &Env) -> void ! CountErr {
     for b in 0..256 {
         let expected = @narrow(u64, b + 1);
         @assert(whole.bins[b] == expected);
+        @assert(chunked.bins[b] == expected);
         @assert(total.bins[b] == expected);
         @assert(scratch[0].bins[b] == 0);
     }

@@ -781,14 +781,10 @@ impl Checker<'_, '_, '_> {
                         (None, false)
                     } else if matches!(self.kind(t), TyKind::Slice(..)) {
                         self.for_collection_typed(iter, t)
-                    } else {
-                        if !self.kernel {
-                            self.ni(
-                                "E1406 par_for_not_splittable: whether this type implements \
-                                 `par.Split`, which the standard library does not declare yet",
-                            );
-                        }
+                    } else if self.kernel {
                         (None, false)
+                    } else {
+                        (self.for_split(iter, t, vars), false)
                     }
                 } else {
                     self.for_collection(iter)
@@ -830,6 +826,50 @@ impl Checker<'_, '_, '_> {
             self.par_depth -= 1;
         }
         self.loops.pop();
+    }
+
+    fn for_split(&mut self, iter: ExprId, ty: TypeId, vars: &[hir::ForVar]) -> Option<ForInfo> {
+        let span = self.span_of(iter);
+        let split = self.cx.d.builtins.split;
+        let info = split
+            .filter(|&d| self.cx.d.satisfies(ty, &Bound::Interface(d, Vec::new())) == Tri::Yes)
+            .and_then(|_| self.iter_item(ty));
+        let Some(info) = info else {
+            let name = self.name(ty);
+            self.err(
+                "E1406",
+                format!(
+                    "a parallel loop requires a range, slice or `std.par.Split`, found `{name}`"
+                ),
+                span,
+            );
+            return None;
+        };
+        // Each leaf is consumed via next(&mut self), which leaves the
+        // exhausted iterator itself to go out of scope.
+        let props = self.cx.d.props(ty);
+        if !props.discard().is_yes() {
+            let name = self.name(ty);
+            self.err(
+                "E0414",
+                format!("a parallel loop cannot discard an exhausted iterator of type `{name}`"),
+                span,
+            );
+        }
+        if !props.send.is_yes() {
+            let name = self.name(ty);
+            self.err("E1401", format!("iterator `{name}` is not `Send`"), span);
+        }
+        if vars.iter().all(|v| v.local.is_none()) && !self.cx.d.props(info.item).discard().is_yes()
+        {
+            let name = self.name(info.item);
+            self.err(
+                "E0414",
+                format!("`_` cannot discard an item of type `{name}`"),
+                span,
+            );
+        }
+        Some(info)
     }
 
     fn for_range(

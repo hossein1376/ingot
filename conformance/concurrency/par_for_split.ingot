@@ -1,0 +1,59 @@
+//! expect: run
+//! section: 7.1, 11, 19
+
+import std.Env;
+import std.par.Split;
+import std.sync.Atomic;
+
+linear struct Ticket {
+    id: i64,
+}
+
+struct Tickets {
+    start: i64,
+    end: i64,
+    splits: &Atomic[i64],
+}
+
+impl Iter for Tickets {
+    type Item = Ticket;
+
+    fn next(self: &mut Tickets) -> ?Ticket {
+        if self.start == self.end {
+            return .none;
+        }
+        let id = self.start;
+        self.start += 1;
+        return .some(Ticket.{ id: id });
+    }
+}
+
+impl Split for Tickets {
+    fn len(self: &Tickets) -> i64 {
+        return self.end - self.start;
+    }
+
+    fn split_at(self: Tickets, mid: i64) -> (Tickets, Tickets) from self {
+        @assert(mid == self.len() / 2 && mid >= 3);
+        _ = self.splits.add(1, .relaxed);
+        let cut = self.start + mid;
+        return (
+            Tickets.{ start: self.start, end: cut, splits: self.splits },
+            Tickets.{ start: cut, end: self.end, splits: self.splits },
+        );
+    }
+}
+
+pub fn main(env: &Env) {
+    let splits = Atomic[i64].init(0);
+    let sum = Atomic[i64].init(0);
+    let jobs = Tickets.{ start: 17, end: 28, splits: &splits };
+    par (grain: 3) for i, ticket in jobs {
+        let Ticket.{ id } = ticket;
+        @assert(id == 17 + i);
+        _ = sum.add(id, .relaxed);
+    }
+    // Eleven items split into 5 and 6, and then the 6 into two 3s.
+    @assert(splits.load(.relaxed) == 2);
+    @assert(sum.load(.relaxed) == 242);
+}

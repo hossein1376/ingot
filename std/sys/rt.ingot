@@ -15,6 +15,7 @@ import std.mem.FixedBuf;
 import std.mem.Heap;
 import std.mem.Vm;
 import std.net.Net;
+import std.par.Split;
 import std.rand.Rand;
 import std.str.Str;
 import std.sync.Atomic;
@@ -945,6 +946,51 @@ pub fn par_for_range(
         let end = if grain > 0 && grain < hi - at { at + grain } else { hi };
         body(captures, at, end);
         at = end;
+    }
+}
+
+/// The compiler passes a tuple of shared capture borrows and a per-item
+/// callback. Each half owns its iterator. The inline runtime runs both
+/// halves to completion on this task, in left-to-right order.
+pub fn par_for_split[S: Split + Send + Discard, C: Copy + Sync](
+    it: S,
+    grain: i64,
+    body: fn(C, S.Item, i64),
+    captures: C,
+) {
+    _ = require_task();
+    let n = it.len();
+    @assert(n >= 0);
+    let minimum = if grain > 0 { grain } else { 1 };
+    run_split(it, minimum, body, captures, 0, n);
+}
+
+fn run_split[S: Split + Send + Discard, C: Copy + Sync](
+    it: S,
+    minimum: i64,
+    body: fn(C, S.Item, i64),
+    captures: C,
+    start: i64,
+    n: i64,
+) {
+    let mid = n / 2;
+    if mid >= minimum {
+        let (a, b) = it.split_at(mid);
+        // Validate the contract before descending. Both expected lengths
+        // strictly decrease, even for a broken user implementation.
+        @assert(a.len() == mid && b.len() == n - mid);
+        run_split(a, minimum, body, captures, start, mid);
+        run_split(b, minimum, body, captures, start + mid, n - mid);
+    } else {
+        // Each subrange is contained in the original 0..len.
+        let end = start + n;
+        var index = start;
+        for item in it {
+            @assert(index < end);
+            body(captures, item, index);
+            index += 1;
+        }
+        @assert(index == end);
     }
 }
 

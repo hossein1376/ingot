@@ -386,8 +386,21 @@ The [package tests](packages/bytehist/tests.ingot) check partition
 boundaries, scratch reuse and an overflow in the last bin that must
 leave earlier bins unchanged. An [external client](conformance/programs/bytehist_client/main.ingot)
 compares scalar counting with two unevenly partitioned calls and a
-checked merge. The next step is to express the input partitions with
-read-only `chunks` and [`par.Split`](docs/03-concurrency.md#19-par-for).
+checked merge.
+
+## `bytehist` phase 2. Read-only chunks and split iterators
+
+[`count_chunked`](packages/bytehist/README.md#choosing-the-chunk-width)
+counts fixed-width input slices privately and locks once per merge.
+The [inline runtime](docs/std/rt.md#4-par-for) recursively divides a
+[`Split`](std/par.ingot) by remaining item count and keeps the original
+indices. The [custom iterator](conformance/concurrency/par_for_split.ingot)
+exercises the same code with linear items.
+
+The compiler now uses the iterator's instantiated item type for `next`,
+initializes and advances the index of ordinary iterator loops, and runs
+deferred cleanup on `continue` in `par for`. The next step is a deterministic
+reduction that combines private histograms without a shared lock.
 
 ## Core checkpoint
 
@@ -487,7 +500,7 @@ implemented.
    reductions work. Kernels run on `exec.seq` and `exec.simd`. Explicit
    vector writes and indexed memory builtins remain open.
 7. **R2 complete.** Atomics, `Cell`, `Mutex`, `Guard`, scopes, spawning, joining,
-   cancellation and `par for` over ranges and slices work on one thread. Tasks
+   cancellation and `par for` over ranges, slices and `Split` work on one thread. Tasks
    share a stack and chunks execute in order. Task stacks, workers and kqueue I/O
    remain open.
 8. **Tools.** Packages, workspaces, dependencies, `check`, `fix`, `fmt`, reports,

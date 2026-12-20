@@ -1,4 +1,6 @@
-// Exact counts for all byte values. No text decoding or allocation.
+import std.sync.Mutex;
+
+/// Exact counts for all byte values. No text decoding or allocation.
 pub struct Histogram {
     pub bins: [256]u64,
 }
@@ -30,6 +32,20 @@ pub fn count(data: []u8) -> Histogram {
         result.bins[byte as i64] += 1;
     }
     return result;
+}
+
+/// Count consecutive chunks of up to width bytes. Width must be positive.
+/// Each iteration takes the lock just once, after counting its own bytes.
+pub fn count_chunked(data: []u8, width: i64) -> Histogram {
+    let total = Mutex[Histogram].init(@zero);
+    par for chunk in data.chunks(width) {
+        let local = count(chunk);
+        var guard = total.lock();
+        // The chunks partition one slice, so no sum can exceed data.len.
+        guard.get().merge(&local) catch _ => { @unreachable(); };
+        guard.unlock();
+    }
+    return total.into_inner();
 }
 
 /// Split data among the first min(data.len, partials.len) scratch slots.

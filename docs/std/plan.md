@@ -14,6 +14,7 @@ The following modules have implementations.
 | [hash](hash.md) | Allocation-free 64-bit hashing, byte keys and native structural `Hash` methods |
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex` and `Guard` |
 | [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
+| [par](../../std/par.ingot) | `Split` and read-only `[]T.chunks(width)` with ordinary and parallel iteration |
 | [io](../../std/io.ingot) | Synchronous standard streams through `Reader.read` and `Writer.write_all` |
 
 Timers, reusable buffered stream wrappers, file access and sockets remain open.
@@ -128,10 +129,13 @@ Every one is linear, carries its allocator, and uses `deinit` for `Discard` elem
 `deinit_with` for linear elements. The linear-argument failure shape of mem.md L2
 applies to `push`, `insert` and `reserve`.
 
-**`std.par`.** `Split`, `chunks`, `chunks_mut`, `zip`, `enumerate`, `sum`,
-`map_reduce`, `try_each`, `sort`, `Arenas`. Needs `rt.par_for_range`,
-`rt.par_for_split`, `std.task` and `std.mem`. The `Split` contract is the one in
-`rt.md` §4. Reductions must split by length only, never by worker count, so results are
+**`std.par`.** [`Split`](rt.md#4-par-for) and `chunks` work on the inline
+scheduler. The compiler can check `par for` over `Chunks[T]` with `T: Sync`
+and over user-defined iterators with a known `Send` item. The language
+cannot yet express a bound on `S.Item` for an arbitrary `S: Split`.
+Remaining work includes `chunks_mut`, `zip`, `enumerate`, `sum`,
+`map_reduce`, `try_each`, `sort` and `Arenas`.
+Reductions must split by length only, never by worker count, so results are
 deterministic. `try_each` and `first_of` share the cancellation rule in task.md D2.
 
 **`std.simd`.** `simd.F32`, `simd.U8` and the other native-width aliases, plus chunked

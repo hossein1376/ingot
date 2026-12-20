@@ -11,8 +11,8 @@ The [roadmap](../ROADMAP.md) lists the remaining gaps.
 
 ## 1. One complete program
 
-This example illustrates the language design. It needs file reading, `std.simd`,
-`chunks` and `@format`, which the bootstrap compiler and library still lack.
+This example illustrates the language design. It still needs file reading
+and `std.simd`. For a working chunked loop, see [`bytehist`](../packages/bytehist/main.ingot).
 
 ```ingot
 import std.Env;
@@ -326,8 +326,11 @@ fn scale(xs: []mut f32, k: f32) {
   things before the scope.
 * A function that spawns into a scope it received says so:
   `fn start(s: &Scope, jobs: &Queue into s) { spawn work(jobs) in s; }`.
+* `par for i, part in xs.chunks(1024)` gives each iteration a read-only
+  slice of up to 1024 elements. The first chunk has index zero. Use
+  `xs.shared().chunks(1024)` for a shared view of a mutable slice.
 * A `par for` body may read outer variables, and may not assign, move or exclusively
-  borrow them. Collect results through an `Atomic`, a `Mutex`, or `par.map_reduce`.
+  borrow them. Collect results through an `Atomic` or a `Mutex`.
 * `Mutex[T]`, `RwLock[T]`, `Chan[T, A]` take only borrow-free `T`. Send indices,
   handles or owned buffers, not slices.
 * A lock guard is linear: `var g = m.lock(); defer { g.unlock(); }`.

@@ -309,14 +309,12 @@ pub fn par_for_range(
     captures: *mut u8,
 ) -> void
 
-/// For a `par.Split`, the leaf body takes a whole part and iterates it with `next`.
-/// Captures are shared, so `C: Sync`; the part is moved into the call and must be
-/// `Send`.
-pub fn par_for_split[S: Split, C: Sync](
+/// Each callback receives the shared capture tuple, an item and its global index.
+pub fn par_for_split[S: Split + Send + Discard, C: Copy + Sync](
     it: S,
     grain: i64,
-    body: fn(&C, S),
-    captures: &C,
+    body: fn(C, S.Item, i64),
+    captures: C,
 ) -> void
 ```
 
@@ -333,16 +331,31 @@ function forms item `i` as `a + i * k`, in the range's own type. For a slice the
 space is `0..len`, the slice is a field of the capture record, and the chunk function
 forms each item (`&mut xs[i]`, or the element `xs[i]`) itself. The index a loop writes
 (`par for i, x in xs`) is the same `i`. A range of more than `i64::MAX` iterations is
-cut to that many: it cannot finish. Only a `par.Split` uses `par_for_split`.
+cut to that many: it cannot finish.
 
-`exec.par` uses the same chunk shape, each chunk run as `exec.simd`. Both return after
-every iteration has finished. The body may run on any worker and in
-any order. Iterations are never duplicated. The runtime splits a range or a `Split`
-recursively and lets idle workers steal halves; it does not divide evenly per worker.
-`grain` is the smallest chunk in items; when it is 0, the runtime picks the default of
-at least eight chunks per worker. `Split.split_at(mid)` must return two non-empty parts
-when `0 < mid < len`, and `len` of the parts must sum to the original length. The
-runtime uses `mid = len / 2` and calls no split for a part of length 0 or 1.
+For a [`Split`](../03-concurrency.md#19-par-for), the compiler specializes
+[`par_for_split`](../../std/sys/rt.ingot) on the iterator and a tuple of
+shared borrows. The compiler checks that `S.Item` is `Send` at the loop.
+The callback takes the same three arguments even when the loop omits
+the index or discards the item.
+
+The inline scheduler starts at index zero with `n = it.len()`. It uses
+the requested positive grain or one item by default. If `mid = n / 2`
+is at least the grain, it splits at `mid`. The left part keeps the
+starting index and the right part starts `mid` items later. It runs the
+left part first on the same stack. Both lengths decrease, so stack
+depth grows logarithmically. At a leaf, `next` yields the items.
+
+A negative length, child lengths other than `mid` and `n - mid`, or
+a leaf yielding too few or too many items traps T08. The runtime checks
+lengths before descending and checks the index before each callback.
+The implementer must preserve item identity and order across a split.
+Length checks alone cannot detect substituted or duplicated values.
+
+Every iteration completes before the caller resumes. Future workers
+may steal halves and run them out of order. The worker scheduler will
+target at least eight chunks per worker by default. The planned `exec.par`
+will run each kernel chunk as `exec.simd`.
 
 ## 5. What is `extern`
 
