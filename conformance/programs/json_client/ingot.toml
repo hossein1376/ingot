@@ -1,0 +1,4 @@
+name = "json_client"
+
+[deps]
+json = { path = "../../../packages/json" }

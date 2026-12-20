@@ -25,13 +25,18 @@ A lost pass, a new pass absent from the list or a skipped case fails verificatio
 The [§12 reservation cases](../proofs/core/borrowing/reservation/README.md)
 add eleven passing cases to this baseline. The [loop](borrows/reservation_loop.ingot),
 [live alias](borrows/reservation_loop_alias.ingot) and [list growth](borrows/reservation_loop_growth.ingot)
-cases cover repeated reservations. The [JSON example](programs/json_int_array.ingot)
-checks UTF-8 and escape handling, ordered object members with duplicate
-names, and serialization into a separate buffer. Its numeric cases cover
-rounding ties, long decimal inputs, signed zero, subnormals, overflow
-and bit-for-bit floating-point round trips. Its allocator forces
-failures while reading a value and while inserting a complete member
-into a growing list. Both paths must release the key and any owned values.
+cases cover repeated reservations.
+
+The [JSON client](programs/json_client/main.ingot) imports the independent
+[library](../packages/json/) by path. It tests ownership across packages,
+different tree and string allocators and retry after serialization fails.
+The [representation checks](packages/reject_json_representation/main.ingot)
+reject unchecked construction of a float and mutation of a string's
+private storage. The [package tests](../packages/json/tests.ingot) cover
+Unicode escapes, duplicate keys, binary64 round trips and cleanup at
+every allocation failure. The [driver](../crates/driver/tests/test_cmd.rs)
+runs them under both native pipelines.
+
 The nested payload cases cover
 [valid transfers](ownership/nested_payload_consumed.ingot),
 [leaks](ownership/nested_payload_leaked.ingot) and
@@ -46,8 +51,8 @@ reject direct construction of a reader, an immutable or still-borrowed
 destination and an unhandled result. The [JSON CLI tests](../crates/driver/tests/cli.rs)
 also supply pipes and redirected files to the compiled program.
 
-The current compiler passes **770 of 774 cases**.
-The determinism check runs `ingot check --json` three times on 731 entries,
+The current compiler passes **771 of 775 cases**.
+The determinism check runs `ingot check --json` three times on 732 entries,
 excluding standalone fix results.
 
 ## Layout

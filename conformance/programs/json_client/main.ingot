@@ -1,0 +1,56 @@
+//! expect: run
+//! section: 4.3, 6.3, 7.2, 10, 13.1, 14.1, 33.2
+
+import json;
+import std.Env;
+import std.mem.FixedBuf;
+import std.mem.eq;
+import std.mem.fill;
+
+// Instantiate the library with a borrowed allocator for the tree and
+// a different allocator for the output. The two lifetimes are independent.
+pub fn main(env: &Env) -> void ! json.ParseErr {
+    let ints = try json.parse("[-7, 0, 3]", env.heap);
+    @assert(ints.len() == 3 && ints.get(0).* == -7);
+    ints.deinit();
+    let nested = try json.parse_nested("[{}, null]", env.heap);
+    nested.deinit();
+
+    var storage: [4096]u8 = @zero;
+    let arena = FixedBuf.init(&mut storage[..]);
+    var root = try json.parse_value(
+        "{\"x\":false,\"\\u0078\":[\"\\u96ea\",-0.0,1.2500]}",
+        &arena,
+    );
+    match &root {
+        .object(members) => {
+            @assert(members.len() == 2);
+            @assert(eq(members.get(1).key.bytes(), "x"));
+        }
+        _ => { @panic("expected object"); }
+    }
+    let child = match &mut root {
+        .object(members) => @replace(&mut members.get_mut(1).value, .null),
+        _ => @panic("expected object"),
+    };
+    root.deinit();
+
+    // A failed serialization leaves the borrowed subtree available to retry.
+    var tiny: [1]u8 = @zero;
+    let limited = FixedBuf.init(&mut tiny[..]);
+    match json.stringify(&child, &limited) {
+        .ok(s) => {
+            s.deinit();
+            @panic("expected allocation failure");
+        }
+        .err(e) => { @assert(e == .out_of_memory); }
+    }
+    let output = json.stringify(&child, env.heap) catch e => {
+        child.deinit();
+        fail .alloc(e);
+    };
+    child.deinit();
+    fill(&mut storage[..], 0);
+    @assert(output.eq("[\"雪\",-0.0,1.25]"));
+    output.deinit();
+}

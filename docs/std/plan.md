@@ -10,6 +10,7 @@ The following modules have implementations.
 |---|---|
 | [mem](../../std/mem.ingot) | `Heap`, `Vm`, `Arena`, `FixedBuf`, `Box`, `copy`, `fill` and `eq` |
 | [list](../../std/list.ingot) and [str](../../std/str.ingot) | Allocator-backed `List` and `Str` |
+| [text](text.md) | UTF-8 validation and scalar encoding, decimal conversion for `i64` and finite `f64` |
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex` and `Guard` |
 | [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
 | [io](../../std/io.ingot) | Synchronous standard streams through `Reader.read` and `Writer.write_all` |
@@ -31,7 +32,7 @@ system call is retried. Other system errors produce `.failed`.
 Use a nonempty buffer in a loop. Stop at zero and process only
 `buf[..n]` after each positive count, even when `n` is smaller than the
 buffer length. A read can end in the middle of a UTF-8 sequence. The
-[JSON formatter](../../conformance/programs/json_int_array.ingot) appends
+[JSON formatter](../../examples/jsonfmt/main.ingot) appends
 each prefix to an explicitly allocated byte list and parses once at EOF.
 
 ### Standard output and formatting
@@ -95,10 +96,10 @@ language gap.
 `std.mem` and `std.time`. `Net` is the capability in `Env`; the public address type is
 the same on all systems. No language gap.
 
-**`std.text`.** UTF-8 validation and decoding, number parsing and printing, splitting
-and searching (SIMD). Needs `std.mem`, `std.simd` and `std.str`; number printing is what
-`std.fmt` calls. No allocation beyond a caller-provided buffer or allocator. No
-language gap.
+**`std.text`.** The [first conversions](text.md) work on byte slices and
+caller-owned strings. The [JSON package](../../packages/json/) uses them
+for strings and numbers. Decoding to scalar values, splitting, searching
+and integration with native formatting remain open.
 
 **`std.list`, `std.map`, `std.set`, `std.str`, `std.ring`, `std.heap`.** Owning
 containers. `List[T, A]` is a growable array, `Map[K, V, A]` uses open addressing with

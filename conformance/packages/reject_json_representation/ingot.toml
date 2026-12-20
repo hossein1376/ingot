@@ -1,0 +1,4 @@
+name = "reject_json_representation"
+
+[deps]
+json = { path = "../../../packages/json" }

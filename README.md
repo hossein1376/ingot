@@ -15,7 +15,7 @@ part of the language.
 The example below shows the language design. It still needs `std.simd`, file
 reading and `chunks`. For runnable examples, see
 [the word counter](conformance/programs/arena_list.ingot) and
-[the JSON formatter](conformance/programs/json_int_array.ingot).
+[the JSON formatter](examples/jsonfmt/main.ingot).
 
 ```ingot
 import std.Env;
@@ -86,6 +86,8 @@ The runtime uses **one thread**. A join or scope exit runs pending tasks on the
 current stack. `par for` runs chunks in order. Parking, channels, `select` at run
 time and parallel workers remain open. The standard library includes allocators,
 `List`, `Str`, `Cell`, `Atomic`, `Mutex`, `Guard`, `Scope` and `Task`.
+[`std.text`](docs/std/text.md) handles UTF-8 validation and encoding
+and decimal conversions for `i64` and finite `f64`.
 
 The compiler supports workspaces, path and pinned Git dependencies, formatting,
 diagnostics with fixes, cost and API reports, queries and an LSP adapter. See
@@ -101,7 +103,7 @@ return `void ! std.io.WriteErr`. Native `@format` and `@debug` support
 literal text, escaped braces, byte slices and decimal integers with
 plain `{}` placeholders. See [writer semantics](docs/std/plan.md#standard-output-and-formatting).
 
-On the M4, **770 of 774 [conformance cases](conformance/README.md) pass**.
+On the M4, **771 of 775 [conformance cases](conformance/README.md) pass**.
 The four remaining cases cover SIMD code generation and kernel dispatch.
 
 ## Trying it
@@ -130,14 +132,14 @@ target/release/ingot build conformance/borrows/reservation_loop_growth.ingot -o 
 target/fibonacci
 ```
 
-The [JSON formatter](conformance/programs/json_int_array.ingot) takes one
-JSON value and writes compact JSON followed by a newline. Pass `-` to
-read standard input through EOF, or pass the JSON itself as one argument.
-With no arguments, the formatter silently runs its self-tests.
+The [JSON formatter](examples/jsonfmt/main.ingot) uses the
+[JSON package](packages/json/README.md) to read one JSON value and
+write compact JSON followed by a newline. It reads standard input through
+EOF by default or with `-`. You can also pass the JSON itself as one argument.
 
 ```sh
-target/release/ingot build conformance/programs/json_int_array.ingot -o target/jsonfmt
-printf '%s\n' '{ "value": [1.2500, true] }' | target/jsonfmt -
+target/release/ingot build examples/jsonfmt -o target/jsonfmt
+printf '%s\n' '{ "value": [1.2500, true] }' | target/jsonfmt
 # {"value":[1.25,true]}
 target/jsonfmt '{ "value": 1.2500, "enabled": true }'
 # {"value":1.25,"enabled":true}
@@ -164,37 +166,15 @@ to standard output. A write failure may leave a partial line.
 | 5 | Standard output failure |
 | 6 | Standard input failure |
 
-In Ingot, `parse_value(src, allocator)` returns an owned `Value` tree.
-The scalar variants are `.null`, `.boolean(bool)`, `.int(i64)`,
-`.float(JsonFloat)` and `.string(JsonString)`. An `.array` holds a list
-of children. An `.object` holds a list of `Member` values in input order,
-including duplicate keys. Each member owns a `JsonString` key and a
-`Value`. Use `member.key.bytes()` to borrow the decoded UTF-8 bytes.
-You can reuse the input immediately and release the entire tree with
-`tree.deinit()`.
+To use the library from another program, see the [package example and
+ownership rules](packages/json/README.md) and the
+[client with separate allocators](conformance/programs/json_client/main.ingot).
+Run the library tests directly with the Ingot test runner.
 
-Plain integers must fit `i64`. A fraction or exponent selects `f64`, so
-`1` is an integer and both `1.0` and `1e0` are floats. Conversion rounds
-to nearest with ties to even. Tiny magnitudes can round to signed zero.
-Use `value.as_f64()` to read a `JsonFloat`. To build one, use
-`JsonFloat.from_f64(x)`, which returns `.none` for NaN and infinities.
-
-`parse_nested` requires an array at the root and allows any supported
-value inside it. The flat `parse` function accepts only arrays of integers.
-All three report zero-based byte offsets for syntax and range errors.
-
-`stringify(&tree, allocator)` borrows the tree and returns an owned
-`Str` containing compact JSON. The output allocator can differ from the
-tree's allocator. The following example releases the tree before reading
-the output. The enclosing function can propagate `ParseErr`.
-
-```ingot
-let tree = try parse_value("{ \"data\": [-0, -0.0, 1e0, 2.50, \"\\u96ea\"] }", heap);
-errdefer { tree.deinit(); }
-let text = try stringify(&tree, heap);
-tree.deinit();
-@assert(text.eq("{\"data\":[0,-0.0,1.0,2.5,\"雪\"]}"));
-text.deinit();
+```sh
+target/release/ingot api packages/json
+target/release/ingot test packages/json
+target/release/ingot test --opt packages/json
 ```
 
 ```sh

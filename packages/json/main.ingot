@@ -1,0 +1,542 @@
+// Owned JSON trees and a flat integer-array parser.
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.AllocFail;
+import std.mem.Allocator;
+import std.str.Str;
+import std.text;
+
+/// Byte offsets start at zero. Syntax errors point at the offending byte
+/// or src.len at EOF. Invalid surrogate units point at their backslash.
+/// Integer overflow points at the first overflowing digit. Floating-point
+/// overflow points at the start of the number, including a leading minus.
+pub copy enum ParseErr {
+    syntax: i64,
+    range: i64,
+    alloc: from AllocErr,
+}
+
+fn skip_space(src: []u8, at: i64) -> i64 {
+    var i = at;
+    while i < src.len {
+        let c = src[i];
+        if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+            break;
+        }
+        i += 1;
+    }
+    return i;
+}
+
+fn digit(c: u8) -> bool {
+    return c >= '0' && c <= '9';
+}
+
+fn digits_end(src: []u8, start: i64) -> i64 {
+    var i = start;
+    while i < src.len && digit(src[i]) {
+        i += 1;
+    }
+    return i;
+}
+
+// JSON permits only a leading minus and no extra digits after an initial
+// zero. Stop at that zero so a second digit fails the separator check.
+fn integer_end(src: []u8, start: i64) -> i64 ! ParseErr {
+    var i = start;
+    if i < src.len && src[i] == '-' {
+        i += 1;
+    }
+    if i == src.len || !digit(src[i]) {
+        fail .syntax(i);
+    }
+    if src[i] == '0' {
+        return i + 1;
+    }
+    return digits_end(src, i);
+}
+
+// Find a fractional or exponential suffix before applying i64 limits.
+// The decimal converter checks for missing digits and reports their offsets.
+fn number_end(src: []u8, whole: i64) -> i64 {
+    var i = whole;
+    if i < src.len && src[i] == '.' {
+        i = digits_end(src, i + 1);
+    }
+    if i < src.len && (src[i] == 'e' || src[i] == 'E') {
+        i += 1;
+        if i < src.len && (src[i] == '+' || src[i] == '-') {
+            i += 1;
+        }
+        i = digits_end(src, i);
+    }
+    return i;
+}
+
+fn number_error(e: text.NumberErr, start: i64) -> ParseErr {
+    match e {
+        .syntax(i) => { return .syntax(start + i); }
+        .range(i) => { return .range(start + i); }
+    }
+}
+
+fn integer(src: []u8, start: i64, end: i64) -> i64 ! ParseErr {
+    return text.parse_i64(src[start..end]) catch e => {
+        fail number_error(e, start);
+    };
+}
+
+fn opening(src: []u8) -> i64 ! ParseErr {
+    let i = skip_space(src, 0);
+    if i == src.len || src[i] != '[' {
+        fail .syntax(i);
+    }
+    return i;
+}
+
+/// Find the next element, member or closing delimiter. A comma must be
+/// followed by another item.
+fn next_item(src: []u8, at: i64, first: bool, close: u8) -> i64 ! ParseErr {
+    var i = skip_space(src, at);
+    if i == src.len {
+        fail .syntax(i);
+    }
+    if !first && src[i] != close {
+        if src[i] != ',' {
+            fail .syntax(i);
+        }
+        i = skip_space(src, i + 1);
+        if i == src.len || src[i] == close {
+            fail .syntax(i);
+        }
+    }
+    return i;
+}
+
+fn finish(src: []u8, at: i64) -> void ! ParseErr {
+    let i = skip_space(src, at);
+    if i != src.len {
+        fail .syntax(i);
+    }
+}
+
+/// Parse one JSON array of decimal i64 integers. The caller owns the list
+/// and must deinit it. The list retains the allocator but no input bytes.
+pub fn parse[A: Allocator](src: []u8, a: A) -> List[i64, A] ! ParseErr from a {
+    let start = try opening(src);
+    var i = try next_item(src, start + 1, true, ']');
+    var values = List[i64, A].init(a);
+    errdefer { values.deinit(); }
+    while src[i] != ']' {
+        let end = try integer_end(src, i);
+        try values.push(try integer(src, i, end));
+        i = try next_item(src, end, false, ']');
+    }
+    try finish(src, i + 1);
+    return values;
+}
+
+/// Finite binary64. Keep the wire format free of NaNs and infinities.
+pub copy struct JsonFloat {
+    value: f64,
+}
+
+impl JsonFloat {
+    pub fn from_f64(x: f64) -> ?JsonFloat {
+        if !text.is_finite(x) {
+            return .none;
+        }
+        return .some(JsonFloat.{ value: x });
+    }
+
+    pub fn as_f64(self: JsonFloat) -> f64 {
+        return self.value;
+    }
+}
+
+/// Owned Unicode text. The private buffer contains only valid UTF-8.
+pub linear struct JsonString[A: Allocator] {
+    data: Str[A],
+}
+
+impl[A: Allocator] JsonString[A] {
+    /// Validate and copy decoded bytes, including any control characters.
+    pub fn from_bytes(a: A, bytes: []u8) -> JsonString[A] ! ParseErr from a {
+        text.validate_utf8(bytes) catch i => { fail .syntax(i); };
+        return JsonString[A].{ data: try Str[A].from_bytes(a, bytes) };
+    }
+
+    pub fn bytes(self: &JsonString[A]) -> []u8 from self {
+        return self.data.bytes();
+    }
+
+    pub fn deinit(self: JsonString[A]) {
+        self.data.deinit();
+    }
+}
+
+fn hex_quad(src: []u8, start: i64) -> i64 ! ParseErr {
+    var value: i64 = 0;
+    for i in start..start + 4 {
+        if i == src.len {
+            fail .syntax(i);
+        }
+        let c = src[i];
+        let d: u8 = match c {
+            '0'..='9' => c - '0',
+            'a'..='f' => c - 'a' + 10,
+            'A'..='F' => c - 'A' + 10,
+            else => { fail .syntax(i); }
+        };
+        value = value * 16 + (d as i64);
+    }
+    return value;
+}
+
+/// Read one or two \u escapes, starting at the first backslash. A lone
+/// low surrogate or invalid second unit points at that unit's backslash.
+fn unicode_escape(src: []u8, start: i64) -> (i64, i64) ! ParseErr {
+    let first = try hex_quad(src, start + 2);
+    let next = start + 6;
+    if first < 0xd800 || first > 0xdfff {
+        return (first, next);
+    }
+    if first >= 0xdc00 {
+        fail .syntax(start);
+    }
+    if next == src.len || src[next] != '\\' {
+        fail .syntax(next);
+    }
+    if next + 1 == src.len || src[next + 1] != 'u' {
+        fail .syntax(next + 1);
+    }
+    let second = try hex_quad(src, next + 2);
+    if second < 0xdc00 || second > 0xdfff {
+        fail .syntax(next);
+    }
+    return (0x10000 + (first - 0xd800) * 1024 + (second - 0xdc00), next + 6);
+}
+
+fn read_string[A: Allocator](
+    src: []u8,
+    start: i64,
+    a: A,
+) -> (JsonString[A], i64) ! ParseErr from a {
+    var out = Str[A].init(a);
+    errdefer { out.deinit(); }
+    var i = start + 1;
+    loop {
+        let begin = i;
+        while i < src.len && src[i] != '"' && src[i] != '\\' {
+            if src[i] < 0x20 {
+                fail .syntax(i);
+            }
+            i = text.utf8_end(src, i) catch pos => { fail .syntax(pos); };
+        }
+        if i == src.len {
+            fail .syntax(i);
+        }
+        try out.append(src[begin..i]);
+        if src[i] == '"' {
+            return (JsonString[A].{ data: out }, i + 1);
+        }
+        if i + 1 == src.len {
+            fail .syntax(i + 1);
+        }
+        let c = src[i + 1];
+        if c == 'u' {
+            let (cp, end) = try unicode_escape(src, i);
+            let encoded = text.encode_utf8(cp) orelse { fail .syntax(i); };
+            try out.append(&encoded.0[..encoded.1]);
+            i = end;
+        } else {
+            let byte: u8 = match c {
+                '"' | '\\' | '/' => c,
+                'b' => 8,
+                'f' => 12,
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                else => { fail .syntax(i + 1); }
+            };
+            try out.push(byte);
+            i += 2;
+        }
+    }
+}
+
+/// Arrays and objects each count as one level. Scalars add no depth.
+pub const max_depth: i64 = 64;
+
+pub enum Value[A: Allocator] {
+    null,
+    boolean: bool,
+    int: i64,
+    float: JsonFloat,
+    string: JsonString[A],
+    array: List[Value[A], A],
+    object: List[Member[A], A],
+}
+
+/// An object preserves all its members in order, including duplicate names.
+pub linear struct Member[A: Allocator] {
+    pub key: JsonString[A],
+    pub value: Value[A],
+}
+
+impl[A: Allocator] Member[A] {
+    pub fn deinit(self: Member[A]) {
+        self.key.deinit();
+        self.value.deinit();
+    }
+}
+
+impl[A: Allocator] Value[A] {
+    pub fn deinit(self: Value[A]) {
+        match self {
+            .null | .boolean(_) | .int(_) | .float(_) => {}
+            .string(s) => { s.deinit(); }
+            .array(items) => { deinit_array(items); }
+            .object(members) => { deinit_object(members); }
+        }
+    }
+}
+
+fn deinit_array[A: Allocator](items: List[Value[A], A]) {
+    items.deinit_with(fn [](child: Value[A]) { child.deinit(); });
+}
+
+fn deinit_object[A: Allocator](members: List[Member[A], A]) {
+    members.deinit_with(fn [](member: Member[A]) { member.deinit(); });
+}
+
+fn read_array[A: Allocator](
+    src: []u8,
+    start: i64,
+    depth: i64,
+    a: A,
+) -> (Value[A], i64) ! ParseErr from a {
+    var i = try next_item(src, start + 1, true, ']');
+    var items = List[Value[A], A].init(a);
+    errdefer { deinit_array(items); }
+    while src[i] != ']' {
+        let (child, end) = try element(src, i, depth, a);
+        items.push_or_return(child) catch f => {
+            let AllocFail[Value[A]].{ error, value } = f;
+            value.deinit();
+            fail .alloc(error);
+        };
+        i = try next_item(src, end, false, ']');
+    }
+    return (.array(items), i + 1);
+}
+
+fn read_member[A: Allocator](
+    src: []u8,
+    start: i64,
+    depth: i64,
+    a: A,
+) -> (Member[A], i64) ! ParseErr from a {
+    if src[start] != '"' {
+        fail .syntax(start);
+    }
+    let (key, end) = try read_string(src, start, a);
+    errdefer { key.deinit(); }
+    let colon = skip_space(src, end);
+    if colon == src.len || src[colon] != ':' {
+        fail .syntax(colon);
+    }
+    let (value, next) = try element(src, skip_space(src, colon + 1), depth, a);
+    return (Member[A].{ key: key, value: value }, next);
+}
+
+fn read_object[A: Allocator](
+    src: []u8,
+    start: i64,
+    depth: i64,
+    a: A,
+) -> (Value[A], i64) ! ParseErr from a {
+    var i = try next_item(src, start + 1, true, '}');
+    var members = List[Member[A], A].init(a);
+    errdefer { deinit_object(members); }
+    while src[i] != '}' {
+        let (member, end) = try read_member(src, i, depth, a);
+        members.push_or_return(member) catch f => {
+            let AllocFail[Member[A]].{ error, value } = f;
+            value.deinit();
+            fail .alloc(error);
+        };
+        i = try next_item(src, end, false, '}');
+    }
+    return (.object(members), i + 1);
+}
+
+fn literal(src: []u8, start: i64, word: []u8) -> i64 ! ParseErr {
+    var i = start;
+    for c in word {
+        if i == src.len || src[i] != c {
+            fail .syntax(i);
+        }
+        i += 1;
+    }
+    return i;
+}
+
+/// Read one value and return the offset past it. Depth counts the
+/// containers enclosing this value.
+fn element[A: Allocator](
+    src: []u8,
+    start: i64,
+    depth: i64,
+    a: A,
+) -> (Value[A], i64) ! ParseErr from a {
+    if start == src.len {
+        fail .syntax(start);
+    }
+    let c = src[start];
+    match c {
+        'n' => { return (.null, try literal(src, start, "null")); }
+        't' => { return (.boolean(true), try literal(src, start, "true")); }
+        'f' => { return (.boolean(false), try literal(src, start, "false")); }
+        '"' => {
+            let (s, end) = try read_string(src, start, a);
+            return (.string(s), end);
+        }
+        '[' | '{' => {
+            if depth == max_depth {
+                fail .syntax(start);
+            }
+            if c == '[' {
+                return try read_array(src, start, depth + 1, a);
+            }
+            return try read_object(src, start, depth + 1, a);
+        }
+        else => {
+            let whole = try integer_end(src, start);
+            let end = number_end(src, whole);
+            if end == whole {
+                return (.int(try integer(src, start, end)), end);
+            }
+            let x = text.parse_f64(src[start..end]) catch e => {
+                fail number_error(e, start);
+            };
+            let f = JsonFloat.from_f64(x) orelse { fail .range(start); };
+            return (.float(f), end);
+        }
+    }
+}
+
+fn document[A: Allocator](
+    src: []u8,
+    start: i64,
+    a: A,
+) -> Value[A] ! ParseErr from a {
+    let (root, end) = try element(src, start, 0, a);
+    errdefer { root.deinit(); }
+    try finish(src, end);
+    return root;
+}
+
+/// Parse one JSON value. A fraction or exponent selects finite binary64,
+/// otherwise a number must fit i64. The caller owns the tree and must
+/// deinit it. Only the allocator is retained.
+pub fn parse_value[A: Allocator](
+    src: []u8,
+    a: A,
+) -> Value[A] ! ParseErr from a {
+    return try document(src, skip_space(src, 0), a);
+}
+
+/// Like parse_value, but require an array at the root.
+pub fn parse_nested[A: Allocator](
+    src: []u8,
+    a: A,
+) -> Value[A] ! ParseErr from a {
+    return try document(src, try opening(src), a);
+}
+
+fn write_string[B: Allocator](
+    out: &mut Str[B],
+    bytes: []u8,
+) -> void ! AllocErr {
+    let hex = "0123456789abcdef";
+    try out.push('"');
+    for c in bytes {
+        match c {
+            '"' => { try out.append("\\\""); }
+            '\\' => { try out.append("\\\\"); }
+            8 => { try out.append("\\b"); }
+            12 => { try out.append("\\f"); }
+            '\n' => { try out.append("\\n"); }
+            '\r' => { try out.append("\\r"); }
+            '\t' => { try out.append("\\t"); }
+            else => {
+                if c < 0x20 {
+                    try out.append("\\u00");
+                    try out.push(hex[(c / 16) as i64]);
+                    try out.push(hex[(c % 16) as i64]);
+                } else {
+                    try out.push(c);
+                }
+            }
+        }
+    }
+    try out.push('"');
+}
+
+fn write_value[A: Allocator, B: Allocator](
+    out: &mut Str[B],
+    value: &Value[A],
+) -> void ! AllocErr {
+    match value {
+        .null => { try out.append("null"); }
+        .boolean(b) => {
+            if b.* {
+                try out.append("true");
+            } else {
+                try out.append("false");
+            }
+        }
+        .int(n) => { try text.append_i64(out, n.*); }
+        .float(f) => {
+            let finite = try text.append_f64(out, f.as_f64());
+            @assert(finite);
+        }
+        .string(s) => { try write_string(out, s.bytes()); }
+        .array(items) => {
+            try out.push('[');
+            for i in 0..items.len() {
+                if i != 0 {
+                    try out.push(',');
+                }
+                try write_value(out, items.get(i));
+            }
+            try out.push(']');
+        }
+        .object(members) => {
+            try out.push('{');
+            for i in 0..members.len() {
+                if i != 0 {
+                    try out.push(',');
+                }
+                let member = members.get(i);
+                try write_string(out, member.key.bytes());
+                try out.push(':');
+                try write_value(out, &member.value);
+            }
+            try out.push('}');
+        }
+    }
+}
+
+/// Serialize a borrowed value as compact JSON. The caller owns the string
+/// and may release the tree before reading the output.
+pub fn stringify[A: Allocator, B: Allocator](
+    value: &Value[A],
+    allocator: B,
+) -> Str[B] ! AllocErr from allocator {
+    var out = Str[B].init(allocator);
+    errdefer { out.deinit(); }
+    try write_value(&mut out, value);
+    return out;
+}

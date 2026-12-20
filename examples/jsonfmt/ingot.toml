@@ -1,0 +1,4 @@
+name = "jsonfmt"
+
+[deps]
+json = { path = "../../packages/json" }

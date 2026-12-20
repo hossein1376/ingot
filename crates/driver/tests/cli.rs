@@ -451,8 +451,7 @@ fn jsonfmt_writes_one_document_or_a_diagnostic() {
         assert_eq!(run.stderr, err.as_bytes());
     }
 
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../conformance/programs/json_int_array.ingot");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/jsonfmt");
     let dir = scratch("jsonfmt");
     let exe = dir.join("jsonfmt");
     for fast in [true, false] {
@@ -470,7 +469,6 @@ fn jsonfmt_writes_one_document_or_a_diagnostic() {
         };
         let piped = |bytes: &[u8]| {
             let mut child = Command::new(&exe)
-                .arg("-")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -480,7 +478,12 @@ fn jsonfmt_writes_one_document_or_a_diagnostic() {
             child.stdin.take().unwrap().write_all(bytes).unwrap();
             child.wait_with_output().unwrap()
         };
-        check(&[], 0, "", "");
+        expect(
+            piped(br#"{ "value": 1.2500, "enabled": true }"#),
+            0,
+            "{\"value\":1.25,\"enabled\":true}\n",
+            "",
+        );
         check(
             &[r#" { "x": [1.2500, -0e1, true], "x": "\u96ea\n{}" } "#],
             0,
@@ -500,7 +503,7 @@ fn jsonfmt_writes_one_document_or_a_diagnostic() {
             "",
             "jsonfmt: numeric overflow at byte 4\n",
         );
-        check(&["0", "1"], 4, "", "usage: jsonfmt '<json>' | -\n");
+        check(&["0", "1"], 4, "", "usage: jsonfmt [<json> | -]\n");
         check(&["-1"], 0, "-1\n", "");
 
         expect(piped(b""), 1, "", "jsonfmt: syntax error at byte 0\n");

@@ -1,0 +1,15 @@
+//! expect: reject
+//! section: 2, 4.2, 33.2
+
+import json.JsonFloat;
+import json.JsonString;
+import std.mem.Heap;
+
+// Clients must use the checked constructors for finite numbers and UTF-8.
+fn unchecked(x: f64) -> JsonFloat {
+    return JsonFloat.{ value: x }; //~ E0315
+}
+
+fn overwrite(s: &mut JsonString[Heap]) {
+    s.data.push(255) catch _ => {}; //~ E0307
+}

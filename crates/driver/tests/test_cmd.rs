@@ -796,6 +796,19 @@ fn the_standard_library_tests_pass_under_both_pipelines() {
 }
 
 #[test]
+fn the_json_package_runs_its_ownership_and_conversion_tests_in_both_pipelines() {
+    let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/json");
+    for opt in BOTH {
+        let run = ingot_test(&package, &[], opt);
+        assert_eq!(run.code, 0, "opt={opt}: {}{}", run.stdout, run.stderr);
+        // The seven suites previously ran together in the example's main.
+        // An empty package or undiscovered test module also exits successfully.
+        assert!(int(run.summary(), "passed") >= 7, "{}", run.stdout);
+        assert_eq!(int(run.summary(), "failed"), 0, "{}", run.stdout);
+    }
+}
+
+#[test]
 fn the_tests_of_a_dependency_are_not_built_or_run() {
     for opt in BOTH {
         let dir = scratch(&format!("dep-{opt}"));

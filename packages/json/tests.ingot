@@ -1,0 +1,667 @@
+// Exercise the library only through its public surface.
+import json.JsonFloat;
+import json.JsonString;
+import json.ParseErr;
+import json.Value;
+import json.max_depth;
+import json.parse;
+import json.parse_nested;
+import json.parse_value;
+import json.stringify;
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.Allocator;
+import std.mem.FixedBuf;
+import std.mem.Heap;
+import std.mem.eq;
+import std.mem.fill;
+import std.sync.Atomic;
+
+// Force each growth to allocate a new block. In these single-threaded tests
+// the budget selects exactly which allocation will fail.
+copy struct Tracked {
+    heap: Heap,
+    budget: i64,
+    allocations: &Atomic[i64],
+    frees: &Atomic[i64],
+}
+
+impl Allocator for Tracked {
+    fn alloc(self: Tracked, size: i64, align: i64) -> *mut u8 ! AllocErr {
+        if self.allocations.load(.relaxed) >= self.budget {
+            fail .out_of_memory;
+        }
+        let ptr = try self.heap.alloc(size, align);
+        _ = self.allocations.add(1, .relaxed);
+        return ptr;
+    }
+
+    unsafe fn resize(
+        self: Tracked,
+        ptr: *mut u8,
+        old: i64,
+        new: i64,
+        align: i64,
+    ) -> bool {
+        return false;
+    }
+
+    unsafe fn free(self: Tracked, ptr: *mut u8, size: i64, align: i64) {
+        unsafe("alloc forwarded this block to heap with the same size and alignment") {
+            self.heap.free(ptr, size, align);
+        }
+        _ = self.frees.add(1, .relaxed);
+    }
+}
+
+fn rejected[A: Allocator](src: []u8, a: A) -> ParseErr {
+    let values = parse(src, a) catch e => { return e; };
+    values.deinit();
+    @panic("expected parse to fail");
+}
+
+fn syntax(src: []u8, pos: i64, heap: Heap) {
+    match rejected(src, heap) {
+        .syntax(i) => { @assert(i == pos); }
+        _ => { @panic("expected syntax error"); }
+    }
+}
+
+fn overflow[A: Allocator](src: []u8, pos: i64, a: A) {
+    match rejected(src, a) {
+        .range(i) => { @assert(i == pos); }
+        _ => { @panic("expected range error"); }
+    }
+}
+
+test "flat integer arrays, range errors and allocation failure" {
+    let heap = @test_env().env.heap;
+    // The returned list owns the integers. The input buffer can be reused
+    // while the caller still holds the list.
+    var src = [3]u8.{ '[', '7', ']' };
+    let owned = parse(&src[..], heap) catch _ => { @panic("one integer"); };
+    src[1] = '0';
+    @assert(src[1] == '0' && owned.get(0).* == 7);
+    owned.deinit();
+
+    let allocations = Atomic[i64].init(0);
+    let frees = Atomic[i64].init(0);
+    let a = Tracked.{
+        heap: heap,
+        budget: 6,
+        allocations: &allocations,
+        frees: &frees,
+    };
+    let empty = parse(" \n[\t ]\r", a) catch _ => { @panic("empty array"); };
+    @assert(empty.is_empty());
+    empty.deinit();
+    @assert(allocations.load(.relaxed) == 0);
+
+    let values = parse(
+        "[ -9223372036854775808,\n-17, -0, 0, 9223372036854775807 ]",
+        a,
+    ) catch _ => { @panic("valid array"); };
+    @assert(values.len() == 5);
+    @assert(values.items()[0] == -9223372036854775808);
+    @assert(values.items()[1] == -17);
+    @assert(values.items()[2] == 0);
+    @assert(values.items()[3] == 0);
+    @assert(values.items()[4] == 9223372036854775807);
+    @assert(allocations.load(.relaxed) == 2 && frees.load(.relaxed) == 1);
+    values.deinit();
+    @assert(frees.load(.relaxed) == 2);
+
+    // A late syntax error must release the grown block. A failed growth
+    // must release the original block.
+    match rejected("[1,2,3,4,5,]", a) {
+        .syntax(i) => { @assert(i == 11); }
+        _ => { @panic("expected trailing comma"); }
+    }
+    @assert(allocations.load(.relaxed) == 4 && frees.load(.relaxed) == 4);
+    let small = Tracked.{
+        heap: heap,
+        budget: allocations.load(.relaxed) + 1,
+        allocations: &allocations,
+        frees: &frees,
+    };
+    match rejected("[1,2,3,4,5]", small) {
+        .alloc(e) => { @assert(e == .out_of_memory); }
+        _ => { @panic("expected allocation failure"); }
+    }
+    @assert(allocations.load(.relaxed) == 5 && frees.load(.relaxed) == 5);
+    overflow("[1,100000000000000000000000]", 22, a);
+    @assert(allocations.load(.relaxed) == 6 && frees.load(.relaxed) == 6);
+
+    syntax("", 0, heap);
+    syntax(" 1", 1, heap);
+    syntax("[", 1, heap);
+    syntax("[-", 2, heap);
+    syntax("[1", 2, heap);
+    syntax("[1, ", 4, heap);
+    syntax("[,1]", 1, heap);
+    syntax("[1,,2]", 3, heap);
+    syntax("[1 2]", 3, heap);
+    syntax("[01]", 2, heap);
+    syntax("[-00]", 3, heap);
+    syntax("[+1]", 1, heap);
+    syntax("[- 1]", 2, heap);
+    syntax("[1.0]", 2, heap);
+    syntax("[1e2]", 2, heap);
+    syntax("[[]]", 1, heap);
+    syntax("[] []", 3, heap);
+    overflow("[9223372036854775808]", 19, heap);
+    overflow("[-9223372036854775809]", 20, heap);
+}
+
+fn children[A: Allocator](v: &Value[A]) -> &List[Value[A], A] from v {
+    match v {
+        .array(items) => { return items; }
+        _ => { @panic("expected array"); }
+    }
+}
+
+fn number[A: Allocator](v: &Value[A]) -> i64 {
+    match v {
+        .int(n) => { return n.*; }
+        _ => { @panic("expected integer"); }
+    }
+}
+
+fn nested_error(heap: Heap, src: []u8, budget: i64) -> ParseErr {
+    let allocations = Atomic[i64].init(0);
+    let frees = Atomic[i64].init(0);
+    let a = Tracked.{
+        heap: heap,
+        budget: budget,
+        allocations: &allocations,
+        frees: &frees,
+    };
+    let tree = parse_value(src, a) catch e => {
+        @assert(allocations.load(.relaxed) == budget);
+        @assert(frees.load(.relaxed) == budget);
+        return e;
+    };
+    tree.deinit();
+    @panic("expected parse to fail");
+}
+
+test "nested arrays, ownership and depth limits" {
+    let heap = @test_env().env.heap;
+    var src = [5]u8.{ '[', '[', '7', ']', ']' };
+    let owned = parse_nested(&src[..], heap) catch _ => { @panic("one row"); };
+    src[2] = '0';
+    @assert(src[2] == '0');
+    @assert(number(children(children(&owned).get(0)).get(0)) == 7);
+    owned.deinit();
+
+    let mixed = "[[1,2,3,4,5], [], -4, [6], [[7], 8]]";
+    let allocations = Atomic[i64].init(0);
+    let frees = Atomic[i64].init(0);
+    let a = Tracked.{
+        heap: heap,
+        budget: 7,
+        allocations: &allocations,
+        frees: &frees,
+    };
+    let tree = parse_nested(mixed, a) catch _ => { @panic("mixed array"); };
+    let outer = children(&tree);
+    @assert(outer.len() == 5);
+    let first = children(outer.get(0));
+    @assert(first.len() == 5);
+    for i in 0..5 {
+        @assert(number(first.get(i)) == i + 1);
+    }
+    @assert(children(outer.get(1)).is_empty());
+    @assert(number(outer.get(2)) == -4);
+    @assert(number(children(outer.get(3)).get(0)) == 6);
+    let last = children(outer.get(4));
+    @assert(last.len() == 2);
+    @assert(number(children(last.get(0)).get(0)) == 7);
+    @assert(number(last.get(1)) == 8);
+    @assert(allocations.load(.relaxed) == 7 && frees.load(.relaxed) == 2);
+    tree.deinit();
+    @assert(frees.load(.relaxed) == 7);
+
+    // Fail every allocation in turn, including both growths. Budgets 2 and
+    // 6 leave an entire uninserted child for the parent to clean up.
+    for budget in 0..7 {
+        match nested_error(heap, mixed, budget) {
+            .alloc(e) => { @assert(e == .out_of_memory); }
+            _ => { @panic("expected allocation failure"); }
+        }
+    }
+    match nested_error(heap, "[[1], [2, ]]", 3) {
+        .syntax(i) => { @assert(i == 10); }
+        _ => { @panic("expected trailing comma"); }
+    }
+    match nested_error(heap, "[[1], [2, 3]", 3) {
+        .syntax(i) => { @assert(i == 12); }
+        _ => { @panic("expected missing bracket"); }
+    }
+    match nested_error(heap, "[[1]] x", 2) {
+        .syntax(i) => { @assert(i == 6); }
+        _ => { @panic("expected trailing input"); }
+    }
+    match nested_error(heap, "[[1], [2, 9223372036854775808]]", 3) {
+        .range(i) => { @assert(i == 28); }
+        _ => { @panic("expected range error"); }
+    }
+
+    var deep: [2 * max_depth + 3]u8 = @zero;
+    for i in 0..max_depth + 1 {
+        deep[i] = '[';
+        deep[deep.len - 1 - i] = ']';
+    }
+    deep[max_depth + 1] = '1';
+    let allowed = parse_nested(&deep[1..deep.len - 1], heap) catch _ => {
+        @panic("at the depth limit");
+    };
+    let text = stringify(&allowed, heap) catch _ => { @panic("deep array"); };
+    allowed.deinit();
+    @assert(text.eq(&deep[1..deep.len - 1]));
+    text.deinit();
+    match nested_error(heap, &deep[..], 0) {
+        .syntax(i) => { @assert(i == max_depth); }
+        _ => { @panic("expected excessive depth"); }
+    }
+}
+
+fn bad_string(heap: Heap, src: []u8, pos: i64) {
+    let tree = parse_nested(src, heap) catch e => {
+        match e {
+            .syntax(i) => { @assert(i == pos); }
+            _ => { @panic("expected string syntax error"); }
+        }
+        return;
+    };
+    tree.deinit();
+    @panic("invalid string was accepted");
+}
+
+test "UTF-8 strings, escapes and malformed input" {
+    let heap = @test_env().env.heap;
+    // Raw bytes and decoded escapes belong to the tree, even after input reuse.
+    var src = [7]u8.{ '[', '"', 'a', '\\', 'n', '"', ']' };
+    let tree = parse_nested(&src[..], heap) catch _ => { @panic("string"); };
+    fill(&mut src[..], 0);
+    match children(&tree).get(0) {
+        .string(s) => { @assert(eq(s.bytes(), "a\n")); }
+        _ => { @panic("expected string"); }
+    }
+    tree.deinit();
+
+    // Construction accepts unescaped controls but rejects invalid UTF-8.
+    let raw = JsonString[Heap].from_bytes(
+        heap,
+        "\0\x08\x0c\n\r\t\x1f\"\\/é",
+    ) catch _ => { @panic("valid UTF-8"); };
+    let scalar: Value[Heap] = .string(raw);
+    let text = stringify(&scalar, heap) catch _ => { @panic("string scalar"); };
+    scalar.deinit();
+    @assert(text.eq("\"\\u0000\\b\\f\\n\\r\\t\\u001f\\\"\\\\/é\""));
+    text.deinit();
+    match JsonString[Heap].from_bytes(heap, "x\xed\xa0\x80") {
+        .ok(s) => {
+            s.deinit();
+            @panic("UTF-8 surrogate was accepted");
+        }
+        .err(e) => {
+            match e {
+                .syntax(i) => { @assert(i == 2); }
+                _ => { @panic("expected invalid UTF-8"); }
+            }
+        }
+    }
+
+    // Grow the decoded string, the inner array and the outer array. Fail
+    // each allocation, including pushes with an uninserted owned string.
+    let mixed = "[[\"long\\ntext\\ud800\\udc00\", \"b\", \"c\", \"d\", \"e\"],1,2,3,\"last\"]";
+    let allocations = Atomic[i64].init(0);
+    let frees = Atomic[i64].init(0);
+    let a = Tracked.{
+        heap: heap,
+        budget: mixed.len,
+        allocations: &allocations,
+        frees: &frees,
+    };
+    let parsed = parse_nested(mixed, a) catch _ => { @panic("strings"); };
+    let count = allocations.load(.relaxed);
+    parsed.deinit();
+    @assert(count > 10 && frees.load(.relaxed) == count);
+    for budget in 0..count {
+        match nested_error(heap, mixed, budget) {
+            .alloc(e) => { @assert(e == .out_of_memory); }
+            _ => { @panic("expected allocation failure"); }
+        }
+    }
+    // A malformed escape leaves a partial string and two partial arrays.
+    match nested_error(heap, "[1,[\"a\",\"bad\\q\"]]", 4) {
+        .syntax(i) => { @assert(i == 13); }
+        _ => { @panic("expected bad escape"); }
+    }
+
+    syntax("[\"x\"]", 1, heap);
+    bad_string(heap, "[\"abc", 5);
+    bad_string(heap, "[\"\\", 3);
+    bad_string(heap, "[\"\\x\"]", 3);
+    bad_string(heap, "[\"\\u12", 6);
+    bad_string(heap, "[\"\\u00G1\"]", 6);
+    bad_string(heap, "[\"\\udc00\"]", 2);
+    bad_string(heap, "[\"\\ud800\"]", 8);
+    bad_string(heap, "[\"\\ud800\\n\"]", 9);
+    bad_string(heap, "[\"\\ud800\\u0041\"]", 8);
+    bad_string(heap, "[\"a\0b\"]", 3);
+    bad_string(heap, "[\"\n\"]", 2);
+    bad_string(heap, "[\"\x80\"]", 2);
+    bad_string(heap, "[\"\xc0\x80\"]", 2);
+    bad_string(heap, "[\"\xc2x\"]", 3);
+    bad_string(heap, "[\"\xe0\x9f\xbf\"]", 3);
+    bad_string(heap, "[\"\xed\xa0\x80\"]", 3);
+    bad_string(heap, "[\"\xf0\x80\x80\x80\"]", 3);
+    bad_string(heap, "[\"\xf4\x90\x80\x80\"]", 3);
+    bad_string(heap, "[\"\xf5\x80\x80\x80\"]", 2);
+    bad_string(heap, "[\"\xf0\x90\x80", 5);
+}
+
+fn value_syntax(heap: Heap, src: []u8, pos: i64, budget: i64) {
+    match nested_error(heap, src, budget) {
+        .syntax(i) => { @assert(i == pos); }
+        _ => { @panic("expected syntax error"); }
+    }
+}
+
+fn compact(heap: Heap, src: []u8, expected: []u8) {
+    let root = parse_value(src, heap) catch _ => { @panic("valid JSON"); };
+    let text = stringify(&root, heap) catch _ => { @panic("write value"); };
+    root.deinit();
+    @assert(text.eq(expected));
+    text.deinit();
+}
+
+const sign_bit: i64 = -9223372036854775808;
+const hidden_bit: i64 = 1 << 52;
+const infinity: i64 = 0x7ff0_0000_0000_0000;
+
+fn float_round_trip(heap: Heap, bits: i64) {
+    let f = JsonFloat.from_f64(@bits(f64, bits)) orelse @panic("finite");
+    let root: Value[Heap] = .float(f);
+    let text = stringify(&root, heap) catch _ => { @panic("float output"); };
+    root.deinit();
+    let back = parse_value(text.bytes(), heap) catch _ => {
+        @panic("reparse float");
+    };
+    text.deinit();
+    match &back {
+        .float(x) => { @assert(@bits(i64, x.as_f64()) == bits); }
+        _ => { @panic("expected float tag"); }
+    }
+    back.deinit();
+}
+
+test "finite floats, exact rounding and signed zero" {
+    let heap = @test_env().env.heap;
+    value_syntax(heap, ".1", 0, 0);
+    value_syntax(heap, "-.5", 1, 0);
+    value_syntax(heap, "+1.0", 0, 0);
+    value_syntax(heap, "00e2", 1, 0);
+    value_syntax(heap, "1.", 2, 0);
+    value_syntax(heap, "1.e1", 2, 0);
+    value_syntax(heap, "1E", 2, 0);
+    value_syntax(heap, "-1.2e+", 6, 0);
+    value_syntax(heap, "1e--1", 3, 0);
+    value_syntax(heap, "[1.2, {\"a\": 1e-}]", 15, 2);
+    value_syntax(heap, "NaN", 0, 0);
+    value_syntax(heap, "Infinity", 0, 0);
+    match nested_error(heap, "[1.0,{\"a\":-1.7976931348623159e308}]", 2) {
+        .range(i) => { @assert(i == 10); }
+        _ => { @panic("expected float overflow"); }
+    }
+    match nested_error(heap, " 1e99999999999999999999999", 0) {
+        .range(i) => { @assert(i == 1); }
+        _ => { @panic("expected exponent overflow"); }
+    }
+    compact(heap, "[-0,-0.0,-0e2,0E+0,1.20e-02]", "[0,-0.0,-0.0,0.0,0.012]");
+    compact(
+        heap,
+        "[1e-5,1e-4,1e15,1e16]",
+        "[1e-5,0.0001,1000000000000000.0,1e16]",
+    );
+    compact(heap, "10000000000000000001e-19", "1.0");
+    compact(heap, "10000000000000000001.1", "1e19");
+    compact(heap, "9007199254740993.0", "9007199254740992.0");
+    compact(heap, "9007199254740995e0", "9007199254740996.0");
+    compact(heap, "1.7976931348623158e308", "1.7976931348623157e308");
+    compact(heap, "2.2250738585072012e-308", "2.2250738585072014e-308");
+    compact(heap, "2.4703282292062328e-324", "5e-324");
+    compact(heap, "-2.4703282292062327e-324", "-0.0");
+    compact(heap, "-1e-99999999999999999999999", "-0.0");
+    compact(heap, "0e99999999999999999999999", "0.0");
+
+    // Midpoint between 1 and its successor. A final nonzero digit well
+    // beyond the retained prefix must still change the rounding direction.
+    let tie = "1.00000000000000011102230246251565404236316680908203125";
+    var long: [1207]u8 = @zero;
+    fill(&mut long[..], '0');
+    for i in 0..tie.len {
+        long[i] = tie[i];
+    }
+    compact(heap, &long[..], "1.0");
+    long[long.len - 1] = '1';
+    compact(heap, &long[..], "1.0000000000000002");
+
+    // The exponent can cancel thousands of digits before conversion.
+    fill(&mut long[..], '0');
+    long[0] = '1';
+    let suffix = "e-1200";
+    for i in 0..suffix.len {
+        long[1201 + i] = suffix[i];
+    }
+    compact(heap, &long[..], "1.0");
+
+    for bits in [3]i64.{ infinity, infinity | sign_bit, infinity + 1 } {
+        if let .some(_) = JsonFloat.from_f64(@bits(f64, bits)) {
+            @panic("accepted nonfinite float");
+        }
+    }
+    for bits in [7]i64.{
+        0,
+        1,
+        hidden_bit - 1,
+        hidden_bit,
+        0x3fb9_9999_9999_999a,
+        0x3ff0_0000_0000_0000,
+        infinity - 1,
+    } {
+        float_round_trip(heap, bits);
+        float_round_trip(heap, bits | sign_bit);
+    }
+}
+
+test "ordered objects, duplicate keys and partial members" {
+    let heap = @test_env().env.heap;
+    compact(heap, " \tnull\n", "null");
+    compact(heap, "true", "true");
+    compact(heap, "false", "false");
+    compact(heap, "-0", "0");
+    compact(heap, "\"\\u00e9\"", "\"é\"");
+    compact(heap, "{ }", "{}");
+    syntax("[{}]", 1, heap);
+    match parse_nested(" {}", heap) {
+        .ok(tree) => {
+            tree.deinit();
+            @panic("expected array root");
+        }
+        .err(e) => {
+            match e {
+                .syntax(i) => { @assert(i == 1); }
+                _ => { @panic("expected syntax error"); }
+            }
+        }
+    }
+
+    // The third key decodes to the same name as the first. Keep both.
+    let src = "{ \"x\" : 1, \"\":null, \"\\u0078\":true, \"\\n\":false, \"tail\":{\"\\u00E9\":[\"v\"]} }";
+    let expected = "{\"x\":1,\"\":null,\"x\":true,\"\\n\":false,\"tail\":{\"é\":[\"v\"]}}";
+    let allocations = Atomic[i64].init(0);
+    let frees = Atomic[i64].init(0);
+    let a = Tracked.{
+        heap: heap,
+        budget: 10,
+        allocations: &allocations,
+        frees: &frees,
+    };
+    var root = parse_value(src, a) catch _ => { @panic("object"); };
+    match &root {
+        .object(members) => {
+            @assert(members.len() == 5);
+            @assert(eq(members.get(0).key.bytes(), "x"));
+            @assert(number(&members.get(0).value) == 1);
+            @assert(eq(members.get(2).key.bytes(), "x"));
+        }
+        _ => { @panic("expected object"); }
+    }
+    let text = stringify(&root, heap) catch _ => { @panic("write object"); };
+    // Move the nested value out while leaving a valid object behind.
+    let tail = match &mut root {
+        .object(members) => @replace(&mut members.get_mut(4).value, .null),
+        _ => @panic("expected object"),
+    };
+    let updated = stringify(&root, heap) catch _ => {
+        @panic("updated object");
+    };
+    root.deinit();
+    @assert(
+        updated.eq(
+            "{\"x\":1,\"\":null,\"x\":true,\"\\n\":false,\"tail\":null}",
+        ),
+    );
+    updated.deinit();
+    let part = stringify(&tail, heap) catch _ => { @panic("extracted value"); };
+    tail.deinit();
+    @assert(part.eq("{\"é\":[\"v\"]}"));
+    part.deinit();
+    @assert(allocations.load(.relaxed) == 10 && frees.load(.relaxed) == 10);
+    @assert(text.eq(expected));
+    compact(heap, text.bytes(), expected);
+    text.deinit();
+
+    // Growth at budget 9 rejects a complete fifth member. Its key, nested
+    // object, array and string all need releasing alongside the first four.
+    for budget in 0..10 {
+        match nested_error(heap, src, budget) {
+            .alloc(e) => { @assert(e == .out_of_memory); }
+            _ => { @panic("expected allocation failure"); }
+        }
+    }
+
+    value_syntax(heap, "  ", 2, 0);
+    value_syntax(heap, "nul", 3, 0);
+    value_syntax(heap, "false0", 5, 0);
+    value_syntax(heap, "False", 0, 0);
+    value_syntax(heap, "{x:1}", 1, 0);
+    value_syntax(heap, "{\"a\" 1}", 5, 1);
+    value_syntax(heap, "{\"a\":truE}", 8, 1);
+    value_syntax(heap, "{\"a\":1,}", 7, 2);
+    value_syntax(heap, "{\"a\":true]", 9, 2);
+    value_syntax(heap, "{\"a\":true \"b\":3}", 10, 2);
+    value_syntax(heap, "{\"a\":1}[]", 7, 2);
+    value_syntax(heap, "{\"a\":1,\"b\" : ", 13, 3);
+    value_syntax(heap, "{\"a\":[{\"b\":false},]}", 18, 4);
+    match nested_error(heap, "{\"a\":9223372036854775808}", 1) {
+        .range(i) => { @assert(i == 23); }
+        _ => { @panic("expected range error"); }
+    }
+
+    // The object fits inside 63 arrays. One more array puts its opening
+    // brace at the first forbidden level, before the key allocates.
+    let inner = "{\"k\":false}";
+    var deep: [2 * max_depth + 11]u8 = @zero;
+    for i in 0..max_depth {
+        deep[i] = '[';
+        deep[deep.len - 1 - i] = ']';
+    }
+    for i in 0..inner.len {
+        deep[max_depth + i] = inner[i];
+    }
+    let allowed = &deep[1..deep.len - 1];
+    compact(heap, allowed, allowed);
+    value_syntax(heap, &deep[..], max_depth, 0);
+}
+
+test "serialization, allocation failures and round trips" {
+    let heap = @test_env().env.heap;
+    let scalar: Value[Heap] = .int(-17);
+    let decimal = stringify(&scalar, heap) catch _ => { @panic("integer"); };
+    scalar.deinit();
+    @assert(decimal.eq("-17"));
+    decimal.deinit();
+
+    let src = " [ [], { \"a\\n\": [-0, 1000, 1.7976931348623157e308, true, null, false] }, [ [ -9223372036854775808 ] ], 9223372036854775807, \"\", [\"a\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0000\\u001F\", \"\\u00e9\\u20AC\\uD83D\\uDE03\", \"雪\"] ]\n";
+    let expected = "[[],{\"a\\n\":[0,1000,1.7976931348623157e308,true,null,false]},[[-9223372036854775808]],9223372036854775807,\"\",[\"a\\\"\\\\/\\b\\f\\n\\r\\t\\u0000\\u001f\",\"é€😃\",\"雪\"]]";
+    let tree = parse_nested(src, heap) catch _ => { @panic("valid array"); };
+    let allocations = Atomic[i64].init(0);
+    let frees = Atomic[i64].init(0);
+    let a = Tracked.{
+        heap: heap,
+        budget: expected.len,
+        allocations: &allocations,
+        frees: &frees,
+    };
+    let text = stringify(&tree, a) catch _ => { @panic("compact JSON"); };
+    let count = allocations.load(.relaxed);
+    @assert(count >= 3 && frees.load(.relaxed) == count - 1);
+
+    // Repeat with each allocation failing in turn, including late growth
+    // after several successful writes. The tree is still ours on every path.
+    for budget in 0..count {
+        let made = Atomic[i64].init(0);
+        let freed = Atomic[i64].init(0);
+        let small = Tracked.{
+            heap: heap,
+            budget: budget,
+            allocations: &made,
+            frees: &freed,
+        };
+        match stringify(&tree, small) {
+            .ok(s) => {
+                s.deinit();
+                @panic("expected allocation failure");
+            }
+            .err(e) => { @assert(e == .out_of_memory); }
+        }
+        @assert(
+            made.load(.relaxed) == budget && freed.load(.relaxed) == budget,
+        );
+    }
+    @assert(number(children(&tree).get(3)) == 9223372036854775807);
+    tree.deinit();
+    @assert(text.eq(expected));
+
+    let parsed = parse_nested(text.bytes(), heap) catch _ => {
+        @panic("round trip");
+    };
+    text.deinit();
+    @assert(frees.load(.relaxed) == count);
+    let again = stringify(&parsed, heap) catch _ => { @panic("second write"); };
+    parsed.deinit();
+    @assert(again.eq(expected));
+    again.deinit();
+}
+
+// Even when A and B are both &FixedBuf, the string keeps only the output
+// allocator alive. Reuse the entire tree buffer before reading the string.
+test "the output retains only its own allocator" {
+    var source: [1024]u8 = @zero;
+    var output: [64]u8 = @zero;
+    let a = FixedBuf.init(&mut source[..]);
+    let b = FixedBuf.init(&mut output[..]);
+    let tree = parse_nested("[{\"a\":[1]}, -2, \"hi\\n\"]", &a) catch _ => {
+        @panic("tree");
+    };
+    let text = stringify(&tree, &b) catch _ => { @panic("string"); };
+    @assert(a.used() > 0 && b.used() >= text.len());
+    tree.deinit();
+    fill(&mut source[..], 0);
+    @assert(text.eq("[{\"a\":[1]},-2,\"hi\\n\"]"));
+    text.deinit();
+}

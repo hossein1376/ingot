@@ -2,12 +2,12 @@
 
 ## Parser milestone
 
-The [JSON parser](conformance/programs/json_int_array.ingot) provides
+The [JSON parser](packages/json/main.ingot) provides
 three entry points. For flat arrays, `parse` reads a byte slice
 and returns an owned `List[i64, A]`. The list keeps
 the allocator and can outlive the input bytes. One `errdefer` releases
 the partial list on syntax, range and allocation errors. Both native
-pipelines run the example with a tracking allocator that forces relocation
+pipelines run the [tests](packages/json/tests.ingot) with a tracking allocator that forces relocation
 and can fail during growth. The [compiler regression](crates/driver/tests/phase11_entries.rs)
 checks that instance discovery follows calls from generic standard library
 code back into application methods.
@@ -28,15 +28,15 @@ checks that each path can transfer or consume its payload independently.
 
 ## JSON serialization
 
-[`stringify`](conformance/programs/json_int_array.ingot) borrows a
+[`stringify`](packages/json/main.ingot) borrows a
 `Value[A]` and writes compact JSON into a single `Str[B]`. The result
 retains only the output allocator. If growth fails, `errdefer` releases
 the partial string and the caller can retry with the same tree.
 The integer writer uses a 20-byte stack buffer and keeps the quotient
 nonpositive so it can encode the minimum `i64`.
 
-The example checks exact bytes and round trips, writes the deepest
-array the parser accepts and forces every output allocation to fail in
+The tests check exact bytes and round trips, write the deepest
+array the parser accepts and force every output allocation to fail in
 turn on a mixed array. A separate test uses two `FixedBuf` allocators
 and overwrites the tree's storage before reading the output. The
 serializer and tree cleanup recurse once per container level. The parser
@@ -79,7 +79,7 @@ While reading a member, `errdefer` releases the key if the colon is
 missing or parsing the value fails. If the list cannot grow,
 `push_or_return` returns the completed member so the caller can release
 both fields. The object releases the members already inserted. The
-[example](conformance/programs/json_int_array.ingot) forces each
+[object test](packages/json/tests.ingot) forces each
 allocation to fail in turn, including growth after a nested value is
 complete.
 
@@ -95,7 +95,7 @@ value blocks exclusive access through its fields.
 
 ## JSON floating-point numbers
 
-The [tree parser](conformance/programs/json_int_array.ingot) reads the
+The [tree parser](packages/json/main.ingot) reads the
 whole number before choosing a type. Plain integers must fit `i64`. A
 decimal point or exponent selects a finite binary64 value, even when the
 integer part alone would overflow. Integer overflow points to the first
@@ -120,7 +120,7 @@ or exponent so the next parse preserves the float tag, including for
 
 ## Standard output and the JSON CLI
 
-The [JSON formatter](conformance/programs/json_int_array.ingot) processes
+The [JSON formatter](examples/jsonfmt/main.ingot) processes
 one document per invocation. It releases the tree after serialization and
 keeps the output string alive until `@format(env.stdout, "{}\n", text.bytes())`
 finishes. Parse errors report zero-based byte offsets on standard error.
@@ -135,8 +135,8 @@ checks separate streams inside a test executable as well.
 
 ## Standard input and buffered reading
 
-`jsonfmt -` reads a pipe or redirected file through EOF. A literal
-argument still supplies one document, and no arguments run the self-tests.
+`jsonfmt` and `jsonfmt -` read a pipe or redirected file through EOF.
+A literal argument supplies one document.
 The [reader](docs/std/plan.md#standard-input) borrows a mutable byte slice.
 It returns the number of bytes read, which can be smaller than the buffer.
 The [runtime tests](crates/driver/tests/test_cmd.rs) exercise interrupted
@@ -149,6 +149,28 @@ the input. Memory use grows with document size. The tree owns the parsed
 values, so the list is released before serialization. Read failures exit
 with status 6, including after a valid prefix. The CLI writes to standard
 output only after it has read, parsed and serialized the entire document.
+
+## Phase 3. Library extraction
+
+The [JSON library](packages/json/README.md) depends only on `std`.
+It owns the grammar, tree representation, JSON escapes and document
+offsets. [`std.text`](docs/std/text.md) handles UTF-8 validation, scalar
+encoding and decimal conversions independently of JSON. The
+[formatter](examples/jsonfmt/ingot.toml) imports the library by path
+and owns all stream handling and exit codes.
+
+The seven former self-checks now run with `ingot test packages/json`.
+The [external client](conformance/programs/json_client/main.ingot)
+instantiates the parser and serializer with different allocators and
+retries after an allocation failure. The [visibility checks](conformance/packages/reject_json_representation/main.ingot)
+protect the private representations of finite numbers and UTF-8 strings.
+
+## Phase 4. Compiler hardening
+
+Compare successful checks with native builds of independent clients.
+Turn any discrepancies into small compiler regressions. Keep checking
+exact output, diagnostics, cleanup on failure and agreement between
+the fast and optimized builds.
 
 ## Core checkpoint
 
