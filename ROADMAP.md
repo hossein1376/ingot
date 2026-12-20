@@ -3,7 +3,8 @@
 ## Parser milestone
 
 The [integer array parser](conformance/programs/json_int_array.ingot)
-reads a byte slice and returns an owned `List[i64, A]`. The list keeps
+provides two entry points. For flat arrays, `parse` reads a byte slice
+and returns an owned `List[i64, A]`. The list keeps
 the allocator and can outlive the input bytes. One `errdefer` releases
 the partial list on syntax, range and allocation errors. Both native
 pipelines run the example with a tracking allocator that forces relocation
@@ -11,9 +12,19 @@ and can fail during growth. The [compiler regression](crates/driver/tests/phase1
 checks that instance discovery follows calls from generic standard library
 code back into application methods.
 
-This exercises one owned collection with scalar elements. The next
-cleanup question is what changes when each element owns storage too,
-such as a list of rows where the last row can fail partway through.
+For nested arrays, `parse_nested` builds a tree of `Value[A]` with a limit
+of 64 array levels including the root. Each array owns its children.
+If a later row fails to parse, each open array releases its completed
+children. If a parent cannot grow, `push_or_return` gives the child back
+to the parser, which releases it separately. A final `errdefer` covers
+trailing bytes after the root closes.
+
+Deleting that final cleanup exposed a hole in the [ownership checker](docs/impl/checker.md#3-analysis-a-moves-and-linear-values).
+Extracting an enum from a result or tuple could lose its obligation.
+The regression cases check for [leaks](conformance/ownership/nested_payload_leaked.ingot)
+and [overwrites through a borrow](conformance/ownership/linear_overwritten_through_borrow.ingot).
+The [positive case](conformance/ownership/nested_payload_consumed.ingot)
+checks that each path can transfer or consume its payload independently.
 
 ## Core checkpoint
 

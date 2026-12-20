@@ -1,9 +1,10 @@
 //! expect: run
-//! section: 4.3, 5.7, 6, 10, 13.1, 14.1
+//! section: 4.3, 5.6, 5.7, 6, 7.2, 10, 13.1, 14.1, 14.3
 
 import std.Env;
 import std.list.List;
 import std.mem.AllocErr;
+import std.mem.AllocFail;
 import std.mem.Allocator;
 import std.mem.Heap;
 import std.sync.Atomic;
@@ -68,49 +69,130 @@ fn integer(src: []u8, at: i64) -> (i64, i64) ! ParseErr {
     return (-value, i);
 }
 
-/// Parse one JSON array of decimal i64 integers. The caller owns the list
-/// and must deinit it. The list retains the allocator but no input bytes.
-pub fn parse[A: Allocator](src: []u8, a: A) -> List[i64, A] ! ParseErr from a {
-    var i = skip_space(src, 0);
+fn opening(src: []u8) -> i64 ! ParseErr {
+    let i = skip_space(src, 0);
     if i == src.len || src[i] != '[' {
         fail .syntax(i);
     }
-    var values = List[i64, A].init(a);
-    errdefer { values.deinit(); }
-    i = skip_space(src, i + 1);
-    while i < src.len && src[i] != ']' {
-        if !values.is_empty() {
-            if src[i] != ',' {
-                fail .syntax(i);
-            }
-            i = skip_space(src, i + 1);
-        }
-        let item = try integer(src, i);
-        try values.push(item.0);
-        i = skip_space(src, item.1);
-    }
+    return i;
+}
+
+/// Return the offset of the next element or the closing bracket. Once a
+/// comma has been consumed another element is mandatory.
+fn next_item(src: []u8, at: i64, first: bool) -> i64 ! ParseErr {
+    var i = skip_space(src, at);
     if i == src.len {
         fail .syntax(i);
     }
-    i = skip_space(src, i + 1);
+    if !first && src[i] != ']' {
+        if src[i] != ',' {
+            fail .syntax(i);
+        }
+        i = skip_space(src, i + 1);
+        if i == src.len || src[i] == ']' {
+            fail .syntax(i);
+        }
+    }
+    return i;
+}
+
+fn finish(src: []u8, at: i64) -> void ! ParseErr {
+    let i = skip_space(src, at);
     if i != src.len {
         fail .syntax(i);
     }
+}
+
+/// Parse one JSON array of decimal i64 integers. The caller owns the list
+/// and must deinit it. The list retains the allocator but no input bytes.
+pub fn parse[A: Allocator](src: []u8, a: A) -> List[i64, A] ! ParseErr from a {
+    let start = try opening(src);
+    var i = try next_item(src, start + 1, true);
+    var values = List[i64, A].init(a);
+    errdefer { values.deinit(); }
+    while src[i] != ']' {
+        let item = try integer(src, i);
+        try values.push(item.0);
+        i = try next_item(src, item.1, false);
+    }
+    try finish(src, i + 1);
     return values;
 }
 
-// Force each growth to allocate a new block. Track successful allocations
-// and frees separately so a cleanup test cannot pass by allocating nothing.
+/// Count the outermost array as one. Limit both parsing and cleanup recursion.
+pub const max_depth: i64 = 64;
+
+pub enum Value[A: Allocator] {
+    int: i64,
+    array: List[Value[A], A],
+}
+
+impl[A: Allocator] Value[A] {
+    pub fn deinit(self: Value[A]) {
+        match self {
+            .int(_) => {}
+            .array(items) => { deinit_array(items); }
+        }
+    }
+}
+
+fn deinit_array[A: Allocator](items: List[Value[A], A]) {
+    items.deinit_with(fn [](child: Value[A]) { child.deinit(); });
+}
+
+/// Read one element at start and return the offset past its final byte.
+fn element[A: Allocator](
+    src: []u8,
+    start: i64,
+    depth: i64,
+    a: A,
+) -> (Value[A], i64) ! ParseErr from a {
+    if src[start] != '[' {
+        let (n, end) = try integer(src, start);
+        return (.int(n), end);
+    }
+    if depth > max_depth {
+        fail .syntax(start);
+    }
+    var i = try next_item(src, start + 1, true);
+    var items = List[Value[A], A].init(a);
+    errdefer { deinit_array(items); }
+    while src[i] != ']' {
+        let (child, end) = try element(src, i, depth + 1, a);
+        items.push_or_return(child) catch f => {
+            let AllocFail[Value[A]].{ error, value } = f;
+            value.deinit();
+            fail .alloc(error);
+        };
+        i = try next_item(src, end, false);
+    }
+    return (.array(items), i + 1);
+}
+
+/// Parse an array of integers and nested arrays. Call deinit on the result.
+pub fn parse_nested[A: Allocator](
+    src: []u8,
+    a: A,
+) -> Value[A] ! ParseErr from a {
+    let start = try opening(src);
+    let (root, end) = try element(src, start, 1, a);
+    errdefer { root.deinit(); }
+    try finish(src, end);
+    return root;
+}
+
+// Force each growth to allocate a new block. In these single-threaded tests
+// the budget selects exactly which allocation will fail.
 copy struct Tracked {
     heap: Heap,
-    limit: i64,
+    budget: i64,
     allocations: &Atomic[i64],
     frees: &Atomic[i64],
 }
 
 impl Allocator for Tracked {
     fn alloc(self: Tracked, size: i64, align: i64) -> *mut u8 ! AllocErr {
-        if size > self.limit {
+        if self.allocations.load(.relaxed) >= self.budget {
             fail .out_of_memory;
         }
         let ptr = try self.heap.alloc(size, align);
@@ -169,7 +251,7 @@ fn checks(heap: Heap) {
     let frees = Atomic[i64].init(0);
     let a = Tracked.{
         heap: heap,
-        limit: 64,
+        budget: 6,
         allocations: &allocations,
         frees: &frees,
     };
@@ -201,7 +283,7 @@ fn checks(heap: Heap) {
     @assert(allocations.load(.relaxed) == 4 && frees.load(.relaxed) == 4);
     let small = Tracked.{
         heap: heap,
-        limit: 32,
+        budget: allocations.load(.relaxed) + 1,
         allocations: &allocations,
         frees: &frees,
     };
@@ -234,15 +316,125 @@ fn checks(heap: Heap) {
     overflow("[-9223372036854775809]", 20, heap);
 }
 
+fn children[A: Allocator](v: &Value[A]) -> &List[Value[A], A] from v {
+    match v {
+        .array(items) => { return items; }
+        .int(_) => { @panic("expected array"); }
+    }
+}
+
+fn number[A: Allocator](v: &Value[A]) -> i64 {
+    match v {
+        .int(n) => { return n.*; }
+        .array(_) => { @panic("expected integer"); }
+    }
+}
+
+fn nested_error(heap: Heap, src: []u8, budget: i64) -> ParseErr {
+    let allocations = Atomic[i64].init(0);
+    let frees = Atomic[i64].init(0);
+    let a = Tracked.{
+        heap: heap,
+        budget: budget,
+        allocations: &allocations,
+        frees: &frees,
+    };
+    let tree = parse_nested(src, a) catch e => {
+        @assert(allocations.load(.relaxed) == budget);
+        @assert(frees.load(.relaxed) == budget);
+        return e;
+    };
+    tree.deinit();
+    @panic("expected parse to fail");
+}
+
+fn nested_checks(heap: Heap) {
+    var src = [5]u8.{ '[', '[', '7', ']', ']' };
+    let owned = parse_nested(&src[..], heap) catch _ => { @panic("one row"); };
+    src[2] = '0';
+    @assert(src[2] == '0');
+    @assert(number(children(children(&owned).get(0)).get(0)) == 7);
+    owned.deinit();
+
+    let mixed = "[[1,2,3,4,5], [], -4, [6], [[7], 8]]";
+    let allocations = Atomic[i64].init(0);
+    let frees = Atomic[i64].init(0);
+    let a = Tracked.{
+        heap: heap,
+        budget: 7,
+        allocations: &allocations,
+        frees: &frees,
+    };
+    let tree = parse_nested(mixed, a) catch _ => { @panic("mixed array"); };
+    let outer = children(&tree);
+    @assert(outer.len() == 5);
+    let first = children(outer.get(0));
+    @assert(first.len() == 5);
+    for i in 0..5 {
+        @assert(number(first.get(i)) == i + 1);
+    }
+    @assert(children(outer.get(1)).is_empty());
+    @assert(number(outer.get(2)) == -4);
+    @assert(number(children(outer.get(3)).get(0)) == 6);
+    let last = children(outer.get(4));
+    @assert(last.len() == 2);
+    @assert(number(children(last.get(0)).get(0)) == 7);
+    @assert(number(last.get(1)) == 8);
+    @assert(allocations.load(.relaxed) == 7 && frees.load(.relaxed) == 2);
+    tree.deinit();
+    @assert(frees.load(.relaxed) == 7);
+
+    // Fail every allocation in turn, including both growths. Budgets 2 and
+    // 6 leave an entire uninserted child for the parent to clean up.
+    for budget in 0..7 {
+        match nested_error(heap, mixed, budget) {
+            .alloc(e) => { @assert(e == .out_of_memory); }
+            _ => { @panic("expected allocation failure"); }
+        }
+    }
+    match nested_error(heap, "[[1], [2, ]]", 3) {
+        .syntax(i) => { @assert(i == 10); }
+        _ => { @panic("expected trailing comma"); }
+    }
+    match nested_error(heap, "[[1], [2, 3]", 3) {
+        .syntax(i) => { @assert(i == 12); }
+        _ => { @panic("expected missing bracket"); }
+    }
+    match nested_error(heap, "[[1]] x", 2) {
+        .syntax(i) => { @assert(i == 6); }
+        _ => { @panic("expected trailing input"); }
+    }
+    match nested_error(heap, "[[1], [2, 9223372036854775808]]", 3) {
+        .range(i) => { @assert(i == 28); }
+        _ => { @panic("expected range error"); }
+    }
+
+    var deep: [2 * max_depth + 3]u8 = @zero;
+    for i in 0..max_depth + 1 {
+        deep[i] = '[';
+        deep[deep.len - 1 - i] = ']';
+    }
+    deep[max_depth + 1] = '1';
+    let allowed = parse_nested(&deep[1..deep.len - 1], heap) catch _ => {
+        @panic("at the depth limit");
+    };
+    allowed.deinit();
+    match nested_error(heap, &deep[..], 0) {
+        .syntax(i) => { @assert(i == max_depth); }
+        _ => { @panic("expected excessive depth"); }
+    }
+}
+
 pub fn main(env: &Env) -> u8 {
     if env.args.len < 2 {
         checks(env.heap);
+        nested_checks(env.heap);
         return 0;
     }
     if env.args.len > 2 {
         return 4;
     }
-    let values = parse(env.args[1], env.heap) catch e => {
+    let values = parse_nested(env.args[1], env.heap) catch e => {
         match e {
             .syntax(_) => { return 1; }
             .range(_) => { return 2; }

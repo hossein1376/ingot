@@ -91,7 +91,7 @@ diagnostics with fixes, cost and API reports, queries and an LSP adapter. See
 [COMPILER.md](COMPILER.md#steps) for the milestones and [LSP.md](LSP.md) for
 editor coverage.
 
-On the M4, **763 of 768 [conformance cases](conformance/README.md) pass**. The five
+On the M4, **765 of 770 [conformance cases](conformance/README.md) pass**. The five
 remaining cases cover SIMD code generation, kernel dispatch and `@format`.
 
 ## Trying it
@@ -120,20 +120,28 @@ target/release/ingot build conformance/borrows/reservation_loop_growth.ingot -o 
 target/fibonacci
 ```
 
-The [integer array parser](conformance/programs/json_int_array.ingot) reads one
-JSON array of signed 64-bit decimal integers. Without arguments it tests
-parsing, list growth and cleanup on failure. Pass a quoted array to validate it.
+The [integer array parser](conformance/programs/json_int_array.ingot) accepts
+one JSON array whose elements are signed 64-bit decimal integers or further
+arrays. It allows 64 levels including the outer array. Without arguments it
+tests parsing, list growth and cleanup on failure. Pass a quoted array to
+validate it.
 
 ```sh
 target/release/ingot build conformance/programs/json_int_array.ingot -o target/json_int_array
 target/json_int_array
 target/json_int_array '[-9223372036854775808, 0, 42]'
+target/json_int_array '[[1, 2], [], -4, [[5], 6]]'
 ```
 
-The validator is silent. Its exit status is 0 for success, 1 for syntax,
-2 for an out-of-range integer, 3 for allocation failure and 4 for extra
-arguments. The Ingot `parse` function returns the list on success and
-reports a byte offset for syntax and range errors.
+The validator is silent. Its exit status is 0 for success, 1 for syntax
+or excessive depth, 2 for an out-of-range integer, 3 for allocation failure
+and 4 for extra arguments.
+
+In Ingot, `parse_nested(src, allocator)` returns a `Value` tree. Each
+`.array` owns a list of children, and `.int` holds an `i64`. Call
+`tree.deinit()` once to release the entire tree. The flat `parse` function
+still returns a list of integers. Both report zero-based byte offsets for
+syntax and range errors in the original input.
 
 ```sh
 target/release/ingot test std
