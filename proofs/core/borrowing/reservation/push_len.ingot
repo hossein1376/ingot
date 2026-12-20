@@ -1,0 +1,7 @@
+import std.list.List;
+import std.mem.Heap;
+
+pub fn append(xs: &mut List[i64, Heap]) -> i64 {
+    xs.push(xs.len()) catch _ => { return -1; };
+    return 1;
+}

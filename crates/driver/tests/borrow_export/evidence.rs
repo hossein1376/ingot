@@ -1,11 +1,12 @@
 use super::{body::mode, graph::*};
-use ingot_cfg::check::trace::{LoanStep, Origin, Trace};
+use ingot_cfg::check::trace::{LoanStep, MovePath, Origin, Trace};
 use ingot_diag::{diagnostic::Diagnostic, json::Json};
 
 fn path(proj: &[LoanStep]) -> Result<Json> {
     match proj {
         [] => Ok(Json::Array(vec![])),
         [LoanStep::Deref] => Ok(Json::Array(vec![s("deref")])),
+        [LoanStep::Payload(v)] => Ok(Json::Array(vec![Json::Array(vec![s("payload"), n(v)])])),
         _ => Err(format!("unsupported checker path {proj:?}")),
     }
 }
@@ -97,8 +98,19 @@ pub fn encode(g: &Graph, trace: &Trace) -> Result<Json> {
                 Json::Array(
                     moves
                         .iter()
-                        .map(|(l, state)| Json::Array(vec![n(l), s(state)]))
-                        .collect(),
+                        .map(|(key, state)| {
+                            let place = match key {
+                                MovePath::Local(l) => n(l),
+                                MovePath::Payload(l, v) => {
+                                    Json::Array(vec![s("payload"), n(l), n(v)])
+                                }
+                                MovePath::Unsupported => {
+                                    return Err("unsupported move path".to_string());
+                                }
+                            };
+                            Ok(Json::Array(vec![place, s(state)]))
+                        })
+                        .collect::<Result<_>>()?,
                 ),
                 Json::Array(origins),
                 Json::Array(p.use_live.iter().map(n).collect()),

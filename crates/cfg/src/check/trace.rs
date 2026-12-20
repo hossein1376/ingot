@@ -10,12 +10,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type Site = (usize, usize);
 
+#[derive(Debug, PartialEq)]
+pub enum MovePath {
+    Local(Local),
+    Payload(Local, u32),
+    Unsupported,
+}
+
 #[derive(Default)]
 pub struct Trace {
     pub loans: Vec<Loan>,
-    /// Whole-local move facts before each row. Absence means Init in analysis A,
-    /// which is independent of whether storage is currently active.
-    pub moves: BTreeMap<Site, Vec<(Local, &'static str)>>,
+    /// Explicit non-Init facts before each row in analysis A. Storage activity
+    /// is separate. Unspecified children inherit the parent fact.
+    pub moves: BTreeMap<Site, Vec<(MovePath, &'static str)>>,
     pub points: BTreeMap<Site, Point>,
     pub diagnostics: Vec<Diagnostic>,
 }

@@ -1,5 +1,4 @@
-//! Borrowing adds receiver borrows, direct calls, a discarded value and a
-//! constant return. Reuse the guarded-read encoding for the shared operations.
+//! Extend the guarded-read encoding with receiver calls and the push catch paths.
 use super::graph::*;
 use ingot_cfg::*;
 use ingot_diag::json::Json;
@@ -22,6 +21,16 @@ fn ty(f: &FrontEnd, id: TypeId) -> Result<&'static str> {
     match types.kind(id) {
         TyKind::Int(IntTy::I64) => Ok("i64"),
         TyKind::Bool => Ok("bool"),
+        TyKind::Void => Ok("void"),
+        TyKind::Int(IntTy::U8) => Ok("u8"),
+        TyKind::Result(ok, err)
+            if matches!(types.kind(*ok), TyKind::Void)
+                && let TyKind::Adt(def, args) = types.kind(*err)
+                && args.is_empty()
+                && sema.qualified_name(*def) == "std.mem.AllocErr" =>
+        {
+            Ok("void ! std.mem.AllocErr")
+        }
         TyKind::Slice(Mutability::Shared, elem) if word(*elem) => Ok("[]i64"),
         TyKind::Optional(elem) if word(*elem) => Ok("?i64"),
         TyKind::Ref(m, t)
@@ -39,6 +48,15 @@ fn ty(f: &FrontEnd, id: TypeId) -> Result<&'static str> {
             })
         }
         other => Err(format!("unsupported type {other:?}")),
+    }
+}
+
+fn payload(p: &Place) -> Result<Json> {
+    match (&p.base, p.proj.as_slice()) {
+        (PlaceBase::Local(l), [Projection::Payload { variant }]) if *variant <= 1 => {
+            Ok(Json::Array(vec![s("move_payload"), n(l), n(variant)]))
+        }
+        _ => Err(format!("unsupported payload move {p:?}")),
     }
 }
 
@@ -69,6 +87,37 @@ fn stmt(f: &FrontEnd, row: &Stmt) -> Result<Json> {
                 ]),
             ]))
         }
+        StmtKind::Assign {
+            place,
+            value: Rvalue::Discriminant(src),
+        } => Ok(Json::Array(vec![
+            s("assign"),
+            n(local(place)?),
+            Json::Array(vec![s("tag"), n(local(src)?)]),
+        ])),
+        StmtKind::Variant {
+            place,
+            variant,
+            name,
+            holds,
+        } => Ok(Json::Array(vec![
+            s("variant"),
+            n(local(place)?),
+            n(variant),
+            s(name),
+            Json::Bool(*holds),
+        ])),
+        StmtKind::Assign {
+            place,
+            value: Rvalue::Use(Operand::Place(p, PlaceUse::Move)),
+        } => Ok(Json::Array(vec![
+            s("assign"),
+            n(local(place)?),
+            Json::Array(vec![s("use"), payload(p)?]),
+        ])),
+        StmtKind::Use(Operand::Place(p, PlaceUse::Move)) => {
+            Ok(Json::Array(vec![s("discard"), payload(p)?]))
+        }
         StmtKind::Use(op) => Ok(Json::Array(vec![
             s("discard"),
             operand(&f.declarations, op)?,
@@ -93,6 +142,21 @@ fn term(
             operand(&f.declarations, x)?,
             Json::Null,
         ])),
+        Terminator::Switch {
+            value,
+            cases,
+            default,
+        } => Ok(Json::Array(vec![
+            s("switch"),
+            operand(&f.declarations, value)?,
+            Json::Array(
+                cases
+                    .iter()
+                    .map(|(tag, b)| Json::Array(vec![s(&tag.to_string()), n(b)]))
+                    .collect(),
+            ),
+            n(default),
+        ])),
         Terminator::Call {
             target: CallTarget::Fn { fn_ref, .. },
             args,
@@ -111,21 +175,44 @@ fn term(
                 "std.list.impl.items" => ("&List", "[]i64", true),
                 "std.list.impl.len" => ("&List", "i64", false),
                 "std.list.impl.pop" => ("&mut List", "?i64", false),
+                "std.list.impl.push" => ("&mut List", "void ! std.mem.AllocErr", false),
                 _ => return Err(format!("unsupported callee {name}")),
             };
             let d = &mut f.declarations;
             let sig = d.fn_sig(fn_ref.def).ok_or("missing callee")?.clone();
-            let [param] = sig.params.as_slice() else {
-                return Err("expected one receiver".into());
+            let [param, rest @ ..] = sig.params.as_slice() else {
+                return Err("missing receiver".into());
             };
-            let [Operand::Place(arg, usage)] = args.as_slice() else {
-                return Err("expected one receiver argument".into());
+            let [Operand::Place(arg, usage), tail @ ..] = args.as_slice() else {
+                return Err("missing receiver argument".into());
             };
             let arg = local(arg)?;
             let dst = local(out)?;
             let subst = d.subst_for(*impl_def, impl_args);
             let input = d.types.subst(param.ty, &subst);
             let output = d.types.subst(sig.ret, &subst);
+            let error = sig.error.map(|id| d.types.subst(id, &subst));
+            let dest_ty = cfg.local(dst).ty;
+            let item = if name == "std.list.impl.push" {
+                let ([item], [op @ Operand::Place(p, PlaceUse::Copy)], Some(err)) =
+                    (rest, tail, error)
+                else {
+                    return Err("expected push with copied item and error type".into());
+                };
+                let item_ty = d.types.subst(item.ty, &subst);
+                if item.into.is_some()
+                    || item_ty != cfg.local(local(p)?).ty
+                    || !matches!(d.types.kind(item_ty), TyKind::Int(IntTy::I64))
+                    || !matches!(d.types.kind(dest_ty), TyKind::Result(ok, e) if (*ok, *e) == (output, err))
+                {
+                    return Err("unsupported push item or result".into());
+                }
+                Some(operand(d, op)?)
+            } else if rest.is_empty() && tail.is_empty() && error.is_none() && output == dest_ty {
+                None
+            } else {
+                return Err(format!("unsupported arguments or result of {name}"));
+            };
             let origins = match sig.from.as_slice() {
                 [] => false,
                 [o] if o.param == Some(0) && !o.inner && !o.is_static => true,
@@ -134,7 +221,6 @@ fn term(
             if !fn_ref.args.is_empty()
                 || sig.parent != Some(*impl_def)
                 || !sig.is_method()
-                || sig.error.is_some()
                 || sig.mods.unsafe_
                 || sig.variadic
                 || sig.mods.waitable
@@ -142,9 +228,8 @@ fn term(
                 || param.into.is_some()
                 || origins != from
                 || cfg.local(arg).ty != input
-                || cfg.local(dst).ty != output
                 || ty(f, input)? != receiver
-                || ty(f, output)? != result
+                || ty(f, dest_ty)? != result
             {
                 return Err(format!("unsupported instantiated signature of {name}"));
             }
@@ -153,21 +238,26 @@ fn term(
                 PlaceUse::Move if receiver == "&mut List" => "move",
                 _ => return Err("unsupported receiver passing mode".into()),
             };
-            calls.insert(
-                name.clone(),
+            let mut call = vec![s("call"), s(&name), Json::Array(vec![s(kind), n(arg)])];
+            let signature = if let Some(item) = item {
+                call.push(item);
+                obj([
+                    ("receiver", s(receiver)),
+                    ("item", s("i64")),
+                    ("return", s("void")),
+                    ("error", s("std.mem.AllocErr")),
+                    ("from", Json::Null),
+                ])
+            } else {
                 obj([
                     ("receiver", s(receiver)),
                     ("return", s(result)),
                     ("from", if origins { n(0) } else { Json::Null }),
-                ]),
-            );
-            Ok(Json::Array(vec![
-                s("call"),
-                s(&name),
-                Json::Array(vec![s(kind), n(arg)]),
-                n(dst),
-                n(next),
-            ]))
+                ])
+            };
+            calls.insert(name, signature);
+            call.extend([n(dst), n(next)]);
+            Ok(Json::Array(call))
         }
         Terminator::Return { is_error: true, .. } => Err("unsupported failure".into()),
         _ => terminator(&f.declarations, t),
@@ -198,8 +288,8 @@ pub fn project(f: &mut FrontEnd, cfg: &Cfg) -> Result<Graph> {
         || cfg.error.is_some()
         || sig.ret != cfg.ret
         || ty(f, cfg.ret)? != "i64"
-        || cfg.params != [0, 1]
-        || sig.params.len() != 2
+        || !matches!(cfg.params.as_slice(), [0] | [0, 1])
+        || sig.params.len() != cfg.params.len()
     {
         return Err("unsupported caller signature".into());
     }
@@ -221,7 +311,7 @@ pub fn project(f: &mut FrontEnd, cfg: &Cfg) -> Result<Graph> {
     let mut local_map = vec![];
     for (i, l) in cfg.locals.iter().enumerate() {
         let kind = match l.kind {
-            LocalKind::Param if i < 2 => "param",
+            LocalKind::Param if i < cfg.params.len() => "param",
             LocalKind::User => "user",
             LocalKind::Temp => "temp",
             _ => return Err(format!("unsupported local {i}")),
@@ -251,6 +341,10 @@ pub fn project(f: &mut FrontEnd, cfg: &Cfg) -> Result<Graph> {
             read: None,
         });
         blocks.push(code);
+    }
+    // The original two-parameter snapshots use v1. Keep push and its result in v2.
+    if calls.contains_key("std.list.impl.push") != (cfg.params == [0]) {
+        return Err("unsupported caller and callee combination".into());
     }
     let interface = obj([
         ("function", s(&f.resolved.sema.qualified_name(owner))),

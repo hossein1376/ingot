@@ -323,15 +323,20 @@ impl<'a> Cx<'a> {
         if self.report
             && let Some(trace) = &mut self.trace
         {
+            use super::trace::MovePath;
             let mut facts = Vec::new();
             for (path, fact) in &flow.facts {
-                if path.proj.is_empty() {
-                    match fact.st {
-                        St::Moved => facts.push((path.local, "moved")),
-                        St::Maybe => facts.push((path.local, "maybe")),
-                        St::Init => {}
-                    }
-                }
+                let state = match fact.st {
+                    St::Moved => "moved",
+                    St::Maybe => "maybe",
+                    St::Init => continue,
+                };
+                let key = match path.proj.as_slice() {
+                    [] => MovePath::Local(path.local),
+                    [Step::Payload(v)] => MovePath::Payload(path.local, *v),
+                    _ => MovePath::Unsupported,
+                };
+                facts.push((key, state));
             }
             trace.moves.insert((block, index), facts);
         }
