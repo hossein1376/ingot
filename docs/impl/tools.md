@@ -245,6 +245,10 @@ inside the package, with `"pub(pkg)"` in `modifiers`:
 * A method of an `impl T` or `impl I for T` has the path `T.name`, and of an interface
   `I.name`, with the module path in front. An `impl I for T` has its own line with
   path `T`'s path; an `impl T` has none, only its methods.
+* A method or implementation is listed only when its target type is visible.
+  For an implementation on `&T`, the visibility of `T` applies. A direct query
+  for `T.name` also requires visibility of `T`. Use `--pkg` for a `pub(pkg)`
+  target.
 * `size`, `align` and offsets are for the target of `--target`, the host by default.
 * `span` is the declared name, as in `query symbols` (§5).
 * Every type in a line (`params[].type`, `result.type`, `result.error`, a field's

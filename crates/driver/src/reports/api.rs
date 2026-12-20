@@ -178,6 +178,11 @@ fn resolve(ctx: &Ctx<'_>, text: &str) -> Result<Node, String> {
         if segments.len() != split + 2 {
             return Err(format!("`{text}` does not name a module, item or member"));
         }
+        // A public interface method can be implemented by a private type.
+        // A direct member query must respect the same boundary as a listing.
+        if !visible(ctx, item) {
+            return Err(format!("`{text}` is not public"));
+        }
         if let Some(member) = member(ctx, item, segments[split + 1]) {
             return Ok(Node::Item(member));
         }
@@ -274,6 +279,9 @@ fn collect_definition(ctx: &mut Ctx<'_>, def: DefId, out: &mut Vec<DefId>) {
             let Some(sig) = ctx.declarations.impl_sig(def) else {
                 return;
             };
+            if !target_visible(ctx, sig.target) {
+                return;
+            }
             let of = sig.of.clone();
             if matches!(of, ImplOf::Inherent) {
                 for member in impl_members(ctx, def) {
@@ -283,9 +291,7 @@ fn collect_definition(ctx: &mut Ctx<'_>, def: DefId, out: &mut Vec<DefId>) {
                 }
                 return;
             }
-            if matches!(of, ImplOf::Interface(..) | ImplOf::Prop(_))
-                && target_visible(ctx, sig.target)
-            {
+            if matches!(of, ImplOf::Interface(..) | ImplOf::Prop(_)) {
                 out.push(def);
                 for member in impl_members(ctx, def) {
                     if is_fn(ctx, member) && visible(ctx, member) {
@@ -409,7 +415,8 @@ fn visible(ctx: &Ctx<'_>, def: DefId) -> bool {
 
 fn target_visible(ctx: &Ctx<'_>, target: ingot_sema::TypeId) -> bool {
     match ctx.declarations.types.kind(target) {
-        ingot_sema::TyKind::Adt(def, _) => visible(ctx, *def),
+        TyKind::Adt(def, _) => visible(ctx, *def),
+        TyKind::Ref(_, inner) => target_visible(ctx, *inner),
         _ => true,
     }
 }

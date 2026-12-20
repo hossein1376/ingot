@@ -1,0 +1,37 @@
+pub interface Code {
+    fn code(self: Self) -> i64;
+}
+
+pub struct Visible {}
+pub(pkg) struct Internal {}
+struct Hidden {}
+
+impl Code for &Visible {
+    fn code(self: &Visible) -> i64 {
+        return 1;
+    }
+}
+
+impl Code for &Internal {
+    fn code(self: &Internal) -> i64 {
+        return 2;
+    }
+}
+
+impl Internal {
+    pub fn version() -> i64 {
+        return 7;
+    }
+}
+
+impl Code for &Hidden {
+    fn code(self: &Hidden) -> i64 {
+        return 3;
+    }
+}
+
+impl Code for Hidden {
+    fn code(self: Hidden) -> i64 {
+        return 4;
+    }
+}

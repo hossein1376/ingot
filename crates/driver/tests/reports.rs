@@ -180,6 +180,44 @@ fn api_pkg_adds_the_package_items() {
 }
 
 #[test]
+fn api_impls_and_methods_require_a_visible_target() {
+    let cwd = fixture("api_borrows");
+    for pkg in [false, true] {
+        let mut args = vec!["api", "--json"];
+        if pkg {
+            args.push("--pkg");
+        }
+        let output = ingot(&args, &cwd);
+        assert!(output.status.success(), "{output:?}");
+        let paths: Vec<_> = json_lines(&output)
+            .iter()
+            .filter(|line| kind_of(line) == "api")
+            .map(|line| string(line, "path"))
+            .collect();
+        for path in ["api_borrows.&Visible", "api_borrows.&Visible.code"] {
+            assert!(paths.iter().any(|p| p == path), "{paths:?}");
+        }
+        for path in [
+            "api_borrows.&Internal",
+            "api_borrows.&Internal.code",
+            "api_borrows.Internal.version",
+        ] {
+            assert_eq!(paths.iter().any(|p| p == path), pkg, "{paths:?}");
+        }
+        assert!(!paths.iter().any(|p| p.contains("Hidden")), "{paths:?}");
+        for (path, expected) in [
+            ("api_borrows.Hidden.code", 2),
+            ("api_borrows.Internal.version", if pkg { 0 } else { 2 }),
+        ] {
+            let mut dotted = args.clone();
+            dotted.push(path);
+            let output = ingot(&dotted, &cwd);
+            assert_eq!(output.status.code(), Some(expected), "{output:?}");
+        }
+    }
+}
+
+#[test]
 fn api_std_prints_modules_and_items() {
     let output = ingot(&["api", "std.mem", "--json"], &workspace());
     assert!(output.status.success());
@@ -198,6 +236,11 @@ fn api_std_prints_modules_and_items() {
             .any(|line| string(line, "path") == "std.mem.Allocator")
     );
     assert!(items.iter().any(|line| string(line, "item") == "interface"));
+    assert!(
+        items
+            .iter()
+            .any(|line| string(line, "path") == "std.mem.&Arena" && string(line, "item") == "impl")
+    );
 }
 
 #[test]
