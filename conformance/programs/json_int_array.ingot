@@ -2,6 +2,7 @@
 //! section: 4.3, 5.2, 5.3, 5.4, 5.6, 5.7, 6, 7.2, 10, 13.1, 13.3, 14.1, 14.3, 33.1, 35
 
 import std.Env;
+import std.io.ReadErr;
 import std.list.List;
 import std.mem.AllocErr;
 import std.mem.AllocFail;
@@ -1603,11 +1604,75 @@ fn separate_buffers() {
     text.deinit();
 }
 
+// The tree owns its decoded values, so the input list can be released
+// before allocating the serialized output.
+copy enum InputErr {
+    read: from ReadErr,
+    alloc: from AllocErr,
+    parse: from ParseErr,
+}
+
+fn parse_input(env: &Env) -> Value[Heap] ! InputErr {
+    if !eq(env.args[1], "-") {
+        return try parse_value(env.args[1], env.heap);
+    }
+
+    // A short read can split a token or a UTF-8 sequence. Accumulate the
+    // raw bytes through EOF before parsing the document once.
+    var input = List[u8, Heap].init(env.heap);
+    defer { input.deinit(); }
+    var chunk: [8192]u8 = @zero;
+    loop {
+        let n = try env.stdin.read(&mut chunk[..]);
+        if n == 0 {
+            return try parse_value(input.items(), env.heap);
+        }
+        try input.extend(&chunk[..n]);
+    }
+}
+
 // Finish parsing and serialization before writing any bytes to stdout.
-fn format_json(src: []u8, heap: Heap) -> Str[Heap] ! ParseErr {
-    let tree = try parse_value(src, heap);
+fn format_json(env: &Env) -> Str[Heap] ! InputErr {
+    let tree = try parse_input(env);
     defer { tree.deinit(); }
-    return try stringify(&tree, heap);
+    return try stringify(&tree, env.heap);
+}
+
+// Diagnostics are best effort. Keep the original exit status even if
+// stderr is unavailable.
+fn report_error(env: &Env, error: InputErr) -> u8 {
+    match error {
+        .read(_) => {
+            env.stderr.write_all(
+                "jsonfmt: failed to read stdin\n",
+            ) catch _ => {};
+            return 6;
+        }
+        .parse(e) => {
+            match e {
+                .syntax(i) => {
+                    @format(
+                        env.stderr,
+                        "jsonfmt: syntax error at byte {}\n",
+                        i,
+                    ) catch _ => {};
+                    return 1;
+                }
+                .range(i) => {
+                    @format(
+                        env.stderr,
+                        "jsonfmt: numeric overflow at byte {}\n",
+                        i,
+                    ) catch _ => {};
+                    return 2;
+                }
+                .alloc(_) => {}
+            }
+        }
+        .alloc(_) => {}
+    }
+    env.stderr.write_all("jsonfmt: allocation failed\n") catch _ => {};
+    return 3;
 }
 
 pub fn main(env: &Env) -> u8 {
@@ -1622,37 +1687,10 @@ pub fn main(env: &Env) -> u8 {
         return 0;
     }
     if env.args.len > 2 {
-        env.stderr.write_all("usage: jsonfmt '<json>'\n") catch _ => {};
+        env.stderr.write_all("usage: jsonfmt '<json>' | -\n") catch _ => {};
         return 4;
     }
-    // Diagnostics are best effort. Keep the original exit status even if
-    // stderr is unavailable.
-    let text = format_json(env.args[1], env.heap) catch e => {
-        match e {
-            .syntax(i) => {
-                @format(
-                    env.stderr,
-                    "jsonfmt: syntax error at byte {}\n",
-                    i,
-                ) catch _ => {};
-                return 1;
-            }
-            .range(i) => {
-                @format(
-                    env.stderr,
-                    "jsonfmt: numeric overflow at byte {}\n",
-                    i,
-                ) catch _ => {};
-                return 2;
-            }
-            .alloc(_) => {
-                env.stderr.write_all(
-                    "jsonfmt: allocation failed\n",
-                ) catch _ => {};
-                return 3;
-            }
-        }
-    };
+    let text = format_json(env) catch e => { return report_error(env, e); };
     defer { text.deinit(); }
     @format(env.stdout, "{}\n", text.bytes()) catch _ => {
         env.stderr.write_all("jsonfmt: failed to write stdout\n") catch _ => {};

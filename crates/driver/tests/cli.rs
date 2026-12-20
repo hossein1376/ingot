@@ -442,6 +442,15 @@ fn cost_prints_diagnostics_and_filters_to_one_file() {
 
 #[test]
 fn jsonfmt_writes_one_document_or_a_diagnostic() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    fn expect(run: Output, code: i32, out: &str, err: &str) {
+        assert_eq!(run.status.code(), Some(code), "{run:?}");
+        assert_eq!(run.stdout, out.as_bytes());
+        assert_eq!(run.stderr, err.as_bytes());
+    }
+
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../conformance/programs/json_int_array.ingot");
     let dir = scratch("jsonfmt");
@@ -457,9 +466,19 @@ fn jsonfmt_writes_one_document_or_a_diagnostic() {
 
         let check = |args: &[&str], code: i32, out: &str, err: &str| {
             let run = Command::new(&exe).args(args).output().unwrap();
-            assert_eq!(run.status.code(), Some(code), "{run:?}");
-            assert_eq!(run.stdout, out.as_bytes());
-            assert_eq!(run.stderr, err.as_bytes());
+            expect(run, code, out, err);
+        };
+        let piped = |bytes: &[u8]| {
+            let mut child = Command::new(&exe)
+                .arg("-")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            // Close the input before waiting. The formatter reads through EOF.
+            child.stdin.take().unwrap().write_all(bytes).unwrap();
+            child.wait_with_output().unwrap()
         };
         check(&[], 0, "", "");
         check(
@@ -481,7 +500,50 @@ fn jsonfmt_writes_one_document_or_a_diagnostic() {
             "",
             "jsonfmt: numeric overflow at byte 4\n",
         );
-        check(&["0", "1"], 4, "", "usage: jsonfmt '<json>'\n");
+        check(&["0", "1"], 4, "", "usage: jsonfmt '<json>' | -\n");
+        check(&["-1"], 0, "-1\n", "");
+
+        expect(piped(b""), 1, "", "jsonfmt: syntax error at byte 0\n");
+        expect(piped(b"{}\0"), 1, "", "jsonfmt: syntax error at byte 2\n");
+        expect(
+            piped(b"[1, -1e999]"),
+            2,
+            "",
+            "jsonfmt: numeric overflow at byte 4\n",
+        );
+        // More than a pipeful, with a second document after a long gap.
+        // No bytes from the first document may reach stdout.
+        let mut input = b"null\n".to_vec();
+        input.resize(1 << 20, b' ');
+        expect(piped(&input), 0, "null\n", "");
+        input.push(b'0');
+        expect(
+            piped(&input),
+            1,
+            "",
+            "jsonfmt: syntax error at byte 1048576\n",
+        );
+
+        // A regular file places the first byte of 雪 immediately before the
+        // 1 MiB boundary. Decode UTF-8 only after joining the read prefixes.
+        let file = dir.join("input.json");
+        let padded = format!("{}\"雪\\u2603\"", " ".repeat((1 << 20) - 2));
+        fs::write(&file, padded).unwrap();
+        let redirected =
+            |stdin: fs::File| Command::new(&exe).arg("-").stdin(stdin).output().unwrap();
+        expect(
+            redirected(fs::File::open(&file).unwrap()),
+            0,
+            "\"雪☃\"\n",
+            "",
+        );
+        // A write-only descriptor yields a read error, distinct from EOF.
+        expect(
+            redirected(fs::File::create(dir.join("write-only")).unwrap()),
+            6,
+            "",
+            "jsonfmt: failed to read stdin\n",
+        );
 
         // A downstream reader has exited. The program should see a write
         // error, report it on the other stream and take its cleanup path.
@@ -492,8 +554,7 @@ fn jsonfmt_writes_one_document_or_a_diagnostic() {
             .stdout(writer)
             .output()
             .unwrap();
-        assert_eq!(failed.status.code(), Some(5), "{failed:?}");
-        assert_eq!(failed.stderr, b"jsonfmt: failed to write stdout\n");
+        expect(failed, 5, "", "jsonfmt: failed to write stdout\n");
     }
     fs::remove_dir_all(dir).unwrap();
 }

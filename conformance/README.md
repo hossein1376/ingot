@@ -41,8 +41,13 @@ and [borrow conflicts](borrows/match_else.ingot) in `else` arms.
 The [format checks](format/format_specs.ingot) now accept a borrowed
 writer and a handled result. The [negative cases](format/format_writer.ingot)
 reject an invalid writer, unhandled write errors and calls to the
-package-private constructor. The current compiler passes **769 of 773 cases**.
-The determinism check runs `ingot check --json` three times on 730 entries,
+package-private constructor. The [standard input cases](errors/read_stdin.ingot)
+reject direct construction of a reader, an immutable or still-borrowed
+destination and an unhandled result. The [JSON CLI tests](../crates/driver/tests/cli.rs)
+also supply pipes and redirected files to the compiled program.
+
+The current compiler passes **770 of 774 cases**.
+The determinism check runs `ingot check --json` three times on 731 entries,
 excluding standalone fix results.
 
 ## Layout

@@ -120,8 +120,8 @@ or exponent so the next parse preserves the float tag, including for
 
 ## Standard output and the JSON CLI
 
-The [JSON formatter](conformance/programs/json_int_array.ingot) takes one
-document as an argument. It releases the tree after serialization and
+The [JSON formatter](conformance/programs/json_int_array.ingot) processes
+one document per invocation. It releases the tree after serialization and
 keeps the output string alive until `@format(env.stdout, "{}\n", text.bytes())`
 finishes. Parse errors report zero-based byte offsets on standard error.
 The [CLI tests](crates/driver/tests/cli.rs) check both streams, exit
@@ -133,9 +133,22 @@ writing and passes each fragment's status to the next runtime call.
 The first failure stops output. A [formatting test](crates/driver/tests/test_cmd.rs)
 checks separate streams inside a test executable as well.
 
-The next step is reading standard input into a caller-provided buffer.
-The command currently uses `env.args` and runs its self-tests without
-arguments. General formatting and task-aware I/O are still open.
+## Standard input and buffered reading
+
+`jsonfmt -` reads a pipe or redirected file through EOF. A literal
+argument still supplies one document, and no arguments run the self-tests.
+The [reader](docs/std/plan.md#standard-input) borrows a mutable byte slice.
+It returns the number of bytes read, which can be smaller than the buffer.
+The [runtime tests](crates/driver/tests/test_cmd.rs) exercise interrupted
+reads, short reads, EOF and read errors in both native builds.
+
+`parse_input` reuses an 8 KiB array and appends each filled prefix to
+`List[u8, Heap]`. Buffering the whole document lets the existing parser
+handle tokens split across reads and report offsets from the start of
+the input. Memory use grows with document size. The tree owns the parsed
+values, so the list is released before serialization. Read failures exit
+with status 6, including after a valid prefix. The CLI writes to standard
+output only after it has read, parsed and serialized the entire document.
 
 ## Core checkpoint
 
@@ -192,7 +205,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document), emit vectors, masks and their checks, then lower kernels for `exec.seq` and `exec.simd`. Three SIMD cases and `kernels/saxpy` exercise this work. |
 | Runtime (R3–R4) | Pass the manifest's link inputs to the linker so the runtime can use stack-switch assembly. Add parking, wait queues, channels, timers, `select` and seeded scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
-| Library (R5) | Extend [standard output](docs/std/plan.md#standard-output-and-formatting) to input, buffering and the rest of §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
+| Library (R5) | Add reusable buffered stream wrappers and the rest of §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 
 ## 0. Design questions to revisit

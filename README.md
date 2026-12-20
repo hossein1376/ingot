@@ -92,13 +92,16 @@ diagnostics with fixes, cost and API reports, queries and an LSP adapter. See
 [COMPILER.md](COMPILER.md#steps) for the milestones and [LSP.md](LSP.md) for
 editor coverage.
 
-The M4 runtime supports synchronous standard output and error.
+The M4 runtime supports synchronous standard input, output and error.
+`env.stdin.read(&mut buf[..])` returns `i64 ! std.io.ReadErr`. The
+[reader](docs/std/plan.md#standard-input) can fill part of the buffer.
+With a nonempty buffer, zero means end of input.
 `env.stdout.write_all(bytes)` and `@format(env.stdout, "{}\n", n)` both
 return `void ! std.io.WriteErr`. Native `@format` and `@debug` support
 literal text, escaped braces, byte slices and decimal integers with
 plain `{}` placeholders. See [writer semantics](docs/std/plan.md#standard-output-and-formatting).
 
-On the M4, **769 of 773 [conformance cases](conformance/README.md) pass**.
+On the M4, **770 of 774 [conformance cases](conformance/README.md) pass**.
 The four remaining cases cover SIMD code generation and kernel dispatch.
 
 ## Trying it
@@ -128,15 +131,14 @@ target/fibonacci
 ```
 
 The [JSON formatter](conformance/programs/json_int_array.ingot) takes one
-JSON value as a command-line argument and writes compact JSON followed by
-a newline to standard output. Objects and arrays share a nesting limit
-of 64 levels, counting the outer container. With no arguments, the
-formatter silently tests parsing, serialization, round trips and cleanup
-on failure.
+JSON value and writes compact JSON followed by a newline. Pass `-` to
+read standard input through EOF, or pass the JSON itself as one argument.
+With no arguments, the formatter silently runs its self-tests.
 
 ```sh
 target/release/ingot build conformance/programs/json_int_array.ingot -o target/jsonfmt
-target/jsonfmt
+printf '%s\n' '{ "value": [1.2500, true] }' | target/jsonfmt -
+# {"value":[1.25,true]}
 target/jsonfmt '{ "value": 1.2500, "enabled": true }'
 # {"value":1.25,"enabled":true}
 target/jsonfmt '["hello", ["雪", "\uD83D\uDE03"], 42]'
@@ -145,11 +147,22 @@ target/jsonfmt '{"value":1e}'
 # jsonfmt: syntax error at byte 11
 ```
 
-Diagnostics go to standard error. Exit status is 0 for success, 1 for a
-syntax error or excessive depth, 2 for numeric overflow, 3 for allocation
-failure, 4 for extra arguments and 5 for a standard output failure. The
-formatter finishes parsing and serialization before writing anything.
-A write failure may leave a partial line on standard output.
+For a file, use `target/jsonfmt - < input.json`. The formatter buffers the
+whole document in memory. Empty input and a second value are syntax errors.
+Objects and arrays share a nesting limit of 64 levels, counting the outer
+container. Diagnostics on standard error use zero-based byte offsets.
+The formatter finishes reading, parsing and serializing before writing
+to standard output. A write failure may leave a partial line.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Syntax error or excessive nesting |
+| 2 | Numeric overflow |
+| 3 | Allocation failure |
+| 4 | Extra arguments |
+| 5 | Standard output failure |
+| 6 | Standard input failure |
 
 In Ingot, `parse_value(src, allocator)` returns an owned `Value` tree.
 The scalar variants are `.null`, `.boolean(bool)`, `.int(i64)`,
