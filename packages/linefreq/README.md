@@ -4,6 +4,40 @@
 Use `Table[A]` directly for other record boundaries. Both accept empty keys,
 embedded zeros and arbitrary non-UTF-8 bytes.
 
+## Command-line use
+
+Build the [standalone client](../../examples/linefreq/main.ingot) from the
+repository root. Its package is named `linefreq_cli` so it can import the
+`linefreq` library. The output flag names the executable `linefreq`.
+
+```sh
+target/release/ingot build examples/linefreq -o target/linefreq
+printf 'dog\ncat\ndog' | target/linefreq
+# 2	dog
+# 1	cat
+```
+
+Both `linefreq` and `linefreq -` read standard input. To read a file, use
+`target/linefreq - < input.txt`. Arguments are checked before reading.
+
+After EOF the program writes one row per distinct line in first-seen order.
+Each row is the decimal count, a single tab, the original key bytes and LF.
+Split on the first tab when reading the output. Tabs inside a key, CR,
+NUL and non-UTF-8 bytes pass through unchanged. Empty input writes nothing.
+
+| Status | Meaning |
+|---|---|
+| 0 | Success |
+| 2 | A count would exceed the `u64` maximum |
+| 3 | Allocation failed |
+| 4 | Invalid arguments |
+| 5 | Standard output failed |
+| 6 | Standard input failed |
+
+Errors before the output loop leave stdout empty. A write error stops
+output immediately and can leave a partial row. Diagnostics go to stderr
+when available. A failed diagnostic write preserves the original status.
+
 ## Using the package
 
 For a program under `examples/`, add the dependency to its `ingot.toml`.

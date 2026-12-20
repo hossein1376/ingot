@@ -1,0 +1,4 @@
+name = "linefreq_cli"
+
+[deps]
+linefreq = { path = "../../packages/linefreq" }

@@ -1,0 +1,48 @@
+import linefreq.StreamErr;
+import linefreq.count_lines;
+import std.Env;
+import std.mem.eq;
+
+fn diagnostic(error: StreamErr) -> (u8, []u8) from static {
+    match error {
+        .read(_) => { return (6, "linefreq: failed to read stdin\n"); }
+        .count(e) => {
+            match e {
+                .overflow => { return (2, "linefreq: count overflow\n"); }
+                .alloc(_) => { return (3, "linefreq: allocation failed\n"); }
+            }
+        }
+    }
+}
+
+// Preserve the original status even when stderr is unavailable.
+fn report(env: &Env, status: u8, message: []u8) -> u8 {
+    env.stderr.write_all(message) catch _ => {};
+    return status;
+}
+
+pub fn main(env: &Env) -> u8 {
+    if env.args.len > 2 || (env.args.len == 2 && !eq(env.args[1], "-")) {
+        return report(env, 4, "usage: linefreq [-]\n");
+    }
+
+    let table = count_lines(env.stdin, env.heap) catch e => {
+        let (status, message) = diagnostic(e);
+        return report(env, status, message);
+    };
+    defer { table.deinit(); }
+    for i in 0..table.len() {
+        let (key, count) = table.entry(i);
+        @format(env.stdout, "{}\t{}\n", count, key) catch _ => {
+            return report(env, 5, "linefreq: failed to write stdout\n");
+        };
+    }
+    return 0;
+}
+
+test "count overflow and allocation failure have distinct diagnostics" {
+    let (overflow, message) = diagnostic(.count(.overflow));
+    @assert(overflow == 2 && eq(message, "linefreq: count overflow\n"));
+    let (alloc, text) = diagnostic(.count(.alloc(.out_of_memory)));
+    @assert(alloc == 3 && eq(text, "linefreq: allocation failed\n"));
+}

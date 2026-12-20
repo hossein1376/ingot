@@ -460,7 +460,7 @@ fn pipe_through(exe: &Path, bytes: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // Both clients read through EOF before writing any output.
+    // These clients read through EOF before writing any output.
     child.stdin.take().unwrap().write_all(bytes).unwrap();
     child.wait_with_output().unwrap()
 }
@@ -618,6 +618,76 @@ fn linefreq_streams_exact_bytes_with_a_fixed_allocation_budget() {
         expect(read(fs::File::create(&file).unwrap()), 11, b"");
         fs::write(&file, format!("ok\n{}", "z".repeat(1 << 18))).unwrap();
         expect(read(fs::File::open(&file).unwrap()), 12, b"");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn linefreq_cli_preserves_bytes_and_reports_stream_failures() {
+    fn expect(run: Output, code: i32, out: &[u8], err: &str) {
+        assert_eq!(run.status.code(), Some(code), "{run:?}");
+        assert_eq!(run.stderr, err.as_bytes());
+        assert_eq!(run.stdout, out);
+    }
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/linefreq");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("linefreq");
+    let exe = dir.join("linefreq");
+    let file = dir.join("lines");
+    let long = "z".repeat(65537);
+    fs::write(&file, format!("{long}\n{}end\n{long}", "a\n".repeat(12))).unwrap();
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        expect(pipe_through(&exe, b""), 0, b"", "");
+        expect(
+            pipe_through(&exe, b"z\n\n\xff\0\t\nz\r\n\nz\n\xff\0\t"),
+            0,
+            b"2\tz\n2\t\n2\t\xff\0\t\n1\tz\r\n",
+            "",
+        );
+        let redirected = Command::new(&exe)
+            .arg("-")
+            .stdin(fs::File::open(&file).unwrap())
+            .output()
+            .unwrap();
+        expect(
+            redirected,
+            0,
+            format!("2\t{long}\n12\ta\n1\tend\n").as_bytes(),
+            "",
+        );
+
+        // Invalid arguments must win even when reading stdin would fail.
+        let unreadable = || fs::File::create(dir.join("write-only")).unwrap();
+        for args in [&["file"][..], &["-", "-"][..]] {
+            let bad = Command::new(&exe)
+                .args(args)
+                .stdin(unreadable())
+                .output()
+                .unwrap();
+            expect(bad, 4, b"", "usage: linefreq [-]\n");
+        }
+        let bad = Command::new(&exe).stdin(unreadable()).output().unwrap();
+        expect(bad, 6, b"", "linefreq: failed to read stdin\n");
+
+        // A failed diagnostic write must preserve the original status.
+        let silent = Command::new(&exe)
+            .stdin(unreadable())
+            .stderr(fs::File::open(&file).unwrap())
+            .output()
+            .unwrap();
+        expect(silent, 6, b"", "");
+
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let bad = Command::new(&exe)
+            .stdin(fs::File::open(&file).unwrap())
+            .stdout(writer)
+            .output()
+            .unwrap();
+        expect(bad, 5, b"", "linefreq: failed to write stdout\n");
     }
     fs::remove_dir_all(dir).unwrap();
 }

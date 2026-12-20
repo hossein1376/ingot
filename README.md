@@ -14,8 +14,9 @@ part of the language.
 
 The example below shows the language design. It still needs `std.simd`, file
 reading and `chunks`. For runnable examples, see
-[the word counter](conformance/programs/arena_list.ingot) and
-[the JSON formatter](examples/jsonfmt/main.ingot).
+[the word counter](conformance/programs/arena_list.ingot),
+[the JSON formatter](examples/jsonfmt/main.ingot) and
+[the line counter](examples/linefreq/main.ingot).
 
 ```ingot
 import std.Env;
@@ -180,14 +181,28 @@ target/release/ingot test packages/json
 target/release/ingot test --opt packages/json
 ```
 
-The [`linefreq` library](packages/linefreq/README.md) counts LF-delimited
-byte strings in first-seen order. [`count_lines(env.stdin, env.heap)`](packages/linefreq/README.md#streaming-lines)
-reads incrementally with an 8 KiB buffer and reuses scratch space for lines
-that cross read boundaries.
+The [`linefreq` CLI](examples/linefreq/main.ingot) counts identical lines
+from standard input. After EOF it prints each count, a tab and the original
+line in first-seen order.
+
+```sh
+target/release/ingot build examples/linefreq -o target/linefreq
+printf 'orange\npear\norange\n' | target/linefreq
+# 2	orange
+# 1	pear
+```
+
+For a file, use `target/linefreq - < input.txt`. Only LF separates lines.
+Empty lines count, a final LF is optional and CR stays in the key.
+See the [CLI contract and exit statuses](packages/linefreq/README.md#command-line-use).
+The [library](packages/linefreq/README.md#streaming-lines) reads incrementally
+with an 8 KiB buffer and reuses scratch space across reads.
 
 ```sh
 target/release/ingot test packages/linefreq
 target/release/ingot test --opt packages/linefreq
+target/release/ingot test examples/linefreq
+target/release/ingot test --opt examples/linefreq
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

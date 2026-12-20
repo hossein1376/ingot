@@ -223,9 +223,19 @@ the list and the partial table.
 
 The [package tests](packages/linefreq/tests.ingot) vary read sizes and
 inject failures during growth and at EOF. A [separate client](crates/driver/tests/data/linefreq_stream/main.ingot)
-checks real streams under a fixed allocation budget. The next milestone
-is a CLI that prints the table in first-seen order and reports input,
-counting and output failures.
+checks real streams under a fixed allocation budget.
+
+## `linefreq` phase 4. Standalone CLI
+
+The [executable](examples/linefreq/main.ingot) imports the counting
+library by path. It accepts stdin by default or with `-`, then prints
+the completed table in first-seen order. The [CLI contract](packages/linefreq/README.md#command-line-use)
+defines the byte format and exit statuses.
+
+The [driver tests](crates/driver/tests/cli.rs) exercise both native
+pipelines with binary keys, a long line, redirected input, invalid
+arguments and failed streams. The CLI's own test checks the diagnostics
+for count overflow and allocation failure.
 
 ## Core checkpoint
 

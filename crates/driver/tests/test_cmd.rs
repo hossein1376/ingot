@@ -821,6 +821,17 @@ fn linefreq_runs_its_table_and_stream_tests_in_both_pipelines() {
 }
 
 #[test]
+fn linefreq_cli_tests_counting_errors_in_both_pipelines() {
+    // Exercise overflow and allocation errors without exhausting the host.
+    let app = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/linefreq");
+    for opt in BOTH {
+        let run = ingot_test(&app, &[], opt);
+        assert_eq!(run.code, 0, "opt={opt}: {}{}", run.stdout, run.stderr);
+        assert!(int(run.summary(), "passed") > 0, "{}", run.stdout);
+    }
+}
+
+#[test]
 fn the_tests_of_a_dependency_are_not_built_or_run() {
     for opt in BOTH {
         let dir = scratch(&format!("dep-{opt}"));
