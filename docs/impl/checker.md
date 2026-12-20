@@ -119,6 +119,12 @@ incoming path, excluding paths where the enclosing variant is absent.
 Moving an aggregate transfers its nested obligations with
 it and leaves its siblings alone.
 
+An intact tuple also uses the recorded variants of its fields. In
+`(i64, ?Token)`, a known `.none` leaves no token to consume even if
+neither field has moved. If one incoming path can hold `.some(token)`,
+the obligation remains. A sibling field containing an unhandled result
+also retains its own obligation.
+
 For example, after moving the first field of `(Token, ?Token)`, the
 second field might still own a token. [Handling it on only one branch](../../conformance/ownership/nested_payload_leaked.ingot)
 can leak it. [Moving it on one branch and consuming any present token

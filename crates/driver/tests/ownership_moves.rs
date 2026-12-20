@@ -900,6 +900,93 @@ fn unused(ok: bool) -> i64 {
 }
 
 #[test]
+fn nested_result_patterns_take_the_payload_only_on_a_selected_arm() {
+    let src = [
+        TOKEN,
+        "
+copy enum Problem { read: i64, other }
+
+fn good(r: Result[(i64, ?Token), Problem]) {
+    match &r {
+        .err(.read(_)) => {}
+        else => {}
+    }
+    match r {
+        .err(.read(n)) if n == 1 => {}
+        .err(.read(_)) => {}
+        .err(.other) => {}
+        .ok((0, .none)) => {}
+        .ok((_, .some(t))) => { t.release(); }
+        .ok((_, .none)) => {}
+    }
+}
+
+fn leaked(r: Result[?Token, Problem]) {
+    match r {
+        .ok(.some(t)) => { _ = &t; }
+        .ok(.none) => {}
+        .err(_) => {}
+    }
+}
+
+fn borrowed(r: Result[i64, Problem]) {
+    match &r {
+        .ok(_) => {}
+        .err(.read(_)) => {}
+        .err(.other) => {}
+    }
+}
+",
+    ]
+    .concat();
+    expect(
+        "nested-result-patterns",
+        &src,
+        &[
+            "E1003 `t` is not consumed `t` scope_end=`.ok(.some(t)) => { _ = &t; }` fix=`\n        defer { t.release(); }`",
+            "E1003 `r` is not consumed; no consuming function `r` scope_end=`}`",
+        ],
+    );
+}
+
+#[test]
+fn intact_tuples_preserve_unknown_and_result_obligations() {
+    let src = [
+        TOKEN,
+        "
+enum Problem { bad }
+fn empty() {
+    let p: (i64, ?Token) = (0, .none);
+    _ = &p;
+}
+fn make() -> (i64, ?Token) { return (1, .some(Token.make(3))); }
+fn conditional(flag: bool) {
+    let maybe: (i64, ?Token) = if flag { (0, .none) } else { make() };
+    _ = &maybe;
+}
+fn unhandled(r: Result[i64, Problem]) {
+    let pair: (?Token, Result[i64, Problem]) = (.none, r);
+    _ = &pair;
+}
+fn nominal(t: Token) {
+    let live: (?Token, Token) = (.none, t);
+    _ = &live;
+}
+",
+    ]
+    .concat();
+    expect(
+        "intact-tuples",
+        &src,
+        &[
+            "E1003 `maybe` is not consumed; no consuming function `maybe` scope_end=`}`",
+            "E1003 `pair` is not consumed; no consuming function `pair` scope_end=`}`",
+            "E1003 `live` is not consumed; no consuming function `live` scope_end=`}`",
+        ],
+    );
+}
+
+#[test]
 fn only_a_result_obligates_every_variant() {
     let src = "\
 linear struct Token { id: i32 }

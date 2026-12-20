@@ -332,7 +332,11 @@ Lowering must do the following, because the checker's rules are stated on the re
   variants `π` may hold. They are no-ops for every phase but 9, which uses them for
   linear enums (checker.md §3). In a by-value tag test of a `T ! E`, the chosen block
   moves the variant's payload even when it is `Copy` or matched by `_`, since that move
-  is what consumes the result.
+  is what consumes the result. For a nested pattern such as `.err(.read(e))`,
+  the compiler moves the whole error into an arm-local temporary after the
+  pattern and guard succeed. It then destructures that temporary. Any linear
+  values inside the error still need consuming. A borrowed match leaves the
+  original result available.
 * **`for`** over a range, array or slice becomes a counted loop with no check on the
   element access. Over an `Iter` it becomes a loop of `next` calls. A `for` over
   `[]mut T` reborrows the iterand once for the whole loop; each item holds that loan and

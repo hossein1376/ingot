@@ -1341,7 +1341,7 @@ impl<'a> Cx<'a> {
     }
 
     fn obligation(&mut self, flow: &Flow, path: &PathKey, ty: TypeId, depth: u32) -> bool {
-        if depth > 64 || flow.poisoned_covering(path) {
+        if flow.poisoned_covering(path) {
             return false;
         }
         let st = flow.effective(path).0;
@@ -1354,7 +1354,17 @@ impl<'a> Cx<'a> {
                 None => !path.proj.is_empty() && self.counts_linear(ty),
             };
         }
-        if self.split(flow, path) {
+        // An intact tuple can hold only absent variants, e.g. (0, .none)
+        // of type (i64, ?Token). Follow known field facts even before the
+        // first move, retaining obligations for every unknown sibling.
+        let tuple_facts = matches!(self.kind_ref(ty), TyKind::Tuple(_))
+            && flow
+                .live
+                .range(path.clone()..)
+                .next()
+                .is_some_and(|(key, _)| under(path, key));
+        // At the recursion limit conservatively retain the type's obligation.
+        if depth < 64 && (tuple_facts || self.split(flow, path)) {
             for (step, fty) in self.children(ty) {
                 if self.obligation(flow, &path.push(step), fty, depth + 1) {
                     return true;

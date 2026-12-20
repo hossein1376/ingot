@@ -3474,12 +3474,27 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             Some(i) => i.clone(),
             None => return,
         };
-        let place = Self::apply_derefs(place, info.derefs);
         // A by-value tag test of `T ! E` moves the chosen payload, even when it is
         // `Copy` or `_` (pipeline.md §5). `match &r` looks through a dereference, so
         // it stays a copy.
         let force = self.by_value_result_payload(&place);
-        match &self.pkg.pat(pat).kind {
+        let pat = self.pkg.pat(pat);
+        // A nested pattern can read only part of the payload or bind nothing.
+        // After all tests and the guard succeed, take the whole payload into
+        // the arm's storage, then destructure it with its own move obligations.
+        // A binding or wildcard below already takes the whole payload directly.
+        let place = if force && !matches!(pat.kind, PatKind::Bind { .. } | PatKind::Wild) {
+            let Some(ty) = self.cfg_place_ty(&place) else {
+                self.fail("a result payload with no type");
+                return;
+            };
+            let taken = self.snapshot(Operand::Place(place, PlaceUse::Move), ty, pat.span);
+            self.place_of_operand(taken, ty, pat.span)
+        } else {
+            place
+        };
+        let place = Self::apply_derefs(place, info.derefs);
+        match &pat.kind {
             PatKind::Wild => {
                 if force {
                     self.emit(StmtKind::Use(Operand::Place(place, PlaceUse::Move)));
