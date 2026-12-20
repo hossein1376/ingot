@@ -1,0 +1,4 @@
+name = "pcmstat_stream"
+
+[deps]
+pcmstat = { path = "../../../../../packages/pcmstat" }

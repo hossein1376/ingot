@@ -205,6 +205,15 @@ target/release/ingot test examples/linefreq
 target/release/ingot test --opt examples/linefreq
 ```
 
+The [`pcmstat` library](packages/pcmstat/README.md) streams raw mono
+signed 16-bit little-endian audio. It computes sample count, peak, RMS
+and rail hits with a fixed buffer and an exact integer sum of squares.
+
+```sh
+target/release/ingot test packages/pcmstat
+target/release/ingot test --opt packages/pcmstat
+```
+
 Run the standard library tests, formatting check and conformance suite together.
 
 ```sh

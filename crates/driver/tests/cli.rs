@@ -693,6 +693,63 @@ fn linefreq_cli_preserves_bytes_and_reports_stream_failures() {
 }
 
 #[test]
+fn pcmstat_matches_a_wide_integer_reference_in_both_pipelines() {
+    fn compare(exe: &Path, samples: impl IntoIterator<Item = i16>) {
+        let mut bytes = Vec::new();
+        let mut peak = 0;
+        let mut energy = 0u128;
+        let mut rails = 0;
+        for sample in samples {
+            bytes.extend(sample.to_le_bytes());
+            peak = peak.max(sample.unsigned_abs());
+            energy += u128::from(sample.unsigned_abs()).pow(2);
+            if matches!(sample, i16::MIN | i16::MAX) {
+                rails += 1;
+            }
+        }
+        let count = bytes.len() / 2;
+        let peak = f64::from(peak) / 32768.0;
+        let rms = if count == 0 {
+            0.0
+        } else {
+            (energy as f64 / count as f64).sqrt() / 32768.0
+        };
+        let expected = format!("{count} {} {} {rails}\n", peak.to_bits(), rms.to_bits());
+        let run = pipe_through(exe, &bytes);
+        assert!(run.status.success() && run.stderr.is_empty(), "{run:?}");
+        assert_eq!(stdout(&run), expected, "samples={count}");
+    }
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pcmstat_stream");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("pcmstat");
+    let exe = dir.join("stream");
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        compare(&exe, []);
+        compare(&exe, [0, -1, 0x1234, -0x4321]);
+        compare(&exe, [i16::MAX, -i16::MAX]);
+        compare(&exe, i16::MIN..=i16::MAX);
+        // At 2^53, adding each of the final unit squares directly to an
+        // f64 accumulator would lose all three. The exact sum rounds up.
+        compare(
+            &exe,
+            std::iter::repeat_n(i16::MIN, 1 << 23).chain([1, 1, 1]),
+        );
+
+        let odd = pipe_through(&exe, &[0; 8193]);
+        assert_eq!(odd.status.code(), Some(12), "{odd:?}");
+        assert!(odd.stdout.is_empty() && odd.stderr.is_empty());
+        let input = fs::File::create(dir.join("write-only")).unwrap();
+        let bad = Command::new(&exe).stdin(input).output().unwrap();
+        assert_eq!(bad.status.code(), Some(11), "{bad:?}");
+        assert!(bad.stdout.is_empty() && bad.stderr.is_empty());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn building_for_another_target_is_not_implemented() {
     let dir = package(
         "build-target",

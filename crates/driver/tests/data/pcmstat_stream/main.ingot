@@ -1,0 +1,24 @@
+import pcmstat.analyze;
+import std.Env;
+import std.io.WriteErr;
+
+// Compare the exact binary64 results with the driver's reference without
+// depending on the precision of decimal formatting.
+pub fn main(env: &Env) -> u8 ! WriteErr {
+    let stats = analyze(env.stdin) catch e => {
+        match e {
+            .read(_) => { return 11; }
+            .truncated => { return 12; }
+            .overflow => { return 13; }
+        }
+    };
+    try @format(
+        env.stdout,
+        "{} {} {} {}\n",
+        stats.samples,
+        @bits(u64, stats.peak),
+        @bits(u64, stats.rms),
+        stats.rail_hits,
+    );
+    return 0;
+}

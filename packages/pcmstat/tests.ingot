@@ -1,0 +1,109 @@
+import pcmstat.AnalyzeErr;
+import pcmstat.Stats;
+import pcmstat.analyze_with;
+import std.io.ReadErr;
+
+fn scripted(input: []u8, width: i64, fail_at_end: bool) -> Stats ! AnalyzeErr {
+    var at: i64 = 0;
+    let read = fn [input, width, fail_at_end, &mut at](
+        buf: []mut u8,
+    ) -> i64 ! ReadErr {
+        if at.* == input.len && fail_at_end {
+            fail .failed;
+        }
+        var n: i64 = 0;
+        while n < width && n < buf.len && at.* < input.len {
+            buf[n] = input[at.*];
+            at.* += 1;
+            n += 1;
+        }
+        return n;
+    };
+    return try analyze_with(read);
+}
+
+test "empty input, silence and a single little-endian sample" {
+    let empty = try scripted("", 1, false);
+    @assert(empty.samples == 0 && empty.rail_hits == 0);
+    @assert(empty.peak == 0.0 && empty.rms == 0.0);
+
+    let zero: [4]u8 = @zero;
+    let silence = try scripted(&zero[..], 1, false);
+    @assert(silence.samples == 2 && silence.rail_hits == 0);
+    @assert(silence.peak == 0.0 && silence.rms == 0.0);
+
+    let bytes = [2]u8.{ 0x34, 0x12 };
+    let tone = try scripted(&bytes[..], 1, false);
+    @assert(tone.samples == 1 && tone.rail_hits == 0);
+    @assert(tone.peak == 4660.0 / 32768.0 && tone.rms == tone.peak);
+}
+
+test "all first splits preserve signed magnitudes and both rail counts" {
+    // 0, -32768, +32767, -1, 1, -32767, -2, 258, 32766.
+    let bytes = [18]u8.{
+        0,
+        0,
+        0,
+        128,
+        255,
+        127,
+        255,
+        255,
+        1,
+        0,
+        1,
+        128,
+        254,
+        255,
+        2,
+        1,
+        254,
+        127,
+    };
+    for width in 1..bytes.len + 1 {
+        let stats = try scripted(&bytes[..], width, false);
+        @assert(stats.samples == 9 && stats.rail_hits == 2);
+        @assert(stats.peak == 1.0);
+        @assert(stats.rms == @sqrt(4294771728.0 / 9.0) / 32768.0);
+    }
+    let positive = try scripted(&bytes[4..6], 2, false);
+    @assert(positive.rail_hits == 1 && positive.peak == 32767.0 / 32768.0);
+}
+
+test "full buffers and odd reads give the same full-scale RMS" {
+    var bytes: [16386]u8 = @zero;
+    for i in 0..8193 {
+        bytes[2 * i + 1] = 128;
+    }
+    for width in 8191..8193 {
+        let stats = try scripted(&bytes[..], width, false);
+        @assert(stats.samples == 8193 && stats.rail_hits == 8193);
+        @assert(stats.peak == 1.0 && stats.rms == 1.0);
+    }
+}
+
+test "EOF truncates odd byte counts but a read failure remains a read error" {
+    let bytes = [5]u8.{ 1, 2, 3, 4, 5 };
+    for n in 0..6 {
+        if n % 2 == 1 {
+            match scripted(&bytes[..n], 3, false) {
+                .ok(_) => { @panic("expected truncated sample"); }
+                .err(e) => {
+                    match e {
+                        .truncated => {}
+                        else => { @panic("wrong EOF error"); }
+                    }
+                }
+            }
+        }
+        match scripted(&bytes[..n], 1, true) {
+            .ok(_) => { @panic("expected read error"); }
+            .err(e) => {
+                match e {
+                    .read(r) => { @assert(r == .failed); }
+                    else => { @panic("wrong read error"); }
+                }
+            }
+        }
+    }
+}

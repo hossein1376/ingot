@@ -237,6 +237,19 @@ pipelines with binary keys, a long line, redirected input, invalid
 arguments and failed streams. The CLI's own test checks the diagnostics
 for count overflow and allocation failure.
 
+## `pcmstat` phase 1. Scalar audio analysis
+
+The [scalar analyzer](packages/pcmstat/README.md) reads mono signed 16-bit
+little-endian samples through EOF. It counts samples and rail hits and
+computes normalized peak and RMS. Exact integer accumulation keeps the
+result independent of short reads and gives future SIMD code a reference.
+The two-byte loop guard lets the compiler remove both sample bounds checks.
+
+The [driver test](crates/driver/tests/cli.rs) compares both native builds
+with an independent Rust implementation. It covers the full sample range
+and a stream whose sum of squares crosses 2⁵³, where adding individual
+unit squares to a floating-point total would lose them.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

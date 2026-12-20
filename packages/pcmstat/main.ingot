@@ -1,0 +1,179 @@
+// Statistics for raw mono signed 16-bit little-endian PCM.
+import std.io.ReadErr;
+import std.io.Reader;
+
+pub copy enum AnalyzeErr {
+    read: from ReadErr,
+    truncated,
+    overflow,
+}
+
+pub copy struct Stats {
+    pub samples: u64,
+    pub peak: f64,
+    pub rms: f64,
+    pub rail_hits: u64,
+}
+
+/// Read through EOF without allocating. Peak and RMS use 32768 as full
+/// scale. Both -32768 and +32767 count as rail hits. Empty input yields
+/// all zeros. A trailing byte without a high byte is a truncated sample.
+pub fn analyze(reader: &Reader) -> Stats ! AnalyzeErr {
+    let read = fn [reader](buf: []mut u8) -> i64 ! ReadErr {
+        return try reader.read(buf);
+    };
+    return try analyze_with(read);
+}
+
+// The callback follows Reader.read, including short reads and EOF.
+pub(pkg) fn analyze_with[F: FnMut([]mut u8) -> i64 ! ReadErr](
+    read: F,
+) -> Stats ! AnalyzeErr {
+    var totals: Totals = @zero;
+    var buf: [8192]u8 = @zero;
+    var pending: i64 = 0;
+    loop {
+        let n = try read(&mut buf[pending..]);
+        if n == 0 {
+            if pending != 0 {
+                fail .truncated;
+            }
+            return totals.finish();
+        }
+        let filled = pending + n;
+        let complete = filled - filled % 2;
+        try totals.add(&buf[..complete]);
+        // Save the low byte of a split sample immediately before the next read.
+        pending = filled - complete;
+        if pending != 0 {
+            buf[0] = buf[complete];
+        }
+    }
+}
+
+struct Totals {
+    samples: u64,
+    peak: u32,
+    rail_hits: u64,
+    sum_hi: u64,
+    sum_lo: u64,
+}
+
+impl Totals {
+    // A complete prefix of the read buffer contains at most 4096 samples.
+    // Each square is at most 2^30, so the subtotal is at most 2^42.
+    fn add(self: &mut Totals, bytes: []u8) -> void ! AnalyzeErr {
+        let count = bytes.len / 2;
+        let next = self.samples +% @narrow(u64, count);
+        if next < self.samples {
+            fail .overflow;
+        }
+        self.samples = next;
+        var subtotal: u64 = 0;
+        var i: i64 = 0;
+        while i + 2 <= bytes.len {
+            let word = (bytes[i] as u32) | ((bytes[i + 1] as u32) << 8);
+            // Two's-complement magnitude in u32, including abs(-32768).
+            let magnitude: u32 = if word < 0x8000 {
+                word
+            } else {
+                0x10000 - word
+            };
+            if magnitude > self.peak {
+                self.peak = magnitude;
+            }
+            if word == 0x8000 || word == 0x7fff {
+                self.rail_hits += 1;
+            }
+            subtotal += (magnitude * magnitude) as u64;
+            i += 2;
+        }
+
+        // The full stream needs at most 94 bits: fewer than 2^64 samples
+        // times 2^30. Only the low limb can wrap, once per subtotal.
+        self.sum_lo +%= subtotal;
+        if self.sum_lo < subtotal {
+            self.sum_hi += 1;
+        }
+    }
+
+    fn finish(self: Totals) -> Stats {
+        if self.samples == 0 {
+            return @zero;
+        }
+        let sum = square_sum(self.sum_hi, self.sum_lo);
+        return Stats.{
+            samples: self.samples,
+            peak: (self.peak as f64) / 32768.0,
+            rms: @sqrt(sum / @nearest(f64, self.samples)) / 32768.0,
+            rail_hits: self.rail_hits,
+        };
+    }
+}
+
+// Round the exact sum once. Shift at most 30 places to fit it in u64,
+// preserving any discarded one bit in bit 0. This sticky bit lies below
+// the 53 significant bits and the rounding bit, so ties stay distinguishable.
+fn square_sum(high: u64, low: u64) -> f64 {
+    var hi = high;
+    var lo = low;
+    var scale = 1.0;
+    while hi != 0 {
+        lo = (hi << 63) | (lo >> 1) | (lo & 1);
+        hi = hi >> 1;
+        scale *= 2.0;
+    }
+    return @nearest(f64, lo) * scale;
+}
+
+test "one full-scale square carries into the upper limb" {
+    // 2^34 - 1 negative full-scale samples.
+    let n: u64 = (1 << 34) - 1;
+    var totals = Totals.{
+        samples: n,
+        peak: 32768,
+        rail_hits: n,
+        sum_hi: 0,
+        sum_lo: 0xffff_ffff_c000_0000,
+    };
+    let sample = [2]u8.{ 0, 128 };
+    try totals.add(&sample[..]);
+    @assert(totals.sum_lo == 0 && totals.sum_hi == 1);
+    let stats = totals.finish();
+    @assert(stats.rms == 1.0 && stats.samples == n + 1);
+}
+
+test "sample count reaches the u64 limit before reporting overflow" {
+    let limit: u64 = 0xffff_ffff_ffff_ffff;
+    var totals = Totals.{
+        samples: limit - 1,
+        peak: 32768,
+        rail_hits: limit - 1,
+        sum_hi: 0x3fff_ffff,
+        sum_lo: 0xffff_ffff_8000_0000,
+    };
+    let sample = [2]u8.{ 0, 128 };
+    try totals.add(&sample[..]);
+    match totals.add(&sample[..]) {
+        .ok(_) => { @panic("expected overflow"); }
+        .err(e) => {
+            match e {
+                .overflow => {}
+                else => { @panic("unexpected stream error"); }
+            }
+        }
+    }
+    let stats = totals.finish();
+    @assert(stats.samples == limit && stats.rail_hits == limit);
+    @assert(stats.peak == 1.0 && stats.rms == 1.0);
+}
+
+test "rounding a 94-bit square sum distinguishes ties from nearby values" {
+    // At 2^93 adjacent f64 values are 2^41 apart.
+    let hi: u64 = 1 << 29;
+    let half: u64 = 1 << 40;
+    @assert(@bits(u64, square_sum(hi, half)) == 0x45c0_0000_0000_0000);
+    @assert(@bits(u64, square_sum(hi, half + 1)) == 0x45c0_0000_0000_0001);
+    @assert(@bits(u64, square_sum(hi, 3 * half - 1)) == 0x45c0_0000_0000_0001);
+    @assert(@bits(u64, square_sum(hi, 3 * half)) == 0x45c0_0000_0000_0002);
+}
