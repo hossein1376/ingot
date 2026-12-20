@@ -120,11 +120,11 @@ target/release/ingot build conformance/borrows/reservation_loop_growth.ingot -o 
 target/fibonacci
 ```
 
-The [JSON example](conformance/programs/json_int_array.ingot) accepts
-one JSON array containing strings, signed 64-bit decimal integers and
-nested arrays. It allows 64 levels including the outer array. Without
-arguments it tests parsing, serialization, round trips and cleanup on
-failure. Pass a quoted array to validate it.
+The [JSON example](conformance/programs/json_int_array.ingot) validates
+one object, array, string, integer, boolean or `null`. Numbers are limited
+to signed 64-bit decimal integers. Objects and arrays share a nesting limit
+of 64 levels, counting the outer container. Without arguments the example
+tests parsing, serialization, round trips and cleanup on failure.
 
 ```sh
 target/release/ingot build conformance/programs/json_int_array.ingot -o target/json_int_array
@@ -132,18 +132,25 @@ target/json_int_array
 target/json_int_array '[-9223372036854775808, 0, 42]'
 target/json_int_array '[[1, 2], [], -4, [[5], 6]]'
 target/json_int_array '["hello", ["雪", "\uD83D\uDE03"], 42]'
+target/json_int_array '{"enabled":true,"limits":[1,2,null],"options":{}}'
+target/json_int_array 'false'
 ```
 
 The validator is silent. Its exit status is 0 for success, 1 for syntax
 or excessive depth, 2 for an out-of-range integer, 3 for allocation failure
 and 4 for extra arguments.
 
-In Ingot, `parse_nested(src, allocator)` returns an owned `Value` tree.
-An `.array` holds a list of children, an `.int` holds an `i64`, and a
-`.string` holds a `JsonString`. Its `bytes()` method borrows the decoded
-UTF-8 bytes. You can reuse the input immediately and release the entire
-tree with `tree.deinit()`. The flat `parse` function accepts only arrays of integers.
-Both parsers report zero-based byte offsets for syntax and range errors.
+In Ingot, `parse_value(src, allocator)` returns an owned `Value` tree.
+The scalar variants are `.null`, `.boolean(bool)`, `.int(i64)` and
+`.string(JsonString)`. An `.array` holds a list of children.
+An `.object` holds a list of `Member` values in input order, including
+duplicate keys. Each member owns a `JsonString` key and a `Value`. Use
+`member.key.bytes()` to borrow the decoded UTF-8 bytes. You can reuse
+the input immediately and release the entire tree with `tree.deinit()`.
+
+`parse_nested` requires an array at the root and allows any supported
+value inside it. The flat `parse` function accepts only arrays of integers.
+All three report zero-based byte offsets for syntax and range errors.
 
 `stringify(&tree, allocator)` borrows the tree and returns an owned
 `Str` containing compact JSON. The output allocator can differ from the
@@ -151,11 +158,11 @@ tree's allocator. The following example releases the tree before reading
 the output. The enclosing function can propagate `ParseErr`.
 
 ```ingot
-let tree = try parse_nested(" [ 1, [-0, 2], \"\\u96ea\" ] ", heap);
+let tree = try parse_value("{ \"ok\": true, \"data\": [-0, null, \"\\u96ea\"] }", heap);
 errdefer { tree.deinit(); }
 let text = try stringify(&tree, heap);
 tree.deinit();
-@assert(text.eq("[1,[0,2],\"雪\"]"));
+@assert(text.eq("{\"ok\":true,\"data\":[0,null,\"雪\"]}"));
 text.deinit();
 ```
 

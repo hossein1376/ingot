@@ -82,19 +82,19 @@ fn opening(src: []u8) -> i64 ! ParseErr {
     return i;
 }
 
-/// Return the offset of the next element or the closing bracket. Once a
-/// comma has been consumed another element is mandatory.
-fn next_item(src: []u8, at: i64, first: bool) -> i64 ! ParseErr {
+/// Find the next element, member or closing delimiter. A comma must be
+/// followed by another item.
+fn next_item(src: []u8, at: i64, first: bool, close: u8) -> i64 ! ParseErr {
     var i = skip_space(src, at);
     if i == src.len {
         fail .syntax(i);
     }
-    if !first && src[i] != ']' {
+    if !first && src[i] != close {
         if src[i] != ',' {
             fail .syntax(i);
         }
         i = skip_space(src, i + 1);
-        if i == src.len || src[i] == ']' {
+        if i == src.len || src[i] == close {
             fail .syntax(i);
         }
     }
@@ -112,13 +112,13 @@ fn finish(src: []u8, at: i64) -> void ! ParseErr {
 /// and must deinit it. The list retains the allocator but no input bytes.
 pub fn parse[A: Allocator](src: []u8, a: A) -> List[i64, A] ! ParseErr from a {
     let start = try opening(src);
-    var i = try next_item(src, start + 1, true);
+    var i = try next_item(src, start + 1, true, ']');
     var values = List[i64, A].init(a);
     errdefer { values.deinit(); }
     while src[i] != ']' {
         let item = try integer(src, i);
         try values.push(item.0);
-        i = try next_item(src, item.1, false);
+        i = try next_item(src, item.1, false, ']');
     }
     try finish(src, i + 1);
     return values;
@@ -289,21 +289,38 @@ fn read_string[A: Allocator](
     }
 }
 
-/// Count the outermost array as one. Limit both parsing and cleanup recursion.
+/// Arrays and objects each count as one level. Scalars add no depth.
 pub const max_depth: i64 = 64;
 
 pub enum Value[A: Allocator] {
+    null,
+    boolean: bool,
     int: i64,
     string: JsonString[A],
     array: List[Value[A], A],
+    object: List[Member[A], A],
+}
+
+/// An object preserves all its members in order, including duplicate names.
+pub linear struct Member[A: Allocator] {
+    pub key: JsonString[A],
+    pub value: Value[A],
+}
+
+impl[A: Allocator] Member[A] {
+    pub fn deinit(self: Member[A]) {
+        self.key.deinit();
+        self.value.deinit();
+    }
 }
 
 impl[A: Allocator] Value[A] {
     pub fn deinit(self: Value[A]) {
         match self {
-            .int(_) => {}
+            .null | .boolean(_) | .int(_) => {}
             .string(s) => { s.deinit(); }
             .array(items) => { deinit_array(items); }
+            .object(members) => { deinit_object(members); }
         }
     }
 }
@@ -312,49 +329,144 @@ fn deinit_array[A: Allocator](items: List[Value[A], A]) {
     items.deinit_with(fn [](child: Value[A]) { child.deinit(); });
 }
 
-/// Read one element at start and return the offset past its final byte.
+fn deinit_object[A: Allocator](members: List[Member[A], A]) {
+    members.deinit_with(fn [](member: Member[A]) { member.deinit(); });
+}
+
+fn read_array[A: Allocator](
+    src: []u8,
+    start: i64,
+    depth: i64,
+    a: A,
+) -> (Value[A], i64) ! ParseErr from a {
+    var i = try next_item(src, start + 1, true, ']');
+    var items = List[Value[A], A].init(a);
+    errdefer { deinit_array(items); }
+    while src[i] != ']' {
+        let (child, end) = try element(src, i, depth, a);
+        items.push_or_return(child) catch f => {
+            let AllocFail[Value[A]].{ error, value } = f;
+            value.deinit();
+            fail .alloc(error);
+        };
+        i = try next_item(src, end, false, ']');
+    }
+    return (.array(items), i + 1);
+}
+
+fn read_member[A: Allocator](
+    src: []u8,
+    start: i64,
+    depth: i64,
+    a: A,
+) -> (Member[A], i64) ! ParseErr from a {
+    if src[start] != '"' {
+        fail .syntax(start);
+    }
+    let (key, end) = try read_string(src, start, a);
+    errdefer { key.deinit(); }
+    let colon = skip_space(src, end);
+    if colon == src.len || src[colon] != ':' {
+        fail .syntax(colon);
+    }
+    let (value, next) = try element(src, skip_space(src, colon + 1), depth, a);
+    return (Member[A].{ key: key, value: value }, next);
+}
+
+fn read_object[A: Allocator](
+    src: []u8,
+    start: i64,
+    depth: i64,
+    a: A,
+) -> (Value[A], i64) ! ParseErr from a {
+    var i = try next_item(src, start + 1, true, '}');
+    var members = List[Member[A], A].init(a);
+    errdefer { deinit_object(members); }
+    while src[i] != '}' {
+        let (member, end) = try read_member(src, i, depth, a);
+        members.push_or_return(member) catch f => {
+            let AllocFail[Member[A]].{ error, value } = f;
+            value.deinit();
+            fail .alloc(error);
+        };
+        i = try next_item(src, end, false, '}');
+    }
+    return (.object(members), i + 1);
+}
+
+fn literal(src: []u8, start: i64, word: []u8) -> i64 ! ParseErr {
+    var i = start;
+    for c in word {
+        if i == src.len || src[i] != c {
+            fail .syntax(i);
+        }
+        i += 1;
+    }
+    return i;
+}
+
+/// Read one value and return the offset past it. Depth counts the
+/// containers enclosing this value.
 fn element[A: Allocator](
     src: []u8,
     start: i64,
     depth: i64,
     a: A,
 ) -> (Value[A], i64) ! ParseErr from a {
-    if src[start] == '"' {
-        let (s, end) = try read_string(src, start, a);
-        return (.string(s), end);
-    }
-    if src[start] != '[' {
-        let (n, end) = try integer(src, start);
-        return (.int(n), end);
-    }
-    if depth > max_depth {
+    if start == src.len {
         fail .syntax(start);
     }
-    var i = try next_item(src, start + 1, true);
-    var items = List[Value[A], A].init(a);
-    errdefer { deinit_array(items); }
-    while src[i] != ']' {
-        let (child, end) = try element(src, i, depth + 1, a);
-        items.push_or_return(child) catch f => {
-            let AllocFail[Value[A]].{ error, value } = f;
-            value.deinit();
-            fail .alloc(error);
-        };
-        i = try next_item(src, end, false);
+    let c = src[start];
+    match c {
+        'n' => { return (.null, try literal(src, start, "null")); }
+        't' => { return (.boolean(true), try literal(src, start, "true")); }
+        'f' => { return (.boolean(false), try literal(src, start, "false")); }
+        '"' => {
+            let (s, end) = try read_string(src, start, a);
+            return (.string(s), end);
+        }
+        '[' | '{' => {
+            if depth == max_depth {
+                fail .syntax(start);
+            }
+            if c == '[' {
+                return try read_array(src, start, depth + 1, a);
+            }
+            return try read_object(src, start, depth + 1, a);
+        }
+        else => {
+            let (n, end) = try integer(src, start);
+            return (.int(n), end);
+        }
     }
-    return (.array(items), i + 1);
 }
 
-/// Parse an array of integers, strings and nested arrays. Call deinit on the result.
+fn document[A: Allocator](
+    src: []u8,
+    start: i64,
+    a: A,
+) -> Value[A] ! ParseErr from a {
+    let (root, end) = try element(src, start, 0, a);
+    errdefer { root.deinit(); }
+    try finish(src, end);
+    return root;
+}
+
+/// Parse one JSON value. Numbers must be decimal i64 integers. The caller
+/// owns the tree and must deinit it. Only the allocator is retained.
+pub fn parse_value[A: Allocator](
+    src: []u8,
+    a: A,
+) -> Value[A] ! ParseErr from a {
+    return try document(src, skip_space(src, 0), a);
+}
+
+/// Like parse_value, but require an array at the root.
 pub fn parse_nested[A: Allocator](
     src: []u8,
     a: A,
 ) -> Value[A] ! ParseErr from a {
-    let start = try opening(src);
-    let (root, end) = try element(src, start, 1, a);
-    errdefer { root.deinit(); }
-    try finish(src, end);
-    return root;
+    return try document(src, try opening(src), a);
 }
 
 fn write_integer[B: Allocator](out: &mut Str[B], n: i64) -> void ! AllocErr {
@@ -412,6 +524,14 @@ fn write_value[A: Allocator, B: Allocator](
     value: &Value[A],
 ) -> void ! AllocErr {
     match value {
+        .null => { try out.append("null"); }
+        .boolean(b) => {
+            if b.* {
+                try out.append("true");
+            } else {
+                try out.append("false");
+            }
+        }
         .int(n) => { try write_integer(out, n.*); }
         .string(s) => { try write_string(out, s.bytes()); }
         .array(items) => {
@@ -423,6 +543,19 @@ fn write_value[A: Allocator, B: Allocator](
                 try write_value(out, items.get(i));
             }
             try out.push(']');
+        }
+        .object(members) => {
+            try out.push('{');
+            for i in 0..members.len() {
+                if i != 0 {
+                    try out.push(',');
+                }
+                let member = members.get(i);
+                try write_string(out, member.key.bytes());
+                try out.push(':');
+                try write_value(out, &member.value);
+            }
+            try out.push('}');
         }
     }
 }
@@ -597,7 +730,7 @@ fn nested_error(heap: Heap, src: []u8, budget: i64) -> ParseErr {
         allocations: &allocations,
         frees: &frees,
     };
-    let tree = parse_nested(src, a) catch e => {
+    let tree = parse_value(src, a) catch e => {
         @assert(allocations.load(.relaxed) == budget);
         @assert(frees.load(.relaxed) == budget);
         return e;
@@ -782,6 +915,131 @@ fn string_checks(heap: Heap) {
     bad_string(heap, "[\"\xf0\x90\x80", 5);
 }
 
+fn value_syntax(heap: Heap, src: []u8, pos: i64, budget: i64) {
+    match nested_error(heap, src, budget) {
+        .syntax(i) => { @assert(i == pos); }
+        _ => { @panic("expected syntax error"); }
+    }
+}
+
+fn compact(heap: Heap, src: []u8, expected: []u8) {
+    let root = parse_value(src, heap) catch _ => { @panic("valid JSON"); };
+    let text = stringify(&root, heap) catch _ => { @panic("write value"); };
+    root.deinit();
+    @assert(text.eq(expected));
+    text.deinit();
+}
+
+fn object_checks(heap: Heap) {
+    compact(heap, " \tnull\n", "null");
+    compact(heap, "true", "true");
+    compact(heap, "false", "false");
+    compact(heap, "-0", "0");
+    compact(heap, "\"\\u00e9\"", "\"é\"");
+    compact(heap, "{ }", "{}");
+    syntax("[{}]", 1, heap);
+    match parse_nested(" {}", heap) {
+        .ok(tree) => {
+            tree.deinit();
+            @panic("expected array root");
+        }
+        .err(e) => {
+            match e {
+                .syntax(i) => { @assert(i == 1); }
+                _ => { @panic("expected syntax error"); }
+            }
+        }
+    }
+
+    // The third key decodes to the same name as the first. Keep both.
+    let src = "{ \"x\" : 1, \"\":null, \"\\u0078\":true, \"\\n\":false, \"tail\":{\"\\u00E9\":[\"v\"]} }";
+    let expected = "{\"x\":1,\"\":null,\"x\":true,\"\\n\":false,\"tail\":{\"é\":[\"v\"]}}";
+    let allocations = Atomic[i64].init(0);
+    let frees = Atomic[i64].init(0);
+    let a = Tracked.{
+        heap: heap,
+        budget: 10,
+        allocations: &allocations,
+        frees: &frees,
+    };
+    var root = parse_value(src, a) catch _ => { @panic("object"); };
+    match &root {
+        .object(members) => {
+            @assert(members.len() == 5);
+            @assert(eq(members.get(0).key.bytes(), "x"));
+            @assert(number(&members.get(0).value) == 1);
+            @assert(eq(members.get(2).key.bytes(), "x"));
+        }
+        _ => { @panic("expected object"); }
+    }
+    let text = stringify(&root, heap) catch _ => { @panic("write object"); };
+    // Move the nested value out while leaving a valid object behind.
+    let tail = match &mut root {
+        .object(members) => @replace(&mut members.get_mut(4).value, .null),
+        _ => @panic("expected object"),
+    };
+    let updated = stringify(&root, heap) catch _ => {
+        @panic("updated object");
+    };
+    root.deinit();
+    @assert(
+        updated.eq(
+            "{\"x\":1,\"\":null,\"x\":true,\"\\n\":false,\"tail\":null}",
+        ),
+    );
+    updated.deinit();
+    let part = stringify(&tail, heap) catch _ => { @panic("extracted value"); };
+    tail.deinit();
+    @assert(part.eq("{\"é\":[\"v\"]}"));
+    part.deinit();
+    @assert(allocations.load(.relaxed) == 10 && frees.load(.relaxed) == 10);
+    @assert(text.eq(expected));
+    compact(heap, text.bytes(), expected);
+    text.deinit();
+
+    // Growth at budget 9 rejects a complete fifth member. Its key, nested
+    // object, array and string all need releasing alongside the first four.
+    for budget in 0..10 {
+        match nested_error(heap, src, budget) {
+            .alloc(e) => { @assert(e == .out_of_memory); }
+            _ => { @panic("expected allocation failure"); }
+        }
+    }
+
+    value_syntax(heap, "  ", 2, 0);
+    value_syntax(heap, "nul", 3, 0);
+    value_syntax(heap, "false0", 5, 0);
+    value_syntax(heap, "False", 0, 0);
+    value_syntax(heap, "{x:1}", 1, 0);
+    value_syntax(heap, "{\"a\" 1}", 5, 1);
+    value_syntax(heap, "{\"a\":truE}", 8, 1);
+    value_syntax(heap, "{\"a\":1,}", 7, 2);
+    value_syntax(heap, "{\"a\":true]", 9, 2);
+    value_syntax(heap, "{\"a\":true \"b\":3}", 10, 2);
+    value_syntax(heap, "{\"a\":1}[]", 7, 2);
+    value_syntax(heap, "{\"a\":1,\"b\" : ", 13, 3);
+    value_syntax(heap, "{\"a\":[{\"b\":false},]}", 18, 4);
+    match nested_error(heap, "{\"a\":9223372036854775808}", 1) {
+        .range(i) => { @assert(i == 23); }
+        _ => { @panic("expected range error"); }
+    }
+
+    // The object fits inside 63 arrays. One more array puts its opening
+    // brace at the first forbidden level, before the key allocates.
+    let inner = "{\"k\":false}";
+    var deep: [2 * max_depth + 11]u8 = @zero;
+    for i in 0..max_depth {
+        deep[i] = '[';
+        deep[deep.len - 1 - i] = ']';
+    }
+    for i in 0..inner.len {
+        deep[max_depth + i] = inner[i];
+    }
+    let allowed = &deep[1..deep.len - 1];
+    compact(heap, allowed, allowed);
+    value_syntax(heap, &deep[..], max_depth, 0);
+}
+
 fn stringify_checks(heap: Heap) {
     let scalar: Value[Heap] = .int(-17);
     let decimal = stringify(&scalar, heap) catch _ => { @panic("integer"); };
@@ -789,8 +1047,8 @@ fn stringify_checks(heap: Heap) {
     @assert(decimal.eq("-17"));
     decimal.deinit();
 
-    let src = " [ [], [-0, 1000], [ [ -9223372036854775808 ] ], 9223372036854775807, \"\", [\"a\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0000\\u001F\", \"\\u00e9\\u20AC\\uD83D\\uDE03\", \"雪\"] ]\n";
-    let expected = "[[],[0,1000],[[-9223372036854775808]],9223372036854775807,\"\",[\"a\\\"\\\\/\\b\\f\\n\\r\\t\\u0000\\u001f\",\"é€😃\",\"雪\"]]";
+    let src = " [ [], { \"a\\n\": [-0, 1000, true, null, false] }, [ [ -9223372036854775808 ] ], 9223372036854775807, \"\", [\"a\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0000\\u001F\", \"\\u00e9\\u20AC\\uD83D\\uDE03\", \"雪\"] ]\n";
+    let expected = "[[],{\"a\\n\":[0,1000,true,null,false]},[[-9223372036854775808]],9223372036854775807,\"\",[\"a\\\"\\\\/\\b\\f\\n\\r\\t\\u0000\\u001f\",\"é€😃\",\"雪\"]]";
     let tree = parse_nested(src, heap) catch _ => { @panic("valid array"); };
     let allocations = Atomic[i64].init(0);
     let frees = Atomic[i64].init(0);
@@ -844,18 +1102,18 @@ fn stringify_checks(heap: Heap) {
 // Even when A and B are both &FixedBuf, the string keeps only the output
 // allocator alive. Reuse the entire tree buffer before reading the string.
 fn separate_buffers() {
-    var source: [512]u8 = @zero;
+    var source: [1024]u8 = @zero;
     var output: [64]u8 = @zero;
     let a = FixedBuf.init(&mut source[..]);
     let b = FixedBuf.init(&mut output[..]);
-    let tree = parse_nested("[[1], -2, \"hi\\n\"]", &a) catch _ => {
+    let tree = parse_nested("[{\"a\":[1]}, -2, \"hi\\n\"]", &a) catch _ => {
         @panic("tree");
     };
     let text = stringify(&tree, &b) catch _ => { @panic("string"); };
     @assert(a.used() > 0 && b.used() >= text.len());
     tree.deinit();
     fill(&mut source[..], 0);
-    @assert(text.eq("[[1],-2,\"hi\\n\"]"));
+    @assert(text.eq("[{\"a\":[1]},-2,\"hi\\n\"]"));
     text.deinit();
 }
 
@@ -864,6 +1122,7 @@ pub fn main(env: &Env) -> u8 {
         checks(env.heap);
         nested_checks(env.heap);
         string_checks(env.heap);
+        object_checks(env.heap);
         stringify_checks(env.heap);
         separate_buffers();
         return 0;
@@ -871,7 +1130,7 @@ pub fn main(env: &Env) -> u8 {
     if env.args.len > 2 {
         return 4;
     }
-    let values = parse_nested(env.args[1], env.heap) catch e => {
+    let values = parse_value(env.args[1], env.heap) catch e => {
         match e {
             .syntax(_) => { return 1; }
             .range(_) => { return 2; }

@@ -26,9 +26,10 @@ The [§12 reservation cases](../proofs/core/borrowing/reservation/README.md)
 add eleven passing cases to this baseline. The [loop](borrows/reservation_loop.ingot),
 [live alias](borrows/reservation_loop_alias.ingot) and [list growth](borrows/reservation_loop_growth.ingot)
 cases cover repeated reservations. The [JSON example](programs/json_int_array.ingot)
-checks callbacks from `std.list` into an application allocator, recursive
-cleanup after partial parses, UTF-8 and escape handling, and serialization
-into a separate buffer.
+checks UTF-8 and escape handling, ordered object members with duplicate
+names, and serialization into a separate buffer. Its allocator forces
+failures while reading a value and while inserting a complete member
+into a growing list. Both paths must release the key and any owned values.
 The nested payload cases cover
 [valid transfers](ownership/nested_payload_consumed.ingot),
 [leaks](ownership/nested_payload_leaked.ingot) and

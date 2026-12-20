@@ -2,8 +2,8 @@
 
 ## Parser milestone
 
-The [integer array parser](conformance/programs/json_int_array.ingot)
-provides two entry points. For flat arrays, `parse` reads a byte slice
+The [JSON parser](conformance/programs/json_int_array.ingot) provides
+three entry points. For flat arrays, `parse` reads a byte slice
 and returns an owned `List[i64, A]`. The list keeps
 the allocator and can outlive the input bytes. One `errdefer` releases
 the partial list on syntax, range and allocation errors. Both native
@@ -12,8 +12,8 @@ and can fail during growth. The [compiler regression](crates/driver/tests/phase1
 checks that instance discovery follows calls from generic standard library
 code back into application methods.
 
-For nested arrays, `parse_nested` builds a tree of `Value[A]` with a limit
-of 64 array levels including the root. Each array owns its children.
+For an array root, `parse_nested` builds a tree of `Value[A]`. For any
+supported root, use `parse_value`. Each array owns its children.
 If a later row fails to parse, each open array releases its completed
 children. If a parent cannot grow, `push_or_return` gives the child back
 to the parser, which releases it separately. A final `errdefer` covers
@@ -39,7 +39,7 @@ The example checks exact bytes and round trips, writes the deepest
 array the parser accepts and forces every output allocation to fail in
 turn on a mixed array. A separate test uses two `FixedBuf` allocators
 and overwrites the tree's storage before reading the output. The
-serializer and tree cleanup recurse once per array level. The parser
+serializer and tree cleanup recurse once per container level. The parser
 enforces the 64-level limit for trees built from input.
 
 ## JSON strings
@@ -63,6 +63,36 @@ its exit only through a `break` targeting that loop. An
 earlier pattern matches. Omitting that arm also hid
 [unconsumed values](conformance/ownership/match_else.ingot) and
 [borrow conflicts](conformance/borrows/match_else.ingot) from the checker.
+
+## JSON objects, booleans and null
+
+`parse_value` and the validator accept a single value, including a scalar
+at the root. Arrays and objects together may nest 64 levels deep.
+`.boolean` holds a `bool`, and `.null` has no payload. Numbers remain
+limited to decimal `i64` integers.
+
+An object owns a `List[Member[A], A]`. Each member owns a decoded
+`JsonString[A]` key and a `Value[A]`. Keeping a list preserves order and
+duplicate names, even when different escape sequences decode to the same
+key. Serialization emits every member in that order.
+
+While reading a member, `errdefer` releases the key if the colon is
+missing or parsing the value fails. If the list cannot grow,
+`push_or_return` returns the completed member so the caller can release
+both fields. The object releases the members already inserted. The
+[example](conformance/programs/json_int_array.ingot) forces each
+allocation to fail in turn, including growth after a nested value is
+complete.
+
+Taking a value out of a borrowed member exposed missing native support
+for [`@replace`](crates/driver/tests/ir/replace.ingot). With
+`let old = @replace(&mut member.value, .null);`, the caller owns the old
+subtree and can release the object independently. The compiler checks
+and saves the destination before evaluating the replacement. A failure
+during that evaluation leaves the member intact. The
+[borrow tests](crates/driver/tests/ownership_loans.rs) check that callers
+can reuse a mutable reference and that a shared borrow of a containing
+value blocks exclusive access through its fields.
 
 ## Core checkpoint
 
