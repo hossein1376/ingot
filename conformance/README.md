@@ -27,13 +27,16 @@ add eleven passing cases to this baseline. The [loop](borrows/reservation_loop.i
 [live alias](borrows/reservation_loop_alias.ingot) and [list growth](borrows/reservation_loop_growth.ingot)
 cases cover repeated reservations. The [JSON example](programs/json_int_array.ingot)
 checks callbacks from `std.list` into an application allocator, recursive
-cleanup after partial parses and serialization into a separate buffer.
+cleanup after partial parses, UTF-8 and escape handling, and serialization
+into a separate buffer.
 The nested payload cases cover
 [valid transfers](ownership/nested_payload_consumed.ingot),
 [leaks](ownership/nested_payload_leaked.ingot) and
 [overwrites](ownership/linear_overwritten_through_borrow.ingot).
-The current compiler passes **765 of 770 cases**. The separate determinism
-check runs `ingot check --json` three times on 727 entries,
+The `match` cases check [moves and linear cleanup](ownership/match_else.ingot)
+and [borrow conflicts](borrows/match_else.ingot) in `else` arms.
+The current compiler passes **767 of 772 cases**. The separate determinism
+check runs `ingot check --json` three times on 729 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -120,7 +123,7 @@ expects `accept`.
 
 ## What is covered
 
-The 770 cases comprise 174 `accept`, 442 `reject`, 88 `run`, 6 `trap` and 60 `cost`.
+The 772 cases comprise 174 `accept`, 444 `reject`, 88 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

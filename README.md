@@ -91,7 +91,7 @@ diagnostics with fixes, cost and API reports, queries and an LSP adapter. See
 [COMPILER.md](COMPILER.md#steps) for the milestones and [LSP.md](LSP.md) for
 editor coverage.
 
-On the M4, **765 of 770 [conformance cases](conformance/README.md) pass**. The five
+On the M4, **767 of 772 [conformance cases](conformance/README.md) pass**. The five
 remaining cases cover SIMD code generation, kernel dispatch and `@format`.
 
 ## Trying it
@@ -121,27 +121,29 @@ target/fibonacci
 ```
 
 The [JSON example](conformance/programs/json_int_array.ingot) accepts
-one JSON array whose elements are signed 64-bit decimal integers or further
-arrays. It allows 64 levels including the outer array. Without arguments it
-tests parsing, serialization, round trips and cleanup on failure. Pass a
-quoted array to validate it.
+one JSON array containing strings, signed 64-bit decimal integers and
+nested arrays. It allows 64 levels including the outer array. Without
+arguments it tests parsing, serialization, round trips and cleanup on
+failure. Pass a quoted array to validate it.
 
 ```sh
 target/release/ingot build conformance/programs/json_int_array.ingot -o target/json_int_array
 target/json_int_array
 target/json_int_array '[-9223372036854775808, 0, 42]'
 target/json_int_array '[[1, 2], [], -4, [[5], 6]]'
+target/json_int_array '["hello", ["雪", "\uD83D\uDE03"], 42]'
 ```
 
 The validator is silent. Its exit status is 0 for success, 1 for syntax
 or excessive depth, 2 for an out-of-range integer, 3 for allocation failure
 and 4 for extra arguments.
 
-In Ingot, `parse_nested(src, allocator)` returns a `Value` tree. Each
-`.array` owns a list of children, and `.int` holds an `i64`. Call
-`tree.deinit()` once to release the entire tree. The flat `parse` function
-still returns a list of integers. Both report zero-based byte offsets for
-syntax and range errors in the original input.
+In Ingot, `parse_nested(src, allocator)` returns an owned `Value` tree.
+An `.array` holds a list of children, an `.int` holds an `i64`, and a
+`.string` holds a `JsonString`. Its `bytes()` method borrows the decoded
+UTF-8 bytes. You can reuse the input immediately and release the entire
+tree with `tree.deinit()`. The flat `parse` function accepts only arrays of integers.
+Both parsers report zero-based byte offsets for syntax and range errors.
 
 `stringify(&tree, allocator)` borrows the tree and returns an owned
 `Str` containing compact JSON. The output allocator can differ from the
@@ -149,11 +151,11 @@ tree's allocator. The following example releases the tree before reading
 the output. The enclosing function can propagate `ParseErr`.
 
 ```ingot
-let tree = try parse_nested(" [ 1, [-0, 2], [] ] ", heap);
+let tree = try parse_nested(" [ 1, [-0, 2], \"\\u96ea\" ] ", heap);
 errdefer { tree.deinit(); }
 let text = try stringify(&tree, heap);
 tree.deinit();
-@assert(text.eq("[1,[0,2],[]]"));
+@assert(text.eq("[1,[0,2],\"雪\"]"));
 text.deinit();
 ```
 

@@ -42,6 +42,28 @@ and overwrites the tree's storage before reading the output. The
 serializer and tree cleanup recurse once per array level. The parser
 enforces the 64-level limit for trees built from input.
 
+## JSON strings
+
+`JsonString[A]` owns a private `Str[A]` so every string in a `Value`
+contains valid UTF-8. `JsonString[A].from_bytes(a, bytes)` validates and
+copies decoded text, including embedded zeros. `bytes()` returns a shared
+view. Moving the string into a tree transfers responsibility for cleanup.
+
+The parser decodes JSON escapes, including pairs of UTF-16 surrogates.
+Malformed UTF-8 and escape syntax report the offending byte, or the input
+length at EOF. A lone low surrogate points to its backslash. After a high
+surrogate, a second Unicode escape outside the low-surrogate range points
+to the second backslash. Serialization escapes quotes, backslashes and
+control bytes below 0x20. It writes other characters directly as UTF-8.
+
+The string reader exposed two errors in control-flow lowering. An
+[unconditional loop](crates/driver/tests/ir/terminal_loop.ingot) reaches
+its exit only through a `break` targeting that loop. An
+[`else` arm](crates/driver/tests/ir/match_else.ingot) always runs if no
+earlier pattern matches. Omitting that arm also hid
+[unconsumed values](conformance/ownership/match_else.ingot) and
+[borrow conflicts](conformance/borrows/match_else.ingot) from the checker.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

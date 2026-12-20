@@ -8,11 +8,13 @@ import std.mem.AllocFail;
 import std.mem.Allocator;
 import std.mem.FixedBuf;
 import std.mem.Heap;
+import std.mem.eq;
 import std.mem.fill;
 import std.str.Str;
 import std.sync.Atomic;
 
-/// Byte offsets start at zero. Unexpected end of input has offset src.len.
+/// Byte offsets start at zero. Syntax errors point at the offending byte
+/// or src.len at EOF. Invalid surrogate units point at their backslash.
 pub copy enum ParseErr {
     syntax: i64,
     range: i64,
@@ -122,11 +124,177 @@ pub fn parse[A: Allocator](src: []u8, a: A) -> List[i64, A] ! ParseErr from a {
     return values;
 }
 
+/// Owned Unicode text. The private buffer contains only valid UTF-8.
+pub linear struct JsonString[A: Allocator] {
+    data: Str[A],
+}
+
+impl[A: Allocator] JsonString[A] {
+    /// Validate and copy decoded bytes, including any control characters.
+    pub fn from_bytes(a: A, bytes: []u8) -> JsonString[A] ! ParseErr from a {
+        var i: i64 = 0;
+        while i < bytes.len {
+            i = try utf8_end(bytes, i);
+        }
+        return JsonString[A].{ data: try Str[A].from_bytes(a, bytes) };
+    }
+
+    pub fn bytes(self: &JsonString[A]) -> []u8 from self {
+        return self.data.bytes();
+    }
+
+    pub fn deinit(self: JsonString[A]) {
+        self.data.deinit();
+    }
+}
+
+/// Validate one scalar and return the position after it. The four special
+/// second-byte ranges exclude overlong encodings, surrogates and > U+10FFFF.
+fn utf8_end(src: []u8, start: i64) -> i64 ! ParseErr {
+    let lead = src[start];
+    if lead < 0x80 {
+        return start + 1;
+    }
+    let width: i64 = match lead {
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        else => { fail .syntax(start); }
+    };
+    for i in start + 1..start + width {
+        if i == src.len {
+            fail .syntax(i);
+        }
+        let c = src[i];
+        if c < 0x80 || c > 0xbf {
+            fail .syntax(i);
+        }
+        if i == start + 1 {
+            if lead == 0xe0 && c < 0xa0 || lead == 0xed && c > 0x9f {
+                fail .syntax(i);
+            }
+            if lead == 0xf0 && c < 0x90 || lead == 0xf4 && c > 0x8f {
+                fail .syntax(i);
+            }
+        }
+    }
+    return start + width;
+}
+
+fn hex_quad(src: []u8, start: i64) -> i64 ! ParseErr {
+    var value: i64 = 0;
+    for i in start..start + 4 {
+        if i == src.len {
+            fail .syntax(i);
+        }
+        let c = src[i];
+        let d: u8 = match c {
+            '0'..='9' => c - '0',
+            'a'..='f' => c - 'a' + 10,
+            'A'..='F' => c - 'A' + 10,
+            else => { fail .syntax(i); }
+        };
+        value = value * 16 + (d as i64);
+    }
+    return value;
+}
+
+/// Read one or two \u escapes, starting at the first backslash. A lone
+/// low surrogate or invalid second unit points at that unit's backslash.
+fn unicode_escape(src: []u8, start: i64) -> (i64, i64) ! ParseErr {
+    let first = try hex_quad(src, start + 2);
+    let next = start + 6;
+    if first < 0xd800 || first > 0xdfff {
+        return (first, next);
+    }
+    if first >= 0xdc00 {
+        fail .syntax(start);
+    }
+    if next == src.len || src[next] != '\\' {
+        fail .syntax(next);
+    }
+    if next + 1 == src.len || src[next + 1] != 'u' {
+        fail .syntax(next + 1);
+    }
+    let second = try hex_quad(src, next + 2);
+    if second < 0xdc00 || second > 0xdfff {
+        fail .syntax(next);
+    }
+    return (0x10000 + (first - 0xd800) * 1024 + (second - 0xdc00), next + 6);
+}
+
+fn write_scalar[A: Allocator](out: &mut Str[A], cp: i64) -> void ! AllocErr {
+    if cp < 0x80 {
+        try out.push(@narrow(u8, cp));
+        return;
+    }
+    if cp < 0x800 {
+        try out.push(@narrow(u8, 0xc0 | (cp >> 6)));
+    } else {
+        if cp < 0x10000 {
+            try out.push(@narrow(u8, 0xe0 | (cp >> 12)));
+        } else {
+            try out.push(@narrow(u8, 0xf0 | (cp >> 18)));
+            try out.push(@narrow(u8, 0x80 | ((cp >> 12) & 0x3f)));
+        }
+        try out.push(@narrow(u8, 0x80 | ((cp >> 6) & 0x3f)));
+    }
+    try out.push(@narrow(u8, 0x80 | (cp & 0x3f)));
+}
+
+fn read_string[A: Allocator](
+    src: []u8,
+    start: i64,
+    a: A,
+) -> (JsonString[A], i64) ! ParseErr from a {
+    var out = Str[A].init(a);
+    errdefer { out.deinit(); }
+    var i = start + 1;
+    loop {
+        let begin = i;
+        while i < src.len && src[i] != '"' && src[i] != '\\' {
+            if src[i] < 0x20 {
+                fail .syntax(i);
+            }
+            i = try utf8_end(src, i);
+        }
+        if i == src.len {
+            fail .syntax(i);
+        }
+        try out.append(src[begin..i]);
+        if src[i] == '"' {
+            return (JsonString[A].{ data: out }, i + 1);
+        }
+        if i + 1 == src.len {
+            fail .syntax(i + 1);
+        }
+        let c = src[i + 1];
+        if c == 'u' {
+            let (cp, end) = try unicode_escape(src, i);
+            try write_scalar(&mut out, cp);
+            i = end;
+        } else {
+            let byte: u8 = match c {
+                '"' | '\\' | '/' => c,
+                'b' => 8,
+                'f' => 12,
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                else => { fail .syntax(i + 1); }
+            };
+            try out.push(byte);
+            i += 2;
+        }
+    }
+}
+
 /// Count the outermost array as one. Limit both parsing and cleanup recursion.
 pub const max_depth: i64 = 64;
 
 pub enum Value[A: Allocator] {
     int: i64,
+    string: JsonString[A],
     array: List[Value[A], A],
 }
 
@@ -134,6 +302,7 @@ impl[A: Allocator] Value[A] {
     pub fn deinit(self: Value[A]) {
         match self {
             .int(_) => {}
+            .string(s) => { s.deinit(); }
             .array(items) => { deinit_array(items); }
         }
     }
@@ -150,6 +319,10 @@ fn element[A: Allocator](
     depth: i64,
     a: A,
 ) -> (Value[A], i64) ! ParseErr from a {
+    if src[start] == '"' {
+        let (s, end) = try read_string(src, start, a);
+        return (.string(s), end);
+    }
     if src[start] != '[' {
         let (n, end) = try integer(src, start);
         return (.int(n), end);
@@ -172,7 +345,7 @@ fn element[A: Allocator](
     return (.array(items), i + 1);
 }
 
-/// Parse an array of integers and nested arrays. Call deinit on the result.
+/// Parse an array of integers, strings and nested arrays. Call deinit on the result.
 pub fn parse_nested[A: Allocator](
     src: []u8,
     a: A,
@@ -205,12 +378,42 @@ fn write_integer[B: Allocator](out: &mut Str[B], n: i64) -> void ! AllocErr {
     try out.append(&digits[i..]);
 }
 
+fn write_string[B: Allocator](
+    out: &mut Str[B],
+    bytes: []u8,
+) -> void ! AllocErr {
+    let hex = "0123456789abcdef";
+    try out.push('"');
+    for c in bytes {
+        match c {
+            '"' => { try out.append("\\\""); }
+            '\\' => { try out.append("\\\\"); }
+            8 => { try out.append("\\b"); }
+            12 => { try out.append("\\f"); }
+            '\n' => { try out.append("\\n"); }
+            '\r' => { try out.append("\\r"); }
+            '\t' => { try out.append("\\t"); }
+            else => {
+                if c < 0x20 {
+                    try out.append("\\u00");
+                    try out.push(hex[(c / 16) as i64]);
+                    try out.push(hex[(c % 16) as i64]);
+                } else {
+                    try out.push(c);
+                }
+            }
+        }
+    }
+    try out.push('"');
+}
+
 fn write_value[A: Allocator, B: Allocator](
     out: &mut Str[B],
     value: &Value[A],
 ) -> void ! AllocErr {
     match value {
         .int(n) => { try write_integer(out, n.*); }
+        .string(s) => { try write_string(out, s.bytes()); }
         .array(items) => {
             try out.push('[');
             for i in 0..items.len() {
@@ -374,14 +577,14 @@ fn checks(heap: Heap) {
 fn children[A: Allocator](v: &Value[A]) -> &List[Value[A], A] from v {
     match v {
         .array(items) => { return items; }
-        .int(_) => { @panic("expected array"); }
+        _ => { @panic("expected array"); }
     }
 }
 
 fn number[A: Allocator](v: &Value[A]) -> i64 {
     match v {
         .int(n) => { return n.*; }
-        .array(_) => { @panic("expected integer"); }
+        _ => { @panic("expected integer"); }
     }
 }
 
@@ -483,6 +686,102 @@ fn nested_checks(heap: Heap) {
     }
 }
 
+fn bad_string(heap: Heap, src: []u8, pos: i64) {
+    let tree = parse_nested(src, heap) catch e => {
+        match e {
+            .syntax(i) => { @assert(i == pos); }
+            _ => { @panic("expected string syntax error"); }
+        }
+        return;
+    };
+    tree.deinit();
+    @panic("invalid string was accepted");
+}
+
+fn string_checks(heap: Heap) {
+    // Raw bytes and decoded escapes belong to the tree, even after input reuse.
+    var src = [7]u8.{ '[', '"', 'a', '\\', 'n', '"', ']' };
+    let tree = parse_nested(&src[..], heap) catch _ => { @panic("string"); };
+    fill(&mut src[..], 0);
+    match children(&tree).get(0) {
+        .string(s) => { @assert(eq(s.bytes(), "a\n")); }
+        _ => { @panic("expected string"); }
+    }
+    tree.deinit();
+
+    // Construction accepts unescaped controls but rejects invalid UTF-8.
+    let raw = JsonString[Heap].from_bytes(
+        heap,
+        "\0\x08\x0c\n\r\t\x1f\"\\/é",
+    ) catch _ => { @panic("valid UTF-8"); };
+    let scalar: Value[Heap] = .string(raw);
+    let text = stringify(&scalar, heap) catch _ => { @panic("string scalar"); };
+    scalar.deinit();
+    @assert(text.eq("\"\\u0000\\b\\f\\n\\r\\t\\u001f\\\"\\\\/é\""));
+    text.deinit();
+    match JsonString[Heap].from_bytes(heap, "x\xed\xa0\x80") {
+        .ok(s) => {
+            s.deinit();
+            @panic("UTF-8 surrogate was accepted");
+        }
+        .err(e) => {
+            match e {
+                .syntax(i) => { @assert(i == 2); }
+                _ => { @panic("expected invalid UTF-8"); }
+            }
+        }
+    }
+
+    // Grow the decoded string, the inner array and the outer array. Fail
+    // each allocation, including pushes with an uninserted owned string.
+    let mixed = "[[\"long\\ntext\\ud800\\udc00\", \"b\", \"c\", \"d\", \"e\"],1,2,3,\"last\"]";
+    let allocations = Atomic[i64].init(0);
+    let frees = Atomic[i64].init(0);
+    let a = Tracked.{
+        heap: heap,
+        budget: mixed.len,
+        allocations: &allocations,
+        frees: &frees,
+    };
+    let parsed = parse_nested(mixed, a) catch _ => { @panic("strings"); };
+    let count = allocations.load(.relaxed);
+    parsed.deinit();
+    @assert(count > 10 && frees.load(.relaxed) == count);
+    for budget in 0..count {
+        match nested_error(heap, mixed, budget) {
+            .alloc(e) => { @assert(e == .out_of_memory); }
+            _ => { @panic("expected allocation failure"); }
+        }
+    }
+    // A malformed escape leaves a partial string and two partial arrays.
+    match nested_error(heap, "[1,[\"a\",\"bad\\q\"]]", 4) {
+        .syntax(i) => { @assert(i == 13); }
+        _ => { @panic("expected bad escape"); }
+    }
+
+    syntax("[\"x\"]", 1, heap);
+    bad_string(heap, "[\"abc", 5);
+    bad_string(heap, "[\"\\", 3);
+    bad_string(heap, "[\"\\x\"]", 3);
+    bad_string(heap, "[\"\\u12", 6);
+    bad_string(heap, "[\"\\u00G1\"]", 6);
+    bad_string(heap, "[\"\\udc00\"]", 2);
+    bad_string(heap, "[\"\\ud800\"]", 8);
+    bad_string(heap, "[\"\\ud800\\n\"]", 9);
+    bad_string(heap, "[\"\\ud800\\u0041\"]", 8);
+    bad_string(heap, "[\"a\0b\"]", 3);
+    bad_string(heap, "[\"\n\"]", 2);
+    bad_string(heap, "[\"\x80\"]", 2);
+    bad_string(heap, "[\"\xc0\x80\"]", 2);
+    bad_string(heap, "[\"\xc2x\"]", 3);
+    bad_string(heap, "[\"\xe0\x9f\xbf\"]", 3);
+    bad_string(heap, "[\"\xed\xa0\x80\"]", 3);
+    bad_string(heap, "[\"\xf0\x80\x80\x80\"]", 3);
+    bad_string(heap, "[\"\xf4\x90\x80\x80\"]", 3);
+    bad_string(heap, "[\"\xf5\x80\x80\x80\"]", 2);
+    bad_string(heap, "[\"\xf0\x90\x80", 5);
+}
+
 fn stringify_checks(heap: Heap) {
     let scalar: Value[Heap] = .int(-17);
     let decimal = stringify(&scalar, heap) catch _ => { @panic("integer"); };
@@ -490,8 +789,8 @@ fn stringify_checks(heap: Heap) {
     @assert(decimal.eq("-17"));
     decimal.deinit();
 
-    let src = " [ [], [-0, 1000], [ [ -9223372036854775808 ] ], 9223372036854775807 ]\n";
-    let expected = "[[],[0,1000],[[-9223372036854775808]],9223372036854775807]";
+    let src = " [ [], [-0, 1000], [ [ -9223372036854775808 ] ], 9223372036854775807, \"\", [\"a\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0000\\u001F\", \"\\u00e9\\u20AC\\uD83D\\uDE03\", \"雪\"] ]\n";
+    let expected = "[[],[0,1000],[[-9223372036854775808]],9223372036854775807,\"\",[\"a\\\"\\\\/\\b\\f\\n\\r\\t\\u0000\\u001f\",\"é€😃\",\"雪\"]]";
     let tree = parse_nested(src, heap) catch _ => { @panic("valid array"); };
     let allocations = Atomic[i64].init(0);
     let frees = Atomic[i64].init(0);
@@ -549,12 +848,14 @@ fn separate_buffers() {
     var output: [64]u8 = @zero;
     let a = FixedBuf.init(&mut source[..]);
     let b = FixedBuf.init(&mut output[..]);
-    let tree = parse_nested("[[1], -2]", &a) catch _ => { @panic("tree"); };
+    let tree = parse_nested("[[1], -2, \"hi\\n\"]", &a) catch _ => {
+        @panic("tree");
+    };
     let text = stringify(&tree, &b) catch _ => { @panic("string"); };
     @assert(a.used() > 0 && b.used() >= text.len());
     tree.deinit();
     fill(&mut source[..], 0);
-    @assert(text.eq("[[1],-2]"));
+    @assert(text.eq("[[1],-2,\"hi\\n\"]"));
     text.deinit();
 }
 
@@ -562,6 +863,7 @@ pub fn main(env: &Env) -> u8 {
     if env.args.len < 2 {
         checks(env.heap);
         nested_checks(env.heap);
+        string_checks(env.heap);
         stringify_checks(env.heap);
         separate_buffers();
         return 0;
