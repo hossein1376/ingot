@@ -1,12 +1,34 @@
 // std.io (spec section 35): the standard streams of Env.
 
+import std.sys.macos.os_read_bytes;
 import std.sys.macos.os_write_bytes;
 
-pub struct Reader {}
+pub copy enum ReadErr {
+    failed,
+}
+
+/// The process owns stdin. Like Writer, this capability is task-local.
+pub struct Reader {
+    fd: i32,
+    not_send: [0]*u8,
+}
 
 impl Reader {
     pub(pkg) fn init() -> Reader {
-        return Reader.{};
+        return Reader.{ fd: 0, not_send: [0]*u8.{} };
+    }
+
+    /// Read into the start of buf. A positive count can be short. Zero
+    /// means EOF or an empty buffer. Does not buffer or allocate.
+    pub fn read(self: &Reader, buf: []mut u8) -> i64 ! ReadErr {
+        if buf.len == 0 {
+            return 0;
+        }
+        let n = os_read_bytes(self.fd, buf);
+        if n < 0 || n > buf.len {
+            fail .failed;
+        }
+        return n;
     }
 }
 
@@ -39,4 +61,11 @@ impl Writer {
             at += n;
         }
     }
+}
+
+test "an empty stdin read returns zero without changing the buffer" {
+    let input = @test_env().env.stdin;
+    var bytes = [2]u8.{ 7, 9 };
+    let n = try input.read(&mut bytes[1..1]);
+    @assert(n == 0 && bytes[0] == 7 && bytes[1] == 9);
 }

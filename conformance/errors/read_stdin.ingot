@@ -1,0 +1,21 @@
+//! expect: reject
+//! section: 12, 33.1, 35
+
+import std.io.ReadErr;
+import std.io.Reader;
+
+fn forge() -> Reader {
+    return Reader.init(); //~ E0306
+}
+
+fn invalid(input: &Reader, bytes: []u8, buf: []mut u8) {
+    _ = input.read(bytes) catch _ => 0; //~ E0401
+    input.read(buf); //~ E0701
+}
+
+fn still_borrowed(input: &Reader) -> u8 ! ReadErr {
+    var bytes: [8]u8 = @zero;
+    let old = &bytes[..];
+    _ = try input.read(&mut bytes[..]); //~ E1102
+    return old[0];
+}

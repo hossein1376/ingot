@@ -479,6 +479,14 @@ Only the shape is specified here. Each module gets its own document as it is des
 | `std.sys` | the `unsafe` OS layer everything above is built on, one implementation per operating system (`std.sys.macos`, `std.sys.linux`, `std.sys.windows`) behind a common internal interface. Its items are `pub(pkg)`, so programs cannot import it and `ingot api std` does not print it |
 | `arch.aarch64`, `arch.x86_64` | per-instruction intrinsics |
 
+**Standard input.** `env.stdin` is a shared borrow of a `std.io.Reader`.
+`reader.read(buf)` takes a `[]mut u8` and returns `i64 ! std.io.ReadErr`.
+An empty buffer returns zero without consuming input. For a nonempty
+buffer, zero means EOF. A positive count `n` means the read filled
+`buf[..n]` with input bytes and left `buf[n..]` unchanged. A short read
+makes progress and the caller can read again. A failed read reports
+`ReadErr.failed`. The reader retains no borrow of `buf`.
+
 **Standard output.** `env.stdout` and `env.stderr` are distinct `&std.io.Writer`
 capabilities. `writer.write_all(bytes)` takes a `[]u8` and returns
 `void ! std.io.WriteErr`. It writes the exact bytes, including any zeros.

@@ -167,7 +167,7 @@ fn capability_constructors_are_package_private() {
     // neither is in this list: their bodies are what the `test` blocks of `std` check.
     // `task.ingot` has real bodies since R2b (`Scope`, `Task.join`), checked the same way.
     // The capability modules add one `pub(pkg) fn init` each, which `rt.start` uses to
-    // build `Env` (docs/std/env.md). `io.ingot` also exposes write_all. `testing.ingot`
+    // build `Env` (docs/std/env.md). `io.ingot` also exposes read and write_all. `testing.ingot`
     // (B3) has constructors that take their parts, and a private `unit` that gives the
     // `void` value of `TestEnv`'s private field; nothing else.
     for file in [
@@ -198,7 +198,7 @@ fn capability_constructors_are_package_private() {
         let allowed = |f: &&ingot_syntax::ast::FnDecl| {
             if file == "io.ingot" {
                 (f.name == "init" && f.mods.pkg && !f.mods.public)
-                    || (f.name == "write_all" && f.mods.public)
+                    || (matches!(f.name.as_str(), "read" | "write_all") && f.mods.public)
             } else if file == "testing.ingot" {
                 (f.name == "init" && f.mods.pkg && !f.mods.public)
                     || (f.name == "unit" && !f.mods.pkg && !f.mods.public && f.params.is_empty())

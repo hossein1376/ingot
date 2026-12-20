@@ -925,11 +925,10 @@ fn checked_but_unsupported_formats_fail_native_build() {
     }
 }
 
-#[test]
-fn a_short_write_is_retried_and_failure_propagates() {
-    // Replace just the syscall in an isolated std copy. An interrupt, a
-    // short write and no progress are otherwise timing- and OS-dependent.
-    let dir = scratch("short-write");
+// Replace one syscall in an isolated std copy. EINTR, short transfers
+// and zero progress are otherwise timing- and OS-dependent.
+fn scripted_io(op: &str, script: &str) -> (PathBuf, PathBuf) {
+    let dir = scratch(op);
     let std = dir.join("std");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
     for sub in ["", "sys"] {
@@ -943,8 +942,19 @@ fn a_short_write_is_retried_and_failure_propagates() {
     }
     let os = std.join("sys/macos.ingot");
     let original = fs::read_to_string(&os).unwrap();
-    let calls = original.replace("let n = write(", "let n = scripted_write(");
+    let calls = original.replace(
+        &format!("let n = {op}("),
+        &format!("let n = scripted_{op}("),
+    );
     assert_ne!(original, calls);
+    fs::write(os, format!("import std.sync.Atomic;\n{calls}{script}")).unwrap();
+    let app = dir.join("app");
+    write(&app, "ingot.toml", "name = \"prog\"\n");
+    (std, app)
+}
+
+#[test]
+fn a_short_write_is_retried_and_failure_propagates() {
     let script = r#"
 static calls: Atomic[i64] = Atomic[i64].init(0);
 
@@ -970,9 +980,7 @@ fn scripted_write(fd: i32, buf: *u8, len: i64) -> i64 {
     }
 }
 "#;
-    fs::write(os, format!("import std.sync.Atomic;\n{calls}{script}")).unwrap();
-    let app = dir.join("app");
-    write(&app, "ingot.toml", "name = \"prog\"\n");
+    let (std, app) = scripted_io("write", script);
     write(
         &app,
         "main.ingot",
@@ -1002,6 +1010,74 @@ pub fn main(env: &Env) -> u8 {
             .unwrap();
         assert_eq!(run.status.code(), Some(7), "{run:?}");
         assert_eq!(run.stdout, b"abcdexy");
+    }
+}
+
+#[test]
+fn stdin_retries_interruption_and_returns_one_raw_prefix() {
+    use std::io::Write;
+    let (std, app) = scripted_io(
+        "read",
+        r#"
+static calls: Atomic[i64] = Atomic[i64].init(0);
+
+fn scripted_read(fd: i32, buf: *mut u8, len: i64) -> i64 {
+    // The empty read must not issue a syscall.
+    @assert(fd == 0 && len == 4);
+    let step = calls.add(1, .relaxed);
+    unsafe("the runtime provides a writable buffer and the current thread owns errno") {
+        if step == 0 || step == 4 {
+            let errno = __error() as *mut i32;
+            errno.* = if step == 0 { 4 } else { 5 };
+            return -1;
+        }
+        return read(fd, buf, 2);
+    }
+}
+"#,
+    );
+    write(
+        &app,
+        "main.ingot",
+        r#"
+import std.Env;
+import std.io.ReadErr;
+
+pub fn main(env: &Env) -> void ! ReadErr {
+    var bytes = [6]u8.{ 1, 2, 3, 4, 5, 6 };
+    let empty = try env.stdin.read(&mut bytes[..0]);
+    @assert(empty == 0);
+    let buf = &mut bytes[1..5];
+    let n = try env.stdin.read(buf);
+    @assert(n == 2 && buf[0] == 0 && buf[1] == 255 && buf[2] == 4 && buf[3] == 5);
+    let m = try env.stdin.read(buf);
+    @assert(m == 1 && buf[0] == 128 && buf[1] == 255);
+    let eof = try env.stdin.read(buf);
+    @assert(eof == 0 && buf[0] == 128);
+    match env.stdin.read(buf) {
+        .ok(_) => { @panic("expected read failure"); }
+        .err(e) => { @assert(e == .failed); }
+    }
+    @assert(bytes[0] == 1 && bytes[5] == 6);
+}
+"#,
+    );
+    for fast in BOTH {
+        let args = if fast {
+            &["build", "--fast"][..]
+        } else {
+            &["build"][..]
+        };
+        let build = command(args, &app).env("INGOT_STD", &std).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let (input, mut feed) = std::io::pipe().unwrap();
+        feed.write_all(&[0, 255, 128]).unwrap();
+        drop(feed);
+        let run = Command::new(app.join("target/ingot/prog"))
+            .stdin(input)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
     }
 }
 

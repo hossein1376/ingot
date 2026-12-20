@@ -12,9 +12,9 @@ target triple = "arm64-apple-macosx14.0.0"
 %t8 = type {}
 %t9 = type {}
 %t10 = type {}
-%t11 = type {}
-%t13 = type [0 x ptr]
-%t12 = type { i32, [4 x i8], %t13, [0 x i64] }
+%t12 = type [0 x ptr]
+%t11 = type { i32, [4 x i8], %t12, [0 x i64] }
+%t13 = type { i32, [4 x i8], %t12, [0 x i64] }
 %t14 = type { i8, [0 x i8] }
 %t15 = type { %t3, ptr, %t5, %t6, ptr, ptr, ptr, ptr, ptr, ptr, ptr, %t14, [7 x i8], [0 x i64] }
 %t16 = type { %t2, [7 x i8], %t1, i32, i32, %t1, [0 x i64] }
@@ -1203,8 +1203,10 @@ bb0:
   %l18 = alloca %t9, align 1
   %l19 = alloca %t10, align 1
   %l20 = alloca %t10, align 1
-  %l21 = alloca %t11, align 1
-  %l22 = alloca %t11, align 1
+  %l21 = alloca [16 x i8], align 8
+  store [16 x i8] zeroinitializer, ptr %l21
+  %l22 = alloca [16 x i8], align 8
+  store [16 x i8] zeroinitializer, ptr %l22
   %l23 = alloca [16 x i8], align 8
   store [16 x i8] zeroinitializer, ptr %l23
   %l24 = alloca [16 x i8], align 8
@@ -1309,18 +1311,18 @@ bb9:
 bb10:
   %tmp21 = load %t11, ptr %l21
   store %t11 %tmp21, ptr %l22
-  %tmp22 = call %t12 @"_I3:std6:std.io20:std.io.Writer[].init15:std.io.Writer[]"(i32 1)
-  store %t12 %tmp22, ptr %l23
+  %tmp22 = call %t13 @"_I3:std6:std.io20:std.io.Writer[].init15:std.io.Writer[]"(i32 1)
+  store %t13 %tmp22, ptr %l23
   br label %bb11
 bb11:
-  %tmp23 = load %t12, ptr %l23
-  store %t12 %tmp23, ptr %l24
-  %tmp24 = call %t12 @"_I3:std6:std.io20:std.io.Writer[].init15:std.io.Writer[]"(i32 2)
-  store %t12 %tmp24, ptr %l25
+  %tmp23 = load %t13, ptr %l23
+  store %t13 %tmp23, ptr %l24
+  %tmp24 = call %t13 @"_I3:std6:std.io20:std.io.Writer[].init15:std.io.Writer[]"(i32 2)
+  store %t13 %tmp24, ptr %l25
   br label %bb12
 bb12:
-  %tmp25 = load %t12, ptr %l25
-  store %t12 %tmp25, ptr %l26
+  %tmp25 = load %t13, ptr %l25
+  store %t13 %tmp25, ptr %l26
   %tmp26 = load %t3, ptr %l6
   store %t3 %tmp26, ptr %l27
   store ptr %l8, ptr %l28
@@ -2056,26 +2058,41 @@ bb0:
 
 define internal %t11 @"_I3:std6:std.io20:std.io.Reader[].init15:std.io.Reader[]"() nounwind #0 {
 bb0:
-  %tmp0 = alloca %t11, align 1
-  %l0 = alloca %t11, align 1
-  %l1 = alloca %t11, align 1
-  store %t11 zeroinitializer, ptr %tmp0
-  %tmp1 = load %t11, ptr %tmp0
-  store %t11 %tmp1, ptr %l0
-  %tmp2 = load %t11, ptr %l0
-  store %t11 %tmp2, ptr %l1
-  %tmp3 = load %t11, ptr %l1
-  ret %t11 %tmp3
+  %tmp0 = alloca %t12, align 8
+  %tmp3 = alloca %t11, align 8
+  %l0 = alloca %t12, align 8
+  %l1 = alloca %t12, align 8
+  %l2 = alloca [16 x i8], align 8
+  store [16 x i8] zeroinitializer, ptr %l2
+  %l3 = alloca [16 x i8], align 8
+  store [16 x i8] zeroinitializer, ptr %l3
+  store %t12 zeroinitializer, ptr %tmp0
+  %tmp1 = load %t12, ptr %tmp0
+  store %t12 %tmp1, ptr %l0
+  %tmp2 = load %t12, ptr %l0
+  store %t12 %tmp2, ptr %l1
+  store %t11 zeroinitializer, ptr %tmp3
+  %tmp4 = getelementptr i8, ptr %tmp3, i64 0
+  store i32 0, ptr %tmp4
+  %tmp5 = load %t12, ptr %l1
+  %tmp6 = getelementptr i8, ptr %tmp3, i64 8
+  store %t12 %tmp5, ptr %tmp6
+  %tmp7 = load %t11, ptr %tmp3
+  store %t11 %tmp7, ptr %l2
+  %tmp8 = load %t11, ptr %l2
+  store %t11 %tmp8, ptr %l3
+  %tmp9 = load %t11, ptr %l3
+  ret %t11 %tmp9
 }
 
-define internal %t12 @"_I3:std6:std.io20:std.io.Writer[].init15:std.io.Writer[]"(i32 %arg0) nounwind #0 {
+define internal %t13 @"_I3:std6:std.io20:std.io.Writer[].init15:std.io.Writer[]"(i32 %arg0) nounwind #0 {
 bb0:
-  %tmp1 = alloca %t13, align 8
-  %tmp4 = alloca %t12, align 8
+  %tmp1 = alloca %t12, align 8
+  %tmp4 = alloca %t13, align 8
   %l0 = alloca i32, align 4
   %l1 = alloca i32, align 4
-  %l2 = alloca %t13, align 8
-  %l3 = alloca %t13, align 8
+  %l2 = alloca %t12, align 8
+  %l3 = alloca %t12, align 8
   %l4 = alloca [16 x i8], align 8
   store [16 x i8] zeroinitializer, ptr %l4
   %l5 = alloca [16 x i8], align 8
@@ -2083,24 +2100,24 @@ bb0:
   store i32 %arg0, ptr %l0
   %tmp0 = load i32, ptr %l0
   store i32 %tmp0, ptr %l1
-  store %t13 zeroinitializer, ptr %tmp1
-  %tmp2 = load %t13, ptr %tmp1
-  store %t13 %tmp2, ptr %l2
-  %tmp3 = load %t13, ptr %l2
-  store %t13 %tmp3, ptr %l3
-  store %t12 zeroinitializer, ptr %tmp4
+  store %t12 zeroinitializer, ptr %tmp1
+  %tmp2 = load %t12, ptr %tmp1
+  store %t12 %tmp2, ptr %l2
+  %tmp3 = load %t12, ptr %l2
+  store %t12 %tmp3, ptr %l3
+  store %t13 zeroinitializer, ptr %tmp4
   %tmp5 = load i32, ptr %l1
   %tmp6 = getelementptr i8, ptr %tmp4, i64 0
   store i32 %tmp5, ptr %tmp6
-  %tmp7 = load %t13, ptr %l3
+  %tmp7 = load %t12, ptr %l3
   %tmp8 = getelementptr i8, ptr %tmp4, i64 8
-  store %t13 %tmp7, ptr %tmp8
-  %tmp9 = load %t12, ptr %tmp4
-  store %t12 %tmp9, ptr %l4
-  %tmp10 = load %t12, ptr %l4
-  store %t12 %tmp10, ptr %l5
-  %tmp11 = load %t12, ptr %l5
-  ret %t12 %tmp11
+  store %t12 %tmp7, ptr %tmp8
+  %tmp9 = load %t13, ptr %tmp4
+  store %t13 %tmp9, ptr %l4
+  %tmp10 = load %t13, ptr %l4
+  store %t13 %tmp10, ptr %l5
+  %tmp11 = load %t13, ptr %l5
+  ret %t13 %tmp11
 }
 
 define internal %t6 @"_I3:std7:std.mem17:std.mem.Vm[].init12:std.mem.Vm[]"() nounwind #0 {

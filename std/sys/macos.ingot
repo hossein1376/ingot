@@ -4,6 +4,7 @@
 // module's package-visible surface. They are the only place the runtime calls the OS.
 
 extern "c" {
+    fn read(fd: i32, buf: *mut u8, len: i64) -> i64;
     fn write(fd: i32, buf: *u8, len: i64) -> i64;
     fn __error() -> *i32;
     fn signal(sig: i32, handler: *u8) -> *u8;
@@ -49,19 +50,36 @@ pub(pkg) fn os_ignore_sigpipe() {
     }
 }
 
+// sys/errno.h: retry only a failed operation interrupted by a signal.
+// A positive short count is progress, even with a stale errno.
+const eintr: i32 = 4;
+
 // Darwin rejects counts larger than INT_MAX.
-pub(pkg) fn os_write_bytes(fd: i32, bytes: []u8) -> i64 {
-    let count = if bytes.len > 2147483647 { 2147483647 } else { bytes.len };
-    return os_write(fd, bytes.ptr, count);
+fn io_count(len: i64) -> i64 {
+    return if len > 2147483647 { 2147483647 } else { len };
 }
 
-// sys/errno.h: EINTR = 4. A positive short count is progress even if
-// a signal arrived. Retry only when the call failed with EINTR.
+pub(pkg) fn os_read_bytes(fd: i32, buf: []mut u8) -> i64 {
+    let count = io_count(buf.len);
+    unsafe("buf exclusively borrows at least count writable bytes and __error returns this thread's errno") {
+        loop {
+            let n = read(fd, buf.ptr, count);
+            if n >= 0 || __error().* != eintr {
+                return n;
+            }
+        }
+    }
+}
+
+pub(pkg) fn os_write_bytes(fd: i32, bytes: []u8) -> i64 {
+    return os_write(fd, bytes.ptr, io_count(bytes.len));
+}
+
 pub(pkg) fn os_write(fd: i32, buf: *u8, len: i64) -> i64 {
     unsafe("the caller keeps len readable bytes alive and __error returns this thread's errno") {
         loop {
             let n = write(fd, buf, len);
-            if n >= 0 || __error().* != 4 {
+            if n >= 0 || __error().* != eintr {
                 return n;
             }
         }

@@ -86,8 +86,13 @@ filled once and never freed. If the operating system refuses that region, `start
 T12 at `<runtime>:0:0` (diagnostics.md §18) before `entry` runs. The capability values
 of `Env` are built by their modules' `pub(pkg)` constructors (`env.md`).
 
-On macOS both entry paths initialize separate writers for standard output
-and standard error. Before calling user code the runtime ignores `SIGPIPE`
+On macOS both entry paths initialize the reader for standard input (0)
+and separate writers for standard output (1) and standard error (2).
+Each system call requests at most `INT_MAX` bytes. On `EINTR` the runtime
+retries a failed call. A positive short read returns to the caller
+immediately, while `write_all` continues with the unwritten suffix.
+
+Before calling user code the runtime ignores `SIGPIPE`
 so a broken pipe produces a write error and the application can clean up.
 This disposition affects the whole process, including tests and foreign
 code. The bootstrap runtime performs synchronous writes.
@@ -330,8 +335,9 @@ The following are the OS layer, declared in `std.sys.rt.os` under `when`:
 
 | Declaration | Used by |
 |---|---|
+| `read(fd: i32, buf: *mut u8, len: i64) -> i64` | standard input |
 | `write(fd: i32, buf: *u8, len: i64) -> i64` | `trap`, `entry` error line, standard output and error |
-| `__error`, `signal` (macOS) | retry interrupted writes and ignore `SIGPIPE` at startup |
+| `__error`, `signal` (macOS) | retry interrupted reads and writes and ignore `SIGPIPE` at startup |
 | `exit(status: i32) -> never` | `start`, `start_tasks` |
 | `mmap` / `munmap` / `mprotect` (three spellings) | stacks, `Vm`, `Arena` |
 | `VirtualAlloc` / `VirtualFree` / `VirtualProtect` | Windows stacks, `Vm` |

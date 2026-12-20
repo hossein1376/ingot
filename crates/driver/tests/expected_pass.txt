@@ -361,6 +361,7 @@ errors/main_ok_u8_status.ingot
 errors/main_ok_void.ingot
 errors/orelse_not_optional.ingot
 errors/orelse_value.ingot
+errors/read_stdin.ingot
 errors/result_large_payloads.ingot
 errors/return_of_result.fixed.ingot
 errors/return_of_result.ingot

@@ -12,9 +12,27 @@ The following modules have implementations.
 | [list](../../std/list.ingot) and [str](../../std/str.ingot) | Allocator-backed `List` and `Str` |
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex` and `Guard` |
 | [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
-| [io](../../std/io.ingot) | Synchronous standard output and error through `Writer.write_all` |
+| [io](../../std/io.ingot) | Synchronous standard streams through `Reader.read` and `Writer.write_all` |
 
-Timers, standard input, buffered streams, file access and sockets remain open.
+Timers, reusable buffered stream wrappers, file access and sockets remain open.
+
+### Standard input
+
+`env.stdin` gives the current task a `&std.io.Reader`. The runtime owns
+the reader and initializes it for standard input. Only `std` can construct
+one. Like a writer, a reader is neither `Send` nor `Sync`.
+
+`reader.read(buf)` takes a `[]mut u8` and returns `i64 ! ReadErr`. It
+borrows the buffer only for the call and allocates nothing. An empty
+buffer returns zero immediately. Otherwise the call may block the
+runtime thread until data, EOF or an error arrives. An interrupted
+system call is retried. Other system errors produce `.failed`.
+
+Use a nonempty buffer in a loop. Stop at zero and process only
+`buf[..n]` after each positive count, even when `n` is smaller than the
+buffer length. A read can end in the middle of a UTF-8 sequence. The
+[JSON formatter](../../conformance/programs/json_int_array.ingot) appends
+each prefix to an explicitly allocated byte list and parses once at EOF.
 
 ### Standard output and formatting
 
@@ -58,8 +76,8 @@ public API above it must not expose those types. It is not designed as one surfa
 up front: each module above it defines the slice it needs, and its items are
 `pub(pkg)`.
 
-**`std.io`.** Standard output is described above. Reading, buffered wrappers
-and task-aware operations remain to be implemented. Parking calls need
+**`std.io`.** The synchronous standard streams are described above.
+Buffered wrappers and task-aware operations remain open. Parking calls need
 `rt.park`/`rt.wake`, `std.sys`, `std.mem` buffers and `std.time` for deadlines.
 They must report cancellation in a canceled scope.
 
