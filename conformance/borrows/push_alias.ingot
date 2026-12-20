@@ -6,7 +6,9 @@ import std.mem.Heap;
 
 pub fn append(xs: &mut List[i64, Heap]) -> i64 {
     let view = xs.items(); //~ related E1102 borrow
-    if view.len < 1 { return 0; }
+    if view.len < 1 {
+        return 0;
+    }
     let alias = view;
     xs.push(view[0]) catch _ => { return -1; }; //~ E1102
     return alias[0]; //~ related E1102 later_use
