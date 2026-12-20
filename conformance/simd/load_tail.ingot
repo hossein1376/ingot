@@ -1,0 +1,48 @@
+//! expect: run
+//! section: 26.3
+
+import std.Env;
+import std.mem.AllocErr;
+
+fn check_bytes(xs: []u8) {
+    // The slice ends at the last accessible byte. Try every prefix
+    // length, including zero, and an input longer than one vector.
+    for start in 0..xs.len + 1 {
+        let v = @load_tail(u8x64, xs, start);
+        let lanes = @bits([64]u8, v);
+        for k in 0..64 {
+            let want: u8 = if start + k < xs.len { xs[start + k] } else { 0 };
+            @assert(lanes[k] == want);
+        }
+    }
+}
+
+fn check_floats(xs: []f32) {
+    let v = @load_tail(f32x4, xs, 1);
+    @assert(v[0] == 3.0 && @bits(u32, v[1]) == 0x8000_0000);
+    @assert(@bits(u32, v[2]) == 0 && @bits(u32, v[3]) == 0);
+    @assert(@reduce_add(v) == 3.0);
+}
+
+pub fn main(env: &Env) -> void ! AllocErr {
+    let xs = [5]f32.{ 2.0, 3.0, -0.0, 7.0, 8.0 };
+    check_floats(&xs[..3]);
+    let empty = @load_tail(u8x16, "", 0);
+    @assert(@reduce_or(empty) == 0);
+
+    // Leave the second page inaccessible so that a full load followed
+    // by a mask would fault even if it produced the right lane values.
+    let vm = env.vm;
+    let page = vm.page_size();
+    @assert(page >= 65);
+    let base = try vm.reserve(2 * page);
+    unsafe("initialize the final 65 bytes of the committed page, borrow them for the call, then release the entire reservation") {
+        @assert(vm.commit(base, page));
+        let start = @offset(base, page - 65);
+        for i in 0..65 {
+            @offset(start, i).* = @narrow(u8, i + 1);
+        }
+        check_bytes(@slice_from_raw(start as *u8, 65));
+        vm.release(base, 2 * page);
+    }
+}

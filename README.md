@@ -107,10 +107,11 @@ floats, booleans, byte slices and structured values. They also support
 binary, octal and hexadecimal conversions. See [supported formats and
 writer semantics](docs/std/plan.md#standard-output-and-formatting).
 
-The M4 back end supports [fixed-width vector loads, comparisons and
-mask operations](conformance/simd/vector_values.ingot). The
-[conformance baseline](conformance/README.md) now covers **783 of 785 cases**.
-The two remaining cases exercise a vector dot product and kernel dispatch.
+The M4 back end supports [vector arithmetic and reductions](conformance/simd/arithmetic.ingot),
+[comparisons and masks](conformance/simd/vector_values.ingot), full loads
+and [zero-filled tail loads](conformance/simd/load_tail.ingot). The
+[conformance baseline](conformance/README.md) now covers **786 of 787 cases**.
+The remaining case exercises kernel dispatch.
 
 ## Trying it
 
@@ -208,8 +209,9 @@ target/release/ingot test --opt examples/linefreq
 ```
 
 The [`pcmstat` library](packages/pcmstat/README.md) streams raw mono
-signed 16-bit little-endian audio. It computes sample count, peak, RMS
-and rail hits with a fixed buffer and an exact integer sum of squares.
+signed 16-bit little-endian audio. It processes eight samples at a time
+to compute sample count, peak, RMS and rail hits with a fixed buffer
+and an exact integer sum of squares.
 
 ```sh
 target/release/ingot test packages/pcmstat
@@ -228,7 +230,7 @@ target/release/ingot conformance
 checks that survived check removal, `build` writes an executable, `test` builds and
 runs the `test` blocks, `fmt` puts source in the canonical layout, and `conformance`
 runs the whole suite. Native builds and tests need Homebrew's `llvm@22`
-(`brew install llvm@22`). The two known failures make `conformance` exit 1.
+(`brew install llvm@22`). The known kernel failure makes `conformance` exit 1.
 Run `scripts/verify.sh` to check formatting, Clippy, the workspace tests, the
 exact set of passing cases and deterministic diagnostics.
 

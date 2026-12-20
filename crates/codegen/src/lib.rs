@@ -2682,8 +2682,13 @@ impl<'a, 'p> FnGen<'a, 'p> {
                         self.emit(format!("{out} = icmp eq {ll} {v}, zeroinitializer"));
                         return Ok(self.mask_bytes(&out, n));
                     }
-                    TyKind::Vector(..) | TyKind::Mask(_) => {
-                        return self.cg.ni("unary vector arithmetic (B4)");
+                    TyKind::Vector(Lane::Int(i), _) => {
+                        if *op == ingot_syntax::ast::UnOp::BitNot {
+                            self.emit(format!("{out} = xor {ll} {v}, splat (i{} -1)", i.bits()));
+                        } else {
+                            self.emit(format!("{out} = sub {ll} zeroinitializer, {v}"));
+                        }
+                        return Ok((out, ll));
                     }
                     _ => {}
                 }
@@ -4451,8 +4456,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let (b, bll) = self.value(rhs)?;
         let kind = self.cg.program.decls.types.kind(lty);
         let lanes = match *kind {
-            TyKind::Vector(_, n) if op.is_comparison() => Some(n),
-            TyKind::Vector(..) => return self.cg.ni("vector arithmetic (B4)"),
+            TyKind::Vector(_, n) => Some(n),
             TyKind::Mask(n) => return self.mask_binary(op, &a, &b, n),
             _ => None,
         };
@@ -4485,6 +4489,17 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 Ok((out, all))
             }
             BinOp::AddSat | BinOp::SubSat | BinOp::MulSat => {
+                if let TyKind::Vector(Lane::Int(i), n) = *self.cg.program.decls.types.kind(lty) {
+                    let prefix = if i.signed() { "s" } else { "u" };
+                    let op = match op {
+                        BinOp::AddSat => "add",
+                        BinOp::SubSat => "sub",
+                        _ => return self.cg.ni("saturating vector multiplication"),
+                    };
+                    let intrinsic = format!("llvm.{prefix}{op}.sat.v{n}i{}", i.bits());
+                    let result = self.numeric_intrinsic(&intrinsic, &all, &all, &[&a, &b]);
+                    return Ok((result, all));
+                }
                 self.saturating(op, &a, &b, &all, &lty)
             }
             BinOp::Div | BinOp::Rem => {
@@ -4538,13 +4553,22 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 Ok((out, all))
             }
             BinOp::Shl | BinOp::Shr => {
-                let shift = self.coerce_int(&b, &bll, &all)?;
+                let scalar = match self.cg.program.decls.types.kind(lty) {
+                    TyKind::Vector(lane, _) => format!("i{}", lane.bits()),
+                    _ => all.clone(),
+                };
+                let shift = self.coerce_int(&b, &bll, &scalar)?;
                 // Widths are powers of two. The low bits give the count modulo
                 // the width even for negative or differently sized counts.
                 // Ordinary shifts also check the original count for T06.
-                let mask = int_bits(&all) - 1;
+                let mask = int_bits(&scalar) - 1;
                 let safe = self.fresh_tmp();
-                self.emit(format!("{safe} = and {all} {shift}, {mask}"));
+                self.emit(format!("{safe} = and {scalar} {shift}, {mask}"));
+                let safe = if let Some(n) = lanes {
+                    self.splat(&all, n, &scalar, &safe)
+                } else {
+                    safe
+                };
                 let opcode = match op {
                     BinOp::Shl => "shl",
                     BinOp::Shr if self.int_signed(lty) => "ashr",
@@ -4818,11 +4842,6 @@ impl<'a, 'p> FnGen<'a, 'p> {
     ) -> Result<(String, String), BuildError> {
         let sty = self.operand_ty(operand)?;
         let target = self.cg.resolve_ty(target);
-        if matches!(self.cg.program.decls.types.kind(sty), TyKind::Vector(..))
-            && !matches!(kind, CastKind::Identity)
-        {
-            return self.cg.ni("vector conversions (B4)");
-        }
         let (v, sll) = self.value(operand)?;
         let tll = self.cg.llvm_ty(target)?;
         let out = self.fresh_tmp();
@@ -4832,18 +4851,22 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 if sll == tll {
                     return Ok((v, sll));
                 }
-                let signed =
-                    matches!(self.cg.program.decls.types.kind(sty), TyKind::Int(i) if i.signed());
-                let opcode = if signed { "sext" } else { "zext" };
+                let opcode = if self.int_signed(sty) { "sext" } else { "zext" };
                 self.emit(format!("{out} = {opcode} {sll} {v} to {tll}"));
                 Ok((out, tll))
             }
             CastKind::ToFloat => {
-                if matches!(self.cg.program.decls.types.kind(sty), TyKind::Float(_)) {
+                if matches!(
+                    self.cg.program.decls.types.kind(sty),
+                    TyKind::Float(_) | TyKind::Vector(Lane::Float(_), _)
+                ) {
                     self.emit(format!("{out} = fpext {sll} {v} to {tll}"));
                 } else {
-                    let signed = matches!(self.cg.program.decls.types.kind(sty), TyKind::Int(i) if i.signed());
-                    let opcode = if signed { "sitofp" } else { "uitofp" };
+                    let opcode = if self.int_signed(sty) {
+                        "sitofp"
+                    } else {
+                        "uitofp"
+                    };
                     self.emit(format!("{out} = {opcode} {sll} {v} to {tll}"));
                 }
                 Ok((out, tll))
@@ -5025,7 +5048,10 @@ impl<'a, 'p> FnGen<'a, 'p> {
             |i| arg(i).ok_or_else(|| BuildError::Internal(format!("missing @{name} operand {i}")));
         let type_arg = type_arg.map(|t| self.cg.resolve_ty(t));
         match name {
-            "load" => self.vector_load(args, result_ty),
+            "load" | "load_tail" => self.vector_load(args, result_ty, name == "load_tail"),
+            "reduce_add" | "reduce_min" | "reduce_max" | "reduce_and" | "reduce_or" => {
+                self.vector_reduce(name, operand(0)?)
+            }
             "splat" => self.vector_splat(result_ty, operand(0)?),
             "any" | "all" | "count" | "first" | "mask_bits" => self.mask_query(name, operand(0)?),
             "replace" => {
@@ -5258,17 +5284,18 @@ impl<'a, 'p> FnGen<'a, 'p> {
         args: &[ingot_cfg::BuiltinArg],
         ty: TypeId,
     ) -> Result<(String, String), BuildError> {
+        let ty = self.cg.resolve_ty(ty);
         let ll = self.cg.llvm_ty(ty)?;
-        let suffix = match ll.as_str() {
-            "float" => "f32",
-            "double" => "f64",
-            _ => return self.cg.ni(format!("non-scalar @{name}")),
+        let suffix = match *self.cg.program.decls.types.kind(ty) {
+            TyKind::Float(f) => f.name().to_string(),
+            TyKind::Vector(Lane::Float(f), n) => format!("v{n}{}", f.name()),
+            _ => return self.cg.ni(format!("non-float @{name}")),
         };
         let op = match name {
             "abs" => "fabs",
             "round" => "roundeven",
-            "min" => "minimum",
-            "max" => "maximum",
+            "min" => "minimumnum",
+            "max" => "maximumnum",
             _ => name,
         };
         let intrinsic = format!("llvm.{op}.{suffix}");
@@ -5279,37 +5306,34 @@ impl<'a, 'p> FnGen<'a, 'p> {
             };
             values.push(self.value(v)?.0);
         }
-        let params = vec![ll.as_str(); values.len()].join(", ");
+        let args: Vec<_> = values.iter().map(String::as_str).collect();
+        let result = self.numeric_intrinsic(&intrinsic, &ll, &ll, &args);
+        Ok((result, ll))
+    }
+
+    /// Pure LLVM intrinsics whose inputs all have the same type.
+    fn numeric_intrinsic(
+        &mut self,
+        intrinsic: &str,
+        ret: &str,
+        input: &str,
+        values: &[&str],
+    ) -> String {
         self.cg
             .externs
-            .entry(intrinsic.clone())
-            .or_insert_with(|| format!("declare {ll} @{intrinsic}({params}) nounwind readnone"));
+            .entry(intrinsic.to_string())
+            .or_insert_with(|| {
+                let params = vec![input; values.len()].join(", ");
+                format!("declare {ret} @{intrinsic}({params}) nounwind readnone")
+            });
         let args = values
             .iter()
-            .map(|v| format!("{ll} {v}"))
+            .map(|v| format!("{input} {v}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let mut result = self.fresh_tmp();
-        self.emit(format!("{result} = call {ll} @{intrinsic}({args})"));
-        // LLVM minimum/maximum order signed zeros correctly but propagate NaNs.
-        // §26.2 instead selects the number when exactly one input is NaN.
-        if matches!(name, "min" | "max") {
-            let [x, y] = values.as_slice() else {
-                return Err(BuildError::Internal(format!(
-                    "expected two @{name} operands"
-                )));
-            };
-            for (a, b) in [(x, y), (y, x)] {
-                let nan = self.fresh_tmp();
-                self.emit(format!("{nan} = fcmp uno {ll} {a}, {a}"));
-                let selected = self.fresh_tmp();
-                self.emit(format!(
-                    "{selected} = select i1 {nan}, {ll} {b}, {ll} {result}"
-                ));
-                result = selected;
-            }
-        }
-        Ok((result, ll))
+        let result = self.fresh_tmp();
+        self.emit(format!("{result} = call {ret} @{intrinsic}({args})"));
+        result
     }
 
     // -------------------------------------------------------------- atomics
@@ -5998,7 +6022,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 let text = b"slice \x01..\x02 out of bounds for length \x03";
                 self.guard(&cond, Trap::T02, text, at, &[lo, hi, len])?;
             }
-            CheckKind::Bounds(BoundsKind::Vector { width, tail: false }) => {
+            CheckKind::Bounds(BoundsKind::Vector { width, tail }) => {
                 let (Some(slice), Some(index)) = (&check.place, &check.lo) else {
                     return Err(BuildError::Internal(
                         "vector check without slice or index".into(),
@@ -6008,19 +6032,21 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 let i = self.index_i64(index)?;
                 // Subtract from the nonnegative length, avoiding i + width
                 // overflow. A negative last index rejects even index zero.
-                let last = self.fresh_tmp();
+                let last = if tail {
+                    len.clone()
+                } else {
+                    let last = self.fresh_tmp();
+                    self.emit(format!("{last} = sub i64 {len}, {width}"));
+                    last
+                };
                 let negative = self.fresh_tmp();
                 let past = self.fresh_tmp();
                 let bad = self.fresh_tmp();
-                self.emit(format!("{last} = sub i64 {len}, {width}"));
                 self.emit(format!("{negative} = icmp slt i64 {i}, 0"));
                 self.emit(format!("{past} = icmp sgt i64 {i}, {last}"));
                 self.emit(format!("{bad} = or i1 {negative}, {past}"));
                 let text = b"vector access at \x01 out of bounds for length \x02";
                 self.guard(&bad, Trap::T14, text, at, &[i, len])?;
-            }
-            CheckKind::Bounds(BoundsKind::Vector { tail: true, .. }) => {
-                return self.cg.ni("vector tail accesses (B4)");
             }
             CheckKind::Overflow => {
                 let ty = self.cg.resolve_ty(check.ty.ok_or_else(|| {
@@ -6066,7 +6092,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     BuildError::Internal("a shift check without a type".to_string())
                 })?);
                 let bits = match self.cg.program.decls.types.kind(ty) {
-                    TyKind::Int(i) => i.bits(),
+                    TyKind::Int(i) | TyKind::Vector(Lane::Int(i), _) => i.bits(),
                     _ => {
                         return self.cg.ni("a shift check on a non-integer (B2)");
                     }
@@ -6095,7 +6121,9 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     None => big,
                 };
                 let mut text = b"shift count ".to_vec();
-                text.push(1);
+                // TrapSite byte 4 prints the bits of operand a as unsigned,
+                // including counts above i64::MAX.
+                text.push(if signed { 1 } else { 4 });
                 text.extend_from_slice(format!(" out of range for {bits}-bit value").as_bytes());
                 self.guard(&cond, Trap::T06, &text, at, &[n, bits.to_string()])?;
             }

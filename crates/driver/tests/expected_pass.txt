@@ -618,8 +618,10 @@ programs/generic_sort_heap.ingot
 programs/json_client/main.ingot
 programs/linefreq_client/main.ingot
 programs/sha256.ingot
+simd/arithmetic.ingot
 simd/bad_lane_index.ingot
 simd/bad_vector_type.ingot
+simd/dot.ingot
 simd/float_scalar_math.ingot
 simd/float_vector_neg.ingot
 simd/gather_bad.ingot
@@ -629,6 +631,7 @@ simd/instance_dispatch_i32.ingot
 simd/lanes_index.ingot
 simd/load_borrow.ingot
 simd/load_out_of_bounds.ingot
+simd/load_tail.ingot
 simd/lookup.ingot
 simd/lookup_bad.ingot
 simd/mask_count.ingot

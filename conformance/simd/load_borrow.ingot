@@ -9,3 +9,7 @@ fn overwrite(xs: []mut u8) -> i64 {
 fn conflict(xs: []mut u8) -> u8x16 {
     return @load(u8x16, xs, overwrite(xs)); //~ E1102
 }
+
+fn tail_conflict(xs: []mut u8) -> u8x16 {
+    return @load_tail(u8x16, xs, overwrite(xs)); //~ E1102
+}

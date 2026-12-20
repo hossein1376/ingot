@@ -255,8 +255,8 @@ unit squares to a floating-point total would lose them.
 The [M4 back end](crates/codegen/src/simd.rs) lowers fixed-width vectors,
 full-width loads, splats, constant lane reads, comparisons, mask logic
 and the five mask queries. The [native example](conformance/simd/vector_values.ingot)
-counts both PCM rails in blocks of eight signed samples. The streaming
-library remains the scalar reference for the next phase.
+counts both PCM rails in blocks of eight signed samples. At this stage
+the streaming library still used the scalar implementation.
 
 The compiler exposes `@lanes` as a constant to the existing bounds analysis.
 The [cost case](conformance/cost/load_has_no_check.ingot) keeps a check for
@@ -268,6 +268,22 @@ The type checker rejects `@bits` conversions that could construct
 invalid mask bytes. The parser accepts parenthesized mask expressions
 and direct slice arguments to `@store`, `@store_tail` and `@scatter`.
 Those writes still need native code generation.
+
+## `pcmstat` phase 3. SIMD arithmetic and streaming analysis
+
+The M4 back end lowers [vector arithmetic and reductions](conformance/simd/arithmetic.ingot),
+lossless lane widening and [masked tail loads](conformance/simd/load_tail.ingot).
+The [dot product](conformance/simd/dot.ingot) runs in both build modes.
+Floating-point sums follow the halving order in §26.2. A tail load at
+the end of a slice returns zero in every lane without reading memory.
+
+The [streaming analyzer](packages/pcmstat/main.ingot) processes eight
+samples at a time. It widens before squaring and accumulates in 64-bit
+lanes, preserving the exact sum across reads. [Ingot tests](packages/pcmstat/tests.ingot)
+compare all eight tail lengths and short read widths with a scalar
+reference. The [native client test](crates/driver/tests/cli.rs) compares
+the output bits with a `u128` reference across full buffers and rounding
+boundaries. The next application step is a standalone CLI.
 
 ## Core checkpoint
 
@@ -283,7 +299,7 @@ tests cover that loop. The seven-body proof does not cover it.
 The last completed runtime milestone is **R2c** (`9b74e43`). The compiler then
 made `scope` and `spawn` contextual keywords (`cd6052d`). The B4 specification
 update (`afad4aa`) clarifies vector operations and traps and records LLVM
-measurements. SIMD code generation remains open.
+measurements. SIMD code generation was still open at that point.
 
 The [specification](docs/README.md) defines the language. The
 [compiler steps](COMPILER.md#steps) record how the bootstrap compiler was built.
@@ -322,7 +338,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 
 | Area | What remains |
 |---|---|
-| SIMD and kernels (B4–B5) | Add vector arithmetic, reductions and tail loads for `pcmstat` and `simd/dot`. Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining vector operations. Kernel lowering for `exec.seq` and `exec.simd` will address `kernels/saxpy`. |
+| SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining vector operations, including stores, gathers, scatters, shuffles and conversions. Kernel lowering for `exec.seq` and `exec.simd` will address `kernels/saxpy`. |
 | Runtime (R3–R4) | Pass the manifest's link inputs to the linker so the runtime can use stack-switch assembly. Add parking, wait queues, channels, timers, `select` and seeded scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
 | Library (R5) | Add reusable buffered stream wrappers and the rest of §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
@@ -364,8 +380,8 @@ implemented.
    `Arena`, `FixedBuf` and `Box`. `std.list` and `std.str` use those allocators.
    The [library plan](docs/std/plan.md) tracks the remaining modules.
 6. **B4 in progress.** The front end checks SIMD and kernel programs.
-   Native vector loads and masks work. Arithmetic, reductions and
-   kernel dispatch remain open.
+   Native vector loads, masks, arithmetic and reductions work. Vector
+   writes, indexed memory operations and kernel dispatch remain open.
 7. **R2 complete.** Atomics, `Cell`, `Mutex`, `Guard`, scopes, spawning, joining,
    cancellation and `par for` over ranges and slices work on one thread. Tasks
    share a stack and chunks execute in order. Task stacks, workers and kqueue I/O

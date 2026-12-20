@@ -64,6 +64,10 @@ pub fn main(env: &Env) {
     var text: []u8 = "0123456789abcdefg";
     let captured = @load(u8x16, text, shrink(&mut text));
     @assert(text.len == 1 && captured[0] == '1' && captured[15] == 'g');
+    // Tail masking also depends on the original length.
+    text = "abcd";
+    let tail = @load_tail(u8x16, text, shrink(&mut text));
+    @assert(text.len == 1 && tail[0] == 'b' && tail[2] == 'd' && tail[3] == 0);
 
     var pcm: [16]i16 = @zero;
     pcm[0] = -32768;

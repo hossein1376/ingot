@@ -425,6 +425,17 @@ absent from a program that never reaches it, and the entry calls `rt.start` or
   check traps with T14 when `i < 0` or `i > len - lanes`. Subtracting from
   the nonnegative length avoids overflowing even at the maximum index.
   The [loop case](conformance/cost/load_has_no_check.ingot) exercises §31.
+- `@load_tail` checks `0 <= i <= len`. LLVM's active lane mask and
+  `llvm.masked.load` read only the valid prefix with alignment 1 and
+  supply zeros for every other lane. The [guard-page test](conformance/simd/load_tail.ingot)
+  includes the case where the address is already one past the slice.
+- Integer vector arithmetic wraps or saturates as requested. Shifts check
+  the original scalar count against the lane width before converting and
+  broadcasting it. Signedness selects the widening and right shift operations.
+- Integer reductions use LLVM vector reductions. Floating-point sums use
+  explicit half-width shuffles and adds so lane `i` pairs with `i + N/2`
+  at each step. Floating-point min and max use `llvm.minimumnum` and
+  `llvm.maximumnum` for scalars, vectors and reductions (§26.2).
 - `@lookup` and the exact shuffles need per-target intrinsics.
 - SME is not in the first back end. The routines of `arch.aarch64.sme` are whole
   routines that enter and leave streaming mode themselves, written in assembly first.
@@ -557,7 +568,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R1a | Sonnet | What R1 needs from the compiler: a type parameter that reached the back end unsubstituted, `@offset` in the checker and the back end, no E1004 through a raw pointer, `align` as a contextual keyword | done (b471845) |
 | R1b | Sonnet | `std.mem` (`Heap` on the system allocator, `Vm`, `Arena`, `FixedBuf`, `Box`, `copy`, `fill`, `eq`) with `test` blocks; `ingot test std` in the gate | done (73bb77d) |
 | R1c | Sonnet | `std.list` and `std.str` (`docs/std/list.md`, `str.md`) with `test` blocks | done (b5a9da4) |
-| B4 | — | Vectors, masks, the §26 builtins and T14/T15 checks | Native calls, `@load` with T14, splats, lane reads, comparisons and masks work. `simd/dot` needs arithmetic and reduction. Tail operations, stores and indexed memory operations remain open. |
+| B4 | — | Vectors, masks, the §26 builtins and T14/T15 checks | Native calls, full and tail loads with T14, splats, lane reads, comparisons, masks, arithmetic, widening and reductions work. Stores, indexed memory operations, shuffles and other conversions remain open. |
 | B5 | — | Kernel IR, `exec.seq` and `exec.simd` | Pending, including `kernels/saxpy` |
 | R2a | Sonnet | Atomics in the back end: every `@atomic_*` builtin and `@fence`, typed orders (a constant order is one instruction, a variable one a branch over its values); a `static` whose type contains a `Cell` as a writable global | done (2983f3e) |
 | R2b | Sonnet | The inline scheduler (`sched.md` stage 1) and its compiler side: `rt`'s `scope_enter`, `task_spawn`, `task_join`, `scope_wait`, cancellation, `par_for_range` and `start_tasks`; `std.task`'s `Scope` and `Task.join`; spawn thunks and the `par for` chunk function (a range or a slice) in the back end | done (f34564f) |

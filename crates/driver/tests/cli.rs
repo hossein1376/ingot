@@ -731,6 +731,15 @@ fn pcmstat_matches_a_wide_integer_reference_in_both_pipelines() {
         compare(&exe, [0, -1, 0x1234, -0x4321]);
         compare(&exe, [i16::MAX, -i16::MAX]);
         compare(&exe, i16::MIN..=i16::MAX);
+        // Every possible final vector length after a block of rail hits.
+        // Stale bytes from the previous block must never enter the sum.
+        let last = [3, -257, 1, -1, i16::MAX, 1234, -17];
+        for tail in 0..8 {
+            compare(
+                &exe,
+                std::iter::repeat_n(i16::MIN, 4096).chain(last[..tail].iter().copied()),
+            );
+        }
         // At 2^53, adding each of the final unit squares directly to an
         // f64 accumulator would lose all three. The exact sum rounds up.
         compare(

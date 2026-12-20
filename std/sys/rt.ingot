@@ -57,7 +57,8 @@ pub copy struct TrapSite {
     pub line: i32,
     pub col: i32,
     /// The fixed text of the message. A byte 1, 2 or 3 is a placeholder for the
-    /// first, second or third run-time operand `a`, `b` or `c`.
+    /// first, second or third signed operand `a`, `b` or `c`. In T06, byte 4
+    /// prints `a` as an unsigned shift count.
     pub text: []u8,
 }
 
@@ -151,7 +152,8 @@ fn code_text(code: TrapCode) -> []u8 from static {
     return "T17";
 }
 
-fn expand(text: []u8, a: i64, b: i64, c: i64) -> void {
+fn expand(site: &TrapSite, a: i64, b: i64, c: i64) -> void {
+    let text = site.text;
     var i: i64 = 0;
     while i < text.len {
         let byte = text[i];
@@ -161,6 +163,8 @@ fn expand(text: []u8, a: i64, b: i64, c: i64) -> void {
             print_i64(b);
         } else if byte == 3 {
             print_i64(c);
+        } else if byte == 4 && site.code == .t06 {
+            print_u64(@wrap(u64, a));
         } else {
             putc(byte);
         }
@@ -179,7 +183,7 @@ pub fn trap(site: &TrapSite, a: i64, b: i64, c: i64) -> never {
     write_bytes(": trap ");
     write_bytes(code_text(site.code));
     write_bytes(": ");
-    expand(site.text, a, b, c);
+    expand(site, a, b, c);
     let n: u8 = site.code as u8;
     if n == 7 && c != 0 {
         write_bytes(": ");

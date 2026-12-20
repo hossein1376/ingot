@@ -352,10 +352,18 @@ fn simd_load_reports_the_original_index_and_length_without_overflow() {
     return @load(u8x16, xs, i);
 }
 
+fn tail(xs: []u8, i: i64) -> u8x16 {
+    return @load_tail(u8x16, xs, i);
+}
+
 test "last full block" {
     let v = block("0123456789abcdefg", 1);
     @assert(v[0] == '1' && v[15] == 'g');
 }
+test "end of slice" { @assert(@reduce_or(tail("abc", 3)) == 0); }
+test "tail negative" { _ = tail("abc", -1); }
+test "tail past" { _ = tail("abc", 4); }
+test "tail maximum" { _ = tail("abc", 9223372036854775807); }
 test "one short" { _ = block("0123456789abcdefg", 2); }
 test "empty" { _ = block("", 0); }
 test "negative" { _ = block("0123456789abcdefg", -1); }
@@ -374,8 +382,11 @@ test "changed lane count" {
     for opt in BOTH {
         let run = ingot_test(&dir, &[], opt);
         assert_eq!(run.code, 1, "opt={opt}: {}{}", run.stdout, run.stderr);
-        assert_eq!(int(run.summary(), "passed"), 1, "{}", run.stdout);
+        assert_eq!(int(run.summary(), "passed"), 2, "{}", run.stdout);
         for (name, index, len) in [
+            ("tail negative", -1, 3),
+            ("tail past", 4, 3),
+            ("tail maximum", i64::MAX, 3),
             ("one short", 2, 17),
             ("empty", 0, 0),
             ("negative", -1, 17),
@@ -390,6 +401,49 @@ test "changed lane count" {
             assert_eq!(
                 text(trap, "text"),
                 format!("vector access at {index} out of bounds for length {len}")
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn simd_shift_checks_the_count_before_narrowing_it_to_the_lane_type() {
+    let dir = scratch("simd-shift");
+    write(&dir, "ingot.toml", "name = \"shifts\"\n");
+    write(
+        &dir,
+        "main.ingot",
+        r#"fn shift(n: i64) -> u8x16 {
+    return @splat(u8x16, 1) << n;
+}
+fn unsigned_shift(n: u64) -> u8x16 {
+    return @splat(u8x16, 1) >> n;
+}
+test "last bit" { @assert(@reduce_min(shift(7)) == 128); }
+test "negative" { _ = shift(-1); }
+test "width" { _ = shift(8); }
+test "truncates to zero" { _ = shift(256); }
+test "unsigned maximum" { _ = unsigned_shift(0xffff_ffff_ffff_ffff); }
+"#,
+    );
+    for opt in BOTH {
+        let run = ingot_test(&dir, &[], opt);
+        assert_eq!(run.code, 1, "opt={opt}: {}{}", run.stdout, run.stderr);
+        assert_eq!(int(run.summary(), "passed"), 1, "{}", run.stdout);
+        for (name, count) in [
+            ("negative", -1),
+            ("width", 8),
+            ("truncates to zero", 256),
+            ("unsigned maximum", i128::from(u64::MAX)),
+        ] {
+            let line = by_name(&run, name);
+            assert_eq!(text(line, "status"), "trapped", "{line:?}");
+            let trap = line.get("trap").expect("trap details");
+            assert_eq!(text(trap, "code"), "T06", "{name} (opt={opt})");
+            assert_eq!(
+                text(trap, "text"),
+                format!("shift count {count} out of range for 8-bit value")
             );
         }
     }
@@ -887,13 +941,13 @@ fn linefreq_cli_tests_counting_errors_in_both_pipelines() {
 }
 
 #[test]
-fn pcmstat_runs_its_scalar_tests_in_both_pipelines() {
+fn pcmstat_runs_its_stream_and_simd_tests_in_both_pipelines() {
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/pcmstat");
     for opt in BOTH {
         let run = ingot_test(&package, &[], opt);
         assert_eq!(run.code, 0, "opt={opt}: {}{}", run.stdout, run.stderr);
-        // Three arithmetic tests in the root and four in the stream module.
-        assert!(int(run.summary(), "passed") >= 7, "{}", run.stdout);
+        // Three arithmetic tests in the root and five in the stream module.
+        assert!(int(run.summary(), "passed") >= 8, "{}", run.stdout);
         assert_eq!(int(run.summary(), "failed"), 0, "{}", run.stdout);
     }
 }

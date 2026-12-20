@@ -82,6 +82,58 @@ test "full buffers and odd reads give the same full-scale RMS" {
     }
 }
 
+// Independent scalar reference for short, nonempty whole-sample inputs.
+fn scalar(bytes: []u8) -> Stats {
+    let samples = @narrow(u64, bytes.len / 2);
+    var peak: u32 = 0;
+    var sum: u64 = 0;
+    var rails: u64 = 0;
+    var i: i64 = 0;
+    while i + 2 <= bytes.len {
+        let word = (bytes[i] as u32) | ((bytes[i + 1] as u32) << 8);
+        let magnitude: u32 = if word < 0x8000 { word } else { 0x10000 - word };
+        if magnitude > peak {
+            peak = magnitude;
+        }
+        if word == 0x8000 || word == 0x7fff {
+            rails += 1;
+        }
+        sum += (magnitude * magnitude) as u64;
+        i += 2;
+    }
+    return Stats.{
+        samples: samples,
+        peak: (peak as f64) / 32768.0,
+        rms: @sqrt(@nearest(f64, sum) / @nearest(f64, samples)) / 32768.0,
+        rail_hits: rails,
+    };
+}
+
+test "every tail and short read matches the scalar reference exactly" {
+    var bytes: [80]u8 = @zero;
+    for i in 0..bytes.len {
+        bytes[i] = @wrap(u8, 37 * i + 11);
+    }
+    // Place both rails in the final vector so different tails include
+    // neither, one or both. A stale lane past EOF must never count.
+    bytes[66] = 255;
+    bytes[67] = 127;
+    bytes[72] = 0;
+    bytes[73] = 128;
+    for tail in 0..8 {
+        let input = &bytes[..64 + 2 * tail];
+        let want = scalar(input);
+        for width in 1..input.len + 1 {
+            let got = try scripted(input, width, false);
+            @assert(
+                got.samples == want.samples && got.rail_hits == want.rail_hits,
+            );
+            @assert(@bits(u64, got.peak) == @bits(u64, want.peak));
+            @assert(@bits(u64, got.rms) == @bits(u64, want.rms));
+        }
+    }
+}
+
 test "EOF truncates odd byte counts but a read failure remains a read error" {
     let bytes = [5]u8.{ 1, 2, 3, 4, 5 };
     for n in 0..6 {

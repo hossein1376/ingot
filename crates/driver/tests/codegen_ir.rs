@@ -159,6 +159,23 @@ fn simd_loads_use_vector_ir_without_assuming_vector_alignment() {
 }
 
 #[test]
+fn pcmstat_widens_before_vector_multiplication_and_accumulation() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pcmstat_stream");
+    let ir = ir_at(&source);
+    for op in [
+        "load <16 x i8>,",
+        "call <16 x i8> @llvm.masked.load.",
+        "sext <8 x i16>",
+        "mul <8 x i32>",
+        "sext <8 x i32>",
+        "add <8 x i64>",
+        "call i64 @llvm.vector.reduce.add.v8i64",
+    ] {
+        assert!(ir.contains(op), "missing PCM vector operation: {op}");
+    }
+}
+
+#[test]
 fn large_byte_array_zeroes_lower_to_a_single_memset_per_assignment() {
     let ir = ir_of("byte_zero.ingot");
     for name in ["main", "clear"] {

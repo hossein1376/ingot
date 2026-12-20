@@ -17,6 +17,7 @@ impl FnGen<'_, '_> {
         &mut self,
         args: &[ingot_cfg::BuiltinArg],
         ty: TypeId,
+        tail: bool,
     ) -> Result<(String, String), BuildError> {
         use ingot_cfg::BuiltinArg;
         let [BuiltinArg::Place(slice), BuiltinArg::Value(index)] = args else {
@@ -39,7 +40,41 @@ impl FnGen<'_, '_> {
         self.emit(format!(
             "{addr} = getelementptr {elem}, ptr {ptr}, i64 {index}"
         ));
-        self.emit(format!("{out} = load {ll}, ptr {addr}, align 1"));
+        if tail {
+            // T14 guarantees index <= len. The inactive lanes of masked.load
+            // do not access memory, even when addr is one past the last lane.
+            let ty = self.cg.resolve_ty(ty);
+            let TyKind::Vector(lane, n) = *self.cg.program.decls.types.kind(ty) else {
+                return Err(BuildError::Internal(
+                    "expected vector for @load_tail".into(),
+                ));
+            };
+            let suffix = match lane {
+                Lane::Int(i) => format!("i{}", i.bits()),
+                Lane::Float(f) => f.name().into(),
+            };
+            let active = format!("llvm.get.active.lane.mask.v{n}i1.i64");
+            let masked = format!("llvm.masked.load.v{n}{suffix}.p0");
+            let pred = format!("<{n} x i1>");
+            self.cg
+                .externs
+                .entry(active.clone())
+                .or_insert_with(|| format!("declare {pred} @{active}(i64, i64)"));
+            self.cg
+                .externs
+                .entry(masked.clone())
+                .or_insert_with(|| format!("declare {ll} @{masked}(ptr, {pred}, {ll})"));
+            let len = self.container_len(slice)?;
+            let mask = self.fresh_tmp();
+            self.emit(format!(
+                "{mask} = call {pred} @{active}(i64 {index}, i64 {len})"
+            ));
+            self.emit(format!(
+                "{out} = call {ll} @{masked}(ptr align 1 {addr}, {pred} {mask}, {ll} zeroinitializer)"
+            ));
+        } else {
+            self.emit(format!("{out} = load {ll}, ptr {addr}, align 1"));
+        }
         Ok((out, ll))
     }
 
@@ -54,6 +89,11 @@ impl FnGen<'_, '_> {
         };
         let (v, scalar) = self.value(operand)?;
         let ll = self.cg.llvm_ty(ty)?;
+        let out = self.splat(&ll, lanes, &scalar, &v);
+        Ok((out, ll))
+    }
+
+    pub(super) fn splat(&mut self, ll: &str, lanes: u32, scalar: &str, v: &str) -> String {
         let first = self.fresh_tmp();
         let out = self.fresh_tmp();
         self.emit(format!(
@@ -62,7 +102,87 @@ impl FnGen<'_, '_> {
         self.emit(format!(
             "{out} = shufflevector {ll} {first}, {ll} poison, <{lanes} x i32> zeroinitializer"
         ));
-        Ok((out, ll))
+        out
+    }
+
+    pub(super) fn vector_reduce(
+        &mut self,
+        name: &str,
+        operand: &Operand,
+    ) -> Result<(String, String), BuildError> {
+        let ty = self.operand_ty(operand)?;
+        let TyKind::Vector(lane, n) = *self.cg.program.decls.types.kind(ty) else {
+            return Err(BuildError::Internal(format!("expected vector for @{name}")));
+        };
+        let elem_ty = self.cg.lane_ty(lane);
+        let elem = self.cg.llvm_ty(elem_ty)?;
+        let (v, ll) = self.value(operand)?;
+        let out = match lane {
+            Lane::Int(i) => {
+                // LLVM vector.reduce.add wraps in the lane width (§26.2).
+                let op = match name {
+                    "reduce_add" => "add",
+                    "reduce_and" => "and",
+                    "reduce_or" => "or",
+                    "reduce_min" if i.signed() => "smin",
+                    "reduce_min" => "umin",
+                    "reduce_max" if i.signed() => "smax",
+                    "reduce_max" => "umax",
+                    _ => unreachable!(),
+                };
+                let intrinsic = format!("llvm.vector.reduce.{op}.v{n}{elem}");
+                self.numeric_intrinsic(&intrinsic, &elem, &ll, &[&v])
+            }
+            Lane::Float(f) => self.float_reduce(name, f, n, &elem, v),
+        };
+        Ok((out, elem))
+    }
+
+    // §26.2 requires pairing i with i+N/2, without reassociation or a
+    // synthetic zero operand (which would also change the sign of -0).
+    fn float_reduce(
+        &mut self,
+        name: &str,
+        f: FloatTy,
+        mut n: u32,
+        elem: &str,
+        mut v: String,
+    ) -> String {
+        while n > 1 {
+            let half = n / 2;
+            let ty = format!("<{n} x {elem}>");
+            let mut shuffle = |start| {
+                let lanes = (start..start + half)
+                    .map(|i| format!("i32 {i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let out = self.fresh_tmp();
+                self.emit(format!(
+                    "{out} = shufflevector {ty} {v}, {ty} poison, <{half} x i32> <{lanes}>"
+                ));
+                out
+            };
+            let a = shuffle(0);
+            let b = shuffle(half);
+            let ll = format!("<{half} x {elem}>");
+            v = if name == "reduce_add" {
+                let out = self.fresh_tmp();
+                self.emit(format!("{out} = fadd {ll} {a}, {b}"));
+                out
+            } else {
+                let op = if name == "reduce_min" {
+                    "minimumnum"
+                } else {
+                    "maximumnum"
+                };
+                let intrinsic = format!("llvm.{op}.v{half}{}", f.name());
+                self.numeric_intrinsic(&intrinsic, &ll, &ll, &[&a, &b])
+            };
+            n = half;
+        }
+        let out = self.fresh_tmp();
+        self.emit(format!("{out} = extractelement <1 x {elem}> {v}, i32 0"));
+        out
     }
 
     pub(super) fn vector_lane(

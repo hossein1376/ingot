@@ -40,7 +40,8 @@ pub copy struct TrapSite {
     pub line: i32,
     pub col: i32,
     /// The fixed text of the message: the operator, the type name, the source text of
-    /// an assertion.
+    /// an assertion. Bytes 1, 2 and 3 print signed operands `a`, `b` and `c`.
+    /// In T06, byte 4 prints `a` as an unsigned shift count.
     pub text: []u8,
 }
 

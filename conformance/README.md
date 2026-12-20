@@ -76,14 +76,20 @@ report [T14 for a short vector load](simd/load_out_of_bounds.ingot).
 The [vector calls](simd/vector_values.ingot) cover signed and unsigned
 comparisons, floating-point NaNs, mask bytes and PCM rail counts.
 The [borrow case](simd/load_borrow.ingot) rejects conflicting mutation
-of the source while evaluating a load index.
+of the source while evaluating the index of either kind of load.
 The [cost case](cost/load_has_no_check.ingot) checks that a loop guarded
 by `@lanes` removes the matching bounds check and keeps a wider one.
 
+Both builds run the [dot product](simd/dot.ingot). The
+[arithmetic case](simd/arithmetic.ingot) checks integer wrapping and
+saturation, signed widening, floating-point reduction order, fused
+rounding, NaNs and signed zeros. The [tail case](simd/load_tail.ingot)
+ends a slice at an inaccessible page and tests every remaining length
+from zero through 65 bytes with a 64-lane load.
+
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-**783 of 785 cases**. [Dot product](simd/dot.ingot) and
-[kernel dispatch](kernels/saxpy.ingot) remain open.
-The determinism check runs `ingot check --json` three times on 742 entries,
+**786 of 787 cases**. [Kernel dispatch](kernels/saxpy.ingot) remains open.
+The determinism check runs `ingot check --json` three times on 744 entries,
 excluding standalone fix results.
 
 ## Layout
