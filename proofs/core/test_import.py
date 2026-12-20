@@ -1,9 +1,11 @@
 """Mutate actual rows. Refresh the digest unless testing stale evidence."""
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
-from import_graphs import ROOT, fingerprint, translate, unique
+from import_graphs import ROOT, fingerprint, translate, translate_pair, unique
 
 
 class ImportTests(unittest.TestCase):
@@ -53,6 +55,23 @@ class ImportTests(unittest.TestCase):
             g["body"]["blocks"][3][-1][1][1] = ["bool", False]
             with self.assertRaisesRegex(ValueError, "stale fingerprint"):
                 translate(g, "read_split", phase)
+
+    def test_fresh_pair(self):
+        pair = [json.loads(self.raw), json.loads((ROOT / "graphs/read_split.after.json").read_text())]
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work) / "read_split.ingot"
+            source.write_bytes((ROOT / source.name).read_bytes())
+            data = translate_pair(pair, source.stem, source=source)
+            self.assertIn("Definition trial_before ", data)
+            self.assertIn("Definition trial_after ", data)
+            with self.assertRaisesRegex(ValueError, "bad array"):
+                translate_pair(pair[:1], source.stem, source=source)
+            pair[1]["evidence"]["before_sha256"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "inconsistent evidence"):
+                translate_pair(pair, source.stem, source=source)
+            source.write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "stale source"):
+                translate_pair(pair, source.stem, source=source)
 
     def test_signed(self):
         for z in (-2**63, 2**63 - 1):

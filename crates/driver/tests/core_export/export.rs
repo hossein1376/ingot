@@ -1,4 +1,5 @@
-//! Test-only projection of the typed CFG pair. See docs/impl/core-export.md.
+//! Typed CFG projection shared by the snapshot test and the developer example.
+//! See docs/impl/core-export.md.
 use super::graph::*;
 use ingot_cfg::*;
 use ingot_diag::json::Json;

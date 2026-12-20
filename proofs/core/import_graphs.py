@@ -68,7 +68,7 @@ def fingerprint(g):
     return digest(data.encode())
 
 
-def translate(g, name, stage):
+def translate(g, name, stage, *, source=None):
     schema, target, phase, api, body, evidence, mapping = fields(
         g, "schema target phase interface body evidence source_map")
     require(schema == "ingot.read_at.v1" and target == "aarch64-macos-m4" and phase == stage,
@@ -135,7 +135,7 @@ def translate(g, name, stage):
 
     file, sha, decl, names, sites = fields(mapping, "file sha256 function locals sites")
     require(file == name + ".ingot", "wrong source file")
-    src = (ROOT / file).read_bytes()
+    src = (ROOT / file if source is None else source).read_bytes()
     require(sha == digest(src), "stale source")
 
     def span(p):
@@ -182,7 +182,8 @@ def translate(g, name, stage):
             require(number(slot, len(sites[b])) == expected[j], "ambiguous site")
             rows.append(f"({slot}, {operation(inst, j == len(group)-1)})")
         code.append(seq(rows))
-    key = ("split" if name == "read_split" else "combined") + "_" + stage
+    prefix = "split" if name == "read_split" else "combined"
+    key = ("trial" if source is not None else prefix) + "_" + stage
     body_text = ";\n    ".join(code)
     return f"""
 Definition {key} := Graph ({signature}) {block(entry)}
@@ -198,6 +199,15 @@ Definition {key}_meta := Metadata {string(target)} {string(stage)}
 """
 
 
+def translate_pair(pair, name, *, source=None):
+    array(pair, 2)
+    data = "".join(translate(g, name, phase, source=source)
+                   for g, phase in zip(pair, PHASES))
+    for field in ("evidence", "source_map"):
+        require(pair[0][field] == pair[1][field], f"inconsistent {field}")
+    return data
+
+
 def generate():
     output = [("From Stdlib Require Import List ZArith String.\nRequire Import ExportSyntax.\n"
               "Import ListNotations.\nOpen Scope string_scope.\nOpen Scope nat_scope.\n")]
@@ -206,10 +216,8 @@ def generate():
         for phase in PHASES:
             path = ROOT / "graphs" / f"{name}.{phase}.json"
             g = json.loads(path.read_text(encoding="utf8"), object_pairs_hook=unique)
-            output.append(translate(g, name, phase))
             pair.append(g)
-        for field in ("evidence", "source_map"):
-            require(pair[0][field] == pair[1][field], f"inconsistent {field}")
+        output.append(translate_pair(pair, name))
     return "".join(output)
 
 

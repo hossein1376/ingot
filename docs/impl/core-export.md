@@ -6,6 +6,41 @@ now proves the stated contract for all four bodies, including the actual
 split deletion and the unchanged combined pair. No compiler pass reads
 these files.
 
+## Try a fresh function
+
+From the repository root, use the [driver example](../../crates/driver/examples/core_export.rs)
+to print the pair as a JSON array in `[before, after]` order. This needs
+only the compiler toolchain.
+
+```sh
+cargo run -q -p ingot-driver --example core_export -- proofs/core/read_split.ingot read_at
+```
+
+With Python 3.10+ and Rocq 9.3.1 and its standard library on the path,
+run the [sample comparison](../../proofs/core/try_read.py) directly.
+It calls the exporter for you and builds in a temporary directory.
+
+```sh
+python3 -B proofs/core/try_read.py proofs/core/read_split.ingot read_at
+```
+
+Try another standalone `.ingot` file and an unqualified free function
+name. Use the same signature as `read_at`, a copy error enum with the
+single payload-free variant `outside`, and one indexed read. The whole
+package must pass analysis. The [grammar](#body) limits
+which bodies can be exported. No saved graph or proof needs editing.
+
+Rocq checks the exact graph edit, then runs both graphs and `ReadAt.run`
+on `[24, 42]` at indices `-1, 0, 1, 2`. Expect `Outside`, `Returned 24`,
+`Returned 42`, `Outside`. Both the split (removed T01) and combined
+(retained T01) guards pass. In a copy of the split example, delete the
+negative-index guard. The command fails because the graphs trap at `-1`
+where the contract expects `Outside`. Unsupported inputs and failed
+validation also exit nonzero. Agreement on four inputs leaves the
+general contract and native execution unchecked.
+
+## Regenerate the proved examples
+
 From the repository root, regenerate both pairs with one command.
 
 ```sh
@@ -38,7 +73,7 @@ The [driver test](../../crates/driver/tests/core_export/main.rs) runs
 called `read_at` and looks up the same CFG ID in `removed_cfgs`.
 Phase 9 leaves the graph intact. [Phase 10](../../crates/cfg/src/removal.rs)
 clones the graphs and deletes individual statements. This makes a
-small, test-only [projection](../../crates/driver/tests/core_export/export.rs)
+small, shared [projection](../../crates/driver/tests/core_export/export.rs)
 sufficient. No production IR, build dependency or pass ordering changes.
 
 * Keep the [CFG](../../crates/cfg/src/model.rs) local and block numbers,
