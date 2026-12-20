@@ -327,17 +327,9 @@ impl Cx<'_, '_> {
                     if matches!(
                         op,
                         ingot_syntax::ast::BinOp::Shl | ingot_syntax::ast::BinOp::Shr
-                    ) {
-                        match self.constness(pkg, file, *rhs) {
-                            Constness::Runtime => add(
-                                &mut out,
-                                *op_span,
-                                "E1512",
-                                "this shift count is not a constant; write `@shl` or `@shr`",
-                            ),
-                            Constness::Unimplemented => {}
-                            _ => {}
-                        }
+                    ) && let Some(message) = self.shift_error(body, *lhs, *rhs)
+                    {
+                        add(&mut out, *op_span, "E1512", &message);
                     }
                 }
                 ExprKind::Builtin { name, .. }
@@ -718,19 +710,13 @@ impl Cx<'_, '_> {
                 if matches!(
                     op,
                     ingot_syntax::ast::AssignOp::Shl | ingot_syntax::ast::AssignOp::Shr
-                ) && matches!(self.constness(pkg, file, *value), Constness::Runtime)
+                ) && let Some(message) = self.shift_error(body, *place, *value)
                 {
                     let at = Span::new(
                         self.pkgs[pkg].expr(*place).span.end,
                         self.pkgs[pkg].expr(*value).span.start,
                     );
-                    out.push(finding(
-                        def,
-                        file,
-                        at,
-                        "E1512",
-                        "this shift count is not a constant; write `@shl` or `@shr`",
-                    ));
+                    out.push(finding(def, file, at, "E1512", &message));
                 }
             }
             _ => {}
@@ -1007,11 +993,30 @@ impl Cx<'_, '_> {
         }
     }
 
+    // A kernel must never raise T06, even for a literal shift count.
+    fn shift_error(&mut self, body: &TypedBody, lhs: ExprId, rhs: ExprId) -> Option<String> {
+        let width = match self.d.types.kind(self.ty_of(body, lhs)?) {
+            TyKind::Int(i) | TyKind::Vector(Lane::Int(i), _) => i.bits(),
+            _ => return None,
+        };
+        let file = self.file_of(body.owner);
+        match self.constness(body.package, file, rhs) {
+            Constness::Runtime => {
+                Some("this shift count is not a constant; write `@shl` or `@shr`".into())
+            }
+            Constness::Integer(n) if !(0..i128::from(width)).contains(&n) => Some(format!(
+                "shift count {n} is outside 0..{width}; a kernel cannot trap"
+            )),
+            _ => None,
+        }
+    }
+
     fn constness(&mut self, pkg: usize, file: usize, e: ExprId) -> Constness {
         if !crate::consteval::runtime_reads(&self.pkgs[pkg], self.sema, e).is_empty() {
             return Constness::Runtime;
         }
         match self.eval_expr(pkg, file, e, None) {
+            Ok(ConstValue::Int { value, .. }) => Constness::Integer(value),
             Ok(_) => Constness::Constant,
             Err(crate::consteval::Fail::Generic) => Constness::Constant,
             Err(crate::consteval::Fail::Reported) => Constness::AlreadyReported,
@@ -1044,6 +1049,7 @@ fn finding(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Constness {
     Constant,
+    Integer(i128),
     Runtime,
     Unimplemented,
     AlreadyReported,

@@ -1081,6 +1081,14 @@ fn an_index_type_written_in_a_non_kernel_body_is_e1510() {
 }
 
 #[test]
+fn kernel_shifts_require_in_range_counts_including_compound_assignments() {
+    let b = build(
+        "kernel fn k(i: Idx, x: []mut i32) {\n    x[i] = x[i] << 31;\n    x[i] >>= 31;\n    x[i] = x[i] << 32;\n    x[i] >>= 32;\n    x[i] = x[i] << -1;\n}\n",
+    );
+    assert_eq!(b.codes(), [4, 5, 6].map(|line| ("E1512".into(), line)));
+}
+
+#[test]
 fn float_arithmetic_and_constant_shifts_are_allowed_in_a_kernel() {
     let b = build(
         "kernel fn k(i: Idx, n: i32, x: []f32, y: []mut f32) {\n    let a = -x[i];\n    let b = x[i] / 2.0;\n    let c = n << 3;\n    y[i] = a + b + @nearest(f32, c);\n}\n",

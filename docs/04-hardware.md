@@ -264,8 +264,10 @@ let d: f32 = dispatch dot(xs, ys) over 0..xs.len on exec.simd;
   other in a cycle are an error at the call that closes it.
 * Nothing in a kernel traps. Integer `+ - *`, unary `-` and `/ %` are errors inside a
   kernel: write `+%`, `+|`, `-%x`, `@div_or(a, b, fallback)`, `@rem_or(a, b, fallback)`
-  (section 5.2). A shift by a count that is not a constant is written `@shl(x, n)` or
-  `@shr(x, n)`, which take the count modulo the width. `@assert`, `@panic`,
+  (section 5.2). The shift operators and their compound assignments require a
+  constant count in `0..bits`, where `bits` is the width of the integer or vector
+  lane. For other counts use `@shl(x, n)` or `@shr(x, n)`, which take the
+  count modulo the width. `@assert`, `@panic`,
   `@unreachable` and `@narrow` are not available.
 * A kernel with `reduce(op)` returns one value per index, and the dispatch combines them
   with `op`, one of `+ * min max & | ^`. `+` and `*` take numbers and wrap for integers,

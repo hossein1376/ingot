@@ -3,4 +3,6 @@
 
 kernel fn k(i: Idx, n: i32, x: []i32, y: []mut i32) {
     y[i] = x[i] << n; //~ E1512
+    y[i] = x[i] >> 32; //~ E1512
+    y[i] <<= 31;
 }
