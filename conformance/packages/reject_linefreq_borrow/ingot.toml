@@ -1,0 +1,4 @@
+name = "reject_linefreq_borrow"
+
+[deps]
+linefreq = { path = "../../../packages/linefreq" }

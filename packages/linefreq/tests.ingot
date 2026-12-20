@@ -1,0 +1,166 @@
+import linefreq.CountErr;
+import linefreq.Table;
+import std.mem.AllocErr;
+import std.mem.Allocator;
+import std.mem.FixedBuf;
+import std.mem.Heap;
+import std.mem.eq;
+import std.sync.Atomic;
+
+test "empty and arbitrary binary keys outlive a reusable buffer" {
+    var storage: [2048]u8 = @zero;
+    let arena = FixedBuf.init(&mut storage[..]);
+    var table = Table[&FixedBuf].init(&arena);
+    defer { table.deinit(); }
+    @assert(table.len() == 0 && table.count("") == 0);
+    @assert(try table.increment("") == 1);
+    var buf = [3]u8.{ 0, 255, 13 };
+    @assert(try table.increment(&buf[..]) == 1);
+    @assert(try table.increment(&buf[..2]) == 1);
+    buf[1] = 128;
+    @assert(table.count(&buf[..]) == 0);
+    @assert(try table.increment(&buf[..]) == 1);
+    buf[1] = 255;
+    @assert(try table.increment(&buf[..]) == 2);
+    buf[1] = 0;
+    @assert(try table.increment("") == 2);
+    @assert(table.len() == 4);
+    let (first, n) = table.entry(0);
+    @assert(first.len == 0 && n == 2);
+    let (key, count) = table.entry(1);
+    @assert(key.len == 3 && key[0] == 0 && key[1] == 255 && key[2] == 13);
+    @assert(count == 2 && table.count(key) == 2);
+}
+
+test "repeated growth preserves first-seen order and counts" {
+    var table = Table[Heap].init(@test_env().env.heap);
+    defer { table.deinit(); }
+    var buf: [2]u8 = @zero;
+    for i in 0..513 {
+        buf[0] = @wrap(u8, i >> 8);
+        buf[1] = @wrap(u8, i);
+        @assert(try table.increment(&buf[..]) == 1);
+        if i % 3 == 0 {
+            @assert(try table.increment(&buf[..]) == 2);
+        }
+    }
+    @assert(table.len() == 513);
+    for i in 0..table.len() {
+        let (key, count) = table.entry(i);
+        @assert(key.len == 2 && key[0] as i64 * 256 + key[1] as i64 == i);
+        let expected: u64 = if i % 3 == 0 { 2 } else { 1 };
+        @assert(count == expected && table.count(key) == expected);
+    }
+}
+
+// Force every resize to move, and reject one chosen nonzero allocation.
+// Attempts count rejected requests too, so even a failed extra allocation
+// on a duplicate would be observable.
+copy struct Tracked {
+    heap: Heap,
+    attempts: &Atomic[i64],
+    fail_at: &Atomic[i64],
+    allocations: &Atomic[i64],
+    frees: &Atomic[i64],
+}
+
+impl Allocator for Tracked {
+    fn alloc(self: Tracked, size: i64, align: i64) -> *mut u8 ! AllocErr {
+        if size != 0
+            && self.attempts.add(1, .relaxed) == self.fail_at.load(.relaxed) {
+            fail .out_of_memory;
+        }
+        let ptr = try self.heap.alloc(size, align);
+        if size != 0 {
+            _ = self.allocations.add(1, .relaxed);
+        }
+        return ptr;
+    }
+
+    unsafe fn resize(
+        self: Tracked,
+        ptr: *mut u8,
+        old: i64,
+        new: i64,
+        align: i64,
+    ) -> bool {
+        return false;
+    }
+
+    unsafe fn free(self: Tracked, ptr: *mut u8, size: i64, align: i64) {
+        unsafe("each block came from heap with the same size and alignment") {
+            self.heap.free(ptr, size, align);
+        }
+        if size != 0 {
+            _ = self.frees.add(1, .relaxed);
+        }
+    }
+}
+
+fn fail_insert(heap: Heap, n: i64, point: i64) -> void ! CountErr {
+    let attempts = Atomic[i64].init(0);
+    let fail_at = Atomic[i64].init(-1);
+    let allocations = Atomic[i64].init(0);
+    let frees = Atomic[i64].init(0);
+    let a = Tracked.{
+        heap: heap,
+        attempts: &attempts,
+        fail_at: &fail_at,
+        allocations: &allocations,
+        frees: &frees,
+    };
+    var table = Table[Tracked].init(a);
+    errdefer { table.deinit(); }
+    @assert(attempts.load(.relaxed) == 0);
+    // The first four start in slot seven of the initial eight-slot index.
+    let keys = [5][]u8.{ "a", "i", "q", "y", "new" };
+    for i in 0..n {
+        @assert(try table.increment(keys[i]) == 1);
+    }
+    let before = attempts.load(.relaxed);
+    let live = allocations.load(.relaxed) - frees.load(.relaxed);
+    if n > 0 {
+        let last = keys[n - 1];
+        fail_at.store(before, .relaxed);
+        @assert(try table.increment(last) == 2);
+        @assert(table.count(last) == 2 && attempts.load(.relaxed) == before);
+    }
+
+    fail_at.store(before + point, .relaxed);
+    match table.increment(keys[n]) {
+        .ok(_) => { @panic("expected allocation failure"); }
+        .err(e) => {
+            match e {
+                .alloc(reason) => { @assert(reason == .out_of_memory); }
+                .overflow => { @panic("unexpected overflow"); }
+            }
+        }
+    }
+    @assert(attempts.load(.relaxed) == before + point + 1);
+    @assert(allocations.load(.relaxed) - frees.load(.relaxed) == live);
+    @assert(table.len() == n && table.count(keys[n]) == 0);
+    for i in 0..n {
+        let (key, count) = table.entry(i);
+        let expected: u64 = if i == n - 1 { 2 } else { 1 };
+        @assert(eq(key, keys[i]) && count == expected);
+        @assert(table.count(keys[i]) == expected);
+    }
+
+    fail_at.store(-1, .relaxed);
+    @assert(try table.increment(keys[n]) == 1);
+    @assert(table.len() == n + 1 && table.count(keys[n]) == 1);
+    // Exactly one live block per key plus the dense list and index.
+    @assert(allocations.load(.relaxed) - frees.load(.relaxed) == n + 3);
+    table.deinit();
+    @assert(frees.load(.relaxed) == allocations.load(.relaxed));
+}
+
+test "failed index, key and dense-list allocations roll back and retry" {
+    let heap = @test_env().env.heap;
+    // A miss with spare capacity needs only the key copy.
+    try fail_insert(heap, 3, 0);
+    for point in 0..3 {
+        try fail_insert(heap, 0, point);
+        try fail_insert(heap, 4, point);
+    }
+}

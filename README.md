@@ -106,7 +106,7 @@ floats, booleans, byte slices and structured values. They also support
 binary, octal and hexadecimal conversions. See [supported formats and
 writer semantics](docs/std/plan.md#standard-output-and-formatting).
 
-On the M4, **777 of 781 [conformance cases](conformance/README.md) pass**.
+On the M4, **779 of 783 [conformance cases](conformance/README.md) pass**.
 The four remaining cases cover SIMD code generation and kernel dispatch.
 
 ## Trying it
@@ -180,15 +180,20 @@ target/release/ingot test packages/json
 target/release/ingot test --opt packages/json
 ```
 
+The [`linefreq` library](packages/linefreq/README.md) counts exact byte
+strings in a scalar hash table. Its [external client](conformance/programs/linefreq_client/main.ingot)
+reuses one input buffer and visits the resulting counts in first-seen order.
+
+```sh
+target/release/ingot test packages/linefreq
+target/release/ingot test --opt packages/linefreq
+```
+
+Run the standard library tests, formatting check and conformance suite together.
+
 ```sh
 target/release/ingot test std
-```
-
-```sh
 target/release/ingot fmt --check std
-```
-
-```sh
 target/release/ingot conformance
 ```
 
@@ -196,7 +201,7 @@ target/release/ingot conformance
 checks that survived check removal, `build` writes an executable, `test` builds and
 runs the `test` blocks, `fmt` puts source in the canonical layout, and `conformance`
 runs the whole suite. Native builds and tests need Homebrew's `llvm@22`
-(`brew install llvm@22`). The five known failures make `conformance` exit 1.
+(`brew install llvm@22`). The four known failures make `conformance` exit 1.
 Run `scripts/verify.sh` to check formatting, Clippy, the workspace tests, the
 exact set of passing cases and deterministic diagnostics.
 

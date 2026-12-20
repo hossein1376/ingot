@@ -199,9 +199,23 @@ uses a separate package for generic and dynamic calls. Its
 against independently computed hashes, including a custom implementation
 inside an array of optionals.
 
-Next comes a scalar table with borrowed lookup, owned insertion, collision
-handling and fallible growth. Streaming input and the CLI follow once the
-table handles duplicate keys and failed growth without losing ownership.
+## `linefreq` phase 2. Scalar hash table
+
+The [`linefreq` package](packages/linefreq/README.md) counts exact byte
+keys. A dense list owns the keys in first-seen order. A separate index uses
+linear probing and checks key equality after a hash match. A hit increments
+the count without allocating, even at the growth threshold. On a miss,
+the table copies the input so the caller can immediately reuse its buffer.
+
+The [allocator tests](packages/linefreq/tests.ingot) inject failures into
+the first insert, later inserts and growth, check the old contents, retry, and
+account for every allocation at destruction. An [external client](conformance/programs/linefreq_client/main.ingot)
+exercises wraparound and growth. The [borrow checks](conformance/packages/reject_linefreq_borrow/main.ingot)
+reject mutation and destruction while an entry key is still in use.
+
+Next comes streaming input. A complete line within a read can go straight
+to `increment`. A line spanning reads needs a scratch buffer. The CLI can
+then use `entry` to print results in first-seen order.
 
 ## Core checkpoint
 

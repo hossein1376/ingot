@@ -1,0 +1,4 @@
+name = "linefreq_client"
+
+[deps]
+linefreq = { path = "../../../packages/linefreq" }

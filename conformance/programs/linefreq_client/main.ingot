@@ -1,0 +1,51 @@
+//! expect: run
+//! section: 4.4, 6.3, 12, 13.1, 14.1, 33.2
+
+import linefreq.CountErr;
+import linefreq.Table;
+import std.Env;
+import std.hash.Hasher;
+import std.mem.FixedBuf;
+import std.mem.eq;
+
+// The low six bits of each byte stay fixed. Each key starts a probe at
+// the last slot of every power-of-two index through 64 slots.
+fn key(i: i64) -> [3]u8 {
+    return [3]u8.{
+        @wrap(u8, i * 64),
+        @wrap(u8, (i / 4) * 64),
+        @wrap(u8, 19 + (i / 16) * 64),
+    };
+}
+
+pub fn main(env: &Env) -> void ! CountErr {
+    var storage: [16384]u8 = @zero;
+    let pool = FixedBuf.init(&mut storage[..]);
+    var table = Table[&FixedBuf].init(&pool);
+    defer { table.deinit(); }
+    var buf: [3]u8 = @zero;
+    for i in 0..32 {
+        buf = key(i);
+        var state = Hasher.init();
+        state.write(&buf[..]);
+        @assert((state.finish() & 63) == 63);
+        let n = try table.increment(&buf[..]);
+        @assert(n == 1);
+    }
+    buf = key(32);
+    @assert(table.count(&buf[..]) == 0);
+    let used = pool.used();
+    for i in 0..16 {
+        buf = key(31 - i * 2);
+        let n = try table.increment(&buf[..]);
+        @assert(n == 2);
+    }
+    @assert(table.len() == 32 && pool.used() == used);
+    for i in 0..table.len() {
+        let (line, count) = table.entry(i);
+        let expected = key(i);
+        @assert(eq(line, &expected[..]));
+        @assert(count == @narrow(u64, 1 + i % 2));
+        @assert(table.count(line) == count);
+    }
+}

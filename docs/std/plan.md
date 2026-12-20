@@ -119,8 +119,8 @@ printer. Decoding to scalar values, splitting and searching remain open.
 
 **`std.list`, `std.map`, `std.set`, `std.str`, `std.ring`, `std.heap`.** Owning
 containers. `List[T, A]` is a growable array and `Str[A]` is a byte string.
-The first table for [`linefreq`](../../ROADMAP.md#linefreq-phase-1-hashing)
-will use scalar probing and [`std.hash`](hash.md). The longer-term plan for
+The [`linefreq` table](../../packages/linefreq/README.md)
+uses scalar probing and [`std.hash`](hash.md). The longer-term plan for
 `Map[K, V, A]` is open addressing with SIMD group probing. `Set` is the
 key-only form, `ring` is a fixed ring buffer and `heap` is a binary heap.
 All use `std.mem` for allocation.
@@ -150,7 +150,8 @@ dependency. No language gap.
 **`std.hash`.** The [bootstrap hasher](hash.md) accepts fixed-width words
 and length-prefixed byte slices. A table can look up a borrowed slice
 against an owned `Str` using the same hash. It must check equality on a
-candidate match. Seeded hashing and table probing remain separate work.
+candidate match. The `linefreq` package does this with linear probing.
+Seeded hashing remains open.
 
 **`std.rand`.** `Rand` capability and PRNGs. Needs `std.sys` for OS entropy,
 `std.mem` for state buffers, and the `Rand` in `Env`. The PRNG algorithms are fixed and

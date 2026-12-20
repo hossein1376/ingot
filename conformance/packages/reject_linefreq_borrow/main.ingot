@@ -1,0 +1,18 @@
+//! expect: reject
+//! section: 12, 13.1
+
+import linefreq.CountErr;
+import linefreq.Table;
+import std.mem.Heap;
+
+fn update(table: &mut Table[Heap]) -> i64 ! CountErr {
+    let (line, _) = table.entry(0); //~ related E1102 borrow
+    _ = try table.increment("new"); //~ E1102
+    return line.len; //~ related E1102 later_use
+}
+
+fn destroy(table: Table[Heap]) -> i64 {
+    let item = table.entry(0); //~ related E1104 borrow
+    table.deinit(); //~ E1104
+    return item.0.len; //~ related E1104 later_use
+}

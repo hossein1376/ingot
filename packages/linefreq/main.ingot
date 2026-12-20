@@ -1,0 +1,192 @@
+// Exact byte counts for linefreq. Input buffers are borrowed only for the
+// duration of a lookup or increment.
+import std.hash.Hasher;
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.AllocFail;
+import std.mem.Allocator;
+import std.mem.Heap;
+import std.str.Str;
+
+pub copy enum CountErr {
+    alloc: from AllocErr,
+    overflow,
+}
+
+linear struct Entry[A: Allocator] {
+    key: Str[A],
+    hash: u64,
+    count: u64,
+}
+
+/// Entries stay in first-seen order. Slots hold entry indexes, or -1 for
+/// vacant. A nonempty slot array is a power of two, at most half full.
+/// No deletions means the first vacant slot ends a probe.
+pub linear struct Table[A: Allocator] {
+    allocator: A,
+    entries: List[Entry[A], A],
+    slots: List[i64, A],
+}
+
+fn digest(key: []u8) -> u64 {
+    var h = Hasher.init();
+    key.hash(&mut h);
+    return h.finish();
+}
+
+// Insert a known distinct key when rebuilding the index. No key bytes move.
+fn place(slots: []mut i64, hash: u64, index: i64) {
+    let mask = slots.len - 1;
+    var slot = @wrap(i64, hash) & mask;
+    while slots[slot] != -1 {
+        slot = (slot + 1) & mask;
+    }
+    slots[slot] = index;
+}
+
+impl[A: Allocator] Table[A] {
+    /// An empty table. The first insertion allocates its storage.
+    pub fn init(a: A) -> Table[A] {
+        return Table[A].{
+            allocator: a,
+            entries: List[Entry[A], A].init(a),
+            slots: List[i64, A].init(a),
+        };
+    }
+
+    /// The number of distinct keys.
+    pub fn len(self: &Table[A]) -> i64 {
+        return self.entries.len();
+    }
+
+    /// Borrow the key and copy its count at first-seen index i in 0..len().
+    pub fn entry(self: &Table[A], i: i64) -> ([]u8, u64) from self {
+        let e = self.entries.get(i);
+        return (e.key.bytes(), e.count);
+    }
+
+    /// Return zero for a key that has never been seen.
+    pub fn count(self: &Table[A], key: []u8) -> u64 {
+        let (_, index) = self.probe(key, digest(key));
+        if index < 0 {
+            return 0;
+        }
+        return self.entries.get(index).count;
+    }
+
+    /// Return the new count. Hits never allocate. A miss copies the key once.
+    /// An error leaves the previous counts and insertion order unchanged.
+    pub fn increment(self: &mut Table[A], key: []u8) -> u64 ! CountErr {
+        let hash = digest(key);
+        let (slot, index) = self.probe(key, hash);
+        if index >= 0 {
+            let e = self.entries.get_mut(index);
+            if e.count == 0xffff_ffff_ffff_ffff {
+                fail .overflow;
+            }
+            e.count += 1;
+            return e.count;
+        }
+
+        let next = self.len();
+        if next == self.slots.len() / 2 {
+            // Prepare the new index separately. Commit it only after both the
+            // key copy and the dense entry append have succeeded.
+            var fresh = try self.grow();
+            errdefer { fresh.deinit(); }
+            place(fresh.items_mut(), hash, next);
+            try self.append(key, hash);
+            let old = @replace(&mut self.slots, fresh);
+            old.deinit();
+        } else {
+            try self.append(key, hash);
+            self.slots.items_mut()[slot] = next;
+        }
+        return 1;
+    }
+
+    pub fn deinit(self: Table[A]) {
+        self.slots.deinit();
+        self.entries.deinit_with(fn [](e: Entry[A]) { e.key.deinit(); });
+    }
+
+    // Return (slot, entry index). On a miss, the index is -1 and the slot
+    // is the first vacancy, or -1 if the table has no storage yet.
+    fn probe(self: &Table[A], key: []u8, hash: u64) -> (i64, i64) {
+        let slots = self.slots.items();
+        if slots.len == 0 {
+            return (-1, -1);
+        }
+        let mask = slots.len - 1;
+        var slot = @wrap(i64, hash) & mask;
+        loop {
+            let index = slots[slot];
+            if index < 0 {
+                return (slot, -1);
+            }
+            let e = self.entries.get(index);
+            if e.hash == hash && e.key.eq(key) {
+                return (slot, index);
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    fn grow(self: &Table[A]) -> List[i64, A] ! AllocErr from self.* {
+        let n = self.slots.len();
+        // An allocation can hold at most 2^62 bytes. Check before doubling.
+        if n > (1 << 62) / @sizeof(i64) / 2 {
+            fail .bad_request;
+        }
+        let size = if n == 0 { 8 } else { n * 2 };
+        var slots = try List[i64, A].with_capacity(self.allocator, size);
+        errdefer { slots.deinit(); }
+        for _ in 0..size {
+            try slots.push(-1);
+        }
+        for i in 0..self.len() {
+            place(slots.items_mut(), self.entries.get(i).hash, i);
+        }
+        return slots;
+    }
+
+    fn append(self: &mut Table[A], key: []u8, hash: u64) -> void ! AllocErr {
+        let owned = if key.len == 0 {
+            Str[A].init(self.allocator)
+        } else {
+            try Str[A].from_bytes(self.allocator, key)
+        };
+        let e = Entry[A].{ key: owned, hash: hash, count: 1 };
+        self.entries.push_or_return(e) catch f => {
+            let AllocFail[Entry[A]].{ error, value } = f;
+            value.key.deinit();
+            fail error;
+        };
+    }
+}
+
+test "equal digests still require equal key bytes" {
+    var table = Table[Heap].init(@test_env().env.heap);
+    defer { table.deinit(); }
+    _ = try table.increment("abc");
+    let (_, index) = table.probe("xyz", digest("abc"));
+    @assert(index == -1);
+}
+
+test "a saturated count reports overflow and stays unchanged" {
+    var table = Table[Heap].init(@test_env().env.heap);
+    defer { table.deinit(); }
+    _ = try table.increment("hot");
+    table.entries.get_mut(0).count = 0xffff_ffff_ffff_ffff;
+    match table.increment("hot") {
+        .ok(_) => { @panic("expected overflow"); }
+        .err(e) => {
+            match e {
+                .overflow => {}
+                .alloc(_) => { @panic("unexpected allocation"); }
+            }
+        }
+    }
+    @assert(table.count("hot") == 0xffff_ffff_ffff_ffff);
+    @assert(try table.increment("cold") == 1);
+}
