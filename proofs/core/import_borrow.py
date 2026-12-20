@@ -295,18 +295,19 @@ def translate(g, stem, v2=False):
     )
 
 
-def generate():
+def generate(snapshots=HERE / "baseline"):
+    """Keep BothGates claims pinned to c9661b0. Sources are shared with current exports."""
     text = (
         "From Stdlib Require Import List ZArith String.\nRequire Import Storage PhaseSyntax.\n"
         "Import ListNotations.\nOpen Scope string_scope.\nOpen Scope nat_scope.\n"
     )
     for stem in ("shared_len", "pop_live", "pop_after"):
         data = json.loads(
-            (HERE / (stem + ".json")).read_text(), object_pairs_hook=unique
+            (snapshots / (stem + ".json")).read_text(), object_pairs_hook=unique
         )
         text += translate(data, stem)
     for stem in ("push_between", "push_before", "push_through", "push_len"):
-        data = json.loads((V2 / (stem + ".json")).read_text(), object_pairs_hook=unique)
+        data = json.loads((snapshots / "reservation" / (stem + ".json")).read_text(), object_pairs_hook=unique)
         text += translate(data, stem, v2=True)
     return text
 
