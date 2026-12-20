@@ -50,8 +50,9 @@ fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {
 
 ## Replay
 
-The [guarded reads](replay.md) and [borrowing comparison](borrowing/replay.md)
-cover seven compiler snapshots. From the repository root,
+The [guarded reads](replay.md), [borrowing comparison](borrowing/replay.md)
+and [push comparison](borrowing/reservation/README.md#rocq-results)
+cover eleven compiler snapshots. From the repository root,
 with Python 3.10+, Rocq 9.3.1 and its standard library on the path, compare
 fresh exports and check the proofs together.
 
@@ -162,7 +163,9 @@ grant, misalignment, signed extremes, an interior view and an empty sentinel.
 The [phase 9 replay](borrowing/replay.md) compares three exported list
 bodies with the receiver loan model. It checks shared length reads,
 last-use release and two-phase activation, including both conflicts
-in the rejected program.
+in the rejected program. The [four push bodies](borrowing/reservation/README.md#rocq-results)
+distinguish reservation from activation. Delaying exclusion until the
+call safely admits one more body under the stated list contracts.
 
 [read_at.ingot](read_at.ingot) and [read_split.ingot](read_split.ingot)
 exercise the combined and split guards. Rocq proves `same_core` for the

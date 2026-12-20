@@ -6,9 +6,9 @@ command, theorem statements, mutation results and trust boundary.
 decisions and relates them to execution under explicit method contracts.
 The compiler observations below are comparison targets only.
 
-The [reservation handoff](reservation/README.md) covers four additional
+The [reservation comparison](reservation/README.md#rocq-results) covers four additional
 push graphs in `ingot.borrow.v2`. The same commands check or regenerate
-all seven snapshots. The replay and v1 grammar below cover the first three.
+all seven snapshots. Rocq checks all seven. The grammar below covers v1.
 
 | Program | Phase 9 snapshot | Compiler decision |
 |---|---|---|

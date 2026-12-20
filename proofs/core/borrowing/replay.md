@@ -182,6 +182,6 @@ An in-range word can itself be −1.
   no general dataflow soundness or completeness theorem, no loop solver for
   this grammar and no coverage of arbitrary calls, nested arguments, tasks,
   aggregate moves or competing diagnostic witnesses. The two pop cases
-  agree at both gates. A competing reader that dies between reservation
-  and activation is the next discriminating example. Compare that case
-  against §12 before proposing any change to checker policy.
+  agree at both gates. The [v2 comparison](reservation/README.md#rocq-results)
+  checks a competing reader that dies between reservation and activation
+  and distinguishes the two witnesses when it survives.

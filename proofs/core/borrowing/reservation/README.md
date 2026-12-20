@@ -3,8 +3,9 @@
 **The compiler rejects [push_between](push_between.ingot) at reservation
 alone.** The last read finishes before activation. This is the case that
 the [two pop graphs](../replay.md) could not distinguish. Commit
-`5613576` adds the compiler observations on top of `94e53da`. Independent
-Rocq replay of these four graphs remains open.
+`5613576` adds the compiler observations on top of `94e53da`. [Rocq replay](#rocq-results)
+matches every field at all 243 sites. Under the stated contracts, delaying
+exclusion until activation safely admits this one additional caller.
 
 | Source | Phase 9 body and evidence | Points | Reservation | Activation | Compiler |
 |---|---|---:|---|---|---|
@@ -42,8 +43,8 @@ done
 
 Expect exit 1 and one E1102 each for `between` and `through`. The other
 three checks succeed. With the [proof toolchain](../replay.md#replay),
-`sh proofs/core/verify.sh` checks the existing proofs. Its current
-borrowing importer covers only v1.
+`sh proofs/core/verify.sh` generates fresh definitions for
+v1 and v2, compiles all controls and runs the axiom-free kernel audit.
 
 ## What the lowered bodies do
 
@@ -132,34 +133,117 @@ The body contains the moves and refinements independently of this evidence.
 This slice excludes general aggregate analysis, arbitrary callees and
 nested move paths. Unsupported projected moves fail export.
 
-## Rocq handoff
+## Rocq results
 
-1. Import v2 mechanically alongside v1. Validate source and body identity,
-   types, calls, both result arms, tag consistency, moves and storage.
-   Independently reconstruct all 243 points including witness selection,
-   ordered accesses, self-exclusion, conflicts and diagnostic deduplication.
-   Compare every field to evidence without using it to drive the replay.
-2. Extend [BothGates and ActivationOnly](../../PhaseExec.v) separately.
-   On nonempty input, show why the former denies both rejected cases at
-   reservation. Can a shared pending grant preserve the existing view
-   through the argument load, then release only dead readers and activate
-   in `between`? Show why `through` still fails at activation. Treat this
-   second experiment as a policy comparison.
-3. Prove the empty guard and T01 obligations. For accepted pushes, prove
-   return 1 with exactly the original first word or pre-call length appended
-   on success, and −1 with unchanged sequence on error. Include empty
-   `push_len`, relocation, in-place success and complete cleanup. Compare
-   the hypothetical delayed `between` outcome to `before`.
-4. Retain a copied alias, keep only the later T01, activate at the nested
-   call, copy the pending receiver, swap payload tags, double-move a
-   payload, erase one conflict or change only the second witness. Require
-   refusal, a derived outcome change or failed evidence equality. Exhibit
-   why successful relocation can invalidate the surviving reader.
+**Delayed exclusivity is sound for these four bodies under the contracts
+below.** [PushResults.correspondence](../../PushResults.v) quantifies
+over each imported caller, either admission policy, every allocator
+proposal and every represented input. Acceptance implies the caller
+contract. For a rejected body on nonempty input, execution up to the
+first failed gate gives exactly the first derived conflict site, with
+no push receipt. The empty arm of a rejected body can still finish in
+the model. The compiler makes one decision for the whole body.
 
-Assume exclusive custody, a represented list of initialized signed words,
-no interference and explicit [library contracts](../../../../std/list.ingot).
-Relate [push_or_return_sound](../../ListPush.v) to push dropping a failed
-scalar item. Assume no allocator progress guarantee. The Rust projection,
-trace, spans and translation remain trusted links. Document any additional
-premises, preserve the v1 replay and run the kernel audit. Leave compiler
-policy and normative wording for separate review.
+| Caller | BothGates on nonempty input | ActivationOnly on nonempty input |
+|---|---|---|
+| `push_between` | Denied at [4,5] | Push the original first word |
+| `push_before` | Push the original first word | Same |
+| `push_through` | Denied at [4,5] | Denied at [4,10] |
+| `push_len` | Push the original length | Same |
+
+A clean Git archive of `576103e` reproduced byte-identical `PhaseData.v`.
+All 11 Rust exporter tests and 10 Python importer tests passed. Rocq
+9.3.1 rechecked all 144 modules with `rocq check -silent -o` and reported
+`* Axioms: <none>`.
+
+### What the proof checks
+
+* [import_borrow.py](../../import_borrow.py) checks the schema, fixed
+  interface, source hash, byte ranges, body fingerprint and references.
+  It emits each graph and its claims separately in temporary `PhaseData.v`.
+  [PushTypes](../../PushTypes.v) follows both guard arms and both replies,
+  checks storage and typed use, follows the tag switch and requires the
+  matching refinement and one payload consumption before cleanup.
+* [PhaseFlow](../../PhaseFlow.v) and [PhaseCheck](../../PhaseCheck.v)
+  reconstruct the loan catalog, origins, whole and payload moves, backward
+  demand, live modes, witnesses, ordered accesses, activation exception,
+  conflicts and reports. [PushReplay](../../PushReplay.v) proves four
+  equalities of complete evidence records and checks 65 + 69 + 68 + 41
+  points. The claims occur only on the comparison side. The delayed
+  calculation changes just the incoming permission at reservation.
+  Its remaining `through` diagnostic uses the second witness.
+* [PushExec](../../PushExec.v) follows the decoded operations with a
+  receiver book, initialized values, typed slots and allocation world.
+  It uses body-derived demand to trim actual handles. It never consults
+  the checker verdict or static loan IDs. [PushRuns](../../PushRuns.v)
+  proves the traces including T01, loads, calls, tag selection and returns.
+  A return requires an empty frame and idle receiver.
+* In `between`, `shared_pending` and `pending_read` prove that two distinct
+  shared grants coexist and the original view reads the initialized word.
+  `after_argument` proves that the sweep at [4,9] revokes precisely the
+  reader, then ending the pending grant restores exclusive access. In
+  `through` the sweep retains both. `surviving_reader` proves that ending
+  the pending handle alone cannot authorize push with another resolving
+  reader. Even a use confined to success blocks the call before its
+  outcome is known.
+* `guarded_empty` gives return 0 without indexing or pushing in all
+  three view cases. On nonempty input `first_facts` proves the guard
+  falls through and index zero passes. `identical_pushes` gives the same
+  allocation receipt and caller return for delayed `between` and either
+  policy on `before`. `push_length` proves the nested shared read supplies
+  the pre-call length, including 0 on empty input. Its signed range follows
+  from the capacity bound.
+* `scalar_sound` specializes [push_or_return_sound](../../ListPush.v).
+  Success returns 1 with precisely the submitted word appended. The
+  receipt records the new world, vector and any retired backing. Failure
+  gives back the identical word with the original world and vector and
+  no retirements. The scalar contributes no inventory, so
+  [push](../../../../std/list.ingot) can drop it and propagate the error.
+  The caller consumes that payload and returns −1 normally. A T01 trap
+  and a stuck allocation are separate outcomes excluded by these proofs.
+
+### Controls and limits
+
+[PushControls](../../PushControls.v) retains a copied alias and separately
+leaves only a later T01. Each blocks activation. Removing that last check
+allows the call. Probing activation during nested length evaluation fails.
+The validator rejects a copied receiver, wrong item, reversed switch,
+swapped payloads, repeated or missing moves and incomplete cleanup.
+Erasing only the second conflict or changing only its witness breaks
+evidence equality despite unchanged diagnostics. [Importer tests](../../test_borrow_import.py)
+also exercise stale identity, malformed tags, paths and signatures.
+
+A represented one-word heap exercises resize in place, relocation and
+allocation refusal. In `relocated_reader`, the old window still passes
+its index check but allocation 0 has been retired and the new vector
+uses allocation 1. Keeping that window would violate `in_list`. This
+explains the risk of bypassing activation even when the values are copied
+unchanged.
+
+The boundary is intentional.
+
+* The input satisfies [represented](../../PhaseContracts.v) for initialized
+  signed i64 slots with eight-byte layout. A fresh isolated receiver book
+  models exclusive custody. The environment must supply this authority,
+  respect the reservation and prevent interference, hidden aliases or
+  reentrant mutation. The pending receiver is affine, has only shared
+  permission before the call and cannot escape. The only intervening
+  operations here are shared or scalar computations and local bookkeeping.
+* We assume the `items`, `len`, `push` and allocator contracts, including
+  stable shared reads, initialized prefix, relocation and error behavior,
+  the result ABI and effect-free scalar and error disposal. Proposals are
+  arbitrary. No allocation progress or extra nonempty premise is needed.
+  The library source, raw bytes and allocator implementation remain
+  outside this proof.
+* The Rust lowering, exporter, instrumentation, source mapping, JSON and
+  Python translation, hashes and tool environment link the checked terms
+  to the compiler. The kernel checks the resulting definitions. Static
+  and dynamic replay share the body and demand computation. The proof
+  covers these acyclic callers with one direct receiver and one push
+  site each. It establishes no general solver theorem, arbitrary alias
+  or reborrow rule, nested exclusive reservations, loops, resource-bearing
+  payloads, concurrency or native-code correctness.
+
+The next decision is whether §12 should admit `between`. Review the
+contrasting cases and fix their expected conformance outcomes before
+changing the checker. This replay leaves all compiler decisions intact.

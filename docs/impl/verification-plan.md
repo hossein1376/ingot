@@ -1,10 +1,10 @@
 # Moving Ingot Core into the compiler
 
-**Two compiler replays complete.** The [guarded reads](../../proofs/core/replay.md)
+**Three compiler replays complete.** The [guarded reads](../../proofs/core/replay.md)
 cover phase 10 at `520fd39`. The [borrowing comparison](../../proofs/core/borrowing/replay.md)
 covers three phase 9 graphs at `2d29a10`. Four [receiver reservation
-graphs](../../proofs/core/borrowing/reservation/README.md) at `5613576`
-await independent replay. Continue to prioritize
+graphs](../../proofs/core/borrowing/reservation/README.md#rocq-results) at `5613576`
+agree at all 243 additional points. Continue to prioritize
 compiler integration over independent expansion of the model. Keep the
 bootstrap compiler as the reference for measurements
 and the [specification](../README.md) as the authority for language
@@ -38,8 +38,8 @@ kernel-checks the following claims.
 Source elaboration and export fidelity remain separate obligations. A new
 optimization would need a separate replay against its actual output.
 
-**Defer further concepts until a consumer needs them.** The next borrowing
-comparison should distinguish reservation from activation. Outcome-specific
+**Defer further concepts until a consumer needs them.** The reservation
+comparison leaves a §12 policy decision for review. Outcome-specific
 contracts and aggregate aliasing belong with real call sites. Multiple indices need a concrete range example.
 Raw pointer provenance and slot layout must be settled before relying
 on the proofs for unsafe library bodies. Reopen an issue immediately
@@ -161,9 +161,11 @@ remains valid. A suspended exclusive parent cannot read directly.
 The two pop cases agree at creation and activation. In
 [push_between](../../proofs/core/borrowing/reservation/push_between.ingot)
 the final view read falls between them. The compiler reports E1102 at
-reservation alone. [Replay the four push cases](../../proofs/core/borrowing/reservation/README.md#rocq-handoff)
-to compare immediate exclusion with allowing a shared reader until
-activation. Section 12 leaves the reservation permission open for review.
+reservation alone. The [four push cases](../../proofs/core/borrowing/reservation/README.md#rocq-results)
+show that a shared pending grant with exclusive activation safely admits
+this additional body under the scalar list contracts. A reader needed on
+success still blocks the call before allocation. Review §12 and add
+contrasting conformance cases before any change in compiler behavior.
 
 ## When to change the language
 
