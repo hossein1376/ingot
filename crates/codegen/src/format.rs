@@ -104,7 +104,7 @@ impl FnGen<'_, '_> {
         len: &str,
         failed: &str,
     ) -> Result<String, BuildError> {
-        let callee = self.cg.show_rt("format_bytes")?;
+        let callee = self.cg.runtime_helper("format_bytes")?;
         let out = self.fresh_tmp();
         self.emit(format!(
             "{out} = call i8 {callee}(ptr {writer}, ptr {data}, i64 {len}, i8 {failed})"
@@ -145,7 +145,7 @@ impl FnGen<'_, '_> {
         match self.cg.program.decls.types.kind(ty).clone() {
             TyKind::Int(int) => {
                 let value = self.index_i64(op)?;
-                let callee = self.cg.show_rt("format_integer")?;
+                let callee = self.cg.runtime_helper("format_integer")?;
                 let out = self.fresh_tmp();
                 let signed = int.signed();
                 self.emit(format!(
@@ -167,7 +167,7 @@ impl FnGen<'_, '_> {
                 if conv == 0 {
                     return self.format_bytes(writer, &data, &len, failed);
                 }
-                let callee = self.cg.show_rt("format_hex")?;
+                let callee = self.cg.runtime_helper("format_hex")?;
                 let out = self.fresh_tmp();
                 let upper = conv == b'X';
                 self.emit(format!(

@@ -186,6 +186,23 @@ The [library plan](docs/std/plan.md#standard-output-and-formatting)
 tracks remaining differences between accepted formats and native support.
 SIMD and kernel dispatch remain separate back-end milestones.
 
+## `linefreq` phase 1. Hashing
+
+The next independent application counts identical lines read from stdin.
+It needs to look up a borrowed input slice and copy it only on the first
+occurrence. [`std.hash`](docs/std/hash.md) gives `[]u8` and `Str[A]` the
+same length-prefixed encoding, independent of storage location.
+
+The [byte-key client](crates/driver/tests/data/hash_client/main.ingot)
+uses a separate package for generic and dynamic calls. Its
+[driver test](crates/driver/tests/hash.rs) checks both native pipelines
+against independently computed hashes, including a custom implementation
+inside an array of optionals.
+
+Next comes a scalar table with borrowed lookup, owned insertion, collision
+handling and fallible growth. Streaming input and the CLI follow once the
+table handles duplicate keys and failed growth without losing ownership.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

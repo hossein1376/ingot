@@ -113,6 +113,13 @@ lines use standard error. Status 0 means success and 1 means
 any element loop. Later fragments of the same format call receive the
 failure status and skip writing.
 
+Generated `Hash` methods use two private runtime entry points.
+`hash_word(state: &mut Hasher, bits: u64, width: i64)` feeds the low
+`width` bytes of a word in little-endian order. The compiler supplies
+1, 2, 4 or 8. `hash_bytes(state: &mut Hasher, bytes: []u8)` feeds a
+complete byte slice including its length. Both delegate to
+[`std.hash`](hash.md), which owns the state layout and mixing algorithm.
+
 On Windows there is no C runtime: the entry symbol takes no arguments and `start`
 reads the command line and environment from the system (05-tooling §33.2, review 2
 U3). On macOS and Linux the system's start code calls the entry with `argc`, `argv`

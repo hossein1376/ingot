@@ -1,0 +1,68 @@
+import keys.digest;
+import keys.dynamic;
+import std.Env;
+import std.hash.Hasher;
+import std.io.WriteErr;
+import std.mem.AllocErr;
+import std.mem.FixedBuf;
+import std.mem.Heap;
+import std.str.Str;
+
+enum Err {
+    alloc: from AllocErr,
+    write: from WriteErr,
+}
+
+// This implementation is reached only through a generated composite hash.
+struct Key[T] {
+    field: T,
+    ignored: u32,
+}
+
+impl[T: Hash] Hash for Key[T] {
+    fn hash(self: &Key[T], state: &mut Hasher) {
+        state.write_u32(0x1234abcd);
+        self.field.hash(state);
+    }
+}
+
+pub fn main(env: &Env) -> void ! Err {
+    var buf: [256]u8 = @zero;
+    for i in 0..buf.len {
+        buf[i] = @narrow(u8, i);
+    }
+    for n in 0..257 {
+        let view = &buf[..n];
+        let owned = try Str[Heap].from_bytes(env.heap, view);
+        defer { owned.deinit(); }
+        let persisted = owned.bytes();
+        @assert(view.eq(&persisted));
+        var direct = Hasher.init();
+        view.hash(&mut direct);
+        let h = direct.finish();
+        @assert(h == digest(&persisted) && h == dynamic(&view));
+        @assert(h == digest(&owned) && h == dynamic(&owned));
+        try @format(env.stdout, "{}\n", h);
+    }
+    let key = Key[[]u8].{ field: &buf[1..4], ignored: 42 };
+    let keys = [2]?Key[[]u8].{ .none, .some(key) };
+    try @format(env.stdout, "{}\n", digest(&keys));
+    @assert(dynamic(&keys) == digest(&keys));
+    // No direct or generic call can supply this method table entry.
+    let extra: (bool, i16) = (true, -2);
+    try @format(env.stdout, "{}\n", dynamic(&extra));
+
+    // The next read reuses the input buffer. Stored keys keep the old bytes.
+    var storage: [64]u8 = @zero;
+    let pool = FixedBuf.init(&mut storage[..]);
+    let saved = try Str[&FixedBuf].from_bytes(&pool, &buf[..4]);
+    defer { saved.deinit(); }
+    let on_heap = try Str[Heap].from_bytes(env.heap, &buf[..4]);
+    defer { on_heap.deinit(); }
+    let used = pool.used();
+    let before = digest(&(&buf[..4]));
+    buf[0] = 255;
+    @assert(!saved.eq(&buf[..4]) && saved.eq(on_heap.bytes()));
+    @assert(digest(&saved) == before && digest(&on_heap) == before);
+    @assert(pool.used() == used);
+}

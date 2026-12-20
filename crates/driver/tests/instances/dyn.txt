@@ -1,4 +1,4 @@
-0	_I4:dyn_4:dyn_16:dyn_.Item[].name11:dyn_.Item[]
+0	_I4:dyn_4:dyn_30:dyn_.Item[] as dyn_.Named.name11:dyn_.Item[]
 1	_I4:dyn_4:dyn_37:{method table dyn_.Item[] dyn_.Named}
 0	_I4:dyn_4:dyn_8:dyn_.run
 0	_I4:dyn_4:dyn_9:dyn_.call

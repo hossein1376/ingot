@@ -325,7 +325,10 @@ impl Length for Vec3 {
   element, in order, a shorter slice before a longer one with the same prefix, `.none`
   before `.some`. A slice is compared and hashed by its elements, never by its address. A
   `&T` implements each of them when `T` does, through the borrow. Nothing else
-  implements them without an `impl`. Every scalar,
+  implements them without an `impl`. For keys implementing both `Eq` and `Hash`,
+  equal keys must hash identically from the same initial state. A matching hash
+  still requires an equality check. See [`std.hash`](std/hash.md) for the
+  built-in encodings. Every scalar,
   vector, mask and slice of `u8` (`[]u8` or `[]mut u8`) implements `Format`. `Ordering` is a builtin name like the
   interfaces. `Executor` (section 27.2) has no members a program can call; it is
   implemented only by the executors `std.exec` and `std.gpu` declare, and an `impl

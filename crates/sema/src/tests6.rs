@@ -1730,7 +1730,7 @@ fn associated_types_are_projected_and_normalized() {
         .items
         .values()
         .find_map(|i| match i {
-            ItemSig::Impl(i) => Some(i.clone()),
+            ItemSig::Impl(i) if i.target == counter => Some(i.clone()),
             _ => None,
         })
         .expect("an impl");

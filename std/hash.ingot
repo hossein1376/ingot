@@ -1,4 +1,102 @@
-// std.hash (spec sections 4.4 and 35). `Hasher` is the state a `Hash` implementation
-// feeds. A capability-style type: no public field, and no method yet.
+// std.hash (section 4.4). FNV-1a over bytes. This hash targets in-memory
+// tables with trusted keys. It is deterministic and has no secret seed.
 
-pub struct Hasher {}
+/// Allocation-free 64-bit hash state. Write fields in a fixed order and
+/// ensure that keys equal under Eq contribute the same values.
+pub struct Hasher {
+    state: u64,
+}
+
+impl Hasher {
+    pub fn init() -> Hasher {
+        return Hasher.{ state: 0xcbf2_9ce4_8422_2325 };
+    }
+
+    /// Write one byte slice as its length (u64) and contents, exactly as
+    /// []u8.hash does. Two writes preserve the boundary between the slices.
+    pub fn write(self: &mut Hasher, bytes: []u8) {
+        self.write_u64(@narrow(u64, bytes.len));
+        for byte in bytes {
+            self.write_u8(byte);
+        }
+    }
+
+    /// Write a single byte without a length prefix.
+    pub fn write_u8(self: &mut Hasher, value: u8) {
+        self.state = (self.state ^ (value as u64)) *% 0x100_0000_01b3;
+    }
+
+    /// Write a little-endian 16-bit word.
+    pub fn write_u16(self: &mut Hasher, value: u16) {
+        write_word(self, value as u64, 2);
+    }
+
+    /// Write a little-endian 32-bit word.
+    pub fn write_u32(self: &mut Hasher, value: u32) {
+        write_word(self, value as u64, 4);
+    }
+
+    /// Write a little-endian 64-bit word.
+    pub fn write_u64(self: &mut Hasher, value: u64) {
+        write_word(self, value, 8);
+    }
+
+    /// Read the current hash without consuming the state.
+    pub fn finish(self: &Hasher) -> u64 {
+        return self.state;
+    }
+}
+
+// Generated Hash methods share this encoding via std.sys.rt.hash_word.
+pub(pkg) fn write_word(state: &mut Hasher, bits: u64, width: i64) {
+    var word = bits;
+    for _ in 0..width {
+        state.write_u8(@wrap(u8, word));
+        word = word >> 8;
+    }
+}
+
+test "word feeds are little-endian FNV-1a and finish is a snapshot" {
+    var h = Hasher.init();
+    @assert(h.finish() == 0xcbf2_9ce4_8422_2325);
+    h.write_u32(0x6c6c_6568);
+    h.write_u8(111);
+    @assert(h.finish() == 0xa430_d846_80aa_bd0b);
+    h.write_u16(0x00ff);
+
+    var bytes = Hasher.init();
+    for b in "hello" {
+        bytes.write_u8(b);
+    }
+    bytes.write_u8(255);
+    bytes.write_u8(0);
+    @assert(h.finish() == bytes.finish());
+}
+
+test "slice writes are framed and hash all bytes at distinct addresses" {
+    var left = Hasher.init();
+    left.write("ab");
+    left.write("c");
+    var right = Hasher.init();
+    right.write("a");
+    right.write("bc");
+    @assert(left.finish() != right.finish());
+
+    let src = [4]u8.{ 0, 1, 2, 255 };
+    var replica = [4]u8.{ 0, 1, 2, 255 };
+    let a = &src[..];
+    let b = &mut replica[..];
+    var by_value = Hasher.init();
+    a.hash(&mut by_value);
+    var by_mut = Hasher.init();
+    b.hash(&mut by_mut);
+    var direct = Hasher.init();
+    direct.write(a);
+    @assert(direct.finish() == 0x76a8_a258_ace8_8279);
+    @assert(
+        by_value.finish() == direct.finish() && by_mut.finish()
+            == direct.finish(),
+    );
+    b[0] = 9;
+    @assert(a[0] == 0);
+}

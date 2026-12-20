@@ -12,9 +12,9 @@
 
 use ingot_cfg::Cfgs;
 use ingot_cfg::instances::{
-    Instance, InstanceBody, InstanceKey, builtin_comparison_target, closure_instance_key,
-    comparison_element_keys, comparison_method_key, interface_method_order, mangle_key,
-    method_table_methods, value_fn_refs,
+    Instance, InstanceBody, InstanceKey, builtin_structural_target, closure_instance_key,
+    interface_method_order, mangle_key, method_table_methods, structural_element_keys,
+    structural_method_key, value_fn_refs,
 };
 use ingot_cfg::model::{
     AggregateKind, Block, BlockData, BoundsKind, CallTarget, CastKind, Cfg, Check, CheckKind,
@@ -35,6 +35,7 @@ use std::path::PathBuf;
 
 mod concurrency;
 mod format;
+mod hash;
 pub mod llvm;
 mod show;
 
@@ -294,12 +295,14 @@ struct Codegen<'p> {
     next_global: usize,
     externs: BTreeMap<String, String>,
     functions: Vec<String>,
-    /// The generated bodies of the built-in `Eq`/`Ord` methods, by interface and
+    /// The generated bodies of the built-in `Eq`/`Ord`/`Hash` methods, by interface and
     /// concrete type.
     builtin_symbols: BTreeMap<(DefId, TypeId), String>,
     builtin_requests: BTreeSet<(DefId, TypeId)>,
     /// The `&dyn` tables emitted so far, by table symbol.
     tables: BTreeMap<String, String>,
+    /// Runtime dependencies requested while generating structural methods.
+    runtime_helpers: BTreeSet<InstanceKey>,
     /// The structural-form printers (05 section 35).
     show: show::ShowState,
     /// Some body opens a `scope`, spawns or runs a `par for`: the entry is
@@ -337,6 +340,7 @@ impl<'p> Codegen<'p> {
             builtin_symbols: BTreeMap::new(),
             builtin_requests: BTreeSet::new(),
             tables: BTreeMap::new(),
+            runtime_helpers: BTreeSet::new(),
             show: show::ShowState::default(),
             uses_scheduler: false,
             synthetic: BTreeSet::new(),
@@ -376,21 +380,33 @@ impl<'p> Codegen<'p> {
         } else {
             self.emit_entry()?;
         }
-        // Printer generation discovers the precise runtime dependencies of
-        // each visible field. Avoid pulling decimal conversion into every
-        // test, fallible main, or program that formats an integer.
+        // Printers and hash methods discover runtime dependencies as they
+        // are generated. Only emit the helpers each program actually uses.
         loop {
             self.generate_printers()?;
-            if self.show.helpers.is_empty() {
+            if self.runtime_helpers.is_empty() {
                 break;
             }
-            let queue = std::mem::take(&mut self.show.helpers).into_iter().collect();
+            let queue = std::mem::take(&mut self.runtime_helpers)
+                .into_iter()
+                .collect();
             let seen = self.symbols.keys().cloned().collect();
             let helpers = self.collect_queue(queue, seen)?;
             self.emit_bodies(helpers)?;
         }
         self.emit_tables()?;
         self.emit_process_main()
+    }
+
+    fn runtime_helper(&mut self, name: &str) -> Result<String, BuildError> {
+        let key = self.rt_key(name)?;
+        if let Some(symbol) = self.symbols.get(&key) {
+            return Ok(global_ref(symbol));
+        }
+        let symbol = self.symbol_for_key(&key);
+        self.symbols.insert(key.clone(), symbol.clone());
+        self.runtime_helpers.insert(key);
+        Ok(global_ref(&symbol))
     }
 
     fn emit_bodies(&mut self, bodies: Vec<Body>) -> Result<(), BuildError> {
@@ -422,8 +438,15 @@ impl<'p> Codegen<'p> {
         for instance in self.program.instances {
             let key = instance.key.clone();
             if self.is_builtin_method(key.owner) {
-                // A built-in `Eq`/`Ord` method has no CFG: the back end generates it
-                // when a call requests it.
+                // A generated Hash method may be reachable only from a
+                // dynamic method table. Register it without requiring a CFG.
+                if let Some(hash) = self.program.decls.builtins.hash
+                    && self.program.sema.def(key.owner).parent == Some(hash)
+                    && let Some(sig) = self.program.decls.interface_sig(hash)
+                    && let Some(GenericArg::Ty(ty)) = key.subst.get(sig.self_def)
+                {
+                    self.builtin_requests.insert((hash, *ty));
+                }
                 continue;
             }
             if seen.insert(key.clone()) {
@@ -628,7 +651,7 @@ impl<'p> Codegen<'p> {
         match target {
             CallTarget::Fn { fn_ref, .. } => {
                 if let Some((interface, ty)) = self.builtin_target(fn_ref, caller)? {
-                    for key in comparison_element_keys(
+                    for key in structural_element_keys(
                         &mut *self.program.decls,
                         self.program.sema,
                         interface,
@@ -759,7 +782,7 @@ impl<'p> Codegen<'p> {
         .any(|i| i == parent)
     }
 
-    /// Whether a call is one of the generated built-in `Eq`/`Ord` methods, and for
+    /// Whether a call is one of the generated built-in `Eq`/`Ord`/`Hash` methods, and for
     /// which concrete type. The caller's substitution is applied first.
     fn builtin_target(
         &mut self,
@@ -767,7 +790,7 @@ impl<'p> Codegen<'p> {
         caller: &Subst,
     ) -> Result<Option<(DefId, TypeId)>, BuildError> {
         if let Some((interface, ty)) =
-            builtin_comparison_target(&mut *self.program.decls, fn_ref, caller)
+            builtin_structural_target(&mut *self.program.decls, fn_ref, caller)
         {
             self.builtin_requests.insert((interface, ty));
             return Ok(Some((interface, ty)));
@@ -788,12 +811,11 @@ impl<'p> Codegen<'p> {
             return Ok(None);
         }
         let ty = self.program.decls.instantiate(*self_ty, caller);
-        if (Some(*interface) == self.program.decls.builtins.hash
-            || Some(*interface) == self.program.decls.builtins.format)
+        if Some(*interface) == self.program.decls.builtins.format
             && (matches!(via, ingot_sema::typed::InterfaceVia::Builtin)
                 || self.program.decls.builtin_implements(ty, *interface) == Tri::Yes)
         {
-            return self.ni("the built-in `Hash`/`Format` (R5)");
+            return self.ni("the built-in `Format` (R5)");
         }
         Ok(None)
     }
@@ -2668,9 +2690,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
     }
 }
 
-/// Emits a generated built-in `Eq.eq` or `Ord.cmp` body for one concrete type.
-/// The methods have no source body and only primitive `Eq`/`Ord` types occur here,
-/// so the code is generated directly rather than through a CFG.
+/// Emits a structural Eq, Ord or Hash implementation for one concrete type.
 struct BuiltinGen<'a, 'p> {
     cg: &'a mut Codegen<'p>,
     ty: TypeId,
@@ -2715,12 +2735,17 @@ impl<'a, 'p> BuiltinGen<'a, 'p> {
             lines: Vec::new(),
         });
         self.cur = 0;
-        let (v, ll) = if self.name == "eq" {
-            self.eq(self.ty, "%a0", "%a1")?
+        if self.name == "hash" {
+            self.hash(self.ty, "%a0")?;
+            self.emit("ret void");
         } else {
-            self.cmp(self.ty, "%a0", "%a1")?
-        };
-        self.emit(format!("ret {ll} {v}"));
+            let (v, ll) = if self.name == "eq" {
+                self.eq(self.ty, "%a0", "%a1")?
+            } else {
+                self.cmp(self.ty, "%a0", "%a1")?
+            };
+            self.emit(format!("ret {ll} {v}"));
+        }
         let mut out = String::new();
         out.push_str(&format!(
             "define internal {} {} (ptr %a0, ptr %a1) nounwind #0 {{\n",
@@ -2894,7 +2919,16 @@ impl<'a, 'p> BuiltinGen<'a, 'p> {
         out
     }
 
+    // A borrowed element can implement the interface itself. Only a
+    // generated reference method follows the pointer to the referent.
+    fn uses_builtin(&mut self, ty: TypeId) -> bool {
+        ingot_cfg::instances::is_structural_builtin(self.cg.program.decls, ty, self.interface)
+    }
+
     fn eq(&mut self, ty: TypeId, a: &str, b: &str) -> Result<(String, String), BuildError> {
+        if !self.uses_builtin(ty) {
+            return self.user_method(ty, a, b);
+        }
         let kind = self.cg.program.decls.types.kind(ty).clone();
         Ok(match kind {
             TyKind::Int(_) | TyKind::Bool => {
@@ -2921,14 +2955,13 @@ impl<'a, 'p> BuiltinGen<'a, 'p> {
                 self.emit(format!("{out} = icmp eq ptr {va}, {vb}"));
                 (out, "i1".to_string())
             }
-            TyKind::Adt(..) if self.cg.tag_only_enum(ty).is_some() => {
+            TyKind::Adt(..) => {
                 let (va, ll) = self.tag_of(ty, a)?;
                 let (vb, _) = self.tag_of(ty, b)?;
                 let out = self.fresh_tmp();
                 self.emit(format!("{out} = icmp eq {ll} {va}, {vb}"));
                 (out, "i1".to_string())
             }
-            TyKind::Adt(..) => self.user_method(ty, a, b)?,
             TyKind::Ref(_, inner) => {
                 let va = self.load_ll("ptr", a);
                 let vb = self.load_ll("ptr", b);
@@ -2968,6 +3001,25 @@ impl<'a, 'p> BuiltinGen<'a, 'p> {
         })
     }
 
+    /// Nested elements can implement the interface in source.
+    fn user_method_symbol(&mut self, ty: TypeId) -> Result<String, BuildError> {
+        let key = structural_method_key(
+            self.cg.program.sema,
+            &mut *self.cg.program.decls,
+            self.interface,
+            ty,
+        )
+        .ok_or_else(|| {
+            BuildError::Internal(format!(
+                "no user structural method for `{}`",
+                self.cg.type_display(ty)
+            ))
+        })?;
+        self.cg.symbols.get(&key).cloned().ok_or_else(|| {
+            BuildError::Internal("a user structural instance was not discovered".to_string())
+        })
+    }
+
     /// A user `Eq`/`Ord` implementation, called directly. The two arguments are
     /// pointers to the elements, exactly the receiver and second parameter.
     fn user_method(
@@ -2976,21 +3028,7 @@ impl<'a, 'p> BuiltinGen<'a, 'p> {
         a: &str,
         b: &str,
     ) -> Result<(String, String), BuildError> {
-        let key = comparison_method_key(
-            self.cg.program.sema,
-            &mut *self.cg.program.decls,
-            self.interface,
-            ty,
-        )
-        .ok_or_else(|| {
-            BuildError::Internal(format!(
-                "no user comparison method for `{}`",
-                self.cg.type_display(ty)
-            ))
-        })?;
-        let symbol = self.cg.symbols.get(&key).cloned().ok_or_else(|| {
-            BuildError::Internal("a user comparison instance was not discovered".to_string())
-        })?;
+        let symbol = self.user_method_symbol(ty)?;
         let out = self.fresh_tmp();
         self.emit(format!(
             "{out} = call {} {}(ptr {a}, ptr {b})",
@@ -3220,6 +3258,9 @@ impl<'a, 'p> BuiltinGen<'a, 'p> {
     }
 
     fn cmp(&mut self, ty: TypeId, a: &str, b: &str) -> Result<(String, String), BuildError> {
+        if !self.uses_builtin(ty) {
+            return self.user_method(ty, a, b);
+        }
         let kind = self.cg.program.decls.types.kind(ty).clone();
         let (_less, equal, _greater) = self.ordering;
         let equal_lit = int_literal(&self.ret_ll, equal);
@@ -3269,7 +3310,7 @@ impl<'a, 'p> BuiltinGen<'a, 'p> {
                 let out = self.order_value(&lt, &gt);
                 (out, self.ret_ll.clone())
             }
-            TyKind::Adt(..) if self.cg.tag_only_enum(ty).is_some() => {
+            TyKind::Adt(..) => {
                 let (va, ll) = self.tag_of(ty, a)?;
                 let (vb, _) = self.tag_of(ty, b)?;
                 let signed = match self.cg.program.decls.types.kind(ty) {
@@ -3290,7 +3331,6 @@ impl<'a, 'p> BuiltinGen<'a, 'p> {
                 let out = self.order_value(&lt, &gt);
                 (out, self.ret_ll.clone())
             }
-            TyKind::Adt(..) => self.user_method(ty, a, b)?,
             TyKind::Ref(_, inner) => {
                 let va = self.load_ll("ptr", a);
                 let vb = self.load_ll("ptr", b);
@@ -7953,7 +7993,7 @@ impl<'p> Codegen<'p> {
         Ok(())
     }
 
-    /// Emit the generated built-in `Eq`/`Ord` method for each requested type.
+    /// Emit the generated built-in `Eq`/`Ord`/`Hash` method for each requested type.
     fn emit_builtins(&mut self) -> Result<(), BuildError> {
         loop {
             let next = self
@@ -7972,6 +8012,8 @@ impl<'p> Codegen<'p> {
                 .ok_or_else(|| BuildError::Internal("an unknown built-in interface".to_string()))?;
             let name = if Some(interface) == self.program.decls.builtins.eq {
                 "eq"
+            } else if Some(interface) == self.program.decls.builtins.hash {
+                "hash"
             } else {
                 "cmp"
             };
@@ -7989,6 +8031,7 @@ impl<'p> Codegen<'p> {
                 subst,
             };
             let symbol = mangle_key(self.program.decls, self.program.sema, &key);
+            self.symbols.insert(key, symbol.clone());
             self.builtin_symbols.insert((interface, ty), symbol.clone());
             self.emit_builtin_body(interface, ty, &symbol, name)?;
         }
@@ -8028,6 +8071,8 @@ impl<'p> Codegen<'p> {
             .instantiate(ret, &self.program.decls.subst_for(interface, &[]));
         let ret_ll = if name == "eq" {
             "i1".to_string()
+        } else if name == "hash" {
+            "void".to_string()
         } else {
             self.tag_only_enum(ret).ok_or_else(|| {
                 BuildError::Internal("`Ord.cmp` does not return `Ordering`".to_string())

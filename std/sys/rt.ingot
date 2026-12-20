@@ -7,6 +7,8 @@
 import std.Env;
 import std.Vars;
 import std.fs.Fs;
+import std.hash.Hasher;
+import std.hash.write_word;
 import std.io.Reader;
 import std.io.Writer;
 import std.mem.FixedBuf;
@@ -1101,4 +1103,13 @@ fn format_float(writer: ?&Writer, bits: i64, single: bool, failed: u8) -> u8 {
     out.reserve(storage.len) catch _ => { @unreachable(); };
     append_finite(&mut out, bits, single) catch _ => { @unreachable(); };
     return format_bytes(writer, out.bytes(), 0);
+}
+
+// Generated Hash methods only pass values, never raw aggregate storage.
+fn hash_word(state: &mut Hasher, bits: u64, width: i64) {
+    write_word(state, bits, width);
+}
+
+fn hash_bytes(state: &mut Hasher, bytes: []u8) {
+    state.write(bytes);
 }

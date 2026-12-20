@@ -1,0 +1,78 @@
+//! expect: run
+//! section: 4.4
+
+import std.Env;
+import std.hash.Hasher;
+
+fn digest[T: Hash](key: &T) -> u64 {
+    var h = Hasher.init();
+    key.hash(&mut h);
+    return h.finish();
+}
+
+fn dynamic(key: &dyn Hash) -> u64 {
+    var h = Hasher.init();
+    key.hash(&mut h);
+    return h.finish();
+}
+
+struct Key[T] {
+    value: T,
+    ignored: u32,
+}
+
+impl[T: Hash] Hash for Key[T] {
+    fn hash(self: &Key[T], state: &mut Hasher) {
+        state.write_u32(0x1234_abcd);
+        self.value.hash(state);
+    }
+}
+
+copy enum Flag: u16 {
+    first = 13,
+    second = 297,
+}
+
+pub fn main(env: &Env) {
+    let n: i16 = -2;
+    let p = &n as *i16;
+    @assert(digest(&p) == digest(&(p as u64)));
+    let bytes = [3]u8.{ 97, 98, 99 };
+    let text = &bytes[..];
+    @assert(digest(&bytes) == digest(&text) && digest(&"abc") == digest(&text));
+
+    let maybe: ?&i16 = .some(&n);
+    let flag: Flag = .second;
+    let parts = (flag, true, maybe);
+    var fields = Hasher.init();
+    fields.write_u16(297);
+    fields.write_u8(1);
+    fields.write_u8(1);
+    fields.write_u16(65534);
+    @assert(digest(&parts) == fields.finish());
+
+    let k = Key[[]u8].{ value: text, ignored: 5 };
+    let keys = [2]?Key[[]u8].{ .none, .some(k) };
+    var expected = Hasher.init();
+    expected.write_u64(2);
+    expected.write_u8(0);
+    expected.write_u8(1);
+    expected.write_u32(0x1234_abcd);
+    expected.write("abc");
+    var direct = Hasher.init();
+    keys.hash(&mut direct);
+    @assert(direct.finish() == expected.finish());
+    @assert(digest(&keys) == expected.finish());
+    @assert(dynamic(&keys) == expected.finish());
+    @assert(digest(&(&keys[..])) == expected.finish());
+
+    let a: &dyn Hash = &parts;
+    let b: &dyn Hash = &keys;
+    let erased = [2]&dyn Hash.{ a, b };
+    var mixed = Hasher.init();
+    mixed.write_u64(2);
+    Hash.hash(&parts, &mut mixed);
+    keys.hash(&mut mixed);
+    @assert(digest(&erased) == mixed.finish());
+    @assert(digest(&a) == digest(&parts));
+}

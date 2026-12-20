@@ -1,0 +1,13 @@
+import std.hash.Hasher;
+
+pub fn digest[T: Hash](key: &T) -> u64 {
+    var state = Hasher.init();
+    key.hash(&mut state);
+    return state.finish();
+}
+
+pub fn dynamic(key: &dyn Hash) -> u64 {
+    var state = Hasher.init();
+    key.hash(&mut state);
+    return state.finish();
+}

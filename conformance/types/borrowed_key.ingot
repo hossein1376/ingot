@@ -1,0 +1,51 @@
+//! expect: run
+//! section: 4.4
+
+import std.Env;
+import std.hash.Hasher;
+
+// Only the borrow implements the interfaces. A generated outer method must
+// pass the address of the borrow to each implementation.
+struct Entry {
+    id: u8,
+}
+
+impl Hash for &Entry {
+    fn hash(self: & &Entry, h: &mut Hasher) {
+        h.write_u8(self.id);
+    }
+}
+
+impl Eq for &Entry {
+    fn eq(self: & &Entry, other: & &Entry) -> bool {
+        return self.id == other.id;
+    }
+}
+
+impl Ord for &Entry {
+    fn cmp(self: & &Entry, other: & &Entry) -> Ordering {
+        return self.id.cmp(&other.id);
+    }
+}
+
+fn same[T: Eq + Ord + Hash](a: &T, b: &T) -> bool {
+    var x = Hasher.init();
+    var y = Hasher.init();
+    a.hash(&mut x);
+    b.hash(&mut y);
+    return a.eq(b) && a.cmp(b) == .equal && x.finish() == y.finish();
+}
+
+pub fn main(env: &Env) {
+    let a = Entry.{ id: 42 };
+    let b = Entry.{ id: 42 };
+    let c = Entry.{ id: 99 };
+    let x = &a;
+    let y = &b;
+    @assert(same(&x, &y));
+    let m: ?&Entry = .some(&a);
+    let n: ?&Entry = .some(&b);
+    let p: ?&Entry = .some(&c);
+    @assert(same(&m, &n));
+    @assert(!m.eq(&p) && m.cmp(&p) == .less);
+}

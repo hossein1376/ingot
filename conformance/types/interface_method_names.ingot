@@ -1,0 +1,41 @@
+//! expect: run
+//! section: 4.4
+
+import std.Env;
+
+interface First {
+    fn value(self: &Self) -> i64;
+}
+
+interface Second {
+    fn value(self: &Self) -> i64;
+}
+
+struct Item {
+    n: i64,
+}
+
+impl Item {
+    fn value(self: &Item, extra: i64) -> i64 {
+        return self.n + extra;
+    }
+}
+
+impl First for Item {
+    fn value(self: &Item) -> i64 {
+        return self.n;
+    }
+}
+
+impl Second for Item {
+    fn value(self: &Item) -> i64 {
+        return -self.n;
+    }
+}
+
+pub fn main(env: &Env) {
+    let item = Item.{ n: 5 };
+    @assert(item.value(2) == 7);
+    @assert(First.value(&item) == 5);
+    @assert(Second.value(&item) == -5);
+}

@@ -429,6 +429,13 @@ temporary. A size that depends on a type parameter is skipped in the generic bod
   user-defined `Eq.eq`. Each edge contributes to the instantiation chain.
   Run the ordinary per-instance checks on those implementations before
   code generation. Linking the library does not make every method a root.
+* **Structural methods.** For generated `Eq`, `Ord` and `Hash` bodies,
+  follow the component types after substitution. A component with a user
+  implementation contributes a call edge to that method. Converting to
+  `&dyn Hash` can be the only use of a generated method, so its method
+  table must also bring in the component implementations. The
+  [byte-key client](../../crates/driver/tests/data/hash_client/main.ingot)
+  exercises both paths across a package boundary.
 * **Order and depth.** A worklist from the roots, in canonical order (section 2). The
   depth of a root is 0, and of any other instance one more than the smallest depth of
   an instance that uses it, so depth does not depend on the order of discovery. A depth
@@ -491,8 +498,11 @@ These hold for any back end. With LLVM they translate as noted.
   Everything else is the optimizer's choice.
 * **Symbols.** Ingot functions are mangled as `_I` followed by the length-prefixed
   package, module path and item name, then the generic arguments in a canonical
-  spelling. `export fn` uses its name unchanged. Mangled names are part of determinism,
-  not of any stable ABI.
+  spelling. An interface implementation includes the qualified interface and
+  its arguments in the item name (`Target as Interface[args].method`). This
+  distinguishes the method from `Target.method` and from methods of other
+  interfaces. `export fn` uses its name unchanged. Mangling is deterministic
+  and can change between compiler versions.
 
 ## 8. The runtime boundary
 
@@ -505,6 +515,7 @@ to the runtime's design document (`docs/std/rt.md`). The compiler needs:
 | process entry: the compiler generates `entry: fn(&Env) -> i32` for the root package (for `ingot test`, a wrapper that passes the tests to `rt.test_start`, which runs the one the harness names; tools.md §3) and emits the target's process entry symbol, which calls `rt.start`, or `rt.start_tasks` when any scheduler entry is reachable, with it. `start` builds `Env`, calls `entry` and exits with its status | every executable |
 | `trap(site: &TrapSite, a: i64, b: i64, c: i64) -> never`, with the code, position and fixed text in the static `TrapSite` (§7) | every check |
 | `format_bytes` and `format_integer` for the [initial output formats](../std/rt.md#1-core) | `@format`, `@debug` |
+| `hash_word` and `hash_bytes` for [key encoding](../std/hash.md#built-in-encodings) | generated `Hash.hash` methods |
 | scope enter, spawn (function pointer plus an argument record), handle join, scope wait, scope cancel | `scope`, `spawn` |
 | split-and-run over a range with a body function and a captures record | `par for`, `exec.par` |
 | park and wake | `std.sync`, `std.io` |

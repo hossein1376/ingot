@@ -658,7 +658,10 @@ types/array_slice_needs_borrow.ingot
 types/bad_bits.ingot
 types/bad_enum_conversion.ingot
 types/bad_zero.ingot
+types/borrowed_key.ingot
 types/bound_call_by_value_self.ingot
+types/builtin_hash.ingot
+types/builtin_hash_reject.ingot
 types/builtin_module_type/main.ingot
 types/builtin_ord_composite.ingot
 types/builtin_ord_large_array.ingot
@@ -694,6 +697,7 @@ types/int_vector_plain_arith.ingot
 types/interface_call_cannot_infer.ingot
 types/interface_call_without_self.ingot
 types/interface_method_direct_call.ingot
+types/interface_method_names.ingot
 types/iter_for.ingot
 types/invalid_operand.fixed.ingot
 types/invalid_operand.ingot

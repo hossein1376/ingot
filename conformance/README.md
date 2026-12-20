@@ -59,8 +59,13 @@ compares valid inputs with checked reference values. Separate checks
 reject [missing unsafe blocks](unsafe/needs_unsafe_unchecked.ingot) and
 [constant evaluation of unsafe code](consteval/not_constant_unsafe.ingot).
 
-The current compiler passes **773 of 777 cases**.
-The determinism check runs `ingot check --json` three times on 734 entries,
+[Structural hashing](types/builtin_hash.ingot) checks the bytes contributed
+by generated methods and nested user implementations. Other cases cover
+[borrowed keys](types/borrowed_key.ingot), [float rejection](types/builtin_hash_reject.ingot)
+and [distinct methods with the same name](types/interface_method_names.ingot).
+
+The current compiler passes **777 of 781 cases**.
+The determinism check runs `ingot check --json` three times on 738 entries,
 excluding standalone fix results.
 
 ## Layout

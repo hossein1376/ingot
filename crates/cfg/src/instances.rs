@@ -10,7 +10,7 @@ use crate::model::{BodyKey, CallTarget, Cfg, Cfgs, Operand, PlaceBase, Terminato
 use ingot_diag::diagnostic::Diagnostic;
 use ingot_diag::source::{Sources, Span};
 use ingot_sema::defs::{DefId, DefKind, ModuleId, Sema};
-use ingot_sema::sigs::{Bound, Declarations, ItemSig};
+use ingot_sema::sigs::{Bound, Declarations, ImplOf, ItemSig};
 use ingot_sema::ty::{ConstArg, ConstValue, GenericArg, Subst, TyKind, TypeId};
 use ingot_sema::typed::{Bodies, ExprRes, FnDynCoercion, FnRef, FnSource, InterfaceVia, TypedBody};
 use ingot_sema::value::Value as SemValue;
@@ -676,6 +676,13 @@ impl<'a> Discovery<'a> {
         out: &mut Vec<(InstanceKey, Span)>,
     ) {
         for (_, key) in method_table_methods(self.sema, self.decls, ty, interface, args) {
+            if let Some(hash) = self.decls.builtins.hash
+                && self.sema.def(key.owner).parent == Some(hash)
+            {
+                for child in structural_element_keys(self.decls, self.sema, hash, ty) {
+                    out.push((child, span));
+                }
+            }
             out.push((key, span));
         }
     }
@@ -715,9 +722,9 @@ impl<'a> Discovery<'a> {
     ) {
         match target {
             CallTarget::Fn { fn_ref, .. } => {
-                if let Some((interface, ty)) = builtin_comparison_target(self.decls, fn_ref, caller)
+                if let Some((interface, ty)) = builtin_structural_target(self.decls, fn_ref, caller)
                 {
-                    for key in comparison_element_keys(self.decls, self.sema, interface, ty) {
+                    for key in structural_element_keys(self.decls, self.sema, interface, ty) {
                         out.push((key, span));
                     }
                 } else if let Some((key, _)) = self.callee(fn_ref, caller) {
@@ -964,6 +971,23 @@ pub fn method_table_methods(
         let Some(sig) = decls.interface_sig(iface).cloned() else {
             continue;
         };
+        // A generated Hash method has a vtable entry just like a user
+        // implementation. Its body is synthesized for the concrete Self.
+        if Some(iface) == decls.builtins.hash && is_structural_builtin(decls, ty, iface) {
+            let mut subst = Subst::new();
+            subst.insert(sig.self_def, GenericArg::Ty(ty));
+            for &method in &sig.methods {
+                out.push((
+                    method,
+                    InstanceKey {
+                        owner: method,
+                        body: InstanceBody::Item,
+                        subst: subst.clone(),
+                    },
+                ));
+            }
+            continue;
+        }
         let Some((_, _, matched)) = decls
             .interface_impls(ty)
             .into_iter()
@@ -1050,8 +1074,8 @@ pub fn value_fn_refs(value: &SemValue, out: &mut Vec<FnRef>) {
     }
 }
 
-/// Whether `fn_ref` is a generated built-in `Eq`/`Ord` call, and for which type.
-pub fn builtin_comparison_target(
+/// Whether `fn_ref` is a generated built-in `Eq`/`Ord`/`Hash` call, and for which type.
+pub fn builtin_structural_target(
     decls: &mut Declarations,
     fn_ref: &FnRef,
     caller: &Subst,
@@ -1069,52 +1093,52 @@ pub fn builtin_comparison_target(
         return None;
     }
     let ty = decls.instantiate(*self_ty, caller);
-    is_comparison_builtin(decls, ty, *interface).then_some((*interface, ty))
+    is_structural_builtin(decls, ty, *interface).then_some((*interface, ty))
 }
 
-/// A composite comparison whose elements may need user `Eq`/`Ord` instances.
-pub fn comparison_element_keys(
+/// User implementations needed by a generated structural method.
+pub fn structural_element_keys(
     decls: &mut Declarations,
     sema: &Sema,
     interface: DefId,
     ty: TypeId,
 ) -> Vec<InstanceKey> {
     let mut out = Vec::new();
-    collect_comparison_elements(decls, sema, interface, ty, &mut out);
+    collect_structural_elements(decls, sema, interface, ty, &mut out);
     out
 }
 
-fn collect_comparison_elements(
+fn collect_structural_elements(
     decls: &mut Declarations,
     sema: &Sema,
     interface: DefId,
     ty: TypeId,
     out: &mut Vec<InstanceKey>,
 ) {
+    if !is_structural_builtin(decls, ty, interface) {
+        if let Some(key) = structural_method_key(sema, decls, interface, ty) {
+            out.push(key);
+        }
+        return;
+    }
     match decls.types.kind(ty).clone() {
         TyKind::Ref(_, inner)
         | TyKind::Array(inner, _)
         | TyKind::Slice(_, inner)
         | TyKind::Optional(inner) => {
-            collect_comparison_elements(decls, sema, interface, inner, out);
+            collect_structural_elements(decls, sema, interface, inner, out);
         }
         TyKind::Tuple(ts) => {
             for t in ts {
-                collect_comparison_elements(decls, sema, interface, t, out);
+                collect_structural_elements(decls, sema, interface, t, out);
             }
         }
-        _ => {
-            if decls.builtin_implements(ty, interface) != ingot_sema::sigs::Tri::Yes
-                && let Some(key) = comparison_method_key(sema, decls, interface, ty)
-            {
-                out.push(key);
-            }
-        }
+        _ => {}
     }
 }
 
-/// The user `impl` method instance for `Eq.eq`/`Ord.cmp` on `ty`.
-pub fn comparison_method_key(
+/// The user `impl` method instance for `Eq.eq`/`Ord.cmp`/`Hash.hash` on `ty`.
+pub fn structural_method_key(
     sema: &Sema,
     decls: &mut Declarations,
     interface: DefId,
@@ -1123,6 +1147,7 @@ pub fn comparison_method_key(
     let name = match Some(interface) {
         i if i == decls.builtins.eq => "eq",
         i if i == decls.builtins.ord => "cmp",
+        i if i == decls.builtins.hash => "hash",
         _ => return None,
     };
     let sig = decls.interface_sig(interface).cloned()?;
@@ -1154,20 +1179,18 @@ pub fn comparison_method_key(
     })
 }
 
-/// Whether the built-in comparison for `ty` is generated (a scalar, a payload-free
-/// enum, or a structural composite) rather than a user `impl`.
-pub fn is_comparison_builtin(decls: &Declarations, ty: TypeId, interface: DefId) -> bool {
-    if Some(interface) != decls.builtins.eq && Some(interface) != decls.builtins.ord {
-        return false;
+/// Whether the structural method for this concrete type is generated.
+pub fn is_structural_builtin(decls: &mut Declarations, ty: TypeId, interface: DefId) -> bool {
+    let b = decls.builtins;
+    // A generic T or structural element can itself be an erased &dyn Hash.
+    // Its generated method forwards to the stored method table.
+    if Some(interface) == b.hash
+        && matches!(decls.types.kind(ty), TyKind::Dyn(_, i, _) if *i == interface)
+    {
+        return true;
     }
-    match decls.types.kind(ty) {
-        TyKind::Ref(..)
-        | TyKind::Array(..)
-        | TyKind::Slice(..)
-        | TyKind::Optional(..)
-        | TyKind::Tuple(..) => true,
-        _ => decls.builtin_implements(ty, interface) == ingot_sema::sigs::Tri::Yes,
-    }
+    [b.eq, b.ord, b.hash].contains(&Some(interface))
+        && decls.builtin_implements(ty, interface) == ingot_sema::sigs::Tri::Yes
 }
 
 /// The callee's instance key for a `FnRef` under a caller substitution. Phase 11a
@@ -1330,7 +1353,15 @@ fn item_path(sema: &Sema, decls: &Declarations, def: DefId) -> String {
         if sema.def(parent).kind == DefKind::Impl
             && let Some(sig) = decls.impl_sig(parent)
         {
-            return format!("{}.{}", spell_type(decls, sema, sig.target), d.name);
+            let target = spell_type(decls, sema, sig.target);
+            // An inherent method and any number of interfaces can use the
+            // same method name on a target (§4.4).
+            if let ImplOf::Interface(interface, args) = &sig.of {
+                let iface = item_path(sema, decls, *interface);
+                let args = spell_args(decls, sema, args);
+                return format!("{target} as {iface}{args}.{}", d.name);
+            }
+            return format!("{target}.{}", d.name);
         }
         if sema.def(parent).kind == DefKind::Interface {
             return format!("{}.{}", item_path(sema, decls, parent), d.name);

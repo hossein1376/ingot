@@ -561,6 +561,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R5 standard output | — | Synchronous writers for stdout and stderr, scalar and structural formatting, integer radices and hex bytes | [JSON CLI](crates/driver/tests/cli.rs) and [formatting tests](crates/driver/tests/test_cmd.rs) |
 | R5 standard input | — | Synchronous reads into a mutable byte slice and buffered input for `jsonfmt -` | [CLI tests](crates/driver/tests/cli.rs) and [short reads and interruptions](crates/driver/tests/test_cmd.rs) |
 | R5 text conversions | — | UTF-8 validation and encoding, signed decimal integers and finite binary64 parsing and printing | [`std.text`](std/text.ingot), [JSON library](packages/json/README.md) and [external client](conformance/programs/json_client/main.ingot) |
+| R5 hashing | — | Allocation-free `Hasher`, generated structural methods and dispatch through `T: Hash` and `&dyn Hash` | [`std.hash`](docs/std/hash.md) and [byte-key client](crates/driver/tests/hash.rs) |
 | B6, B7, remaining R5 | — | The full C ABI; line tables and the optimizer cost items; further `io`, `fmt`, `fs`, `net` | their tests |
 | T2, T3, G1 | — | The Linux and Windows targets; Metal, then Vulkan | the suite on each target |
 

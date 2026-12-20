@@ -286,6 +286,48 @@ test "library callback" {
 }
 
 #[test]
+fn hash_method_table_checks_the_impl_nested_in_an_optional() {
+    use ingot_cfg::instances::Roots;
+    let source = r#"
+import std.Env;
+import std.hash.Hasher;
+
+struct Field[const n: i64] { value: u8 }
+impl[const n: i64] Hash for Field[n] {
+    fn hash(self: &Field[n], out: &mut Hasher) {
+        @static_assert(n > 0, "invalid field");
+        out.write_u8(self.value);
+    }
+}
+
+fn via_dyn(key: &dyn Hash) {
+    var state = Hasher.init();
+    key.hash(&mut state);
+}
+
+pub fn main(env: &Env) {
+    let key: ?Field[0] = .some(Field[0].{ value: 3 });
+    via_dyn(&key);
+}
+"#;
+    // Only the method table for ?Field[0] reaches Field[0].hash.
+    for roots in [Roots::Check, Roots::Build] {
+        let a = analyze_roots("dyn-hash", source, roots);
+        assert!(a.not_implemented.is_empty(), "{:?}", a.not_implemented);
+        let [d] = a.diagnostics.as_slice() else {
+            panic!(
+                "{roots:?}: expected one diagnostic, got {:?}",
+                a.diagnostics
+            );
+        };
+        assert_eq!(d.code, "E0810", "{roots:?}: {d:?}");
+        let chain = labels(d);
+        assert_eq!(chain.len(), 1);
+        assert_eq!(chain[0].span.start, source.find("&key").unwrap());
+    }
+}
+
+#[test]
 fn monomorphic_generic_recursion_is_not_e0809() {
     let analysis = analyze(
         "monomorphic",

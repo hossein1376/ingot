@@ -855,32 +855,6 @@ impl Declarations {
         if result != Tri::No {
             return result;
         }
-        // Structural `Eq`, `Ord` and `Hash` follow the element type, including a user
-        // implementation of it (section 4.4).
-        let b = self.builtins;
-        let structural = args.is_empty()
-            && [b.eq, b.ord, b.hash]
-                .into_iter()
-                .flatten()
-                .any(|d| d == iface);
-        if structural {
-            match self.types.kind(ty).clone() {
-                TyKind::Ref(_, e)
-                | TyKind::Array(e, _)
-                | TyKind::Slice(_, e)
-                | TyKind::Optional(e) => {
-                    return self.satisfies_interface(e, iface, args);
-                }
-                TyKind::Tuple(ts) => {
-                    let mut out = Tri::Yes;
-                    for t in ts {
-                        out = out.and(self.satisfies_interface(t, iface, args));
-                    }
-                    return out;
-                }
-                _ => {}
-            }
-        }
         if args.is_empty() {
             self.builtin_implements(ty, iface)
         } else {
@@ -895,30 +869,25 @@ impl Declarations {
     /// `Unknown`: the section says "every scalar, vector and slice of `u8` implements
     /// `Format`" and does not say whether a mask `boolxN` is a vector for this, nor
     /// whether `[]mut u8` is a slice of `u8`.
-    pub fn builtin_implements(&self, ty: TypeId, iface: DefId) -> Tri {
+    pub fn builtin_implements(&mut self, ty: TypeId, iface: DefId) -> Tri {
         let b = self.builtins;
         let is = |d: Option<DefId>| d == Some(iface);
         if is(b.eq) || is(b.ord) || is(b.hash) {
             let hash = is(b.hash);
-            return match self.types.kind(ty) {
+            // Structural implementations use the element's full interface
+            // resolution, including user impls and generic bounds (§4.4).
+            return match self.types.kind(ty).clone() {
                 TyKind::Int(_) | TyKind::Bool | TyKind::RawPtr(..) => Tri::Yes,
                 // The IEEE total order: `Eq` and `Ord`, not `Hash`.
                 TyKind::Float(_) => Tri::from_bool(!hash),
-                TyKind::Adt(d, _) => Tri::from_bool(self.is_payload_free_enum(*d)),
+                TyKind::Adt(d, _) => Tri::from_bool(self.is_payload_free_enum(d)),
                 TyKind::Array(e, _)
                 | TyKind::Slice(_, e)
                 | TyKind::Optional(e)
-                | TyKind::Ref(_, e) => self.builtin_implements(*e, iface),
-                TyKind::Tuple(ts) => {
-                    if ts
-                        .iter()
-                        .all(|t| self.builtin_implements(*t, iface) == Tri::Yes)
-                    {
-                        Tri::Yes
-                    } else {
-                        Tri::No
-                    }
-                }
+                | TyKind::Ref(_, e) => self.satisfies_interface(e, iface, &[]),
+                TyKind::Tuple(ts) => ts.into_iter().fold(Tri::Yes, |result, t| {
+                    result.and(self.satisfies_interface(t, iface, &[]))
+                }),
                 _ => Tri::No,
             };
         }
@@ -949,7 +918,7 @@ impl Declarations {
 
     /// The built-in interfaces the language implements for `ty` (the `Yes` answers of
     /// [`Declarations::builtin_implements`]).
-    pub fn builtin_interface_impls(&self, ty: TypeId) -> Vec<DefId> {
+    pub fn builtin_interface_impls(&mut self, ty: TypeId) -> Vec<DefId> {
         let b = self.builtins;
         [b.eq, b.ord, b.hash, b.format]
             .into_iter()

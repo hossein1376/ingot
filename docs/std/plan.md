@@ -11,6 +11,7 @@ The following modules have implementations.
 | [mem](../../std/mem.ingot) | `Heap`, `Vm`, `Arena`, `FixedBuf`, `Box`, `copy`, `fill` and `eq` |
 | [list](../../std/list.ingot) and [str](../../std/str.ingot) | Allocator-backed `List` and `Str` |
 | [text](text.md) | UTF-8 validation and scalar encoding, decimal conversion for `i64` and finite `f64` |
+| [hash](hash.md) | Allocation-free 64-bit hashing, byte keys and native structural `Hash` methods |
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex` and `Guard` |
 | [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
 | [io](../../std/io.ingot) | Synchronous standard streams through `Reader.read` and `Writer.write_all` |
@@ -117,10 +118,12 @@ for strings and numbers. Native float formatting shares the finite decimal
 printer. Decoding to scalar values, splitting and searching remain open.
 
 **`std.list`, `std.map`, `std.set`, `std.str`, `std.ring`, `std.heap`.** Owning
-containers. `List[T, A]` is a growable array, `Map[K, V, A]` uses open addressing with
-SIMD group probing, `Set` is the key-only form, `Str[A]` is a byte string, `ring` is a
-fixed ring buffer, `heap` is a binary heap. All need `std.mem` (`Allocator`, `AllocFail`,
-`Box`/`Pool` where useful), `std.hash` for hashers and `std.simd` for Map probing.
+containers. `List[T, A]` is a growable array and `Str[A]` is a byte string.
+The first table for [`linefreq`](../../ROADMAP.md#linefreq-phase-1-hashing)
+will use scalar probing and [`std.hash`](hash.md). The longer-term plan for
+`Map[K, V, A]` is open addressing with SIMD group probing. `Set` is the
+key-only form, `ring` is a fixed ring buffer and `heap` is a binary heap.
+All use `std.mem` for allocation.
 Every one is linear, carries its allocator, and uses `deinit` for `Discard` elements and
 `deinit_with` for linear elements. The linear-argument failure shape of mem.md L2
 applies to `push`, `insert` and `reserve`.
@@ -144,9 +147,10 @@ target. Needs scalar floating point and the compiler's math library; `@fma` is e
 It must not use a target's libm, because that would make results differ. No runtime
 dependency. No language gap.
 
-**`std.hash`.** `Hasher` (built-in interface parameter) and concrete hashers for bytes,
-integers and slices. Needs `std.mem` only if a hasher streams; the default hashers are
-allocation-free. No language gap.
+**`std.hash`.** The [bootstrap hasher](hash.md) accepts fixed-width words
+and length-prefixed byte slices. A table can look up a borrowed slice
+against an owned `Str` using the same hash. It must check equality on a
+candidate match. Seeded hashing and table probing remain separate work.
 
 **`std.rand`.** `Rand` capability and PRNGs. Needs `std.sys` for OS entropy,
 `std.mem` for state buffers, and the `Rand` in `Env`. The PRNG algorithms are fixed and

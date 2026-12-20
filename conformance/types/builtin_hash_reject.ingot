@@ -1,0 +1,9 @@
+//! expect: reject
+//! section: 4.4
+
+fn needs_hash[T: Hash](key: &T) {}
+
+fn floats(x: f32, y: ?[2]f64) {
+    needs_hash(&x); //~ E0801
+    needs_hash(&y); //~ E0801
+}

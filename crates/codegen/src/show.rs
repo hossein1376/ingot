@@ -8,8 +8,6 @@ use super::*;
 /// The printer functions generated so far.
 #[derive(Default)]
 pub(crate) struct ShowState {
-    /// Runtime entry points discovered while emitting calls to printers.
-    pub(super) helpers: BTreeSet<InstanceKey>,
     /// The symbol of the printer of each type, as the module sees it.
     symbols: BTreeMap<(TypeId, ModuleId), String>,
     /// Printers that are named but not yet generated.
@@ -97,21 +95,10 @@ fn tag_literal(value: i128) -> String {
 }
 
 impl<'p> Codegen<'p> {
-    pub(super) fn show_rt(&mut self, name: &str) -> Result<String, BuildError> {
-        let key = self.rt_key(name)?;
-        if let Some(symbol) = self.symbols.get(&key) {
-            return Ok(global_ref(symbol));
-        }
-        let symbol = self.symbol_for_key(&key);
-        self.symbols.insert(key.clone(), symbol.clone());
-        self.show.helpers.insert(key);
-        Ok(global_ref(&symbol))
-    }
-
     fn show_text(&mut self, fb: &mut Fb, text: &str) -> Result<(), BuildError> {
         let global = self.add_string(text.as_bytes());
         fb.fragment(
-            &self.show_rt("format_bytes")?,
+            &self.runtime_helper("format_bytes")?,
             &format!("ptr @{global}, i64 {}", text.len()),
         );
         Ok(())
@@ -161,7 +148,7 @@ impl<'p> Codegen<'p> {
                     out
                 };
                 fb.fragment(
-                    &self.show_rt("format_integer")?,
+                    &self.runtime_helper("format_integer")?,
                     &format!("i64 {wide}, i1 {}, i8 0", i.signed()),
                 );
                 Ok(())
@@ -179,7 +166,7 @@ impl<'p> Codegen<'p> {
                     loaded
                 };
                 fb.fragment(
-                    &self.show_rt("format_float")?,
+                    &self.runtime_helper("format_float")?,
                     &format!("i64 {bits}, i1 {single}"),
                 );
                 Ok(())
@@ -194,7 +181,7 @@ impl<'p> Codegen<'p> {
                 let len = fb.tmp();
                 fb.line(format!("{len} = select i1 {truth}, i64 4, i64 5"));
                 fb.fragment(
-                    &self.show_rt("format_bytes")?,
+                    &self.runtime_helper("format_bytes")?,
                     &format!("ptr {at}, i64 {len}"),
                 );
                 Ok(())
@@ -202,7 +189,7 @@ impl<'p> Codegen<'p> {
             TyKind::Slice(_, elem) if self.is_u8(elem) => {
                 let (data, len) = self.show_slice_parts(fb, ptr);
                 fb.fragment(
-                    &self.show_rt("format_quoted")?,
+                    &self.runtime_helper("format_quoted")?,
                     &format!("ptr {data}, i64 {len}"),
                 );
                 Ok(())

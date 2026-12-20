@@ -88,6 +88,8 @@ time and parallel workers remain open. The standard library includes allocators,
 `List`, `Str`, `Cell`, `Atomic`, `Mutex`, `Guard`, `Scope` and `Task`.
 [`std.text`](docs/std/text.md) handles UTF-8 validation and encoding
 and decimal conversions for `i64` and finite `f64`.
+[`std.hash`](docs/std/hash.md) supports allocation-free hashing of
+borrowed and owned byte keys, including through generic `Hash` bounds.
 
 The compiler supports workspaces, path and pinned Git dependencies, formatting,
 diagnostics with fixes, cost and API reports, queries and an LSP adapter. See
@@ -104,7 +106,7 @@ floats, booleans, byte slices and structured values. They also support
 binary, octal and hexadecimal conversions. See [supported formats and
 writer semantics](docs/std/plan.md#standard-output-and-formatting).
 
-On the M4, **773 of 777 [conformance cases](conformance/README.md) pass**.
+On the M4, **777 of 781 [conformance cases](conformance/README.md) pass**.
 The four remaining cases cover SIMD code generation and kernel dispatch.
 
 ## Trying it

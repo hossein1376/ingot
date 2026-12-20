@@ -71,6 +71,8 @@ The same as `List[u8, A]`, from which they are derived (list.md §3 states the l
 
 - **D1. Bytes, not UTF-8.** `Str` makes no encoding promise, as paths and arguments
   do not (05-tooling §35). A UTF-8-checked string type, if wanted, is `std.text`'s.
-- **D2. `eq` against `[]u8`.** One function covers a literal and another string
-  (`a.eq(b.bytes())`). `Eq`, `Ord` and `Hash` implementations wait for `std.text` and
-  `std.hash`, where comparison and hashing of bytes are designed.
+- **D2. Byte keys.** The inherent `a.eq(bytes)` accepts a literal or a
+  borrowed slice. `Eq.eq(&a, &b)` compares two strings of the same type
+  by contents. The [`Hash` implementation](hash.md) writes the same
+  length and bytes as `a.bytes().hash(state)`. A table can look up an
+  owned key using the incoming line before deciding whether to copy it.

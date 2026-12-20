@@ -1,5 +1,6 @@
 // std.str (docs/std/str.md): the owned byte string.
 
+import std.hash.Hasher;
 import std.list.List;
 import std.mem;
 import std.mem.AllocErr;
@@ -11,6 +12,18 @@ import std.mem.Heap;
 /// encoding: the bytes are whatever was put in.
 pub linear struct Str[A: Allocator] {
     buf: List[u8, A],
+}
+
+impl[A: Allocator] Eq for Str[A] {
+    fn eq(self: &Str[A], other: &Str[A]) -> bool {
+        return self.eq(other.bytes());
+    }
+}
+
+impl[A: Allocator] Hash for Str[A] {
+    fn hash(self: &Str[A], state: &mut Hasher) {
+        state.write(self.bytes());
+    }
 }
 
 impl[A: Allocator] Str[A] {
@@ -313,4 +326,22 @@ test "Str is Send, Sync and Owned exactly as its list is" {
     is_sync(&s);
     is_owned(&s);
     s.deinit();
+}
+
+test "Str equality and hashing use only its bytes" {
+    let heap = @test_env().env.heap;
+    let a = try Str[Heap].from_bytes(heap, "line");
+    defer { a.deinit(); }
+    var b = try Str[Heap].from_bytes(heap, "lines");
+    defer { b.deinit(); }
+    @assert(!Eq.eq(&a, &b));
+    b.truncate(4);
+    @assert(a.eq("line") && Eq.eq(&a, &b));
+    var left = Hasher.init();
+    var right = Hasher.init();
+    var bytes = Hasher.init();
+    a.hash(&mut left);
+    b.hash(&mut right);
+    bytes.write(a.bytes());
+    @assert(left.finish() == right.finish() && left.finish() == bytes.finish());
 }
