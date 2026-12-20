@@ -16,8 +16,8 @@ Theorem after_accepts :
   live_at pop_after 8 13 = Some [(2,false,(201,214))] /\
   live_at pop_after 8 14 = Some [(2,true,(201,214))] /\
   option_map accesses (point_at pop_after 8 14) =
-    Some [Access Consume 18 false None [] (201,214);
-          Access Request 0 true (Some 2) [] (205,207)].
+    Some [Access Consume 18 Direct None [] (201,214);
+          Access Request 0 Deref (Some 2) [] (205,207)].
 Proof. vm_compute. repeat split. Qed.
 
 Theorem sole_reservation (l : words) b h q :

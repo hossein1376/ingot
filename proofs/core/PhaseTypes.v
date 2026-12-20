@@ -7,7 +7,8 @@ Open Scope nat_scope.
 
 Definition same_ty (x y : ty) :=
   match x,y with
-  | Mut,Mut | Ref,Ref | SliceTy,SliceTy | I64,I64 | Flag,Flag | Opt,Opt => true
+  | Mut,Mut | Ref,Ref | SliceTy,SliceTy | I64,I64 | Flag,Flag | Opt,Opt
+  | UnitTy,UnitTy | Reply,Reply | U8,U8 => true
   | _,_ => false
   end.
 Definition typed g l t :=
@@ -15,12 +16,13 @@ Definition typed g l t :=
 Definition has g a t :=
   match a with
   | Copy l => typed g l t && negb (same_ty t Mut)
-  | Move _ => false
+  | Move _ | Payload _ _ => false
   | Num z => same_ty t I64 && ((-(2^63) <=? z) && (z <? 2^63))%Z
   | Bit _ => same_ty t Flag
   end.
 Definition fits g r t :=
   match r with
+  | Size _ | TagOf _ => false
   | Use a => has g a t
   | Less x y | Geq x y => same_ty t Flag && has g x I64 && has g y I64
   | Borrow Shared false 0 => same_ty t Ref

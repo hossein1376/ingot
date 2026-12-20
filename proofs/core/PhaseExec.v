@@ -1,13 +1,14 @@
 (* Concrete execution under the three method contracts. No static loan
    numbers or compiler evidence enter the receiver machine. *)
 From Stdlib Require Import List ZArith Bool.
-Require Import Storage Loans ListGrowth ListReceiver ListIssue ListEnd ListBorrow
+Require Import Storage Loans ListGrowth ListPush ListReceiver ListIssue ListEnd ListBorrow
   ListAccess ListRemoval ListGuard ListHolders PhaseSyntax PhaseFlow PhaseTypes.
 Import ListNotations.
 Open Scope nat_scope.
 
 Inductive value :=
 | Input | Reader (h : list_ref) | Pending (h : list_ref) | View (h : list_ref)
+| ResultTag (v : nat) | ByteTag (v : nat) | UnitValue
 | Word (z : Z) | FlagVal (b : bool) | Optional (v : option Z).
 Definition frame := list (nat * value).
 Definition erase (f : frame) l := filter (fun p => negb (Nat.eqb (fst p) l)) f.
@@ -16,6 +17,7 @@ Definition eval f a :=
   match a with
   | Copy n | Move n => lookup n f
   | Num z => Some (Word z)
+  | Payload _ _ => None
   | Bit b => Some (FlagVal b)
   end.
 Definition binding (f : frame) n :=
@@ -32,7 +34,8 @@ Inductive event :=
 | Bounds (where_ : pos) (h : list_ref) (j : Z) (size : nat)
 | Load (where_ : pos) (h : list_ref) (j : Z) (size : nat)
 | Reserve (where_ : pos) (h : list_ref)
-| Activate (where_ : pos) (h : list_ref).
+| Activate (where_ : pos) (h : list_ref)
+| Pushed (r : push_result Z).
 Inductive run :=
 | Done (word : Z) (after : words)
 | Trap (where_ : pos) (index : Z) (size : nat)
@@ -91,6 +94,7 @@ Definition assign policy p f b l d r (next : frame -> receiver_state -> run) :=
     | Some (Word i),Some (Word j) => save (FlagVal (cmp i j))
     | _,_ => Stuck end in
   match r with
+  | Size _ | TagOf _ => Stuck
   | Use a => match eval f a with Some v => save v | None => Stuck end
   | Less x y => compare x y less
   | Geq x y => compare x y geq
@@ -127,6 +131,7 @@ Fixpoint steps policy index block (rs : list (row * needs)) f book l
     | None => Stuck
     | Some b =>
       match instr r with
+      | Variant _ _ _ | Switch _ _ _ | Push _ _ _ _ => Stuck
       | Start 0 => next (put f 0 Input) b
       | Start 1 => next (put f 1 (Word index)) b
       | Start n | Stop n => next (erase f n) b

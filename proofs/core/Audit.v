@@ -822,3 +822,68 @@ Print Assumptions PhaseAfter.after_correct.
 Print Assumptions PhaseResults.correspondence.
 Print Assumptions PhaseResults.decision_sound.
 Print Assumptions PhaseResults.early_return.
+
+(* Phase 9 two-phase push comparison. *)
+Require PushReplay PushRuns PushResults PushControls.
+Check PushReplay.between_claims.
+Print Assumptions PushReplay.between_claims.
+Check PushReplay.before_claims.
+Print Assumptions PushReplay.before_claims.
+Check PushReplay.through_claims.
+Print Assumptions PushReplay.through_claims.
+Check PushReplay.len_claims.
+Print Assumptions PushReplay.len_claims.
+Check PushReplay.checked_paths.
+Print Assumptions PushReplay.checked_paths.
+Check PushReplay.decision_table.
+Print Assumptions PushReplay.decision_table.
+Check PushReplay.between_window.
+Print Assumptions PushReplay.between_window.
+Check PushReplay.contrasting_windows.
+Print Assumptions PushReplay.contrasting_windows.
+Check PushRuns.between_run.
+Print Assumptions PushRuns.between_run.
+Check PushRuns.before_run.
+Print Assumptions PushRuns.before_run.
+Check PushRuns.rejected_runs.
+Print Assumptions PushRuns.rejected_runs.
+Check PushRuns.guarded_empty.
+Print Assumptions PushRuns.guarded_empty.
+Check PushRuns.len_run.
+Print Assumptions PushRuns.len_run.
+Check PushRuns.shared_pending.
+Print Assumptions PushRuns.shared_pending.
+Check PushRuns.surviving_reader.
+Print Assumptions PushRuns.surviving_reader.
+Check PushRuns.pending_read.
+Print Assumptions PushRuns.pending_read.
+Check PushRuns.after_argument.
+Print Assumptions PushRuns.after_argument.
+Check PushResults.scalar_sound.
+Print Assumptions PushResults.scalar_sound.
+Check PushResults.identical_pushes.
+Print Assumptions PushResults.identical_pushes.
+Check PushResults.push_length.
+Print Assumptions PushResults.push_length.
+Check PushResults.push_empty_length.
+Print Assumptions PushResults.push_empty_length.
+Check PushResults.correspondence.
+Print Assumptions PushResults.correspondence.
+Check PushControls.full_rep.
+Print Assumptions PushControls.full_rep.
+Check PushControls.in_place_success.
+Print Assumptions PushControls.in_place_success.
+Check PushControls.relocated_reader.
+Print Assumptions PushControls.relocated_reader.
+Check PushControls.refused_scalar.
+Print Assumptions PushControls.refused_scalar.
+Check PushControls.retained_alias.
+Print Assumptions PushControls.retained_alias.
+Check PushControls.later_check_counts.
+Print Assumptions PushControls.later_check_counts.
+Check PushControls.early_activation.
+Print Assumptions PushControls.early_activation.
+Check PushControls.invalid_calls.
+Print Assumptions PushControls.invalid_calls.
+Check PushControls.hidden_conflict.
+Print Assumptions PushControls.hidden_conflict.

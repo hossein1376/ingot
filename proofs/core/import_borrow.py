@@ -1,4 +1,4 @@
-"""Closed decoder for the three phase 9 snapshots. Emit data, never analysis."""
+"""Closed decoder for the phase 9 snapshots. Emit data, never analysis."""
 
 import json
 import sys
@@ -62,12 +62,20 @@ def path(x):
     return bit(bool(x))
 
 
-def translate(g, stem):
+PUSH = "std.list.impl.push"
+PUSH_ABI = {
+    "receiver": "&mut List", "item": "i64", "return": "void",
+    "error": "std.mem.AllocErr", "from": None,
+}
+V2 = HERE / "reservation"
+
+
+def translate(g, stem, v2=False):
     schema, target, phase, api, body, mapping, evidence = fields(
         g, "schema target phase interface body source_map evidence"
     )
     require(
-        schema == "ingot.borrow.v1"
+        schema == ("ingot.borrow.v2" if v2 else "ingot.borrow.v1")
         and target == "aarch64-macos-m4"
         and type(phase) is int
         and phase == 9,
@@ -76,16 +84,27 @@ def translate(g, stem):
     owner, nominal, params, ret, methods = fields(
         api, "function List params return callees"
     )
+    expected = [[0, "&mut List"]]
+    if not v2:
+        expected.append([1, "i64"])
     require(
         nominal == "std.list.List[i64,std.mem.Heap]"
         and ret == "i64"
-        and array(params, 2) == [[0, "&mut List"], [1, "i64"]]
+        and array(params) == expected
         and all(type(p[0]) is int for p in params),
         "wrong ABI",
     )
     require(type(methods) is dict, "missing method table")
+    types = TYPES.copy()
+    if v2:
+        require(methods.get(PUSH) == PUSH_ABI, "wrong push contract")
+        require(owner == stem + ".append", "wrong function")
+        types.update({"void ! std.mem.AllocErr": "Reply", "void": "UnitTy", "u8": "U8"})
     signatures = []
     for method, info in methods.items():
+        if v2 and method == PUSH:
+            signatures.append("Sig PushCall Mut Reply false")
+            continue
         recv, result, flow = fields(info, "receiver return from")
         if flow is not None:
             number(flow, 1)
@@ -95,15 +114,15 @@ def translate(g, stem):
         )
     entry, decls, blocks = fields(body, "entry locals blocks")
     kinds = {"param": "Param", "temp": "Temp", "user": "User"}
-    declarations = group(decls, 2, lambda k, t: f"({tag(kinds, k)}, {tag(TYPES, t)})")
+    declarations = group(decls, 2, lambda k, t: f"({tag(kinds, k)}, {tag(types, t)})")
     require(
-        decls[:2] == [["param", p[1]] for p in params]
-        and all(k != "param" for k, _ in decls[2:]),
+        decls[:len(params)] == [["param", p[1]] for p in params]
+        and all(k != "param" for k, _ in decls[len(params):]),
         "invalid parameters",
     )
     file, sha, decl, names, sites = fields(mapping, "file sha256 function locals sites")
     require(file == stem + ".ingot", "wrong file")
-    src = (HERE / file).read_bytes()
+    src = ((V2 if v2 else HERE) / file).read_bytes()
     require(sha == digest(src), "stale source")
     array(sites, len(array(blocks)))
 
@@ -134,6 +153,8 @@ def translate(g, stem):
                 return f"({k.title()} {local(n)})"
             case ["i64", z]:
                 return f"(Num ({decimal(z, -(2**63), 2**63)})%Z)"
+            case ["move_payload", n, v] if v2:
+                return f"(Payload {local(n)} {number(v, 2)})"
             case ["bool", v]:
                 return f"(Bit {bit(v)})"
         raise ValueError(f"bad operand {a}")
@@ -142,6 +163,10 @@ def translate(g, stem):
         match array(r):
             case ["borrow", m, two, ["deref", n]]:
                 return f"Borrow {tag(MODES, m)} {bit(two)} {local(n)}"
+            case ["len", n] if v2:
+                return f"Size {local(n)}"
+            case ["tag", n] if v2:
+                return f"TagOf {local(n)}"
             case ["use", a]:
                 return f"Use {arg(a)}"
             case ["<", x, y]:
@@ -170,6 +195,14 @@ def translate(g, stem):
                 return f"Branch {arg(a)} {block(t)} {block(f)}"
             case True, ["call", m, a, n, b] if m in methods:
                 return f"Call {tag(METHODS, m)} {arg(a)} {local(n)} {block(b)}"
+            case True, ["call", m, a, x, n, b] if v2 and m == PUSH:
+                return f"Push {arg(a)} {arg(x)} {local(n)} {block(b)}"
+            case True, ["switch", a, arms, b] if v2:
+                cases = group(arms, 2, lambda t, q: f"({decimal(t, 0, 256)},{block(q)})")
+                return f"Switch {arg(a)} {cases} {block(b)}"
+            case False, ["variant", l, v, name, holds] if v2:
+                require(name == ("ok", "err")[number(v, 2)], "wrong variant")
+                return f"Variant {local(l)} {v} {bit(holds)}"
             case True, ["return", a, n]:
                 return f"Return {arg(a)} {opt(local, n)}"
         raise ValueError(f"unsupported operation {inst}")
@@ -224,18 +257,30 @@ def translate(g, stem):
 
     def origin(k, n):
         constructor = tag({"param": "ParamId", "inner": "Inner", "loan": "LoanId"}, k)
-        return f"{constructor} {loan(n) if k == 'loan' else number(n, 2)}"
+        return f"{constructor} {loan(n) if k == 'loan' else number(n, len(params))}"
+
+    def place(n):
+        match n:
+            case ["payload", l, v] if v2:
+                return f"Part {local(l)} {number(v, 2)}"
+        return f"Whole {local(n)}"
+
+    def projection(proj):
+        match proj:
+            case [["payload", v]] if v2:
+                return f"(FieldOf {number(v, 2)})"
+        return "Deref" if path(proj) == "true" else "Direct"
 
     def access(k, n, proj, activation, conflicts, p):
         bad = group(conflicts, 2, lambda j, c: f"({loan(j)},{tag(CODES, c)})")
-        return f"Access {tag(ACTIONS, k)} {local(n)} {path(proj)} {opt(loan, activation)} {bad} {span(p)}"
+        return f"Access {tag(ACTIONS, k)} {local(n)} {projection(proj)} {opt(loan, activation)} {bad} {span(p)}"
 
     claims = []
     for b, group_rows in enumerate(array(points, len(blocks))):
         out = []
         for row in array(group_rows, len(blocks[b])):
             j, moves, origins, needed, active, accesses = array(row, 6)
-            mv = group(moves, 2, lambda n, v: f"({local(n)},{tag(STATES, v)})")
+            mv = group(moves, 2, lambda n, v: f"({place(n)},{tag(STATES, v)})")
             os = group(origins, 2, lambda n, v: f"({local(n)},{group(v, 2, origin)})")
             uses = seq(str(local(n)) for n in array(needed))
             live = group(active, 3, lambda k, x, p: f"({loan(k)},{bit(x)},{span(p)})")
@@ -260,6 +305,9 @@ def generate():
             (HERE / (stem + ".json")).read_text(), object_pairs_hook=unique
         )
         text += translate(data, stem)
+    for stem in ("push_between", "push_before", "push_through", "push_len"):
+        data = json.loads((V2 / (stem + ".json")).read_text(), object_pairs_hook=unique)
+        text += translate(data, stem, v2=True)
     return text
 
 
