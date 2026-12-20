@@ -1,0 +1,40 @@
+//! expect: run
+//! section: 5.2, 5.4, 15, 16.2
+
+import std.Env;
+
+// Constant evaluation cannot enter unsafe (§9), so use checked reference values.
+const product: i16 = (22 + 4 - 3) * 5;
+const quotient: i16 = -115 / 7;
+const remainder: i16 = -115 % 7;
+const byte: u8 = @narrow(u8, product);
+
+fn next(n: &mut i64) -> i64 {
+    n.* += 1;
+    return n.*;
+}
+
+pub fn main(env: &Env) {
+    let n: i16 = 22;
+    let wide: u64 = 0x8000_0000_0000_0001;
+    let one: u8 = 1;
+    var count: i64 = 0;
+    unsafe("all results fit, divisors are positive and shift counts are in range") {
+        let a = @unchecked_add(n, 4);
+        let b = @unchecked_sub(a, 3);
+        let c = @unchecked_mul(b, 5);
+        let d = @unchecked_neg(c);
+        @assert(c == product && d == -product);
+        @assert(@unchecked_div(d, 7) == quotient);
+        @assert(@unchecked_rem(d, 7) == remainder);
+        @assert(@unchecked_shl(n, 2) == 88 && @unchecked_shr(d, 2) == -29);
+        @assert(@unchecked_div(wide, 2) == 0x4000_0000_0000_0000);
+        @assert(@unchecked_rem(wide, 2) == 1);
+        @assert(@unchecked_shr(wide, one) == 0x4000_0000_0000_0000);
+        @assert(@unchecked_narrow(u8, c) == byte);
+        @assert(@unchecked_narrow(i8, -128.75) == -128);
+        @assert(@unchecked_narrow(u8, 255.5) == 255);
+        @assert(@unchecked_sub(next(&mut count), next(&mut count)) == -1);
+    }
+    @assert(count == 2);
+}

@@ -103,7 +103,7 @@ return `void ! std.io.WriteErr`. Native `@format` and `@debug` support
 literal text, escaped braces, byte slices and decimal integers with
 plain `{}` placeholders. See [writer semantics](docs/std/plan.md#standard-output-and-formatting).
 
-On the M4, **771 of 775 [conformance cases](conformance/README.md) pass**.
+On the M4, **773 of 777 [conformance cases](conformance/README.md) pass**.
 The four remaining cases cover SIMD code generation and kernel dispatch.
 
 ## Trying it

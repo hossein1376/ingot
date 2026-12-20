@@ -10,6 +10,13 @@ fn raw() -> i64 {
     return x;
 }
 
+fn plus_one(n: i64) -> i64 {
+    unsafe("the argument is less than the maximum i64") { //~ E0807
+        return @unchecked_add(n, 1);
+    }
+}
+
 fn f() {
     @static_assert(raw() == 6, "unsafe");
+    @static_assert(plus_one(1) == 2, "unsafe even when operands fit");
 }

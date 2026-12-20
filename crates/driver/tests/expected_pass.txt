@@ -8,6 +8,7 @@ arith/constant_shift_out_of_range.ingot
 arith/division_by_zero.ingot
 arith/index_out_of_bounds.ingot
 arith/narrow_out_of_range.ingot
+arith/nontrapping_builtins.ingot
 arith/overflow_traps.ingot
 arith/saturating_mixed_signs.ingot
 arith/shift_out_of_range.ingot
@@ -760,6 +761,7 @@ unsafe/raw_round_trip.ingot
 unsafe/raw_store_linear.ingot
 unsafe/slice_ptr_alone_needs_no_unsafe.ingot
 unsafe/slice_ptr_is_safe.ingot
+unsafe/unchecked_arithmetic.ingot
 unsafe/unchecked_builtins.ingot
 unsafe/unchecked_index_place.ingot
 unsafe/unchecked_types.ingot

@@ -2518,12 +2518,17 @@ impl<'a> Evaluator<'a> {
                     "sqrt" => x.sqrt(),
                     "floor" => x.floor(),
                     "ceil" => x.ceil(),
-                    _ => x.round(),
+                    _ => x.round_ties_even(),
                 };
                 Ok(Value::Float {
                     ty,
                     bits: self.float_bits(host, ty, r),
                 })
+            }
+            "rem" => {
+                let a = self.value_arg(host, fi, args.first())?;
+                let b = self.value_arg(host, fi, args.get(1))?;
+                self.binary(host, BinOp::Rem, a, b)
             }
             "fma" => {
                 let a = self.value_arg(host, fi, args.first())?;
@@ -2537,13 +2542,18 @@ impl<'a> Evaluator<'a> {
                 else {
                     return Err(self.inconsistent(host, "`@fma` of non-floats"));
                 };
-                let x = self.float_of(host, ty, bits);
-                let y = self.float_of(host, ty, bb);
-                let z = self.float_of(host, ty, cc);
-                Ok(Value::Float {
-                    ty,
-                    bits: self.float_bits(host, ty, x.mul_add(y, z)),
-                })
+                // Do the fused operation at its own precision. Rounding a
+                // double result to f32 can choose the wrong side of a tie.
+                let bits = match host.declarations().types.kind(ty) {
+                    TyKind::Float(FloatTy::F32) => {
+                        use consteval::f32_from_bits as f;
+                        consteval::f32_bits(f(bits).mul_add(f(bb), f(cc)))
+                    }
+                    _ => f64::from_bits(bits)
+                        .mul_add(f64::from_bits(bb), f64::from_bits(cc))
+                        .to_bits(),
+                };
+                Ok(Value::Float { ty, bits })
             }
             "min" | "max" => {
                 let a = self.value_arg(host, fi, args.first())?;
@@ -2556,7 +2566,18 @@ impl<'a> Evaluator<'a> {
                     (Value::Float { ty, bits: x }, Value::Float { bits: y, .. }) => {
                         let x = self.float_of(host, ty, x);
                         let y = self.float_of(host, ty, y);
-                        let r = if name == "min" { x.min(y) } else { x.max(y) };
+                        // The host's min/max do not specify which zero wins a tie.
+                        let r = if x == 0.0 && y == 0.0 {
+                            if name == "min" {
+                                f64::from_bits(x.to_bits() | y.to_bits())
+                            } else {
+                                f64::from_bits(x.to_bits() & y.to_bits())
+                            }
+                        } else if name == "min" {
+                            x.min(y)
+                        } else {
+                            x.max(y)
+                        };
                         Ok(Value::Float {
                             ty,
                             bits: self.float_bits(host, ty, r),
@@ -2599,40 +2620,39 @@ impl<'a> Evaluator<'a> {
                 self.write_at(host, ab, &pb, va)?;
                 Ok(Value::Unit)
             }
-            "unchecked_div" | "unchecked_neg" | "unchecked_shr" => {
+            "div_or" | "rem_or" | "shl" | "shr" | "unchecked_div" | "unchecked_neg"
+            | "unchecked_shr" => {
                 let a = self.value_arg(host, fi, args.first())?;
                 let Value::Int { ty, value } = a else {
-                    return Err(
-                        self.inconsistent(host, "an unchecked integer builtin of a non-integer")
-                    );
+                    return Err(self.inconsistent(host, "an integer builtin of a non-integer"));
                 };
                 let it = match host.declarations().types.kind(ty) {
                     TyKind::Int(i) => *i,
                     _ => {
-                        return Err(self
-                            .inconsistent(host, "an unchecked integer builtin of a non-integer"));
+                        return Err(self.inconsistent(host, "an integer builtin of a non-integer"));
                     }
                 };
                 if name == "unchecked_neg" {
                     let value = consteval::wrap(it, -value);
                     return Ok(Value::Int { ty, value });
                 }
-                let b = match args.get(1) {
-                    Some(BuiltinArg::Value(op)) => self.int_operand(host, fi, op)?,
-                    _ => {
-                        return Err(Fail::NotImplemented(
-                            "constant evaluation of an unchecked builtin without an argument"
-                                .to_string(),
-                        ));
-                    }
+                let Value::Int { value: mut b, .. } = self.value_arg(host, fi, args.get(1))? else {
+                    return Err(self.inconsistent(host, "an integer builtin of a non-integer"));
                 };
-                let op = if name == "unchecked_div" {
-                    BinOp::Div
-                } else {
-                    BinOp::Shr
+                if matches!(name, "shl" | "shr") {
+                    b = b.rem_euclid(i128::from(it.bits()));
+                }
+                let op = match name {
+                    "div_or" | "unchecked_div" => BinOp::Div,
+                    "rem_or" => BinOp::Rem,
+                    "shl" => BinOp::Shl,
+                    _ => BinOp::Shr,
                 };
                 match consteval::int_binary(op, it, value, b) {
                     Ok(value) => Ok(Value::Int { ty, value }),
+                    Err(_) if matches!(name, "div_or" | "rem_or") => {
+                        self.value_arg(host, fi, args.get(2))
+                    }
                     Err(t) => Err(self.trap(host, &t)),
                 }
             }

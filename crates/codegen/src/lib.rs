@@ -2652,7 +2652,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 }
                 Ok((out, ll))
             }
-            Rvalue::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, ty),
+            Rvalue::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, None),
             Rvalue::Borrow { place, .. } => {
                 let addr = self.place_addr(place)?;
                 Ok((addr, "ptr".to_string()))
@@ -4336,16 +4336,8 @@ fn float_text(text: &str) -> String {
 }
 
 fn format_float_f32(v: f64) -> String {
-    let v = v as f32;
-    if v.is_nan() {
-        "0x7FC00000".to_string()
-    } else if v == f32::INFINITY {
-        "0x7F800000".to_string()
-    } else if v == f32::NEG_INFINITY {
-        "0xFF800000".to_string()
-    } else {
-        float_text(&format!("{:?}", v as f64))
-    }
+    // Even a float's hex literal in LLVM IR uses the widened double encoding.
+    format_float_f64(f64::from(v as f32))
 }
 
 impl<'a, 'p> FnGen<'a, 'p> {
@@ -4356,15 +4348,13 @@ impl<'a, 'p> FnGen<'a, 'p> {
         op: BinOp,
         lhs: &Operand,
         rhs: &Operand,
-        result_ty: TypeId,
+        div_fallback: Option<&Operand>,
     ) -> Result<(String, String), BuildError> {
         let lty = self.operand_ty(lhs)?;
-        let rty = self.operand_ty(rhs)?;
         let (a, all) = self.value(lhs)?;
         let (b, bll) = self.value(rhs)?;
         let float = matches!(self.cg.program.decls.types.kind(lty), TyKind::Float(_));
         let out = self.fresh_tmp();
-        let bool_ty = self.cg.program.decls.types.bool_;
         match op {
             BinOp::Add
             | BinOp::Sub
@@ -4434,23 +4424,24 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     _ => unreachable!(),
                 };
                 self.emit(format!("{out} = {opcode} {all} {a}, {safe}"));
+                if let Some(fallback) = div_fallback {
+                    let (fallback, _) = self.value(fallback)?;
+                    let result = self.fresh_tmp();
+                    self.emit(format!(
+                        "{result} = select i1 {bad}, {all} {fallback}, {all} {out}"
+                    ));
+                    return Ok((result, all));
+                }
                 Ok((out, all))
             }
             BinOp::Shl | BinOp::Shr => {
                 let shift = self.coerce_int(&b, &bll, &all)?;
-                let bits = int_bits(&all);
-                let too_big = self.fresh_tmp();
-                self.emit(format!("{too_big} = icmp uge {all} {shift}, {bits}"));
-                let mut bad = too_big;
-                if self.int_signed(rty) {
-                    let neg = self.fresh_tmp();
-                    self.emit(format!("{neg} = icmp slt {all} {shift}, 0"));
-                    let both = self.fresh_tmp();
-                    self.emit(format!("{both} = or i1 {neg}, {bad}"));
-                    bad = both;
-                }
+                // Widths are powers of two. The low bits give the count modulo
+                // the width even for negative or differently sized counts.
+                // Ordinary shifts also check the original count for T06.
+                let mask = int_bits(&all) - 1;
                 let safe = self.fresh_tmp();
-                self.emit(format!("{safe} = select i1 {bad}, {all} 0, {all} {shift}"));
+                self.emit(format!("{safe} = and {all} {shift}, {mask}"));
                 let opcode = match op {
                     BinOp::Shl => "shl",
                     BinOp::Shr if self.int_signed(lty) => "ashr",
@@ -4478,7 +4469,6 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 Ok((out, "i1".to_string()))
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let _ = result_ty == bool_ty;
                 if let Some(tag) = self.cg.tag_only_enum(lty) {
                     let tag_of = |this: &mut Self, v: &str, ll: &str| {
                         if ll == tag {
@@ -4920,6 +4910,8 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 ingot_cfg::BuiltinArg::Place(_) => None,
             })
         };
+        let operand =
+            |i| arg(i).ok_or_else(|| BuildError::Internal(format!("missing @{name} operand {i}")));
         let type_arg = type_arg.map(|t| self.cg.resolve_ty(t));
         match name {
             "replace" => {
@@ -5066,7 +5058,53 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 self.emit(format!("{out} = getelementptr i8, ptr {pv}, i64 {bytes}"));
                 Ok((out, "ptr".to_string()))
             }
-            "wrap" | "narrow" | "sat" | "nearest" | "bits" => {
+            "unchecked_add" | "unchecked_sub" | "unchecked_mul" | "unchecked_neg"
+            | "unchecked_div" | "unchecked_rem" | "unchecked_shl" | "unchecked_shr" => {
+                // Only reachable in unsafe code. §16.2 requires the operands
+                // to satisfy the checked operation's preconditions, including
+                // division by zero, MIN/-1 and shift count exclusions.
+                let lhs = operand(0)?;
+                let ty = self.operand_ty(lhs)?;
+                let signed = self.int_signed(ty);
+                let (a, ll) = self.value(lhs)?;
+                let out = self.fresh_tmp();
+                if name == "unchecked_neg" {
+                    self.emit(format!("{out} = sub {ll} 0, {a}"));
+                    return Ok((out, ll));
+                }
+                let (b, bll) = self.value(operand(1)?)?;
+                let opcode = match name {
+                    "unchecked_add" => "add",
+                    "unchecked_sub" => "sub",
+                    "unchecked_mul" => "mul",
+                    "unchecked_div" if signed => "sdiv",
+                    "unchecked_div" => "udiv",
+                    "unchecked_rem" if signed => "srem",
+                    "unchecked_rem" => "urem",
+                    "unchecked_shl" => "shl",
+                    "unchecked_shr" if signed => "ashr",
+                    "unchecked_shr" => "lshr",
+                    _ => unreachable!(),
+                };
+                // Shift counts can have a different integer width.
+                let b = self.coerce_int(&b, &bll, &ll)?;
+                self.emit(format!("{out} = {opcode} {ll} {a}, {b}"));
+                Ok((out, ll))
+            }
+            "div_or" | "rem_or" | "shl" | "shr" | "rem" => {
+                let (op, fallback) = match name {
+                    "div_or" => (BinOp::Div, Some(operand(2)?)),
+                    "rem_or" => (BinOp::Rem, Some(operand(2)?)),
+                    "shl" => (BinOp::Shl, None),
+                    "shr" => (BinOp::Shr, None),
+                    _ => (BinOp::Rem, None),
+                };
+                self.binary(op, operand(0)?, operand(1)?, fallback)
+            }
+            "sqrt" | "abs" | "floor" | "ceil" | "round" | "fma" | "min" | "max" => {
+                self.float_builtin(name, args, result_ty)
+            }
+            "wrap" | "narrow" | "unchecked_narrow" | "sat" | "nearest" | "bits" => {
                 let target = type_arg.ok_or_else(|| {
                     BuildError::Internal(format!("`@{name}` without a type argument"))
                 })?;
@@ -5098,6 +5136,66 @@ impl<'a, 'p> FnGen<'a, 'p> {
             "debug" | "format" => self.format_builtin(name, args, result_ty),
             other => self.cg.ni(format!("the builtin `@{other}` (B2)")),
         }
+    }
+
+    fn float_builtin(
+        &mut self,
+        name: &str,
+        args: &[ingot_cfg::BuiltinArg],
+        ty: TypeId,
+    ) -> Result<(String, String), BuildError> {
+        let ll = self.cg.llvm_ty(ty)?;
+        let suffix = match ll.as_str() {
+            "float" => "f32",
+            "double" => "f64",
+            _ => return self.cg.ni(format!("non-scalar @{name}")),
+        };
+        let op = match name {
+            "abs" => "fabs",
+            "round" => "roundeven",
+            "min" => "minimum",
+            "max" => "maximum",
+            _ => name,
+        };
+        let intrinsic = format!("llvm.{op}.{suffix}");
+        let mut values = Vec::new();
+        for arg in args {
+            let ingot_cfg::BuiltinArg::Value(v) = arg else {
+                return Err(BuildError::Internal(format!("expected @{name} operand")));
+            };
+            values.push(self.value(v)?.0);
+        }
+        let params = vec![ll.as_str(); values.len()].join(", ");
+        self.cg
+            .externs
+            .entry(intrinsic.clone())
+            .or_insert_with(|| format!("declare {ll} @{intrinsic}({params}) nounwind readnone"));
+        let args = values
+            .iter()
+            .map(|v| format!("{ll} {v}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut result = self.fresh_tmp();
+        self.emit(format!("{result} = call {ll} @{intrinsic}({args})"));
+        // LLVM minimum/maximum order signed zeros correctly but propagate NaNs.
+        // §26.2 instead selects the number when exactly one input is NaN.
+        if matches!(name, "min" | "max") {
+            let [x, y] = values.as_slice() else {
+                return Err(BuildError::Internal(format!(
+                    "expected two @{name} operands"
+                )));
+            };
+            for (a, b) in [(x, y), (y, x)] {
+                let nan = self.fresh_tmp();
+                self.emit(format!("{nan} = fcmp uno {ll} {a}, {a}"));
+                let selected = self.fresh_tmp();
+                self.emit(format!(
+                    "{selected} = select i1 {nan}, {ll} {b}, {ll} {result}"
+                ));
+                result = selected;
+            }
+        }
+        Ok((result, ll))
     }
 
     // -------------------------------------------------------------- atomics
@@ -5471,7 +5569,8 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let tll = self.cg.llvm_ty(target)?;
         match name {
             "wrap" => self.wrap_int(&v, &sll, &sty, target),
-            "narrow" => self.narrow_convert(&v, &sll, &sty, target),
+            // Only @narrow has a separate CheckKind::Narrow statement.
+            "narrow" | "unchecked_narrow" => self.narrow_convert(&v, &sll, &sty, target),
             "sat" => self.sat_convert(&v, &sll, &sty, target),
             "nearest" => self.nearest_convert(&v, &sll, &sty, &tll),
             "bits" => {

@@ -1,5 +1,7 @@
-//! expect: accept
-//! section: 26.2
+//! expect: run
+//! section: 5.3, 26.2
+
+import std.Env;
 
 fn f32_math(x: f32) -> f32 {
     return @sqrt(x)
@@ -23,4 +25,37 @@ fn f64_math(x: f64) -> f64 {
         + @ceil(x)
         + @round(x)
         + @rem(x, x);
+}
+
+// The product lands at an f32 midpoint. The small addend breaks the tie,
+// even though it would vanish if the fused result were rounded to f64.
+fn fused(x: f32) -> f32 {
+    return @fma(x, 1.00000011920928955078125, -1e-20);
+}
+
+const single: f32 = fused(1.5);
+const negative: f32 = -1.0;
+const nan: f32 = @sqrt(negative);
+const lower: f64 = @min(0.0, -0.0);
+const upper: f64 = @max(-0.0, 0.0);
+const tie: f64 = @round(2.5);
+const remainder: f64 = @rem(-5.5, 2.0);
+
+pub fn main(env: &Env) {
+    @assert(f32_math(4.0) == 46.0 && f64_math(4.0) == 46.0);
+    @assert(@bits(u32, single) == 0x3fc0_0001 && fused(1.5) == single);
+    @assert(@bits(u64, lower) == 0x8000_0000_0000_0000);
+    @assert(@bits(u64, upper) == 0);
+    @assert(@bits(u64, @min(-0.0, 0.0)) == @bits(u64, lower));
+    @assert(@bits(u64, @max(0.0, -0.0)) == @bits(u64, upper));
+    @assert(@bits(u64, @round(-0.5)) == @bits(u64, lower));
+    @assert(@bits(u64, @abs(-0.0)) == 0);
+    @assert(tie == 2.0 && @round(2.5) == tie && @round(-3.5) == -4.0);
+    @assert(remainder == -1.5 && @rem(-5.5, 2.0) == remainder);
+    @assert(@floor(-1.25) == -2.0 && @ceil(-1.25) == -1.0);
+    @assert(
+        nan != nan && @min(nan, 3.0) == 3.0 && @max(negative, nan) == negative,
+    );
+    let bad = @rem(1.0, 0.0);
+    @assert(bad != bad && @min(5.0, bad) == 5.0 && @max(bad, 6.0) == 6.0);
 }

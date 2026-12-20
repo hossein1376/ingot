@@ -1,0 +1,37 @@
+//! expect: run
+//! section: 5.2
+
+import std.Env;
+
+fn check(x: i8, y: u64) -> bool {
+    let count: i16 = -9;
+    return @div_or(x, -1, 13) == 13
+        && @rem_or(x, -1, 14) == 14
+        && @div_or(x, 0, 15) == 15
+        && @rem_or(x, 0, 16) == 16
+        && @div_or(x, 3, 0) == -42
+        && @rem_or(x, 3, 0) == -2
+        && @shr(x, count) == -1
+        && @shl(x, 256) == x
+        && @shl(y, -1) == 0
+        && @shr(y, 65) == 0x4000_0000_0000_0000
+        && @div_or(y, 2, 0) == 0x4000_0000_0000_0000
+        && @rem_or(y, 3, 0) == 2
+        && @div_or(y, 0, 17) == 17
+        && @rem_or(y, 0, 18) == 18;
+}
+
+const checked: bool = check(-128, 0x8000_0000_0000_0000);
+
+fn next(count: &mut i64) -> i64 {
+    count.* += 1;
+    return count.*;
+}
+
+pub fn main(env: &Env) {
+    @assert(checked && check(-128, 0x8000_0000_0000_0000));
+    @assert(@shl(1, -65) == -9223372036854775808);
+    var count: i64 = 0;
+    @assert(@div_or(next(&mut count), next(&mut count), next(&mut count)) == 0);
+    @assert(count == 3);
+}

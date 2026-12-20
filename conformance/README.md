@@ -52,8 +52,15 @@ reject direct construction of a reader, an immutable or still-borrowed
 destination and an unhandled result. The [JSON CLI tests](../crates/driver/tests/cli.rs)
 also supply pipes and redirected files to the compiled program.
 
-The current compiler passes **771 of 775 cases**.
-The determinism check runs `ingot check --json` three times on 732 entries,
+The [integer](arith/nontrapping_builtins.ingot) and
+[scalar float](simd/float_scalar_math.ingot) cases compare constant
+evaluation with native results. [Unchecked arithmetic](unsafe/unchecked_arithmetic.ingot)
+compares valid inputs with checked reference values. Separate checks
+reject [missing unsafe blocks](unsafe/needs_unsafe_unchecked.ingot) and
+[constant evaluation of unsafe code](consteval/not_constant_unsafe.ingot).
+
+The current compiler passes **773 of 777 cases**.
+The determinism check runs `ingot check --json` three times on 734 entries,
 excluding standalone fix results.
 
 ## Layout
