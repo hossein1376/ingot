@@ -1,7 +1,8 @@
 # Moving Ingot Core into the compiler
 
-**First compiler replay complete.** The [verification record](../../proofs/core/replay.md)
-covers both guarded reads exported at `520fd39`. Continue to prioritize
+**Two compiler replays complete.** The [guarded reads](../../proofs/core/replay.md)
+cover phase 10 at `520fd39`. The [borrowing comparison](../../proofs/core/borrowing/replay.md)
+covers three phase 9 graphs at `2d29a10`. Continue to prioritize
 compiler integration over independent expansion of the model. Keep the
 bootstrap compiler as the reference for measurements
 and the [specification](../README.md) as the authority for language
@@ -35,10 +36,9 @@ kernel-checks the following claims.
 Source elaboration and export fidelity remain separate obligations. A new
 optimization would need a separate replay against its actual output.
 
-**Defer further concepts until a consumer needs them.** Shared length
-reads and two-phase activation come first when comparing borrow
-decisions. Outcome-specific contracts and aggregate aliasing belong
-with real call sites. Multiple indices need a concrete range example.
+**Defer further concepts until a consumer needs them.** The next borrowing
+comparison should distinguish reservation from activation. Outcome-specific
+contracts and aggregate aliasing belong with real call sites. Multiple indices need a concrete range example.
 Raw pointer provenance and slot layout must be settled before relying
 on the proofs for unsafe library bodies. Reopen an issue immediately
 if an example exposes a safety violation.
@@ -48,7 +48,7 @@ if an example exposes a safety violation.
 | Area | Result we can reuse | Evidence still needed |
 |---|---|---|
 | [Guarded reads](../../proofs/core/README.md) | All four imported graphs return the right word or typed failure. | Reduce trust in translation and check any new pair independently. |
-| [Moves, origins and loans](../../proofs/core/automatic.md) | Backward use and forward facts can justify access across joins and loop iterations. | Match the compiler's places, temporary lifetimes and two-phase call borrows. Different fragments currently use different abstractions. |
+| [Moves, origins and loans](../../proofs/core/automatic.md) | Backward use and forward facts can justify access across joins and loop iterations. | Extend the three phase 9 comparisons to aliases, nested arguments and loop back edges. |
 | [Ownership](../../proofs/core/linear.md), [calls](../../proofs/core/borrowed-calls.md) and [aggregates](../../proofs/core/aggregates.md) | Check resource disposition per exit and account for retained loans. | Relate these contracts to real signatures, aliases, enum paths, deferred cleanup and calls inside loops. |
 | [Lists](../../proofs/core/list-dynamic.md) | A numeric bound may survive relocation. Receiver handles expire. A shorter view can still trap. | Connect the typed slots and receiver model to [the library](../../std/list.ingot), including raw slices, allocator calls and callbacks. |
 
@@ -117,12 +117,15 @@ an operation. Native tests remain regression evidence for Level 3.
 ## Second milestone — compare borrow decisions
 
 The [phase 9 handoff](../../proofs/core/borrowing/README.md) includes
-the first three compiler snapshots, their schema and the open replay
-questions. Run `cargo test -p ingot-driver --test borrow_export` to
+the first three compiler snapshots and their schema.
+Run `cargo test -p ingot-driver --test borrow_export` to
 compare fresh bodies and checker observations with the committed files.
 The live-view pop conflicts at both creation and activation, with one
 E1102 after diagnostic deduplication. The accepted pop still has storage
-for the view after its last use. Formal correspondence remains open.
+for the view after its last use. [Rocq replay](../../proofs/core/borrowing/replay.md)
+matches all 221 points and proves both accepted contracts. The rejected
+body is denied on the in-range path. These claims are conditional on
+the list method contracts and trusted export boundary.
 
 Use the same body and site mapping for [moves](../../crates/cfg/src/check/moves.rs),
 [origins](../../crates/cfg/src/check/origins.rs) and
@@ -150,9 +153,11 @@ The compiler accepts the shared length read. Inserting `_ = xs.pop();`
 before the final read gives E1102. Saving the element in a local and
 popping after that read succeeds. [§12](../02-memory.md) permits shared
 access. The [dynamic graph](../../proofs/core/DynGraph.v) conservatively
-requires an idle receiver for `TestIndex`. Prove a shared length read
-compatible with the live loan tree before using that rule to decide
-source acceptance. Include a suspended exclusive ancestor as a control.
+requires an idle receiver for `TestIndex`. [PhaseContracts.v](../../proofs/core/PhaseContracts.v)
+proves that a fresh shared sibling can read the count while the view
+remains valid. A suspended exclusive parent cannot read directly.
+The existing two pop cases agree at creation and activation. Next compare
+a competing loan whose last use falls between them.
 
 ## When to change the language
 

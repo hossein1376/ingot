@@ -1,9 +1,10 @@
 # Phase 9 borrowing correspondence
 
-Start with the three typed bodies below. The question for Rocq is whether
-an independent account of permission, origins and last use explains the
-compiler's decisions. These snapshots are observations. No new proof or
-language rule follows from the compiler accepting or rejecting a body.
+The [Rocq verification record](replay.md) gives the complete replay
+command, theorem statements, mutation results and trust boundary.
+[PhaseResults.v](../PhaseResults.v) independently derives the three
+decisions and relates them to execution under explicit method contracts.
+The compiler observations below are comparison targets only.
 
 | Program | Phase 9 snapshot | Compiler decision |
 |---|---|---|
@@ -30,7 +31,7 @@ driver default, `aarch64-macos-m4`. To compare ordinary diagnostics on
 all targets, use `cargo run -q --bin ingot -- check --all-targets --json FILE`
 for each source separately. Expect exit 1 for `pop_live.ingot`.
 
-## What to compare first
+## Events checked during replay
 
 Sites are `[block,slot]`, including terminators. Numbers below describe
 these snapshots only. Derive events from the operations during replay.
@@ -148,7 +149,7 @@ access row in C. To find direct holders of loan `k`, intersect `use_live`
 with locals whose origin set contains `["loan",k]`. Do not infer liveness
 from origins alone, the presence of storage or the last diagnostic span.
 
-## Handoff to the Rocq proof agent
+## Original proof questions
 
 Read [§§12–13](../../../docs/02-memory.md), [the checker algorithms](../../../docs/impl/checker.md),
 [the first replay](../replay.md), [list borrowing](../list-borrowing.md),
@@ -201,8 +202,6 @@ control flow or the soundness of the entire Rust checker. In particular
 the two pop examples agree at creation and activation. They cannot
 settle how to handle a competing loan that dies between those sites.
 
-Finish with kernel-checked results for these inputs, mutation outcomes,
-an assumption inventory and a reproducible replay command. Keep the
-four guarded-read proofs passing. Report any disagreement before
-changing acceptance, diagnostics or the language. Explicit aliases,
-loop back edges and nested receiver arguments are future comparisons.
+The [results](replay.md) cover these three inputs and the controls.
+Compiler exports with explicit aliases, loop back edges and nested
+receiver arguments remain future comparisons.

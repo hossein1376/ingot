@@ -4,10 +4,11 @@
 
 The [first compiler replay](proofs/core/replay.md) verifies both exported
 `read_at` pairs, including the split bounds-check deletion. The
-[next comparison](docs/impl/verification-plan.md#second-milestone--compare-borrow-decisions)
-covers shared views, last uses and exclusive receiver activation. Keep
-compiler behavior unchanged during verification and use disagreements to
-identify language rules that need review.
+[phase 9 comparison](proofs/core/borrowing/replay.md) verifies the first
+three borrowing decisions. Next compare a competing loan that dies between
+receiver reservation and activation. Keep compiler behavior unchanged
+during verification and use disagreements to identify language rules
+that need review.
 
 ## Baseline before the redesign
 

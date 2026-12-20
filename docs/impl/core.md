@@ -297,10 +297,10 @@ can propose evidence if the checker validates the result.
 ## Next obligations
 
 The [first compiler replay](../../proofs/core/replay.md) covers both
-`read_at` examples before and after phase 10. The [next comparison](verification-plan.md#second-milestone--compare-borrow-decisions)
-starts with a shared length read while a view is live. Keep this work
-observational until the comparison is reproducible and its trusted
-assumptions are explicit.
+`read_at` examples before and after phase 10. The [phase 9 replay](../../proofs/core/borrowing/replay.md)
+checks a shared length read and both placements of a pop relative to the
+last use. Further comparisons should separate the permission needed
+at reservation from the permission needed at activation.
 
 Choose further obligations using examples the comparison cannot cover.
 

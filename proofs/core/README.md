@@ -50,13 +50,13 @@ fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {
 
 ## Replay
 
-The [compiler replay record](replay.md) gives the four artifact identities,
-theorems, trust boundary and negative controls. From the repository root,
+The [guarded reads](replay.md) and [borrowing comparison](borrowing/replay.md)
+cover seven compiler snapshots. From the repository root,
 with Python 3.10+, Rocq 9.3.1 and its standard library on the path, compare
 fresh exports and check the proofs together.
 
 ```sh
-(unset INGOT_BLESS && cargo test -p ingot-driver --test core_export && sh proofs/core/verify.sh)
+(unset INGOT_BLESS && cargo test -p ingot-driver --test core_export --test borrow_export && sh proofs/core/verify.sh)
 ```
 
 To replay just the proofs against the committed snapshots, run
@@ -159,9 +159,10 @@ grant, misalignment, signed extremes, an interior view and an empty sentinel.
 
 ## Compare with the bootstrap compiler
 
-For the phase 9 comparison, see the [borrowing snapshots and proof
-handoff](borrowing/README.md). These include an intentionally rejected
-program. They are separate from the guarded-read proofs below.
+The [phase 9 replay](borrowing/replay.md) compares three exported list
+bodies with the receiver loan model. It checks shared length reads,
+last-use release and two-phase activation, including both conflicts
+in the rejected program.
 
 [read_at.ingot](read_at.ingot) and [read_split.ingot](read_split.ingot)
 exercise the combined and split guards. Rocq proves `same_core` for the
