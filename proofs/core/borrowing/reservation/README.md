@@ -20,15 +20,15 @@ claim that the rejected program executes.
 The [baseline](../baseline/reservation/) preserves all four files from
 `c9661b0`. Its compiler reported E1102 at [4,5] in `between` and
 `through`. The [Rocq results](#rocq-results) compare those claims and
-prove both policies on these bodies. Comparing every **current** observation
-to the delayed calculation is the [next proof task](#rocq-handoff).
+prove both policies on these bodies. The [current comparison](#current-comparison)
+checks all seven exports against the delayed calculation.
 
 ## Reproduce
 
 From the repository root, regenerate all seven borrowing snapshots with
 the first command. This leaves the baseline untouched. The second checks
 current bytes and compares every non-evidence field to the baseline.
-The remaining commands run the workspace gates and the existing kernel
+The remaining commands run the workspace gates and the kernel
 audit with the [proof toolchain](../replay.md#replay).
 
 ```sh
@@ -53,14 +53,12 @@ Only `through` exits 1 with one E1102. The other four checks succeed.
 To compare the two sets of definitions without changing the proofs, use
 
 ```sh
-python3 -B proofs/core/import_borrow.py /tmp/PhaseData.v
-(cd proofs/core && python3 -B -c 'import import_borrow as b; print(b.generate(b.HERE), end="")') > /tmp/CurrentPhaseData.v
+python3 -B proofs/core/import_borrow.py /tmp/PhaseData.v /tmp/CurrentPhaseData.v
 ```
 
-These files define the same names. Keep them in separate modules.
-The default importer emits byte-identical baseline definitions. Both
-modules compile with Rocq 9.3.1. The existing kernel audit checks 144
-modules against the baseline with no axioms.
+The first module contains the frozen definitions. The optional second
+module contains the current ones with the same names. The audit imports
+them in separate namespaces.
 
 ## What the lowered bodies do
 
@@ -178,16 +176,11 @@ the model. The compiler makes one decision for the whole body.
 | `push_through` | Denied at [4,5] | Denied at [4,10] |
 | `push_len` | Push the original length | Same |
 
-A clean Git archive of `576103e` reproduced byte-identical `PhaseData.v`.
-All 11 Rust exporter tests and 10 Python importer tests passed. Rocq
-9.3.1 rechecked all 144 modules with `rocq check -silent -o` and reported
-`* Axioms: <none>`.
-
 ### What the proof checks
 
 * [import_borrow.py](../../import_borrow.py) checks the schema, fixed
   interface, source hash, byte ranges, body fingerprint and references.
-  It emits each graph and its claims separately in temporary `PhaseData.v`.
+  It emits each graph separately from its claims in both data modules.
   [PushTypes](../../PushTypes.v) follows both guard arms and both replies,
   checks storage and typed use, follows the tag switch and requires the
   matching refinement and one payload consumption before cleanup.
@@ -271,43 +264,49 @@ The boundary is intentional.
   or reborrow rule, nested exclusive reservations, loops, resource-bearing
   payloads, concurrency or native-code correctness.
 
-## Rocq handoff
+## Current comparison
 
-1. Keep the existing `BothGates` comparison against [baseline](../baseline/).
-   Import the fresh v1 and v2 claims separately and prove equality of
-   decoded bodies. Derive `delayed g = current_claims` for all 464 points
-   (221 + 243), independently of the evidence. Only six reservation
-   access rows change. Check the verdict and diagnostic deltas separately.
-2. Reuse [PushResults](../../PushResults.v) under `ActivationOnly`.
-   Connect the pop executions to the same policy. Show the live pop
-   fails at [8,8] alone on the in-range path, while the saved word and
-   shared length contracts still hold. Check the `through` witness
-   [213,220) and first denial at [4,10].
-3. Reject stale baseline claims for the six changed observations. Keep copied aliases,
-   a surviving T01, early activation and relocation as controls. Before
-   extending the fragment, distinguish a unique pending receiver from
-   an ordinary shared loan. A second exclusive reservation must fail
-   immediately. Test missing or copied receivers, explicit arguments,
-   invalidation and a loan passed into the same call. Do not generalize
-   the single-receiver `Share` rule to these cases without this check.
-4. Preserve the documented assumptions and run the existing kernel audit
-   plus the new comparisons. The old audit alone cannot certify the new
-   evidence.
+[CurrentReplay](../../CurrentReplay.v) checks all **464 points** in the
+seven current exports. `same_bodies` compares the decoded graphs to the
+[baseline](../baseline/) and checks the supported shapes. `replay` computes
+`delayed` from those graphs and compares the complete evidence records,
+including the 221 v1 points and 243 v2 points. The existing `BothGates`
+proofs still check the frozen claims. Rocq 9.3.1 rechecked all 146
+modules with `rocq check -silent -o` and reported `* Axioms: <none>`.
 
-**Loop limitation.** Both `c9661b0` and the current analysis reject
-the nested read in this example with E1103.
+| Caller | Changed reservation | Current conflict | Verdict or diagnostic change |
+|---|---|---|---|
+| `shared_len` | None | None | None |
+| `pop_live` | [8,6] | [8,8] | Same E1102 and witness |
+| `pop_after` | [8,12] | None | None |
+| `push_between` | [4,5] | None | Accepted, E1102 removed |
+| `push_before` | [4,8] | None | None |
+| `push_through` | [4,5] | [4,10] | E1102 later use moves from [166,173) to [213,220) |
+| `push_len` | [0,2] | None | None |
 
-```ingot
-struct Counter { n: i64 }
-impl Counter {
-    fn get(self: &Counter) -> i64 { return self.n; }
-    fn set(self: &mut Counter, k: i64) { self.n = k; }
-}
-fn f(c: &mut Counter) {
-    for i in 0..3 { c.set(c.get() + i); }
-}
-```
+`point_delta` checks that changing only the six reservation accesses from
+exclusive to shared and clearing their conflicts reproduces every point.
+The loan records remain identical. `stale` rules out the old claims for
+each changed body, including the three accepted under both policies.
+`decisions` checks verdicts, diagnostics and remaining conflicts separately.
 
-The set of blocks reachable after activation can include the next iteration's
-reservation. Distinguishing dynamic loan instances needs a separate
-comparison. This milestone leaves that conservative analysis in place.
+* `accepted_runs` proves trace equality for shared length and saved pop.
+  The [read and removal contracts](../replay.md#permission-and-execution-theorems)
+  therefore carry over, including out-of-range returns. On an in-range
+  input `live_pop` reaches denial at its only conflict.
+* `push_runs` specializes [PushResults.correspondence](../../PushResults.v)
+  to `ActivationOnly`. For nonempty input `through_denied` checks the
+  surviving witness and first denial at [4,10] without a push receipt.
+
+**Scope.** The comparison checks at most one exclusive reservation site
+and a matching direct move of its temporary in block order. It refuses
+even a second reservation dropped before the first call. This restriction
+keeps the shared permission calculation specific to these callers.
+`unsupported` also rejects a missing or copied receiver, a one-phase
+exclusive borrow, ending the temporary early and passing the view as the
+scalar item. The wire lacks a marker for explicit method syntax. The
+exporter must check that distinction. These controls establish rejection
+of unsupported shapes, without deriving their compiler diagnostics.
+The [controls and limits](#controls-and-limits) above still apply.
+Loops and reuse of a static loan site across iterations remain outside
+the proof.

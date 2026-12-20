@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 python3 -B test_import.py
 python3 -B test_borrow_import.py
 python3 -B import_graphs.py "$work/Imported.v"
-python3 -B import_borrow.py "$work/PhaseData.v"
+python3 -B import_borrow.py "$work/PhaseData.v" "$work/CurrentPhaseData.v"
 set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     ExportSyntax Imported ExportExec ExportProof ExportSplit \
     ExportPair ExportDeletion ExportExamples ExportCombined ExportResults \
@@ -32,9 +32,9 @@ set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     PhaseSyntax PhaseData PhaseFlow PhaseCheck PhaseTypes PhaseExec PhaseContracts PhaseShared \
     PhaseLive PhaseAfter PhaseResults PhaseControls \
     PushTypes PushReplay PushExec PushRuns PushResults PushControls \
-    Audit
+    CurrentPhaseData CurrentReplay Audit
 for module do
-    case "$module" in Imported|PhaseData) continue ;; esac
+    case "$module" in Imported|PhaseData|CurrentPhaseData) continue ;; esac
     cp "$module.v" "$work/"
 done
 

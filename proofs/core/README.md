@@ -52,10 +52,10 @@ fn read_at(xs: []i64, i: i64) -> i64 ! IndexErr {
 
 The [guarded reads](replay.md), [borrowing comparison](borrowing/replay.md)
 and [push comparison](borrowing/reservation/README.md#rocq-results)
-cover eleven compiler snapshots. The borrowing proofs read the [baseline
-from `c9661b0`](borrowing/baseline/). The compiler tests check the
-[current observations](borrowing/reservation/README.md#rocq-handoff)
-and require unchanged bodies. From the repository root,
+cover eleven compiler snapshots. The borrowing proofs check both the
+[baseline from `c9661b0`](borrowing/baseline/) and the
+[current observations](borrowing/reservation/README.md#current-comparison)
+on the same seven bodies. From the repository root,
 with Python 3.10+, Rocq 9.3.1 and its standard library on the path, compare
 fresh exports and check the proofs together.
 

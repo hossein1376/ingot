@@ -15,6 +15,8 @@ class BorrowImportTests(unittest.TestCase):
 
     def test_deterministic(self):
         self.assertEqual(generate(), generate())
+        self.assertEqual(generate(HERE), generate(HERE))
+        self.assertNotEqual(generate(), generate(HERE))
 
     def test_duplicate(self):
         with self.assertRaisesRegex(ValueError, "duplicate"):

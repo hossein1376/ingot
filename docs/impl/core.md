@@ -300,8 +300,11 @@ The [first compiler replay](../../proofs/core/replay.md) covers both
 `read_at` examples before and after phase 10. The [phase 9 replay](../../proofs/core/borrowing/replay.md)
 checks a shared length read and both placements of a pop relative to the
 last use. The [push replay](../../proofs/core/borrowing/reservation/README.md#rocq-results)
-separates reservation from activation. Next compare current observations
-against the delayed policy while retaining the original comparison.
+separates reservation from activation. The [current comparison](../../proofs/core/borrowing/reservation/README.md#current-comparison)
+also checks the updated evidence on all seven bodies against the delayed
+policy. Reuse of one loan site across iterations remains outside this
+comparison. The [checker](checker.md#51-liveness) accounts for surviving
+holders when a loop reaches the site again.
 
 Choose further obligations using examples the comparison cannot cover.
 

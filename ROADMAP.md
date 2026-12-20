@@ -2,14 +2,17 @@
 
 ## Next milestone
 
-The [first compiler replay](proofs/core/replay.md) verifies both exported
-`read_at` pairs, including the split bounds-check deletion. The
-[phase 9 comparison](proofs/core/borrowing/replay.md) verifies the first
-three borrowing decisions. The [push replay](proofs/core/borrowing/reservation/README.md#rocq-results)
-justifies delayed exclusivity for the four scalar list cases. The compiler
-now implements [§12](docs/02-memory.md#12-borrows) for automatic method
-receivers. Next [compare the seven updated exports](proofs/core/borrowing/reservation/README.md#rocq-handoff)
-against the delayed policy and retain the original replay.
+Use the compiler on larger programs. Start with a parser that reads a
+slice and builds a list. Exercise successful input, malformed input,
+growth and cleanup. Run it under both native pipelines. Turn any
+disagreement into a small compiler regression before expanding the model.
+
+The [guarded reads](proofs/core/replay.md) cover a removed and a retained
+bounds check. The [current borrow comparison](proofs/core/borrowing/reservation/README.md#current-comparison)
+matches all 464 points in seven acyclic callers and preserves the original
+comparison. The [growing list](conformance/borrows/reservation_loop_growth.ingot)
+also runs through repeated automatic receiver reservations. Compiler
+tests cover that loop. The seven-body proof does not cover it.
 
 ## Baseline before the redesign
 

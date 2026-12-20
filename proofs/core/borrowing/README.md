@@ -8,9 +8,10 @@ The compiler observations below are comparison targets only.
 
 The [reservation comparison](reservation/README.md#rocq-results) covers four additional
 push graphs in `ingot.borrow.v2`. The same commands check or regenerate
-all seven current snapshots. Rocq compares the seven [baseline](baseline/)
-claims from `c9661b0`. The [handoff](reservation/README.md#rocq-handoff)
-describes how to check the new claims. The grammar below covers v1.
+all seven current snapshots. [CurrentReplay](../CurrentReplay.v) checks
+[all 464 points](reservation/README.md#current-comparison) under delayed
+exclusivity. The [baseline](baseline/) proofs still check the same bodies
+under the policy from `c9661b0`. The grammar below covers v1.
 
 | Program | Phase 9 snapshot | Compiler decision |
 |---|---|---|
@@ -204,7 +205,7 @@ source correspondence remain trusted links to the compiler. The
 checker facts are comparison targets, never proof premises. This pilot
 does not cover arbitrary calls, tasks, aggregate move facts, general
 control flow or the soundness of the entire Rust checker. In particular
-the two pop examples agree at creation and activation. They cannot
+the two baseline pop examples agree at creation and activation. They cannot
 settle how to handle a competing loan that dies between those sites.
 
 The [results](replay.md) cover these three inputs and the controls.

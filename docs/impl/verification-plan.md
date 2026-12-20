@@ -1,6 +1,6 @@
 # Moving Ingot Core into the compiler
 
-**Three compiler replays complete.** The [guarded reads](../../proofs/core/replay.md)
+**Compiler checkpoint.** The [guarded reads](../../proofs/core/replay.md)
 cover phase 10 at `520fd39`. The [borrowing comparison](../../proofs/core/borrowing/replay.md)
 covers three phase 9 graphs at `2d29a10`. Four [receiver reservation
 graphs](../../proofs/core/borrowing/reservation/README.md#rocq-results) at `5613576`
@@ -10,8 +10,17 @@ bootstrap compiler as the reference for measurements
 and the [specification](../README.md) as the authority for language
 behavior. The [§12 decision](../02-memory.md#12-borrows) now requires
 shared permission and a unique reservation for ordinary implicit exclusive
-receivers. [Compare the current claims](../../proofs/core/borrowing/reservation/README.md#rocq-handoff)
-to the delayed policy next.
+receivers. The [current comparison](../../proofs/core/borrowing/reservation/README.md#current-comparison)
+matches the new policy at all 464 points. Only `push_between` changes
+verdict. The original observations still replay independently.
+
+The [loop regressions](../../crates/driver/tests/ownership_loans.rs) cover
+fresh reservations and results kept across a back edge. The [list growth
+program](../../conformance/borrows/reservation_loop_growth.ingot) runs in
+both native pipelines. These checks extend beyond the acyclic proof.
+Prioritize running real programs and reusing the existing comparisons.
+Resume proof work when a compiler change needs a new safety argument or
+a counterexample exposes a missing distinction.
 
 ## Handoff for the first change
 

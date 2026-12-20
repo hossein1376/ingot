@@ -1,13 +1,12 @@
 # Phase 9 replay results
 
-**The independent analysis agrees at all 221 baseline program points.**
-This record uses the [frozen observations](baseline/) under `BothGates`.
-See the [current compiler comparison](reservation/README.md#rocq-handoff)
-for the later change to §12.
-
-For the two accepted bodies, a second computation executes the CFG against the
-receiver loan book and the typed list. For the rejected body, the
-exclusive request and activation each conflict with the same live view.
+**The independent analysis agrees at all 221 points under both policies.**
+The results below describe the [frozen observations](baseline/) under
+`BothGates`. [CurrentReplay](../CurrentReplay.v) proves that the complete
+execution traces of the accepted bodies are unchanged under `ActivationOnly`.
+For the rejected body only activation at [8,8] still conflicts with the
+live view. The [current comparison](reservation/README.md#current-comparison)
+also checks four push callers.
 
 ## Replay
 
@@ -19,12 +18,12 @@ Use the Rust toolchain, Python 3.10+ with the standard library, and Rocq
 ```
 
 This checks fresh exports against current committed bytes, including the four
-[guarded reads](../replay.md). The kernel checks baseline borrowing claims.
+[guarded reads](../replay.md). The kernel checks both sets of borrowing claims.
 To regenerate only the current borrowing snapshots
 deliberately, use `INGOT_BLESS=1 cargo test -p ingot-driver --test borrow_export`
 and review the diff. To inspect the data definitions use
-`python3 -B proofs/core/import_borrow.py /tmp/PhaseData.v`.
-[verify.sh](../verify.sh) always generates both data modules in a fresh
+`python3 -B proofs/core/import_borrow.py /tmp/PhaseData.v /tmp/CurrentPhaseData.v`.
+[verify.sh](../verify.sh) generates all data modules in a fresh
 directory, compiles all proofs and controls, prints the principal statements
 and assumptions in [Audit.v](../Audit.v) and requires an empty axiom
 report from `rocq check -silent -o`. The compiler build has no proof dependency.
@@ -123,9 +122,9 @@ the child resolves. The old dynamic solver remains unchanged.
 [8,8]. Both requests conflict with loan 0. The primary span [180,182],
 borrow [115,117] and later use [201,208] agree, so only one diagnostic
 remains. The witness is the check at [9,5], before the copy at [9,7].
-`live_rejected` proves denial on all in-range calls. The reference model
-stops at reservation. A separate `ActivationOnly` control defers that
-first gate and independently reaches denial at activation.
+`live_rejected` proves denial on all in-range calls. The baseline execution
+stops at reservation. The current `ActivationOnly` execution reaches
+denial at activation.
 `other_reader_blocks` proves why revoking the reservation cannot release
 the other view. Later compiler rows describe static analysis only.
 
@@ -186,7 +185,7 @@ An in-range word can itself be −1.
 * This is a finite comparison of three direct-receiver graphs. It provides
   no general dataflow soundness or completeness theorem, no loop solver for
   this grammar and no coverage of arbitrary calls, nested arguments, tasks,
-  aggregate moves or competing diagnostic witnesses. The two pop cases
+  aggregate moves or competing diagnostic witnesses. The baseline pop cases
   agree at both gates. The [v2 comparison](reservation/README.md#rocq-results)
   checks a competing reader that dies between reservation and activation
   and distinguishes the two witnesses when it survives.

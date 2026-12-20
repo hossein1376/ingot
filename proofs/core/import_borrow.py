@@ -1,7 +1,7 @@
 """Closed decoder for the phase 9 snapshots. Emit data, never analysis."""
 
+import argparse
 import json
-import sys
 from pathlib import Path
 
 from import_graphs import (
@@ -313,4 +313,10 @@ def generate(snapshots=HERE / "baseline"):
 
 
 if __name__ == "__main__":
-    Path(sys.argv[1]).write_text(generate(), encoding="utf8")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("current", type=Path, nargs="?")
+    args = parser.parse_args()
+    args.baseline.write_text(generate(), encoding="utf8")
+    if args.current:
+        args.current.write_text(generate(HERE), encoding="utf8")

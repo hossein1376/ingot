@@ -887,3 +887,26 @@ Check PushControls.invalid_calls.
 Print Assumptions PushControls.invalid_calls.
 Check PushControls.hidden_conflict.
 Print Assumptions PushControls.hidden_conflict.
+
+(* Agreement with current phase 9 exports, against the frozen callers. *)
+Require CurrentReplay.
+Check CurrentReplay.same_bodies.
+Print Assumptions CurrentReplay.same_bodies.
+Check CurrentReplay.replay.
+Print Assumptions CurrentReplay.replay.
+Check CurrentReplay.point_delta.
+Print Assumptions CurrentReplay.point_delta.
+Check CurrentReplay.stale.
+Print Assumptions CurrentReplay.stale.
+Check CurrentReplay.decisions.
+Print Assumptions CurrentReplay.decisions.
+Check CurrentReplay.accepted_runs.
+Print Assumptions CurrentReplay.accepted_runs.
+Check CurrentReplay.live_pop.
+Print Assumptions CurrentReplay.live_pop.
+Check CurrentReplay.push_runs.
+Print Assumptions CurrentReplay.push_runs.
+Check CurrentReplay.through_denied.
+Print Assumptions CurrentReplay.through_denied.
+Check CurrentReplay.unsupported.
+Print Assumptions CurrentReplay.unsupported.

@@ -84,8 +84,8 @@ Definition invoke p f b l m arg dest
 
 Definition less := Z.ltb.
 Definition geq (i j : Z) := Z.leb j i.
-(* ActivationOnly probes the second gate in isolation on rejected input.
-   The reference execution always uses BothGates. *)
+(* BothGates models the frozen baseline. ActivationOnly models the current
+   calls with at most one pending exclusive receiver. *)
 Inductive admission := BothGates | ActivationOnly.
 Definition assign policy p f b l d r (next : frame -> receiver_state -> run) :=
   let save := fun v => next (put f d v) b in
