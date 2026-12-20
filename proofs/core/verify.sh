@@ -29,6 +29,7 @@ set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     ViewWorklist ViewSpace ViewInference ListLoopExamples ViewInferenceExamples \
     DynGraph DynAccess DynInference DynMutation DynStep DynSound DynPaths DynExamples \
     PhaseSyntax PhaseData PhaseFlow PhaseCheck PhaseTypes PhaseExec PhaseContracts PhaseShared \
+    PhaseLive PhaseAfter \
     Audit
 for module do
     case "$module" in Imported|PhaseData) continue ;; esac

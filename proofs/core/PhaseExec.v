@@ -81,7 +81,10 @@ Definition invoke p f b l m arg dest
 
 Definition less := Z.ltb.
 Definition geq (i j : Z) := Z.leb j i.
-Definition assign p f b l d r (next : frame -> receiver_state -> run) :=
+(* ActivationOnly probes the second gate in isolation on rejected input.
+   The reference execution always uses BothGates. *)
+Inductive admission := BothGates | ActivationOnly.
+Definition assign policy p f b l d r (next : frame -> receiver_state -> run) :=
   let save := fun v => next (put f d v) b in
   let compare := fun x y cmp =>
     match eval f x,eval f y with
@@ -94,7 +97,8 @@ Definition assign p f b l d r (next : frame -> receiver_state -> run) :=
   | Borrow m two n =>
       match lookup n f with
       | Some Input =>
-        if two && negb (idle_receiver b) then Denied p else
+        if two && (match policy with BothGates => negb (idle_receiver b)
+                                     | ActivationOnly => false end) then Denied p else
         match issue_ref b Shared (method_window l Items) with
         | Some c =>
             let h := next_ref b in
@@ -112,13 +116,13 @@ Definition assign p f b l d r (next : frame -> receiver_state -> run) :=
 (* Storage and initialization are checked on every path by supported.
    Here only initialized values occupy slots. Sweep using actual handles
    in the incoming frame and demand on this particular successor. *)
-Fixpoint steps index block (rs : list (row * needs)) f book l
+Fixpoint steps policy index block (rs : list (row * needs)) f book l
     (go : nat -> frame -> receiver_state -> words -> run) :=
   match rs with
   | [] => Stuck
   | (r,need)::tail =>
     let p := (block,slot r) in
-    let next := fun f' b' => steps index block tail f' b' l go in
+    let next := fun f' b' => steps policy index block tail f' b' l go in
     match trim book (binding f) (map fst need) with
     | None => Stuck
     | Some b =>
@@ -126,7 +130,7 @@ Fixpoint steps index block (rs : list (row * needs)) f book l
       | Start 0 => next (put f 0 Input) b
       | Start 1 => next (put f 1 (Word index)) b
       | Start n | Stop n => next (erase f n) b
-      | Assign d v => assign p f b l d v next
+      | Assign d v => assign policy p f b l d v next
       | Discard a => match eval f a with Some (Optional _) => next f b | _ => Stuck end
       | CheckAt v a => via_view f b v a (fun h i n =>
           Trace (Bounds p h i n) (if bad i n then Trap p i n else next f b))
@@ -145,13 +149,14 @@ Fixpoint steps index block (rs : list (row * needs)) f book l
       end
     end
   end.
-Fixpoint visit g i fuel q f b l :=
+Fixpoint visit policy g i fuel q f b l :=
   match fuel with
   | 0 => Timeout
   | S n => Trace (Enter q)
-      (steps i q (combine (code_at g q) (uses_at g q)) f b l (visit g i n))
+      (steps policy i q (combine (code_at g q) (uses_at g q)) f b l (visit policy g i n))
   end.
-Definition execute g l i :=
-  if supported g then visit g i (length (blocks g)) (entry g) [] (new_receiver 0) l
+Definition simulate policy g l i :=
+  if supported g then visit policy g i (length (blocks g)) (entry g) [] (new_receiver 0) l
   else Stuck.
+Definition execute := simulate BothGates.
 Fixpoint observe x := match x with Trace _ y => observe y | _ => x end.
