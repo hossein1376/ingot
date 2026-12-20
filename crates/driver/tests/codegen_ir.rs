@@ -139,6 +139,28 @@ fn function_of<'a>(ir: &'a str, name: &str) -> &'a str {
 }
 
 #[test]
+fn seq_dispatch_checks_coverage_outside_the_kernel() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kernels/seq.ingot");
+    let ir = ir_at(&source);
+    let apply = function_of(&ir, "apply");
+    assert!(!apply.contains("std.sys.rt.trap"), "{apply}");
+    assert!(apply.contains("llvm.sadd.sat.i32"), "{apply}");
+    // The generic caller is specialized for std.exec.Seq. One domain
+    // check and two length checks protect the entire loop.
+    let run = ir
+        .split("\n}\n")
+        .find(|f| {
+            f.lines()
+                .any(|l| l.starts_with("define ") && l.contains("seq.run"))
+        })
+        .expect("sequential dispatch loop");
+    let (entry, loop_body) = run.split_once("phi i64").expect("induction variable");
+    assert_eq!(entry.matches("label %trap").count(), 3, "{run}");
+    assert!(!loop_body.contains("label %trap"), "{run}");
+    assert!(loop_body.contains("seq.apply\"("), "{run}");
+}
+
+#[test]
 fn simd_loads_use_vector_ir_without_assuming_vector_alignment() {
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/simd/vector_values.ingot");

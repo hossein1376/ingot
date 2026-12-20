@@ -289,9 +289,10 @@ known.
 * `k` is a kernel, named directly; a kernel helper or an ordinary function is E1515. A
   kernel is never called directly or used as a value; `dispatch` is the only way to run
   one.
-* The range is `lo..hi` of `i64` with `0 <= lo <= hi`. Since a position is an `i32`, `hi`
-  must not exceed `2^31 - 1`, and every input and output must have a length of at least
-  `hi`. The check traps (T16) otherwise.
+* The domain is one half-open range `lo..hi` of `i64` with `0 <= lo <= hi`.
+  Since a position is an `i32`, `hi` must not exceed `2^31 - 1`. Every input
+  and output must have length at least `hi`, even for an empty range. The
+  check traps (T16) otherwise.
 * On `exec.seq`, `exec.simd` and `exec.par`, an input is passed as `[]T` and an output as
   `[]mut T`; a GPU dispatch takes buffers instead (section 28).
 * The value of a `dispatch` is `void` for a kernel without `reduce`, and the combined
@@ -311,9 +312,9 @@ The executors:
   so that every construct has a masked vector form. There is no "could not vectorize".
 * Which executor is fastest depends on the data size and where the data already is. The
   language never chooses. The source names the executor at each dispatch.
-* Ordinary Ingot code is not auto-vectorized as a guarantee. The optimizer may vectorize
-  a plain loop, and `ingot cost` reports whether it did, but only a kernel or explicit
-  vector types make it certain.
+* The optimizer may vectorize a plain loop, and `ingot cost` reports whether
+  it did. To require native vector execution on the current task, use
+  `exec.simd` or explicit vector types. `exec.seq` makes no such guarantee.
 
 ## 28. GPU
 

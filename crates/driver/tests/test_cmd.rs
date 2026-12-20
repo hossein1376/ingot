@@ -451,6 +451,73 @@ test "unsigned maximum" { _ = unsigned_shift(0xffff_ffff_ffff_ffff); }
 }
 
 #[test]
+fn seq_dispatch_checks_the_whole_domain_and_each_buffer_at_the_call() {
+    let dir = scratch("seq-bounds");
+    write(&dir, "ingot.toml", "name = \"coverage\"\n");
+    let source = r#"import std.exec;
+
+kernel fn copy(i: Idx, src: []i32, dst: []mut i32) {
+    dst[i] = src[i];
+}
+
+fn run(lo: i64, hi: i64, n: i64, m: i64) {
+    let xs = [4]i32.{ 1, 2, 3, 4 };
+    var ys: [4]i32 = @zero;
+    dispatch copy(&xs[..n], &mut ys[..m]) over lo..hi on exec.seq;
+    @assert(ys[0] == 0 && ys[3] == 0);
+}
+
+test "empty" { run(0, 0, 0, 0); }
+test "subrange" { run(1, 3, 3, 3); }
+test "negative" { run(-1, 2, 4, 4); }
+test "both negative" { run(-2, -1, 4, 4); }
+test "reversed" { run(2, 1, 4, 4); }
+test "excess" { run(0, 2147483648, 4, 4); }
+test "extremes" { run(-9223372036854775808, 9223372036854775807, 4, 4); }
+test "short input" { run(2, 4, 3, 4); }
+test "short output" { run(1, 4, 4, 3); }
+test "both short" { run(0, 4, 2, 1); }
+test "empty past end" { run(3, 3, 2, 4); }
+"#;
+    write(&dir, "main.ingot", source);
+    for opt in BOTH {
+        let run = ingot_test(&dir, &[], opt);
+        assert_eq!(run.code, 1, "opt={opt}: {}{}", run.stdout, run.stderr);
+        assert_eq!(int(run.summary(), "passed"), 2, "{}", run.stdout);
+        for (name, lo, hi, len) in [
+            ("negative", -1, 2, None),
+            ("both negative", -2, -1, None),
+            ("reversed", 2, 1, None),
+            ("excess", 0, 2147483648, None),
+            ("extremes", i64::MIN, i64::MAX, None),
+            ("short input", 2, 4, Some(3)),
+            ("short output", 1, 4, Some(3)),
+            ("both short", 0, 4, Some(2)),
+            ("empty past end", 3, 3, Some(2)),
+        ] {
+            let line = by_name(&run, name);
+            assert_eq!(text(line, "status"), "trapped", "{line:?}");
+            let trap = line.get("trap").expect("trap details");
+            assert_eq!(text(trap, "code"), "T16", "{name} (opt={opt})");
+            let reason = match len {
+                Some(n) => format!("exceeds a buffer of length {n}"),
+                None => "is outside 0..2147483647".into(),
+            };
+            assert_eq!(
+                text(trap, "text"),
+                format!("dispatch range {lo}..{hi} {reason}")
+            );
+            let span = trap.get("span").expect("trap position");
+            assert_eq!(
+                position(span, "start").2,
+                source.find("dispatch copy").unwrap()
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_trap_names_its_code_text_and_position() {
     for opt in BOTH {
         let dir = fixture(&format!("trap-{opt}"));

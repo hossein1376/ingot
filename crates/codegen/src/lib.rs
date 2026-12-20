@@ -36,6 +36,7 @@ use std::path::PathBuf;
 mod concurrency;
 mod format;
 mod hash;
+mod kernel;
 pub mod llvm;
 mod show;
 mod simd;
@@ -2579,7 +2580,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 *next,
             )?,
             Terminator::Select { .. } => return self.cg.ni("`select` (R3)"),
-            Terminator::Dispatch { .. } => return self.cg.ni("`dispatch` (B5)"),
+            Terminator::Dispatch { .. } => self.dispatch(term)?,
         }
         Ok(())
     }
@@ -4370,6 +4371,12 @@ impl<'a, 'p> FnGen<'a, 'p> {
             return Ok(v);
         }
         let out = self.fresh_tmp();
+        if matches!(self.cg.program.decls.types.kind(ty), TyKind::Adt(d, _)
+            if Some(*d) == self.cg.program.decls.builtins.idx)
+        {
+            self.emit(format!("{out} = sext i32 {v} to i64"));
+            return Ok(out);
+        }
         if let TyKind::Int(i) = self.cg.program.decls.types.kind(ty) {
             if i.bits() < 64 {
                 let opcode = if i.signed() { "sext" } else { "zext" };
@@ -5048,6 +5055,14 @@ impl<'a, 'p> FnGen<'a, 'p> {
             |i| arg(i).ok_or_else(|| BuildError::Internal(format!("missing @{name} operand {i}")));
         let type_arg = type_arg.map(|t| self.cg.resolve_ty(t));
         match name {
+            "idx.pos" => self.value(operand(0)?),
+            "idx.offset" => {
+                let (idx, _) = self.value(operand(0)?)?;
+                let (delta, _) = self.value(operand(1)?)?;
+                let v = self.numeric_intrinsic("llvm.sadd.sat.i32", "i32", "i32", &[&idx, &delta]);
+                Ok((v, "i32".into()))
+            }
+            "at_clamped" | "at_or" => self.kernel_read(operand(0)?, operand(1)?, arg(2), result_ty),
             "load" | "load_tail" => self.vector_load(args, result_ty, name == "load_tail"),
             "reduce_add" | "reduce_min" | "reduce_max" | "reduce_and" | "reduce_or" => {
                 self.vector_reduce(name, operand(0)?)
@@ -6139,7 +6154,8 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 let text = format!("value does not fit in {name}");
                 self.guard(&cond, Trap::T07, text.as_bytes(), at, &[])?;
             }
-            CheckKind::Gather | CheckKind::ScatterDistinct | CheckKind::DispatchCover => {
+            CheckKind::DispatchCover => self.dispatch_cover(check, at)?,
+            CheckKind::Gather | CheckKind::ScatterDistinct => {
                 return self.cg.ni("this check (B4)");
             }
         }

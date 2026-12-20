@@ -4,7 +4,7 @@
 import std.exec;
 
 kernel fn k(i: Idx, out: []mut i64) -> void {
-    out[i] = 1; //~ bounds_check
+    out[i] = 1;
 }
 
 fn run(out: []mut i64) -> void {

@@ -442,6 +442,9 @@ kernels/payload_enum_uniform.ingot
 kernels/recursion.ingot
 kernels/reduce_not_kernel.ingot
 kernels/result_without_reduce.ingot
+kernels/seq.ingot
+kernels/seq_borrow.ingot
+kernels/seq_reduce.ingot
 kernels/shift_nonconstant.ingot
 kernels/trapping_op.ingot
 kernels/two_kernels_one_helper.ingot

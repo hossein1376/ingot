@@ -923,6 +923,28 @@ fn pgmblur_matches_a_direct_3x3_filter_with_fixed_storage() {
 }
 
 #[test]
+fn seq_dispatch_does_not_substitute_for_other_executors() {
+    for executor in ["simd", "par"] {
+        let dir = package(
+            executor,
+            "name = \"app\"\n",
+            &format!(
+                "import std.Env;\nimport std.exec;\n\n\
+                 kernel fn visit(i: Idx) {{}}\n\n\
+                 pub fn main(env: &Env) {{ dispatch visit() over 0..1 on exec.{executor}; }}\n"
+            ),
+        );
+        let o = ingot(&["build"], &dir);
+        assert_eq!(o.status.code(), Some(2), "{o:?}");
+        assert!(
+            stderr(&o).contains(&format!("not implemented: dispatch on exec.{executor}")),
+            "{o:?}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn building_for_another_target_is_not_implemented() {
     let dir = package(
         "build-target",

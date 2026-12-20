@@ -1,0 +1,25 @@
+//! expect: reject
+//! section: 12, 27.2
+
+import std.exec;
+
+kernel fn copy(i: Idx, src: []i32, dst: []mut i32) {
+    dst[i] = src[i];
+}
+
+fn conflict() {
+    var data: [4]i32 = @zero;
+    dispatch copy(&data[..], &mut data[..]) over 0..4 on exec.seq; //~ E1102
+}
+
+fn write(src: []mut i32) -> i64 {
+    src[0] = 0;
+    return src.len;
+}
+
+fn mutate_later() {
+    var data: [4]i32 = @zero;
+    var out: [4]i32 = @zero;
+    let src = &data[..];
+    dispatch copy(src, &mut out[..]) over 0..write(&mut data[..]) on exec.seq; //~ E1102
+}

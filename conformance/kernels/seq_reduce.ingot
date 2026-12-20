@@ -1,0 +1,83 @@
+//! expect: run
+//! section: 27.1, 27.2
+
+import std.Env;
+import std.exec;
+
+kernel fn high(i: Idx) -> i32 reduce(max) {
+    return i.offset(2147483647).pos();
+}
+
+kernel fn low(i: Idx) -> i32 reduce(min) {
+    return i.offset(-2147483648).offset(-1).pos();
+}
+
+kernel fn sum(i: Idx, x: []u32) -> u32 reduce(+) {
+    if x[i] == 0 {
+        return 10;
+    }
+    return x[i];
+}
+
+kernel fn product(i: Idx, x: []f32) -> f32 reduce(*) {
+    return x[i];
+}
+
+kernel fn both(i: Idx, x: []bool) -> bool reduce(&) {
+    return x[i];
+}
+
+kernel fn least(i: Idx, x: []f32x4) -> f32x4 reduce(min) {
+    return x[i];
+}
+
+kernel fn add(i: Idx, x: f32) -> f32 reduce(+) {
+    return x;
+}
+
+kernel fn xor(i: Idx, x: []u64) -> u64 reduce(^) {
+    return x[i];
+}
+
+kernel fn union_bits(i: Idx, x: []u64) -> u64 reduce(|) {
+    return x[i];
+}
+
+pub fn main(env: &Env) {
+    let top = dispatch high() over 2147483646..2147483647 on exec.seq;
+    let bottom = dispatch low() over 0..1 on exec.seq;
+    @assert(top == 2147483647 && bottom == -2147483648);
+    let mx = dispatch high() over 0..0 on exec.seq;
+    let mn = dispatch low() over 2147483647..2147483647 on exec.seq;
+    @assert(mx == -2147483648 && mn == 2147483647);
+
+    let words = [4]u32.{ 2, 0xffff_ffff, 0, 3 };
+    let part = dispatch sum(&words[..]) over 1..4 on exec.seq;
+    let empty = dispatch sum(&words[..]) over 2..2 on exec.seq;
+    @assert(part == 12 && empty == 0);
+
+    let xs = [3]f32.{ -2.0, 3.0, 0.5 };
+    let p = dispatch product(&xs[..]) over 0..3 on exec.seq;
+    let id = dispatch product(&xs[..]) over 3..3 on exec.seq;
+    @assert(p == -3.0 && id == 1.0);
+    let flags = [2]bool.{ true, false };
+    let all = dispatch both(&flags[..]) over 0..2 on exec.seq;
+    let none = dispatch both(&flags[..]) over 0..0 on exec.seq;
+    @assert(!all && none);
+
+    let nan = @sqrt(@splat(f32x4, -1.0));
+    let zero = @splat(f32x4, 0.0);
+    let v = [4]f32x4.{ nan, nan, zero, -zero };
+    let infinity = dispatch least(&v[..]) over 0..0 on exec.seq;
+    let two = dispatch least(&v[..]) over 0..2 on exec.seq;
+    let four = dispatch least(&v[..]) over 0..4 on exec.seq;
+    @assert(@bits(u32, infinity[1]) == 0x7f80_0000);
+    @assert(two[2] != two[2]);
+    @assert(@bits(u32, four[3]) == 0x8000_0000);
+    let one = dispatch add(-0.0) over 3..4 on exec.seq;
+    @assert(@bits(u32, one) == 0x8000_0000);
+    let x = [2]u64.{ 0x1_0000_0003, 0x1_0000_0005 };
+    let a = dispatch xor(&x[..]) over 0..2 on exec.seq;
+    let b = dispatch union_bits(&x[..]) over 0..2 on exec.seq;
+    @assert(a == 6 && b == 0x1_0000_0007);
+}

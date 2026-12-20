@@ -2258,7 +2258,7 @@ impl<'a> Parser<'a> {
         let mut ranges = Vec::new();
         loop {
             let lo = self.expr();
-            let inclusive = false;
+            let inclusive = self.at(DotDotEq);
             if self.at(DotDot) || self.at(DotDotEq) {
                 self.bump();
                 let hi = self.expr();

@@ -1029,6 +1029,22 @@ fn non_trapping_kernel_operations_are_accepted() {
 }
 
 #[test]
+fn kernel_neighbors_require_a_covered_input() {
+    let b = build(
+        "static empty: []u8 = \"\";\nkernel fn k(i: Idx, x: []u32) {\n    _ = empty.at_clamped(i);\n    _ = empty.at_or(i, 0);\n    _ = (x).at_clamped(i);\n}\n",
+    );
+    assert_eq!(b.only_codes(), ["E1513", "E1513"]);
+}
+
+#[test]
+fn dispatch_rejects_an_inclusive_domain() {
+    let b = build(
+        "import std.exec;\nkernel fn k(i: Idx, x: []mut i32) { x[i] = 1; }\nfn f(x: []mut i32) { dispatch k(x) over 0..=4 on exec.seq; }\n",
+    );
+    assert_eq!(b.only_codes(), ["E1517"]);
+}
+
+#[test]
 fn dispatch_storage_mismatch_is_e1518() {
     let b = build(
         "import std.exec;\nkernel fn k(i: Idx, x: []f32) { }\nfn f(x: f32) {\n    dispatch k(x) over 0..4 on exec.seq;\n}\n",

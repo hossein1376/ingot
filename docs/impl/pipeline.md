@@ -269,7 +269,7 @@ Its exact form is the implementer's choice. It must have these properties.
   | `narrow` | T07 | `@narrow` |
   | `gather` | T14 | the index ranges of `@gather` and `@scatter`; never removed |
   | `scatter_distinct` | T15 | distinct indices of `@scatter`; never removed |
-  | `dispatch_cover` | T16 | that every input and output of a `dispatch` covers its range; never removed |
+  | `dispatch_cover` | T16 | the domain and coverage of every input and output, including for empty ranges. This check always remains and covers [own-index kernel accesses](kernels.md#why-the-accesses-are-in-bounds) |
 
   `@assert`, `@panic` and `@unreachable` are a branch and a trap terminator, not checks.
 * **Rvalues**: a use of a place (marked *copy* or *move* by type), a constant, a unary
@@ -617,10 +617,9 @@ so that earlier work does not rule it out.
 * The runtime's design is drafted in `docs/std/rt.md` (the compiler boundary) and
   `docs/std/sched.md` (the scheduler's three stages); the deque, wait-queue and timer
   algorithms and the I/O layer per operating system are not chosen yet.
-* The kernel IR and its three emitters (masked vector code, Metal Shading Language,
-  SPIR-V) are not specified. The decisions so far (a structured IR, what is equal
-  across executors) are in COMPILER.md's back-end section; `kernels.md` is written
-  with that step.
+* [Sequential dispatch](kernels.md) uses the checked kernel CFG. The structured
+  representation for masked vector code, Metal Shading Language and SPIR-V
+  remains open. COMPILER.md records the cross-executor requirements.
 * R2 implements the `Mutex` operations named in §8 and reports their lock costs.
   The `RwLock` operations and task parking remain open.
 * The debug-information format is the platform's; only line tables and function names

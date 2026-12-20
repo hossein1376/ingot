@@ -2238,7 +2238,15 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     let index_op = self.lower_expr(index)?;
                     let index_op = self.snapshot(index_op, index_ty, self.span(index));
                     let base_ty = self.strip_derefs(self.ty(base), derefs);
-                    if Self::is_indexable(&self.kind(base_ty)) && !self.is_vector(base_ty) {
+                    // §27.1 admits only the unchanged kernel index on a
+                    // kernel buffer. DispatchCover has checked every such
+                    // buffer against the entire range before execution.
+                    let own_index = matches!(self.kind(index_ty), TyKind::Adt(d, _)
+                        if Some(d) == self.cx.decls.builtins.idx);
+                    if Self::is_indexable(&self.kind(base_ty))
+                        && !self.is_vector(base_ty)
+                        && !own_index
+                    {
                         checks.push(self.bounds_index(
                             place.clone(),
                             index_op.clone(),
@@ -4752,21 +4760,19 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 TyKind::Slice(Mutability::Shared, _) => Some(Mutability::Shared),
                 _ => None,
             };
-            if borrow.is_some() && self.is_place_expr(a) {
-                // A slice argument is borrowed where it is written; keep that place.
+            if borrow == Some(Mutability::Mut) && self.is_place_expr(a) {
+                // Retain the reborrow's source for exclusivity, but check
+                // the captured descriptor that the kernel actually uses.
                 let place = self.expr_place(a)?;
-                let value = match borrow {
-                    Some(Mutability::Mut) => self.materialize(
-                        Rvalue::Reborrow {
-                            place: place.clone(),
-                            two_phase: true,
-                        },
-                        ty,
-                        span,
-                    ),
-                    _ => self.read_place(place.clone(), ty),
-                };
-                places.push(place.clone());
+                let value = self.materialize(
+                    Rvalue::Reborrow {
+                        place: place.clone(),
+                        two_phase: true,
+                    },
+                    ty,
+                    self.span(a),
+                );
+                places.push(self.place_of_operand(value.clone(), ty, self.span(a)));
                 args.push(DispatchArg {
                     value,
                     borrow,
@@ -4774,6 +4780,8 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 });
                 continue;
             }
+            // A shared descriptor, like a uniform, is copied before
+            // evaluating later arguments, the domain and the executor.
             let op = self.lower_arg(a)?;
             let place = if borrow.is_some() {
                 let p = self.place_of_operand(op.clone(), ty, self.span(a));

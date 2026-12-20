@@ -87,9 +87,12 @@ rounding, NaNs and signed zeros. The [tail case](simd/load_tail.ingot)
 ends a slice at an inaccessible page and tests every remaining length
 from zero through 65 bytes with a 64-lane load.
 
+[Sequential dispatch](kernels/seq.ingot) covers nonzero ranges, neighbor
+reads and argument evaluation order. Separate cases check [alias
+conflicts](kernels/seq_borrow.ingot) and [reductions](kernels/seq_reduce.ingot).
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-**786 of 787 cases**. [Kernel dispatch](kernels/saxpy.ingot) remains open.
-The determinism check runs `ingot check --json` three times on 744 entries,
+**789 of 790 cases**. [Vector dispatch](kernels/saxpy.ingot) needs `exec.simd`.
+The determinism check runs `ingot check --json` three times on 747 entries,
 excluding standalone fix results.
 
 ## Layout

@@ -440,15 +440,16 @@ absent from a program that never reaches it, and the entry calls `rt.start` or
 - SME is not in the first back end. The routines of `arch.aarch64.sme` are whole
   routines that enter and leave streaming mode themselves, written in assembly first.
   When they arrive, state the rule that a streaming routine calls nothing that can park.
-- The kernel IR is structured, not a CFG: typed expression trees and `if`, loops,
-  `break`, `continue`, `return`, lowered from phase 7's typed tree. Two of the three
-  emitters want that (SPIR-V needs structured control flow; Metal's input is source
-  text). The masked-vector emitter converts branches to masks: an active mask per loop,
-  masked stores at the kernel's own index, gathers for `at_clamped` and `at_or`, one
-  accumulator per lane for `reduce`. Every integer result, and every float result
-  outside `reduce`, is equal across executors, with contraction off in all three
-  emitters. Its document, `docs/impl/kernels.md`, is written at step B5. Order:
-  `exec.seq` (kernel IR to a scalar loop), `exec.simd`, `exec.par` once the scheduler
+- [Sequential dispatch](docs/impl/kernels.md) uses the checked kernel CFG.
+  The caller checks the captured domain and all buffers once (T16), runs
+  the loop on the current task and combines any reduction in index order.
+- The planned masked-vector and GPU emitters can use structured expressions,
+  branches, loops and returns from phase 7. SPIR-V needs structured control
+  flow and Metal takes source text. The vector emitter needs an active mask
+  per loop, masked stores at the kernel's own index, gathers for `at_clamped`
+  and `at_or` and one accumulator per lane for `reduce`. Integer results and
+  floating results outside `reduce` must agree across executors, with
+  contraction off. Next come `exec.simd`, `exec.par` once the scheduler
   has workers, then the GPU after both CPU targets. The GPU runtime needs a conversion
   between raw pointers and `extern fn` pointers (`dlsym`, the Objective-C runtime,
   Vulkan's function tables); it is deferred to step G1 (rationale §12).
@@ -569,7 +570,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R1b | Sonnet | `std.mem` (`Heap` on the system allocator, `Vm`, `Arena`, `FixedBuf`, `Box`, `copy`, `fill`, `eq`) with `test` blocks; `ingot test std` in the gate | done (73bb77d) |
 | R1c | Sonnet | `std.list` and `std.str` (`docs/std/list.md`, `str.md`) with `test` blocks | done (b5a9da4) |
 | B4 | — | Vectors, masks, the §26 builtins and T14/T15 checks | Native calls, full and tail loads with T14, splats, lane reads, comparisons, masks, arithmetic, widening and reductions work. Stores, indexed memory operations, shuffles and other conversions remain open. |
-| B5 | — | Kernel IR, `exec.seq` and `exec.simd` | Pending, including `kernels/saxpy` |
+| B5 | — | Kernel IR, `exec.seq` and `exec.simd` | [Sequential dispatch](docs/impl/kernels.md) and reductions work. Masked vector dispatch remains open for `kernels/saxpy`. |
 | R2a | Sonnet | Atomics in the back end: every `@atomic_*` builtin and `@fence`, typed orders (a constant order is one instruction, a variable one a branch over its values); a `static` whose type contains a `Cell` as a writable global | done (2983f3e) |
 | R2b | Sonnet | The inline scheduler (`sched.md` stage 1) and its compiler side: `rt`'s `scope_enter`, `task_spawn`, `task_join`, `scope_wait`, cancellation, `par_for_range` and `start_tasks`; `std.task`'s `Scope` and `Task.join`; spawn thunks and the `par for` chunk function (a range or a slice) in the back end | done (f34564f) |
 | R2c | Haiku | `Mutex` and `Guard` (a contended lock runs pending records, then traps T13). Fixed cost reporting for locks and `Task.join`. `RwLock`, `Once` and `WaitGroup` wait for R3 (*user*) | done (9b74e43) |

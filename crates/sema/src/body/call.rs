@@ -1324,6 +1324,7 @@ impl Checker<'_, '_, '_> {
     fn builtin_method(
         &mut self,
         callee: ExprId,
+        base: ExprId,
         t0: TypeId,
         name: &str,
         name_span: Span,
@@ -1383,6 +1384,20 @@ impl Checker<'_, '_, '_> {
         }
         if m != Mutability::Shared {
             self.unknown_member(name, name_span, &[], t0);
+            self.blind_args(args);
+            return Some((self.poison(), ExprRes::None));
+        }
+        // Only a dispatch input is covered by T16. In particular, a
+        // static or computed slice could be empty even inside a kernel.
+        let input = matches!(&self.hir.expr(self.unparen(base)).kind,
+            ExprKind::Path(p) if matches!(p.res, Res::Local(l)
+                if self.hir.local(l).kind == hir::LocalKind::Param));
+        if !self.kernel_index || !input {
+            self.err(
+                "E1513",
+                format!("`{name}` requires a kernel input slice parameter"),
+                self.span_of(base),
+            );
             self.blind_args(args);
             return Some((self.poison(), ExprRes::None));
         }
@@ -1460,7 +1475,7 @@ impl Checker<'_, '_, '_> {
             self.blind_args(args);
             return (self.poison(), ExprRes::None);
         }
-        if let Some(r) = self.builtin_method(callee, t0, name, name_span, args, args_span) {
+        if let Some(r) = self.builtin_method(callee, base, t0, name, name_span, args, args_span) {
             return r;
         }
         let Some(c) = self.select_candidate(t0, name, name_span, true) else {
@@ -2235,11 +2250,15 @@ impl Checker<'_, '_, '_> {
         let mut ranges = Vec::new();
         let mut other_domain = false;
         match &hir.expr(domain).kind {
-            ExprKind::Range { lo, hi, .. } => ranges.push((*lo, *hi)),
+            ExprKind::Range { lo, hi, inclusive } => {
+                ranges.push((*lo, *hi));
+                other_domain = *inclusive;
+            }
             ExprKind::Tuple(items) => {
                 for x in items {
-                    if let ExprKind::Range { lo, hi, .. } = &hir.expr(*x).kind {
+                    if let ExprKind::Range { lo, hi, inclusive } = &hir.expr(*x).kind {
                         ranges.push((*lo, *hi));
+                        other_domain |= *inclusive;
                     } else {
                         other_domain = true;
                         self.expr(*x, None);
@@ -2273,7 +2292,7 @@ impl Checker<'_, '_, '_> {
                 "this is not one range `lo..hi`; the domain of a `dispatch` is one range",
                 self.span_of(domain),
             );
-            if other_domain {
+            if other_domain && ranges.is_empty() {
                 self.expr(domain, None);
             }
         }
