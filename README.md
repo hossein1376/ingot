@@ -13,8 +13,9 @@ an out-of-range index or an integer overflow are deterministic traps. Parallelis
 part of the language.
 
 The example below shows the language design. It still needs `std.simd`, file
-reading, `chunks` and `@format`. For a runnable example that uses an arena, lists
-and strings, see [the word counter](conformance/programs/arena_list.ingot).
+reading and `chunks`. For runnable examples, see
+[the word counter](conformance/programs/arena_list.ingot) and
+[the JSON formatter](conformance/programs/json_int_array.ingot).
 
 ```ingot
 import std.Env;
@@ -91,8 +92,14 @@ diagnostics with fixes, cost and API reports, queries and an LSP adapter. See
 [COMPILER.md](COMPILER.md#steps) for the milestones and [LSP.md](LSP.md) for
 editor coverage.
 
-On the M4, **767 of 772 [conformance cases](conformance/README.md) pass**. The five
-remaining cases cover SIMD code generation, kernel dispatch and `@format`.
+The M4 runtime supports synchronous standard output and error.
+`env.stdout.write_all(bytes)` and `@format(env.stdout, "{}\n", n)` both
+return `void ! std.io.WriteErr`. Native `@format` and `@debug` support
+literal text, escaped braces, byte slices and decimal integers with
+plain `{}` placeholders. See [writer semantics](docs/std/plan.md#standard-output-and-formatting).
+
+On the M4, **769 of 773 [conformance cases](conformance/README.md) pass**.
+The four remaining cases cover SIMD code generation and kernel dispatch.
 
 ## Trying it
 
@@ -120,26 +127,29 @@ target/release/ingot build conformance/borrows/reservation_loop_growth.ingot -o 
 target/fibonacci
 ```
 
-The [JSON example](conformance/programs/json_int_array.ingot) validates
-one object, array, string, number, boolean or `null`. Objects and arrays
-share a nesting limit of 64 levels, counting the outer container. Without
-arguments the example tests parsing, serialization, round trips and
-cleanup on failure.
+The [JSON formatter](conformance/programs/json_int_array.ingot) takes one
+JSON value as a command-line argument and writes compact JSON followed by
+a newline to standard output. Objects and arrays share a nesting limit
+of 64 levels, counting the outer container. With no arguments, the
+formatter silently tests parsing, serialization, round trips and cleanup
+on failure.
 
 ```sh
-target/release/ingot build conformance/programs/json_int_array.ingot -o target/json_int_array
-target/json_int_array
-target/json_int_array '[-9223372036854775808, 0, 42]'
-target/json_int_array '[[1, 2], [], -4, [[5], 6]]'
-target/json_int_array '["hello", ["雪", "\uD83D\uDE03"], 42]'
-target/json_int_array '{"enabled":true,"limits":[1,2,null],"options":{}}'
-target/json_int_array '{"scale":1.25e-3,"samples":[-0.0,2.5,1E+20]}'
-target/json_int_array 'false'
+target/release/ingot build conformance/programs/json_int_array.ingot -o target/jsonfmt
+target/jsonfmt
+target/jsonfmt '{ "value": 1.2500, "enabled": true }'
+# {"value":1.25,"enabled":true}
+target/jsonfmt '["hello", ["雪", "\uD83D\uDE03"], 42]'
+# ["hello",["雪","😃"],42]
+target/jsonfmt '{"value":1e}'
+# jsonfmt: syntax error at byte 11
 ```
 
-The validator is silent. Its exit status is 0 for success, 1 for syntax
-or excessive depth, 2 for numeric overflow, 3 for allocation failure
-and 4 for extra arguments.
+Diagnostics go to standard error. Exit status is 0 for success, 1 for a
+syntax error or excessive depth, 2 for numeric overflow, 3 for allocation
+failure, 4 for extra arguments and 5 for a standard output failure. The
+formatter finishes parsing and serialization before writing anything.
+A write failure may leave a partial line on standard output.
 
 In Ingot, `parse_value(src, allocator)` returns an owned `Value` tree.
 The scalar variants are `.null`, `.boolean(bool)`, `.int(i64)`,

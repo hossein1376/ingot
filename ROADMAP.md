@@ -66,7 +66,7 @@ earlier pattern matches. Omitting that arm also hid
 
 ## JSON objects, booleans and null
 
-`parse_value` and the validator accept a single value, including a scalar
+`parse_value` and the formatter accept a single value, including a scalar
 at the root. Arrays and objects together may nest 64 levels deep.
 `.boolean` holds a `bool`, and `.null` has no payload.
 
@@ -117,6 +117,25 @@ back to the same bits. It uses fixed notation for decimal exponents
 from −4 through 15 and lowercase `e` elsewhere. It keeps a decimal point
 or exponent so the next parse preserves the float tag, including for
 `1.0` and `-0.0`.
+
+## Standard output and the JSON CLI
+
+The [JSON formatter](conformance/programs/json_int_array.ingot) takes one
+document as an argument. It releases the tree after serialization and
+keeps the output string alive until `@format(env.stdout, "{}\n", text.bytes())`
+finishes. Parse errors report zero-based byte offsets on standard error.
+The [CLI tests](crates/driver/tests/cli.rs) check both streams, exit
+status and broken pipes in both native builds.
+
+The [writer](std/io.ingot) and [native formatting](crates/codegen/src/format.rs)
+support synchronous output. The compiler evaluates arguments once before
+writing and passes each fragment's status to the next runtime call.
+The first failure stops output. A [formatting test](crates/driver/tests/test_cmd.rs)
+checks separate streams inside a test executable as well.
+
+The next step is reading standard input into a caller-provided buffer.
+The command currently uses `env.args` and runs its self-tests without
+arguments. General formatting and task-aware I/O are still open.
 
 ## Core checkpoint
 
@@ -173,7 +192,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document), emit vectors, masks and their checks, then lower kernels for `exec.seq` and `exec.simd`. Three SIMD cases and `kernels/saxpy` exercise this work. |
 | Runtime (R3–R4) | Pass the manifest's link inputs to the linker so the runtime can use stack-switch assembly. Add parking, wait queues, channels, timers, `select` and seeded scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
-| Library (R5) | Settle the writer and error types for `@format` with [the I/O design](docs/std/plan.md). This blocks `format/format_specs`. File and network I/O also need the runtime's parking support. |
+| Library (R5) | Extend [standard output](docs/std/plan.md#standard-output-and-formatting) to input, buffering and the rest of §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 
 ## 0. Design questions to revisit

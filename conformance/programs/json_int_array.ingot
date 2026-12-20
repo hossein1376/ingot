@@ -1,5 +1,5 @@
 //! expect: run
-//! section: 4.3, 5.2, 5.3, 5.4, 5.6, 5.7, 6, 7.2, 10, 13.1, 13.3, 14.1, 14.3
+//! section: 4.3, 5.2, 5.3, 5.4, 5.6, 5.7, 6, 7.2, 10, 13.1, 13.3, 14.1, 14.3, 33.1, 35
 
 import std.Env;
 import std.list.List;
@@ -1603,6 +1603,13 @@ fn separate_buffers() {
     text.deinit();
 }
 
+// Finish parsing and serialization before writing any bytes to stdout.
+fn format_json(src: []u8, heap: Heap) -> Str[Heap] ! ParseErr {
+    let tree = try parse_value(src, heap);
+    defer { tree.deinit(); }
+    return try stringify(&tree, heap);
+}
+
 pub fn main(env: &Env) -> u8 {
     if env.args.len < 2 {
         checks(env.heap);
@@ -1615,15 +1622,41 @@ pub fn main(env: &Env) -> u8 {
         return 0;
     }
     if env.args.len > 2 {
+        env.stderr.write_all("usage: jsonfmt '<json>'\n") catch _ => {};
         return 4;
     }
-    let values = parse_value(env.args[1], env.heap) catch e => {
+    // Diagnostics are best effort. Keep the original exit status even if
+    // stderr is unavailable.
+    let text = format_json(env.args[1], env.heap) catch e => {
         match e {
-            .syntax(_) => { return 1; }
-            .range(_) => { return 2; }
-            .alloc(_) => { return 3; }
+            .syntax(i) => {
+                @format(
+                    env.stderr,
+                    "jsonfmt: syntax error at byte {}\n",
+                    i,
+                ) catch _ => {};
+                return 1;
+            }
+            .range(i) => {
+                @format(
+                    env.stderr,
+                    "jsonfmt: numeric overflow at byte {}\n",
+                    i,
+                ) catch _ => {};
+                return 2;
+            }
+            .alloc(_) => {
+                env.stderr.write_all(
+                    "jsonfmt: allocation failed\n",
+                ) catch _ => {};
+                return 3;
+            }
         }
     };
-    values.deinit();
+    defer { text.deinit(); }
+    @format(env.stdout, "{}\n", text.bytes()) catch _ => {
+        env.stderr.write_all("jsonfmt: failed to write stdout\n") catch _ => {};
+        return 5;
+    };
     return 0;
 }

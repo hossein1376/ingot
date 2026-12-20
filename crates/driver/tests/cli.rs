@@ -1,5 +1,4 @@
-//! The `ingot check` command: exit status, the target selection, the manifest, and how
-//! a package that cannot be fully checked yet is reported.
+//! Command-line checks, build errors and the native JSON formatter.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -439,6 +438,64 @@ fn cost_prints_diagnostics_and_filters_to_one_file() {
         out.lines().last().unwrap().contains("\"errors\":1"),
         "{out}"
     );
+}
+
+#[test]
+fn jsonfmt_writes_one_document_or_a_diagnostic() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/programs/json_int_array.ingot");
+    let dir = scratch("jsonfmt");
+    let exe = dir.join("jsonfmt");
+    for fast in [true, false] {
+        let mut build = Command::new(env!("CARGO_BIN_EXE_ingot"));
+        build.arg("build");
+        if fast {
+            build.arg("--fast");
+        }
+        let built = build.arg(&source).arg("-o").arg(&exe).output().unwrap();
+        assert!(built.status.success(), "{built:?}");
+
+        let check = |args: &[&str], code: i32, out: &str, err: &str| {
+            let run = Command::new(&exe).args(args).output().unwrap();
+            assert_eq!(run.status.code(), Some(code), "{run:?}");
+            assert_eq!(run.stdout, out.as_bytes());
+            assert_eq!(run.stderr, err.as_bytes());
+        };
+        check(&[], 0, "", "");
+        check(
+            &[r#" { "x": [1.2500, -0e1, true], "x": "\u96ea\n{}" } "#],
+            0,
+            "{\"x\":[1.25,-0.0,true],\"x\":\"雪\\n{}\"}\n",
+            "",
+        );
+        check(&["null"], 0, "null\n", "");
+        check(
+            &[r#"{"雪": [0,1e]}"#],
+            1,
+            "",
+            "jsonfmt: syntax error at byte 13\n",
+        );
+        check(
+            &["[1, -1e999]"],
+            2,
+            "",
+            "jsonfmt: numeric overflow at byte 4\n",
+        );
+        check(&["0", "1"], 4, "", "usage: jsonfmt '<json>'\n");
+
+        // A downstream reader has exited. The program should see a write
+        // error, report it on the other stream and take its cleanup path.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let failed = Command::new(&exe)
+            .arg("42")
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert_eq!(failed.status.code(), Some(5), "{failed:?}");
+        assert_eq!(failed.stderr, b"jsonfmt: failed to write stdout\n");
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
