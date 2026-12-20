@@ -88,14 +88,14 @@ fn run(
     let result = blur_with(read, write, &a);
     @assert(a.allocations.load(.relaxed) == a.frees.load(.relaxed));
     _ = try result;
-    @assert(a.allocations.load(.relaxed) == 4);
+    @assert(a.allocations.load(.relaxed) == 5);
     return used;
 }
 
 fn check(heap: Heap, input: []u8, want: []u8) -> void ! BlurErr {
     var output: [64]u8 = @zero;
     for step in 1..input.len + 1 {
-        let n = try run(heap, input, step, false, &mut output[..], 4);
+        let n = try run(heap, input, step, false, &mut output[..], 5);
         @assert(eq(&output[..n], want));
     }
 }
@@ -126,9 +126,50 @@ test "rotating workspaces preserve row order without allocating each row" {
     );
 }
 
+fn clamp(i: i64, size: i64) -> i64 {
+    if i < 0 {
+        return 0;
+    }
+    return if i >= size { size - 1 } else { i };
+}
+
+test "both row kernels match a direct scalar nine-tap filter" {
+    let header = "P5\n17 9\n255\n";
+    var image: [165]u8 = @zero;
+    copy(&mut image[..], header);
+    for i in header.len..image.len {
+        image[i] = @wrap(u8, i * i + 37 * i);
+    }
+    var output: [165]u8 = @zero;
+    let n = try run(
+        @test_env().env.heap,
+        &image[..],
+        13,
+        false,
+        &mut output[..],
+        5,
+    );
+    @assert(n == image.len && eq(&output[..header.len], header));
+    let weights = [3]i64.{ 1, 2, 1 };
+    for y in 0..9 {
+        for x in 0..17 {
+            var sum: i64 = 0;
+            for j in 0..3 {
+                for i in 0..3 {
+                    let sx = clamp(x + i - 1, 17);
+                    let sy = clamp(y + j - 1, 9);
+                    let v = image[header.len + sy * 17 + sx] as i64;
+                    sum += weights[i] * weights[j] * v;
+                }
+            }
+            @assert(output[header.len + y * 17 + x] as i64 == (sum + 8) / 16);
+        }
+    }
+}
+
 fn rejected(heap: Heap, input: []u8) -> BlurErr {
     var output: [64]u8 = @zero;
-    _ = run(heap, input, 1, false, &mut output[..], 4) catch e => { return e; };
+    _ = run(heap, input, 1, false, &mut output[..], 5) catch e => { return e; };
     @panic("expected rejection");
 }
 
@@ -187,7 +228,7 @@ test "each allocation failure and late I/O failure releases every buffer" {
     let heap = @test_env().env.heap;
     let input = "P5 2 3 255\nabcdef";
     var dst: [32]u8 = @zero;
-    for budget in 0..4 {
+    for budget in 0..5 {
         _ = run(heap, input, 1, false, &mut dst[..], budget) catch e => {
             match e {
                 .alloc(a) => { @assert(a == .out_of_memory); }
@@ -197,12 +238,12 @@ test "each allocation failure and late I/O failure releases every buffer" {
         };
         @panic("allocation unexpectedly succeeded");
     }
-    match run(heap, input, 2, true, &mut dst[..], 4) {
+    match run(heap, input, 2, true, &mut dst[..], 5) {
         .err(.read(r)) => { @assert(r == .failed); }
         else => { @panic("expected read failure"); }
     }
     for limit in [2]i64.{ 0, 15 } {
-        match run(heap, input, 3, false, &mut dst[..limit], 4) {
+        match run(heap, input, 3, false, &mut dst[..limit], 5) {
             .err(.write(w)) => { @assert(w == .failed); }
             else => { @panic("expected write failure"); }
         }

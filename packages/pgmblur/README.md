@@ -2,7 +2,8 @@
 
 [`pgmblur.blur`](main.ingot) reads one binary PGM image and writes a
 blurred image with the same dimensions and maximum sample value. The
-scalar filter needs space proportional to the width, independent of height.
+filter uses two sequential kernels and space proportional to the width,
+independent of height.
 
 ## Using the library
 
@@ -53,16 +54,20 @@ pixel. This also works for a single row, column or pixel.
 1  2  1
 ```
 
-The horizontal pass adds the left sample, twice the center and the right
-sample. The vertical pass applies the same weights to three horizontal
-sums. Only then does it round with `(sum + 8) >> 4`. A horizontal sum
-is at most 1020 and a vertical sum at most 4080, so both fit in `u16`.
-The filter operates directly on the stored sample values.
+Both kernels run on [`exec.seq`](../../docs/impl/kernels.md) over
+`0..width`. The horizontal kernel reads its neighbors with `at_clamped`
+and adds the left sample, twice the center and the right sample.
+The vertical kernel applies the same weights to three horizontal sums.
+It rounds once with `(sum + 8) >> 4`. The maximum sums are 1020 and
+4080 respectively, so none of the wrapping operations can overflow.
 
 An 8 KiB input buffer spans the header and raster. The allocator supplies
-one `u8` row reused for input and output, and three rotating `u16` rows.
-The four allocations request seven bytes per column in total, plus any
-allocator overhead. No new allocation is needed as the rows advance.
+one `u8` row for input and output, three rotating `u32` rows of horizontal
+sums and one `u32` scratch row. [Kernel element types](../../docs/04-hardware.md#271-rules-for-a-kernel)
+start at 32 bits for integers. The filter widens the input bytes into
+scratch, reuses scratch for the vertical result, then narrows back to
+bytes. The five allocations request 17 bytes per column plus alignment
+and allocator overhead. No new allocation is needed as the rows advance.
 
 ## Errors and partial output
 
@@ -85,7 +90,7 @@ output. Discard that output if `blur` fails.
 
 The [package tests](tests.ingot) exercise short reads, edge handling and
 failures. A [separate client](../../crates/driver/tests/data/pgmblur_stream/main.ingot)
-uses a 128 KiB fixed buffer. The [driver test](../../crates/driver/tests/cli.rs)
+uses a 192 KiB fixed buffer. The [driver test](../../crates/driver/tests/cli.rs)
 compares the output byte for byte with a direct nine-sample calculation,
 including a raster larger than that buffer.
 

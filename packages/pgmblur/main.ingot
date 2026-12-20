@@ -1,4 +1,5 @@
 // A separable 1-2-1 blur for raw, one-byte PGM images.
+import std.exec;
 import std.io.ReadErr;
 import std.io.Reader;
 import std.io.WriteErr;
@@ -185,8 +186,8 @@ fn encode(h: Header, text: &mut Str[&FixedBuf]) -> void ! AllocErr {
 fn workspace[A: Allocator](
     width: i64,
     alloc: A,
-) -> List[u16, A] ! AllocErr from alloc {
-    var row = try List[u16, A].with_capacity(alloc, width);
+) -> List[u32, A] ! AllocErr from alloc {
+    var row = try List[u32, A].with_capacity(alloc, width);
     errdefer { row.deinit(); }
     for _ in 0..width {
         try row.push(0);
@@ -194,21 +195,35 @@ fn workspace[A: Allocator](
     return row;
 }
 
-// Keep the full horizontal sum (at most 1020) for the vertical pass.
-fn horizontal(src: []u8, dst: []mut u16) {
-    for x in 0..src.len {
-        let left = if x == 0 { x } else { x - 1 };
-        let right = if x + 1 == src.len { x } else { x + 1 };
-        dst[x] = src[left] as u16 + 2 * (src[x] as u16) + src[right] as u16;
-    }
+// The x pass preserves the full sum (at most 1020). Even with the
+// rounding bias the y pass reaches at most 4088, so no operation wraps.
+kernel fn weighted(a: u32, b: u32, c: u32) -> u32 {
+    return a +% 2 *% b +% c;
 }
 
-fn vertical(above: []u16, center: []u16, below: []u16, dst: []mut u8) {
-    for x in 0..dst.len {
-        // Even at maxval 255 the sum including the rounding bias is <= 4088.
-        let sum = above[x] + 2 * center[x] + below[x];
-        dst[x] = @narrow(u8, (sum + 8) >> 4);
+kernel fn horizontal(i: Idx, src: []u32, dst: []mut u32) {
+    let left = src.at_clamped(i.offset(-1));
+    let right = src.at_clamped(i.offset(1));
+    dst[i] = weighted(left, src[i], right);
+}
+
+kernel fn vertical(
+    i: Idx,
+    above: []u32,
+    center: []u32,
+    below: []u32,
+    dst: []mut u32,
+) {
+    dst[i] = (weighted(above[i], center[i], below[i]) +% 8) >> 4;
+}
+
+// §27 kernels use u32 samples. Reuse the widened input as the eventual
+// vertical output, narrowing only at the boundary with the PGM stream.
+fn filter_row(bytes: []u8, scratch: []mut u32, dst: []mut u32) {
+    for i in 0..bytes.len {
+        scratch[i] = bytes[i] as u32;
     }
+    dispatch horizontal(scratch.shared(), dst) over 0..bytes.len on exec.seq;
 }
 
 // The callbacks have Reader.read and Writer.write_all semantics.
@@ -222,15 +237,17 @@ pub(pkg) fn blur_with[
     var pixels = try List[u8, A].with_capacity(alloc, h.width);
     defer { pixels.deinit(); }
     // Only initialize the bytes we actually receive. Wait for a complete
-    // first row before allocating the three horizontal workspaces.
+    // first row before allocating any of the u32 workspaces.
     try input.row(&mut pixels, h);
+    var scratch = try workspace(h.width, alloc);
+    defer { scratch.deinit(); }
     var prev = try workspace(h.width, alloc);
     defer { prev.deinit(); }
     var curr = try workspace(h.width, alloc);
     defer { curr.deinit(); }
     var next = try workspace(h.width, alloc);
     defer { next.deinit(); }
-    horizontal(pixels.items(), curr.items_mut());
+    filter_row(pixels.items(), scratch.items_mut(), curr.items_mut());
 
     var buffer: [64]u8 = @zero;
     let arena = FixedBuf.init(&mut buffer[..]);
@@ -244,13 +261,23 @@ pub(pkg) fn blur_with[
         let last = y + 1 == h.height;
         if !last {
             try input.row(&mut pixels, h);
-            horizontal(pixels.items(), next.items_mut());
+            filter_row(pixels.items(), scratch.items_mut(), next.items_mut());
         } else if try input.available() {
             fail .trailing;
         }
         let above = if y == 0 { curr.items() } else { prev.items() };
         let below = if last { curr.items() } else { next.items() };
-        vertical(above, curr.items(), below, pixels.items_mut());
+        dispatch vertical(
+            above,
+            curr.items(),
+            below,
+            scratch.items_mut(),
+        ) over 0..h.width on exec.seq;
+        let row = pixels.items_mut();
+        let result = scratch.items();
+        for i in 0..h.width {
+            row[i] = @narrow(u8, result[i]);
+        }
         try write(pixels.items());
         @swap(&mut prev, &mut curr);
         @swap(&mut curr, &mut next);

@@ -847,7 +847,7 @@ fn pgmblur_matches_a_direct_3x3_filter_with_fixed_storage() {
     for fast in [true, false] {
         build_native(&source, &exe, fast);
         // Regular files allow the child to write before EOF even for images
-        // larger than a pipe. The tall raster alone exceeds the 128 KiB pool.
+        // larger than a pipe. The tall raster alone exceeds the 192 KiB pool.
         for (w, h, max) in [
             (1, 1, 255),
             (1, 13, 1),
@@ -912,8 +912,8 @@ fn pgmblur_matches_a_direct_3x3_filter_with_fixed_storage() {
             .output()
             .unwrap();
         expect_filter(bad, 12, b"", "");
-        let mut wide = b"P5\n131073 1\n255\n".to_vec();
-        wide.resize(wide.len() + 131073, 0);
+        let mut wide = b"P5\n196609 1\n255\n".to_vec();
+        wide.resize(wide.len() + 196609, 0);
         fs::write(&file, wide).unwrap();
         let input = fs::File::open(&file).unwrap();
         let bad = Command::new(&exe).stdin(input).output().unwrap();

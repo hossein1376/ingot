@@ -315,13 +315,22 @@ after the guard succeeds. The [move tests](crates/driver/tests/ownership_moves.r
 also cover intact tuples whose optional payload is known absent. Unknown
 values and live siblings retain their obligations.
 
-The next step is sequential kernel dispatch with the §27 range and
-buffer checks (T16). The scalar row functions provide the reference
-for `exec.seq` and later `exec.simd`. The scalar implementation uses
-byte pixels and 16-bit intermediate sums. The current
-[kernel subset](docs/04-hardware.md#271-rules-for-a-kernel) requires
-wider integer elements, so the kernel implementation will need to
-account for those conversions.
+## `pgmblur` phase 2. Sequential kernel dispatch
+
+Both [row kernels](packages/pgmblur/main.ingot) run on `exec.seq`.
+They share a 1-2-1 helper and use `u32` samples under the existing
+[kernel rules](docs/04-hardware.md#271-rules-for-a-kernel). The extra
+scratch row doubles as vertical output. Working rows now request 17
+bytes per column, up from 7. The [library tests](packages/pgmblur/tests.ingot)
+compare the result with a scalar 3×3 calculation and check cleanup at
+each of the five allocation sites.
+
+[Native dispatch](docs/impl/kernels.md) checks the captured domain and
+each slice once (T16). Only the caller pays a bounds check for accesses
+at the kernel's own index. The compiler also checks that neighbor reads
+use covered inputs. The next step is masked `exec.simd` dispatch for
+[saxpy](conformance/kernels/saxpy.ingot) and the same blur kernels,
+including image widths that leave a partial vector.
 
 ## Core checkpoint
 
@@ -376,7 +385,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 
 | Area | What remains |
 |---|---|
-| SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining vector operations, including stores, gathers, scatters, shuffles and conversions. Kernel lowering for `exec.seq` and `exec.simd` will address `kernels/saxpy`. |
+| SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining vector operations, including stores, gathers, scatters, shuffles and conversions. Implement `exec.simd` for `kernels/saxpy` and `pgmblur`. |
 | Runtime (R3–R4) | Pass the manifest's link inputs to the linker so the runtime can use stack-switch assembly. Add parking, wait queues, channels, timers, `select` and seeded scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
 | Library (R5) | Add reusable buffered stream wrappers and the rest of §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
@@ -417,9 +426,9 @@ implemented.
 5. **R1 complete.** The macOS layer supports `std.mem`, including `Heap`, `Vm`,
    `Arena`, `FixedBuf` and `Box`. `std.list` and `std.str` use those allocators.
    The [library plan](docs/std/plan.md) tracks the remaining modules.
-6. **B4 in progress.** The front end checks SIMD and kernel programs.
-   Native vector loads, masks, arithmetic and reductions work. Vector
-   writes, indexed memory operations and kernel dispatch remain open.
+6. **B4–B5 in progress.** Native vector loads, masks, arithmetic,
+   reductions and sequential kernel dispatch work. Vector writes,
+   indexed memory operations and masked kernel dispatch remain open.
 7. **R2 complete.** Atomics, `Cell`, `Mutex`, `Guard`, scopes, spawning, joining,
    cancellation and `par for` over ranges and slices work on one thread. Tasks
    share a stack and chunks execute in order. Task stacks, workers and kqueue I/O

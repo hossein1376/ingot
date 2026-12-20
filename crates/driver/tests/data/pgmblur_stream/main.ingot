@@ -4,7 +4,7 @@ import std.mem.FixedBuf;
 
 // A monotonic budget catches per-row allocations on a tall image.
 pub fn main(env: &Env) -> u8 {
-    var storage: [131072]u8 = @zero;
+    var storage: [196608]u8 = @zero;
     let pool = FixedBuf.init(&mut storage[..]);
     blur(env.stdin, env.stdout, &pool) catch e => {
         match e {
