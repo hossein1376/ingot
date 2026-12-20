@@ -479,8 +479,22 @@ Only the shape is specified here. Each module gets its own document as it is des
 | `std.sys` | the `unsafe` OS layer everything above is built on, one implementation per operating system (`std.sys.macos`, `std.sys.linux`, `std.sys.windows`) behind a common internal interface. Its items are `pub(pkg)`, so programs cannot import it and `ingot api std` does not print it |
 | `arch.aarch64`, `arch.x86_64` | per-instruction intrinsics |
 
-**Format strings** (`@format`, `@debug`). The format string is a string literal. A
-placeholder is `{}` or `{:spec}`, and `{{` and `}}` are literal braces. `spec` is
+**Standard output.** `env.stdout` and `env.stderr` are distinct `&std.io.Writer`
+capabilities. `writer.write_all(bytes)` takes a `[]u8` and returns
+`void ! std.io.WriteErr`. It writes the exact bytes, including any zeros.
+An empty write succeeds. A successful return means the whole slice was
+written. On `WriteErr.failed` a prefix may already have been written. The
+writer retains no borrow of the slice.
+
+**Format strings.** `@format(writer, literal, args...)` takes a
+`&std.io.Writer` and returns `void ! std.io.WriteErr`. Evaluate the writer
+and arguments once, left to right, before writing. Formatting borrows its
+arguments for reading. The first write error stops further output and is
+returned to the caller. `@debug(literal, args...)` writes to standard error
+on a best-effort basis and returns `void`. Neither form adds a newline.
+
+The format string is a string literal. A placeholder is `{}` or `{:spec}`,
+and `{{` and `}}` are literal braces. `spec` is
 `[<|>][0][width][.precision][x|X|b|o]`. Arguments are used in order and their count
 must match the placeholders. A `[]u8` prints as text, and with `x` as hex bytes. A float
 prints as the shortest text that reads back to the same value, unless a precision is
@@ -494,8 +508,8 @@ given. What each part of `spec` allows:
 | `x`, `X`, `b`, `o` | integers; `x` and `X` also on `[]u8` and `[]mut u8` |
 
 A malformed placeholder, a spec the argument's type does not support, or a count
-mismatch is E0422. The type of `@format` itself (which writers it takes and the error it
-returns) is a known gap, to be settled with `std.io`.
+mismatch is E0422. The [library plan](std/plan.md) records which formats the
+bootstrap compiler can emit.
 
 **The structural form** is what `{}` prints for a type with no `Format` implementation.
 It is not an `impl` and not an item: the compiler generates it per printed instance

@@ -1,15 +1,18 @@
 //! expect: accept
 //! section: 35
 
+import std.io.Writer;
+
 linear struct L {
     x: i64,
 }
 
-// An argument of `@debug` is read through a shared borrow, not moved: `l` is printed
-// twice and still consumed once afterwards.
-fn f(l: L) {
+// Both builtins read the linear value through shared borrows.
+// The caller still has to consume it once after all three calls.
+fn f(w: &Writer, l: L) {
     @debug("{}", l);
     @debug("{}", l);
+    @format(w, "{}", l) catch _ => {};
     consume(l);
 }
 

@@ -525,6 +525,10 @@ code alone.
   as `@test_clock_step`, and a notion of a test-only function.
 * **The structural `Format` form is not an `impl`** (review 2, L4): generated per printed
   instance, writes the value as the language writes it, and prints only visible fields.
+* **Standard output** uses a shared borrow of the runtime's concrete
+  `std.io.Writer` capability. Both `write_all` and `@format` report the first
+  write failure through `void ! std.io.WriteErr`. See the
+  [stream contract](../std/plan.md#standard-output-and-formatting).
 * **The `alloc` cost item is a call whose error type is `AllocErr` or `AllocFail[T]`**
   (found reviewing P3, 2026-11-16; 05 §31). The old words, "`AllocErr` or converts to
   it by `from`", matched nothing beyond `AllocErr` (it has no `from` variants), so every
@@ -558,10 +562,9 @@ code alone.
   LLVM 22 results for compare-exchange orders, `alwaysinline` at `-O0`, aarch64 stack
   probes, Mach-O reproducibility and floating-point min/max. Windows stack probes
   still need verification.
-* **Still unspecified** (pipeline §11): the builtin reference, `@format`'s type (with
-  `std.io`, which also decides whether `Reader` and `Writer` are interfaces), the kernel
-  IR, the scheduler's algorithms beyond `docs/std/sched.md`, debug information beyond
-  line tables.
+* **Still unspecified** (pipeline §11): the builtin reference, the kernel IR,
+  the scheduler's algorithms beyond `docs/std/sched.md` and debug information
+  beyond line tables.
 
 ## 13. Verification in the redesign
 

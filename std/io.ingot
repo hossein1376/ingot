@@ -1,8 +1,8 @@
-// std.io (spec section 35): the standard streams of `Env`. No public field.
+// std.io (spec section 35): the standard streams of Env.
+
+import std.sys.macos.os_write_bytes;
 
 pub struct Reader {}
-
-pub struct Writer {}
 
 impl Reader {
     pub(pkg) fn init() -> Reader {
@@ -10,8 +10,33 @@ impl Reader {
     }
 }
 
+/// The stream reported an error or made no progress. A prefix may already
+/// have reached the destination.
+pub copy enum WriteErr {
+    failed,
+}
+
+/// A synchronous process stream. The runtime owns the descriptor. As for
+/// std.sync.Guard, a zero-sized marker keeps this capability task-local.
+pub struct Writer {
+    fd: i32,
+    not_send: [0]*u8,
+}
+
 impl Writer {
-    pub(pkg) fn init() -> Writer {
-        return Writer.{};
+    pub(pkg) fn init(fd: i32) -> Writer {
+        return Writer.{ fd: fd, not_send: [0]*u8.{} };
+    }
+
+    /// Write all bytes, retrying short writes. Does not buffer or allocate.
+    pub fn write_all(self: &Writer, bytes: []u8) -> void ! WriteErr {
+        var at: i64 = 0;
+        while at < bytes.len {
+            let n = os_write_bytes(self.fd, bytes[at..]);
+            if n <= 0 || n > bytes.len - at {
+                fail .failed;
+            }
+            at += n;
+        }
     }
 }

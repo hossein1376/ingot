@@ -15,6 +15,7 @@ import std.net.Net;
 import std.rand.Rand;
 import std.sync.Atomic;
 import std.sys.macos.os_exit;
+import std.sys.macos.os_ignore_sigpipe;
 import std.sys.macos.os_map;
 import std.sys.macos.os_tls_create;
 import std.sys.macos.os_tls_get;
@@ -273,6 +274,9 @@ pub fn start(
 /// What both process entries do once the runtime they need is ready: builds the `Env`,
 /// calls `entry` once and exits with its status.
 fn run_entry(argc: i32, argv: *mut *mut u8, entry: fn(&Env) -> i32) -> never {
+    // Process-wide, including tests and foreign code. A broken stream should
+    // return WriteErr instead of terminating the program.
+    os_ignore_sigpipe();
     let args = args_table(argc, argv);
     let vars = Vars.init();
     let heap = Heap.init();
@@ -282,8 +286,8 @@ fn run_entry(argc: i32, argv: *mut *mut u8, entry: fn(&Env) -> i32) -> never {
     let clock = Clock.init();
     let rand = Rand.init();
     let stdin = Reader.init();
-    let stdout = Writer.init();
-    let stderr = Writer.init();
+    let stdout = Writer.init(1);
+    let stderr = Writer.init(2);
     let env = Env.{
         args: args,
         vars: &vars,
@@ -973,4 +977,44 @@ pub fn par_for_range(
         body(captures, at, end);
         at = end;
     }
+}
+
+// Native @format and @debug pass the previous fragment's result (0 for
+// success, 1 for WriteErr.failed). Only @debug supplies .none.
+fn format_bytes(writer: ?&Writer, bytes: []u8, failed: u8) -> u8 {
+    if failed != 0 {
+        return failed;
+    }
+    if let .some(out) = writer {
+        out.write_all(bytes) catch _ => { return 1; };
+    } else {
+        let stderr = Writer.init(2);
+        stderr.write_all(bytes) catch _ => { return 1; };
+    }
+    return 0;
+}
+
+// Sign- or zero-extended integer bits. Negate in unsigned arithmetic so
+// the smallest signed integer also fits. At most 20 bytes, including sign.
+fn format_integer(writer: ?&Writer, bits: u64, signed: bool, failed: u8) -> u8 {
+    if failed != 0 {
+        return failed;
+    }
+    let negative = signed && @wrap(i64, bits) < 0;
+    var magnitude = if negative { 0 -% bits } else { bits };
+    var digits: [20]u8 = @zero;
+    var i = digits.len;
+    loop {
+        i -= 1;
+        digits[i] = '0' + @wrap(u8, magnitude % 10);
+        magnitude /= 10;
+        if magnitude == 0 {
+            break;
+        }
+    }
+    if negative {
+        i -= 1;
+        digits[i] = '-';
+    }
+    return format_bytes(writer, &digits[i..], 0);
 }

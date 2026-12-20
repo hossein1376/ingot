@@ -1,0 +1,19 @@
+//! expect: reject
+//! section: 35
+
+import std.io.Writer;
+
+fn f(w: &Writer) {
+    @format(42, "bad writer") catch _ => {}; //~ E0401
+    @format(w, "unhandled"); //~ E0701
+    w.write_all("unhandled"); //~ E0701
+}
+
+fn forge() -> Writer {
+    return Writer.init(1); //~ E0306
+}
+
+fn forge_with_value() -> Writer {
+    let make = Writer.init; //~ E0306
+    return make(2);
+}

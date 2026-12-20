@@ -15,7 +15,9 @@ record the original implementation plan and completed work.
 
 The compiler checks all three targets. Only `aarch64-macos-m4` builds and runs
 programs. The [conformance results](conformance/README.md) distinguish the cases
-that pass from those that still need B4, B5 or the `@format` design.
+that pass from those that still need B4 or B5. The first [standard output
+and formatting support](docs/std/plan.md#standard-output-and-formatting)
+is available on the M4.
 
 ## History
 
@@ -556,7 +558,8 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R2b | Sonnet | The inline scheduler (`sched.md` stage 1) and its compiler side: `rt`'s `scope_enter`, `task_spawn`, `task_join`, `scope_wait`, cancellation, `par_for_range` and `start_tasks`; `std.task`'s `Scope` and `Task.join`; spawn thunks and the `par for` chunk function (a range or a slice) in the back end | done (f34564f) |
 | R2c | Haiku | `Mutex` and `Guard` (a contended lock runs pending records, then traps T13). Fixed cost reporting for locks and `Task.join`. `RwLock`, `Once` and `WaitGroup` wait for R3 (*user*) | done (9b74e43) |
 | R3, R4 | — | Parking (stacks, switch, wait queues, `select`, `Chan`, timers, `--seed`, T11, T13); workers and `exec.par` | new concurrency run tests |
-| B6, B7, R5 | — | The full C ABI; line tables and the optimizer cost items; `io`, `fmt`, `fs`, `net` | their tests |
+| R5 standard output | — | Synchronous writers for stdout and stderr, plus plain native formatting of byte slices and decimal integers | [JSON CLI](crates/driver/tests/cli.rs) and [formatting tests](crates/driver/tests/test_cmd.rs) |
+| B6, B7, remaining R5 | — | The full C ABI; line tables and the optimizer cost items; further `io`, `fmt`, `fs`, `net` | their tests |
 | T2, T3, G1 | — | The Linux and Windows targets; Metal, then Vulkan | the suite on each target |
 
 Each B and R step ends with the `run` and `trap` tests it names passing under both

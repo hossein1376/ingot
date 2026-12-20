@@ -658,10 +658,15 @@ fn the_standard_library_has_the_properties_the_specification_states() {
     let vm = d.adt_of("std.mem", "Vm", vec![]);
     assert_eq!(d.decls.props(heap).copy, Tri::Yes);
     assert_eq!(d.decls.props(vm).copy, Tri::Yes);
-    // A capability behind a borrow can be shared between tasks; `Env` holds borrows.
+    // The streams are task-local. Pass a shareable capability to a task,
+    // rather than the whole Env (docs/std/env.md).
+    let writer = d.adt_of("std.io", "Writer", vec![]);
+    let p = d.decls.props(writer);
+    assert_eq!((p.send, p.sync), (Tri::No, Tri::No));
     let env = d.adt_of("std", "Env", vec![]);
     let p = d.decls.props(env);
-    assert_eq!((p.view, p.copy, p.send), (Tri::Yes, Tri::No, Tri::Yes));
+    assert_eq!((p.view, p.copy), (Tri::Yes, Tri::No));
+    assert_eq!((p.send, p.sync), (Tri::No, Tri::No));
 }
 
 #[test]

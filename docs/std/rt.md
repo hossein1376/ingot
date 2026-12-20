@@ -86,6 +86,21 @@ filled once and never freed. If the operating system refuses that region, `start
 T12 at `<runtime>:0:0` (diagnostics.md §18) before `entry` runs. The capability values
 of `Env` are built by their modules' `pub(pkg)` constructors (`env.md`).
 
+On macOS both entry paths initialize separate writers for standard output
+and standard error. Before calling user code the runtime ignores `SIGPIPE`
+so a broken pipe produces a write error and the application can clean up.
+This disposition affects the whole process, including tests and foreign
+code. The bootstrap runtime performs synchronous writes.
+
+The compiler lowers the supported formats to calls to two private helpers
+in [`std.sys.rt`](../../std/sys/rt.ingot). It evaluates the arguments before
+issuing any writes. `format_bytes` writes the exact slice. `format_integer`
+receives sign- or zero-extended bits and prints decimal digits using a
+20-byte stack buffer. The optional writer is present for `@format` and
+absent for `@debug`, which uses standard error. Each call takes the
+previous call's status and returns it unchanged on failure without
+writing. Status 0 means success and 1 means `WriteErr.failed`.
+
 On Windows there is no C runtime: the entry symbol takes no arguments and `start`
 reads the command line and environment from the system (05-tooling §33.2, review 2
 U3). On macOS and Linux the system's start code calls the entry with `argc`, `argv`
@@ -315,7 +330,8 @@ The following are the OS layer, declared in `std.sys.rt.os` under `when`:
 
 | Declaration | Used by |
 |---|---|
-| `write(fd: i32, buf: *u8, len: i64) -> i64` | `trap`, `entry` error line |
+| `write(fd: i32, buf: *u8, len: i64) -> i64` | `trap`, `entry` error line, standard output and error |
+| `__error`, `signal` (macOS) | retry interrupted writes and ignore `SIGPIPE` at startup |
 | `exit(status: i32) -> never` | `start`, `start_tasks` |
 | `mmap` / `munmap` / `mprotect` (three spellings) | stacks, `Vm`, `Arena` |
 | `VirtualAlloc` / `VirtualFree` / `VirtualProtect` | Windows stacks, `Vm` |

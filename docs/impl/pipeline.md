@@ -504,6 +504,7 @@ to the runtime's design document (`docs/std/rt.md`). The compiler needs:
 |---|---|
 | process entry: the compiler generates `entry: fn(&Env) -> i32` for the root package (for `ingot test`, a wrapper that passes the tests to `rt.test_start`, which runs the one the harness names; tools.md §3) and emits the target's process entry symbol, which calls `rt.start`, or `rt.start_tasks` when any scheduler entry is reachable, with it. `start` builds `Env`, calls `entry` and exits with its status | every executable |
 | `trap(site: &TrapSite, a: i64, b: i64, c: i64) -> never`, with the code, position and fixed text in the static `TrapSite` (§7) | every check |
+| `format_bytes` and `format_integer` for the [initial output formats](../std/rt.md#1-core) | `@format`, `@debug` |
 | scope enter, spawn (function pointer plus an argument record), handle join, scope wait, scope cancel | `scope`, `spawn` |
 | split-and-run over a range with a body function and a captures record | `par for`, `exec.par` |
 | park and wake | `std.sync`, `std.io` |
@@ -609,6 +610,6 @@ so that earlier work does not rule it out.
   written. It is also to say what `@abs`, `@min`, `@max` and the other §26.2 math
   builtins do on integers, scalar and vector, and whether `@div_or`, `@rem_or`, `@shl` and `@shr` are
   lane-wise on integer vectors.
-* **`@format` has no type yet.** Its format string is checked (§35), but which writers
-  it takes (`&io.Writer`, `&mut fmt.Formatter`) and the error it returns are to be
-  settled with `std.io`.
+* **Formatting coverage.** [§35](../05-tooling.md) defines the writer and result
+  types. Native code generation for the full set of format specifications,
+  structural values and user-defined `Format` implementations remains open.

@@ -5240,46 +5240,49 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 ))
             }
             "static_assert" => Some(Operand::Const(Const::Unit)),
-            "debug" => {
-                // The format literal is checked at compile time and has no
-                // `ExprInfo`; only the values are lowered. The literal is kept as a
-                // string constant for code generation.
-                let fmt = args.first().copied()?;
-                let bytes = match &self.pkg.expr(fmt).kind {
-                    ExprKind::Str(b) => b.clone(),
-                    _ => Vec::new(),
+            "debug" | "format" => {
+                let mut operands = Vec::new();
+                let args = if name == "format" {
+                    let (writer, rest) = args.split_first()?;
+                    operands.push(BuiltinArg::Value(self.lower_arg(*writer)?));
+                    rest
+                } else {
+                    args
                 };
-                let mut operands = vec![BuiltinArg::Value(Operand::Const(Const::Str(bytes)))];
-                for a in &args[1..] {
-                    let at = self.ty(*a);
-                    let op = self.lower_expr(*a)?;
-                    let op = if self.shared_read(*a) {
-                        if self.is_copy(at) {
-                            match op {
-                                Operand::Place(p, _) => Operand::Place(p, PlaceUse::Copy),
-                                other => other,
-                            }
-                        } else {
-                            let place = self.place_of_operand(op, at, self.span(*a));
-                            let rty = self.ref_ty(Mutability::Shared, at);
-                            self.materialize(
-                                Rvalue::Borrow {
-                                    place,
-                                    mutability: Mutability::Shared,
-                                    two_phase: false,
-                                },
-                                rty,
-                                self.span(*a),
-                            )
-                        }
+                // The checked literal has no ExprInfo. Keep its decoded bytes for
+                // native code, including a literal in parentheses.
+                let (fmt, values) = args.split_first()?;
+                let ExprKind::Str(bytes) = &self.pkg.expr(self.unparen(*fmt)).kind else {
+                    self.fail("a nonliteral format string");
+                    return None;
+                };
+                operands.push(BuiltinArg::Value(Operand::Const(Const::Str(bytes.clone()))));
+                for &a in values {
+                    let at = self.ty(a);
+                    let op = self.lower_expr(a)?;
+                    // Snapshot Copy arguments before subsequent side effects. Keep
+                    // other values shared-borrowed until the builtin reads them.
+                    if self.is_copy(at) {
+                        operands.push(BuiltinArg::Value(self.snapshot(op, at, self.span(a))));
                     } else {
-                        self.snapshot(op, at, self.span(*a))
-                    };
-                    operands.push(BuiltinArg::Value(op));
+                        let place = self.place_of_operand(op, at, self.span(a));
+                        let rty = self.ref_ty(Mutability::Shared, at);
+                        let borrow = self.materialize(
+                            Rvalue::Borrow {
+                                place,
+                                mutability: Mutability::Shared,
+                                two_phase: false,
+                            },
+                            rty,
+                            self.span(a),
+                        );
+                        let holder = self.place_of_operand(borrow, rty, self.span(a));
+                        operands.push(BuiltinArg::Place(holder.deref()));
+                    }
                 }
                 Some(self.materialize(
                     Rvalue::Builtin {
-                        name: "debug".to_string(),
+                        name: name.to_string(),
                         type_arg: None,
                         type_arg_name: None,
                         args: operands,

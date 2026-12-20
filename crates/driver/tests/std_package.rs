@@ -161,13 +161,13 @@ fn std_declares_the_types_the_conformance_tests_import() {
 }
 
 #[test]
-fn std_has_only_capability_constructors_outside_sync() {
+fn capability_constructors_are_package_private() {
     // `sync.ingot` has the first real bodies (`Cell` and `Atomic`, P1b), and `mem.ingot`
     // is a real module since R1b (allocators, arenas, `Box`, the bulk operations), so
     // neither is in this list: their bodies are what the `test` blocks of `std` check.
     // `task.ingot` has real bodies since R2b (`Scope`, `Task.join`), checked the same way.
     // The capability modules add one `pub(pkg) fn init` each, which `rt.start` uses to
-    // build `Env` (docs/std/env.md); they must not grow another body. `testing.ingot`
+    // build `Env` (docs/std/env.md). `io.ingot` also exposes write_all. `testing.ingot`
     // (B3) has constructors that take their parts, and a private `unit` that gives the
     // `void` value of `TestEnv`'s private field; nothing else.
     for file in [
@@ -196,7 +196,10 @@ fn std_has_only_capability_constructors_outside_sync() {
             }
         }
         let allowed = |f: &&ingot_syntax::ast::FnDecl| {
-            if file == "testing.ingot" {
+            if file == "io.ingot" {
+                (f.name == "init" && f.mods.pkg && !f.mods.public)
+                    || (f.name == "write_all" && f.mods.public)
+            } else if file == "testing.ingot" {
                 (f.name == "init" && f.mods.pkg && !f.mods.public)
                     || (f.name == "unit" && !f.mods.pkg && !f.mods.public && f.params.is_empty())
             } else {
@@ -205,7 +208,7 @@ fn std_has_only_capability_constructors_outside_sync() {
         };
         assert!(
             bodies.iter().all(allowed),
-            "{file}: only the pub(pkg) capability constructor may have a body"
+            "{file}: unexpected capability method or visibility"
         );
     }
 }

@@ -85,7 +85,7 @@ impl<'p> Codegen<'p> {
             .ok_or_else(|| BuildError::Internal(format!("std.sys.rt.{name} is missing")))
     }
 
-    fn rt_key(&self, name: &str) -> Result<InstanceKey, BuildError> {
+    pub(super) fn rt_key(&self, name: &str) -> Result<InstanceKey, BuildError> {
         Ok(InstanceKey {
             owner: self.rt_def(name)?,
             body: InstanceBody::Item,
@@ -98,7 +98,7 @@ impl<'p> Codegen<'p> {
         SCHEDULER_ROOTS.iter().map(|n| self.rt_key(n)).collect()
     }
 
-    fn rt_symbol(&self, name: &str) -> Result<String, BuildError> {
+    pub(super) fn rt_symbol(&self, name: &str) -> Result<String, BuildError> {
         let key = self.rt_key(name)?;
         self.symbols
             .get(&key)

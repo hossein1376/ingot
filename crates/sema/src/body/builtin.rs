@@ -501,19 +501,23 @@ impl Checker<'_, '_, '_> {
                     self.arity(e, name, args, 2);
                     return (poison, None);
                 }
-                // The writer's type is not specified (a known gap); its own errors are
-                // still reported.
-                self.expr(args[0], None);
+                let (Some(writer), Some(error)) = (
+                    self.std_type("std.io", "Writer"),
+                    self.std_type("std.io", "WriteErr"),
+                ) else {
+                    self.ni("`@format` requires std.io.Writer and std.io.WriteErr");
+                    return (poison, None);
+                };
+                let writer = self.mk(TyKind::Adt(writer, Vec::new()));
+                let writer = self.ref_to(Mutability::Shared, writer);
+                self.expect(args[0], writer);
                 let values = &args[2..];
                 for &a in values {
                     self.expr(a, None);
                 }
                 self.format_string(args[1], values, "format");
-                self.ni(
-                    "`@format`: the type of the call (which writer and error) is a known gap \
-                     (the builtin reference, pipeline §11)",
-                );
-                (poison, None)
+                let error = self.mk(TyKind::Adt(error, Vec::new()));
+                (self.mk(TyKind::Result(self.void(), error)), None)
             }
             "debug" => {
                 if args.is_empty() {

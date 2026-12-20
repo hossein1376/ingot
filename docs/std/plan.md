@@ -1,10 +1,10 @@
 # Standard library status and design order
 
-## Implemented through R2
+## Implemented in the bootstrap compiler
 
 The [library source](../../std/) contains the process and test entries, traps,
 the macOS system interface and the first [scheduler stage](sched.md).
-The following modules have implementations and `test` blocks.
+The following modules have implementations.
 
 | Module | Available in the bootstrap compiler |
 |---|---|
@@ -12,11 +12,35 @@ The following modules have implementations and `test` blocks.
 | [list](../../std/list.ingot) and [str](../../std/str.ingot) | Allocator-backed `List` and `Str` |
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex` and `Guard` |
 | [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
+| [io](../../std/io.ingot) | Synchronous standard output and error through `Writer.write_all` |
 
-The design documents describe more than the available APIs. For example,
-`std.time`, `std.io`, `std.fs` and `std.net` expose capability types, while
-timers, stream operations, file access and sockets remain open. The following
-sections record the original plan and its dependencies.
+Timers, standard input, buffered streams, file access and sockets remain open.
+
+### Standard output and formatting
+
+`Env` supplies two distinct handles, `stdout` and `stderr`, each a shared
+borrow of a concrete `std.io.Writer`. The runtime owns both. Safe code outside
+`std` cannot construct a writer or choose a descriptor. Writers are local
+to the task and writes do not retain the input slice.
+
+`writer.write_all(bytes)` takes a `[]u8` and returns `void ! WriteErr`.
+It advances past a positive short write, retries an interrupted call and
+reports `.failed` on zero progress or a system error. Empty input succeeds
+without a system call. There is no hidden buffer or allocation. A failure
+can leave a prefix on the stream, so retrying the whole operation can
+duplicate bytes.
+
+The M4 bootstrap runtime writes synchronously. A blocked write can stall
+the single runtime thread. Parking, deadlines and cancellation belong to
+the later scheduler work. See [the runtime boundary](rt.md#1-core) for
+the process-wide broken-pipe policy.
+
+The compiler checks format strings against [§35](../05-tooling.md).
+Native `@format` and `@debug` support literal bytes, escaped braces and
+plain `{}` placeholders for byte slices and decimal integers. Other checked
+formats still need native support. `@format` accepts a `&std.io.Writer` and
+returns `void ! std.io.WriteErr`. `@debug` writes to standard error and
+discards write failures.
 
 ## 1. Modules
 
@@ -34,18 +58,15 @@ public API above it must not expose those types. It is not designed as one surfa
 up front: each module above it defines the slice it needs, and its items are
 `pub(pkg)`.
 
-**`std.io`.** `Reader`, `Writer`, buffered wrappers, block-until-parked calls, and
-the `Formatter` that `Format` writes to. Needs `rt.park`/`rt.wake`, `std.sys`,
-`std.mem` buffers and `std.time` for deadlines. Blocking calls park the task and fail
-with the module's `.canceled` error in a canceled scope. The type of `@format` is
-deferred to this design: 01-core §4.4 fixes the formatter's error recording, but the
-writer types it accepts and the exact error it returns are open (D1).
+**`std.io`.** Standard output is described above. Reading, buffered wrappers
+and task-aware operations remain to be implemented. Parking calls need
+`rt.park`/`rt.wake`, `std.sys`, `std.mem` buffers and `std.time` for deadlines.
+They must report cancellation in a canceled scope.
 
 **`std.fmt`.** `Formatter`, `Format` implementations for every scalar, vector, slice
 and structural value, and the compile-time format string. Needs `std.io` for the
 writer and error, `std.text` for number printing, and the compiler's checked format
-string. The `Format` interface is built in and cannot move. The `@format` result type
-and whether it takes a writer or a formatter are the same gap as `std.io` (L1).
+string. The `Format` interface is built in and cannot move.
 
 **`std.fs`.** Files, directories, metadata, memory mapping and paths. Needs `std.sys`,
 `std.io`, `std.mem` and `std.time`; `Fs` is the capability already in `Env`. Paths are
@@ -132,18 +153,15 @@ part it needs, and `pub(pkg)` keeps it internal.
 The order: `rt` core; `mem`; `list`, `str` (`list` is the first real user of the
 allocator and of the `_or_return` convention, and needs no operating system); `sync`;
 `task` and the scheduler (its own document, `sched.md`, built in three stages: inline,
-parking, workers); `time`; `io`, `fmt` and the number printing of `text` (settle
-whether `Reader` and `Writer` are interfaces or concrete handles first: it decides
-`Env`'s field types and `@format`'s first parameter); `fs`, `net`; `map`, `set`, `ring`,
+parking, workers); `time`; the rest of `io`, `fmt` and the number printing of `text`;
+`fs`, `net`; `map`, `set`, `ring`,
 `heap`; `par`, `simd`, `sort`; `math`, `hash`, `rand` when needed; `exec`, `gpu`,
 `linalg` last; `arch.*` with the first intrinsic a module needs.
 
 ## Decisions for the human
 
-- **D1. `@format`'s type.** **Decided: deferred** to the `std.io` design. 01-core §4.4
-  already says a `Formatter` records the first write error itself and `@format` returns
-  it, so `format` cannot fail. What remains open is which writer types `@format` accepts
-  and the exact error type it returns. No note from the earlier review applies.
+- **D1. `@format`'s type.** The caller supplies a `&std.io.Writer`. The result is
+  `void ! std.io.WriteErr`. The formatter records the first error (§4.4).
 - **D2. Design order.** **Decided: replaced by review 2.** The order and the two rules
   in §2 above.
 - **D3. `std.sys` visibility.** **Decided: settled by review 2.** `std.sys` items are
@@ -157,10 +175,7 @@ whether `Reader` and `Writer` are interfaces or concrete handles first: it decid
 
 ## Language questions
 
-- **L1. `@format`'s type.** The format string is checked at compile time (§35), and
-  01-core §4.4 fixes where the first write error is recorded, but the writer types and
-  the returned error are still not specified. This must be settled before `Formatter`
-  can be designed.
+- **L1. `@format`'s type.** Settled by D1 and §35.
 - **L2. Kernel IR and the GPU emitters.** Pipeline §11 says the kernel IR and its
   three emitters (masked vector code, Metal Shading Language, SPIR-V) are not
   specified. Review 2 (B6) proposes a structured kernel IR in a new

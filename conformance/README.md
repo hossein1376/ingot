@@ -16,7 +16,7 @@ and `spawn` (`cd6052d`) passes **748 of 753 cases**, with five failures and no s
 |---|---|
 | [dot](simd/dot.ingot), [mask_count](simd/mask_count.ingot), [load_out_of_bounds](simd/load_out_of_bounds.ingot) | B4 vector and mask code generation, including the T14 bounds trap |
 | [saxpy](kernels/saxpy.ingot) | The back end stops at a check marked B4. Executing the dispatch also needs B5 kernel lowering and `exec.simd`. |
-| [format_specs](format/format_specs.ingot) | The writer and error types of `@format` remain open in the [library design](../docs/std/plan.md). |
+| [format_specs](format/format_specs.ingot) | The baseline had no writer or result type for `@format`. The [standard output milestone](../docs/std/plan.md#standard-output-and-formatting) resolved this. |
 
 `ingot conformance` exits 1 while any case fails. [The verification script](../scripts/verify.sh)
 prints this result for information. The [ratchet test](../crates/driver/tests/conformance.rs)
@@ -38,8 +38,11 @@ The nested payload cases cover
 [overwrites](ownership/linear_overwritten_through_borrow.ingot).
 The `match` cases check [moves and linear cleanup](ownership/match_else.ingot)
 and [borrow conflicts](borrows/match_else.ingot) in `else` arms.
-The current compiler passes **767 of 772 cases**. The separate determinism
-check runs `ingot check --json` three times on 729 entries,
+The [format checks](format/format_specs.ingot) now accept a borrowed
+writer and a handled result. The [negative cases](format/format_writer.ingot)
+reject an invalid writer, unhandled write errors and calls to the
+package-private constructor. The current compiler passes **769 of 773 cases**.
+The determinism check runs `ingot check --json` three times on 730 entries,
 excluding standalone fix results.
 
 ## Layout

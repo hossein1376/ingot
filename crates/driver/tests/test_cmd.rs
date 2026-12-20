@@ -830,6 +830,182 @@ fn the_tests_of_a_dependency_are_not_built_or_run() {
 }
 
 #[test]
+fn formatting_snapshots_arguments_and_writes_exact_bytes() {
+    let dir = scratch("format");
+    write(&dir, "ingot.toml", "name = \"prog\"\n");
+    write(
+        &dir,
+        "main.ingot",
+        r#"
+import std.Env;
+import std.io.Writer;
+import std.io.WriteErr;
+
+fn writer(w: &Writer) -> &Writer from w {
+    @debug("first");
+    return w;
+}
+
+fn next(n: &mut i64) -> i64 {
+    n.* += 1;
+    @debug(":{}", n.*);
+    return n.*;
+}
+
+pub fn main(env: &Env) -> void ! WriteErr {
+    var n: i64 = 0;
+    try @format(writer(env.stderr), ("={{ {} {} {} }}"), n, next(&mut n), next(&mut n));
+    @assert(n == 2);
+    let max: u64 = 18446744073709551615;
+    let min: i8 = -128;
+    var buf = [2]u8.{ 'x', 'y' };
+    let s = &mut buf[..];
+    try @format(env.stdout, "{{{} {} {} {} {}}}\n", s, min, max, -9223372036854775808, "hi\0");
+    s[1] = 'z';
+    @debug("!{}", s);
+}
+
+test "test streams" {
+    let env = @test_env().env;
+    try env.stdout.write_all("one");
+    try @format(env.stderr, "two");
+    @debug(":{}\n", 3);
+    @assert(false);
+}
+"#,
+    );
+    for fast in BOTH {
+        let args = if fast {
+            &["build", "--fast"][..]
+        } else {
+            &["build"][..]
+        };
+        let build = command(args, &dir).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let run = Command::new(dir.join("target/ingot/prog"))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(
+            run.stdout,
+            b"{xy -128 18446744073709551615 -9223372036854775808 hi\0}\n"
+        );
+        assert_eq!(run.stderr, b"first:1:2={ 0 1 2 }!xz");
+
+        // The test harness shows the two captured streams on failure.
+        let args = if fast {
+            &["test"][..]
+        } else {
+            &["test", "--opt"][..]
+        };
+        let run = Run::of(&command(args, &dir).output().unwrap(), false);
+        assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+        assert!(run.stdout.contains("    stdout: one\n"), "{}", run.stdout);
+        assert!(run.stdout.contains("    stderr: two:3\n"), "{}", run.stdout);
+    }
+}
+
+#[test]
+fn checked_but_unsupported_formats_fail_native_build() {
+    let dir = scratch("format-ni");
+    write(&dir, "ingot.toml", "name = \"prog\"\n");
+    for args in [r#""{:x}", 31"#, r#""{}", 1.5"#] {
+        write(
+            &dir,
+            "main.ingot",
+            &format!("import std.Env;\npub fn main(env: &Env) {{ @debug({args}); }}\n"),
+        );
+        let out = command(&["build", "--fast"], &dir).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("not implemented") && stderr.contains("@debug"),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
+fn a_short_write_is_retried_and_failure_propagates() {
+    // Replace just the syscall in an isolated std copy. An interrupt, a
+    // short write and no progress are otherwise timing- and OS-dependent.
+    let dir = scratch("short-write");
+    let std = dir.join("std");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    for sub in ["", "sys"] {
+        fs::create_dir_all(std.join(sub)).unwrap();
+        for file in fs::read_dir(source.join(sub)).unwrap() {
+            let file = file.unwrap();
+            if file.path().is_file() {
+                fs::copy(file.path(), std.join(sub).join(file.file_name())).unwrap();
+            }
+        }
+    }
+    let os = std.join("sys/macos.ingot");
+    let original = fs::read_to_string(&os).unwrap();
+    let calls = original.replace("let n = write(", "let n = scripted_write(");
+    assert_ne!(original, calls);
+    let script = r#"
+static calls: Atomic[i64] = Atomic[i64].init(0);
+
+fn scripted_write(fd: i32, buf: *u8, len: i64) -> i64 {
+    unsafe("the runtime passes a readable buffer and the current thread owns errno") {
+        if fd == 1 {
+            let step = calls.add(1, .relaxed);
+            if step == 0 {
+                let errno = __error() as *mut i32;
+                errno.* = 4;
+                return -1;
+            }
+            // After the interrupt and short writes of ab, cd, e and xy,
+            // return zero once. Any attempt to continue will visibly write.
+            if step == 5 {
+                return 0;
+            }
+            if len > 2 {
+                return write(fd, buf, 2);
+            }
+        }
+        return write(fd, buf, len);
+    }
+}
+"#;
+    fs::write(os, format!("import std.sync.Atomic;\n{calls}{script}")).unwrap();
+    let app = dir.join("app");
+    write(&app, "ingot.toml", "name = \"prog\"\n");
+    write(
+        &app,
+        "main.ingot",
+        r#"
+import std.Env;
+pub fn main(env: &Env) -> u8 {
+    env.stdout.write_all("") catch _ => { return 1; };
+    env.stdout.write_all("abcde") catch _ => { return 2; };
+    @format(env.stdout, "{}END", "xy!") catch e => {
+        @assert(e == .failed);
+        return 7;
+    };
+    return 0;
+}
+"#,
+    );
+    for fast in BOTH {
+        let args = if fast {
+            &["build", "--fast"][..]
+        } else {
+            &["build"][..]
+        };
+        let build = command(args, &app).env("INGOT_STD", &std).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let run = Command::new(app.join("target/ingot/prog"))
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(7), "{run:?}");
+        assert_eq!(run.stdout, b"abcdexy");
+    }
+}
+
+#[test]
 fn replace_executes_once_and_preserves_bounds_checks() {
     let dir = scratch("replace");
     write(&dir, "ingot.toml", "name = \"prog\"\n");

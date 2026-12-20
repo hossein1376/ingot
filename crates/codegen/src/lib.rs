@@ -34,6 +34,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 mod concurrency;
+mod format;
 pub mod llvm;
 mod show;
 
@@ -538,6 +539,17 @@ impl<'p> Codegen<'p> {
                 },
             );
             for block in &cfg.blocks {
+                if block.stmts.iter().any(|stmt| {
+                    matches!(
+                        &stmt.kind,
+                        StmtKind::Assign { value: Rvalue::Builtin { name, .. }, .. }
+                            if name == "format" || name == "debug"
+                    )
+                }) {
+                    for name in ["format_bytes", "format_integer"] {
+                        self.add_instance(self.rt_key(name)?, &mut queue, &mut seen)?;
+                    }
+                }
                 self.collect_calls(&key, &cfg, &block.term, &mut queue, &mut seen)?;
             }
         }
@@ -5055,7 +5067,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
             | "atomic_or"
             | "atomic_xor"
             | "fence" => self.atomic_builtin(name, args, result_ty),
-            "debug" => self.cg.ni("`@debug` (R5)"),
+            "debug" | "format" => self.format_builtin(name, args, result_ty),
             other => self.cg.ni(format!("the builtin `@{other}` (B2)")),
         }
     }

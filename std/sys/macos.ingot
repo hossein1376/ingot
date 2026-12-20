@@ -5,6 +5,8 @@
 
 extern "c" {
     fn write(fd: i32, buf: *u8, len: i64) -> i64;
+    fn __error() -> *i32;
+    fn signal(sig: i32, handler: *u8) -> *u8;
     fn exit(status: i32) -> never;
     fn mmap(
         addr: *mut u8,
@@ -39,9 +41,30 @@ const map_private_anon: i32 = 0x1002;
 const madv_free: i32 = 5;
 const sc_pagesize: i32 = 29;
 
+// sys/signal.h: SIGPIPE = 13, SIG_IGN is the handler sentinel 1.
+// Ignore SIGPIPE at process entry so broken pipes return a write error.
+pub(pkg) fn os_ignore_sigpipe() {
+    unsafe("SIG_IGN uses no callback and installs the process-wide disposition") {
+        _ = signal(13, @wrap(u64, 1) as *u8);
+    }
+}
+
+// Darwin rejects counts larger than INT_MAX.
+pub(pkg) fn os_write_bytes(fd: i32, bytes: []u8) -> i64 {
+    let count = if bytes.len > 2147483647 { 2147483647 } else { bytes.len };
+    return os_write(fd, bytes.ptr, count);
+}
+
+// sys/errno.h: EINTR = 4. A positive short count is progress even if
+// a signal arrived. Retry only when the call failed with EINTR.
 pub(pkg) fn os_write(fd: i32, buf: *u8, len: i64) -> i64 {
-    unsafe("the runtime writes its own diagnostic to the system's stderr") {
-        return write(fd, buf, len);
+    unsafe("the caller keeps len readable bytes alive and __error returns this thread's errno") {
+        loop {
+            let n = write(fd, buf, len);
+            if n >= 0 || __error().* != 4 {
+                return n;
+            }
+        }
     }
 }
 

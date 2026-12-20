@@ -378,6 +378,8 @@ format/format_count.ingot
 format/format_linear_argument.ingot
 format/format_malformed.ingot
 format/format_not_literal.ingot
+format/format_specs.ingot
+format/format_writer.ingot
 generics/bound_not_satisfied_at_call.ingot
 generics/bound_not_satisfied_by_impl.ingot
 generics/cannot_infer_type_argument.ingot
