@@ -1008,6 +1008,93 @@ fn pgmblur_matches_a_direct_3x3_filter_with_fixed_storage() {
 }
 
 #[test]
+fn bytehist_cli_counts_every_byte_in_all_modes_and_both_pipelines() {
+    fn reference(input: &[u8]) -> String {
+        use std::fmt::Write;
+
+        let mut bins = [0u64; 256];
+        for &byte in input {
+            bins[byte as usize] += 1;
+        }
+        let mut output = String::new();
+        for (byte, count) in bins.iter().enumerate() {
+            writeln!(output, "{byte}\t{count}").unwrap();
+        }
+        output
+    }
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/bytehist");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("bytehist-cli");
+    let exe = dir.join("bytehist");
+    let file = dir.join("bytes");
+    // Two full reads with different distributions, then fewer bytes than
+    // scratch slots. Stale input or inactive bins would change the counts.
+    let mut input = vec![0; 64 * 1024];
+    for byte in 0..=255u8 {
+        input.extend(std::iter::repeat_n(byte, byte as usize + 1));
+    }
+    input.resize(2 * 64 * 1024, 255);
+    let full_len = input.len();
+    let full_blocks = reference(&input);
+    input.extend_from_slice(b"\x80\0\xff");
+    fs::write(&file, &input).unwrap();
+    let expected = reference(&input);
+    let empty = reference(&[]);
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        // EOF exactly on a block boundary, regardless of pipe read sizes.
+        expect_filter(
+            pipe_through(&exe, &input[..full_len]),
+            0,
+            full_blocks.as_bytes(),
+            "",
+        );
+        for mode in [
+            None,
+            Some("--scalar"),
+            Some("--partitioned"),
+            Some("--chunked"),
+        ] {
+            let run = Command::new(&exe).args(mode).output().unwrap();
+            expect_filter(run, 0, empty.as_bytes(), "");
+            let run = Command::new(&exe)
+                .args(mode)
+                .arg("-")
+                .stdin(fs::File::open(&file).unwrap())
+                .output()
+                .unwrap();
+            expect_filter(run, 0, expected.as_bytes(), "");
+        }
+
+        for args in [
+            &["file"][..],
+            &["--unknown"],
+            &["-", "-"],
+            &["-", "--chunked"],
+            &["--scalar", "--partitioned"],
+            &["--partitioned", "file"],
+            &["--chunked", "-", "-"],
+        ] {
+            let bad = Command::new(&exe)
+                .args(args)
+                .stdin(fs::File::create(dir.join("write-only")).unwrap())
+                .output()
+                .unwrap();
+            expect_filter(
+                bad,
+                4,
+                b"",
+                "usage: bytehist [--scalar|--partitioned|--chunked] [-]\n",
+            );
+        }
+        check_filter_stream_errors("bytehist", &exe, &dir, &file);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn simd_dispatch_reports_unsupported_vector_elements() {
     let dir = package(
         "simd-elements",

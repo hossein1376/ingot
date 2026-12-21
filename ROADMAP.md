@@ -432,7 +432,19 @@ and bound checking. The formatter preserves closure result clauses.
 the tree from a left fold using floating-point addition. The [package tests](packages/bytehist/tests.ingot)
 compare several chunk widths with independent atomic counts.
 
-Next, build a standalone streaming CLI and benchmark all three counting paths.
+## `bytehist` phase 4. Standalone CLI and benchmark
+
+The [CLI](examples/bytehist/main.ingot) fills 64 KiB blocks across short
+stdin reads and merges each block with checked arithmetic. It writes all
+256 counts after EOF. [Driver tests](crates/driver/tests/cli.rs) compare
+all three modes with a Rust reference and exercise stream errors in
+both native build modes.
+
+The [benchmark](scripts/bench_bytehist.py) compares a scalar loop, eight
+partitions and a fixed reduction tree over 8 KiB chunks. In [two M4 Pro
+runs](packages/bytehist/README.md#benchmark), scalar had the lowest median
+on both large inputs and remains the default. All three modes currently
+run on one thread.
 
 ## Core checkpoint
 

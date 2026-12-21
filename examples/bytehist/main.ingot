@@ -1,0 +1,136 @@
+import bytehist.CountErr;
+import bytehist.Histogram;
+import bytehist.count;
+import bytehist.count_chunked;
+import bytehist.count_partitioned;
+import std.Env;
+import std.io.ReadErr;
+import std.io.Reader;
+import std.mem.eq;
+
+copy enum Mode {
+    scalar,
+    partitioned,
+    chunked,
+}
+
+fn options(args: [][]u8) -> ?Mode {
+    if args.len < 2 || (args.len == 2 && eq(args[1], "-")) {
+        return .some(.scalar);
+    }
+    if args.len > 3 || (args.len == 3 && !eq(args[2], "-")) {
+        return .none;
+    }
+    if eq(args[1], "--scalar") {
+        return .some(.scalar);
+    }
+    if eq(args[1], "--partitioned") {
+        return .some(.partitioned);
+    }
+    if eq(args[1], "--chunked") {
+        return .some(.chunked);
+    }
+    return .none;
+}
+
+copy enum StreamErr {
+    read: from ReadErr,
+    count: from CountErr,
+}
+
+fn histogram(reader: &Reader, mode: Mode) -> Histogram ! StreamErr {
+    var total: Histogram = @zero;
+    var buf: [65536]u8 = @zero;
+    var scratch: [8]Histogram = @zero;
+    loop {
+        // Coalesce short reads so a pipe's write size doesn't decide how
+        // often we need to merge. A full block gives eight 8 KiB chunks.
+        var used: i64 = 0;
+        while used < buf.len {
+            let n = try reader.read(&mut buf[used..]);
+            if n == 0 {
+                break;
+            }
+            used += n;
+        }
+        if used == 0 {
+            break;
+        }
+        let bytes = &buf[..used];
+        let block = match mode {
+            .scalar => count(bytes),
+            .partitioned => try count_partitioned(bytes, &mut scratch[..]),
+            .chunked => count_chunked(bytes, 8192),
+        };
+        try total.merge(&block);
+        if used < buf.len {
+            break;
+        }
+    }
+    return total;
+}
+
+fn diagnostic(error: StreamErr) -> (u8, []u8) from static {
+    match error {
+        .read(_) => { return (6, "bytehist: failed to read stdin\n"); }
+        .count(.overflow) => { return (2, "bytehist: count overflow\n"); }
+        .count(.no_scratch) => {
+            return (3, "bytehist: missing partition scratch\n");
+        }
+    }
+}
+
+fn report(env: &Env, status: u8, message: []u8) -> u8 {
+    env.stderr.write_all(message) catch _ => {};
+    return status;
+}
+
+pub fn main(env: &Env) -> u8 {
+    let mode = options(env.args) orelse {
+        return report(
+            env,
+            4,
+            "usage: bytehist [--scalar|--partitioned|--chunked] [-]\n",
+        );
+    };
+    let result = histogram(env.stdin, mode) catch e => {
+        let (status, message) = diagnostic(e);
+        return report(env, status, message);
+    };
+    for i in 0..256 {
+        @format(env.stdout, "{}\t{}\n", i, result.bins[i]) catch _ => {
+            return report(env, 5, "bytehist: failed to write stdout\n");
+        };
+    }
+    return 0;
+}
+
+test "counter errors have distinct diagnostics" {
+    let (overflow, message) = diagnostic(.count(.overflow));
+    @assert(overflow == 2 && eq(message, "bytehist: count overflow\n"));
+    let (scratch, text) = diagnostic(.count(.no_scratch));
+    @assert(scratch == 3 && eq(text, "bytehist: missing partition scratch\n"));
+}
+
+test "options default to scalar and accept one mode before an optional dash" {
+    let defaults = [2][]u8.{ "bytehist", "-" };
+    @assert((options(&defaults[..1]) orelse @panic("no args")) == .scalar);
+    @assert((options(&defaults[..]) orelse @panic("dash")) == .scalar);
+
+    let scalar = [3][]u8.{ "bytehist", "--scalar", "-" };
+    let parts = [3][]u8.{ "bytehist", "--partitioned", "-" };
+    let chunked = [3][]u8.{ "bytehist", "--chunked", "-" };
+    for n in 2..4 {
+        @assert((options(&scalar[..n]) orelse @panic("scalar")) == .scalar);
+        @assert((options(&parts[..n]) orelse @panic("parts")) == .partitioned);
+        @assert((options(&chunked[..n]) orelse @panic("chunked")) == .chunked);
+    }
+    let conflicting = [3][]u8.{ "bytehist", "--partitioned", "--chunked" };
+    if let .some(_) = options(&conflicting[..]) {
+        @panic("conflicting flags");
+    }
+    let unknown = [2][]u8.{ "bytehist", "--unknown" };
+    if let .some(_) = options(&unknown[..]) {
+        @panic("unknown flag");
+    }
+}

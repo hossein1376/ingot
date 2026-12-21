@@ -20,7 +20,7 @@ reading. For runnable examples, see
 [the line counter](examples/linefreq/main.ingot),
 [the PCM analyzer](examples/pcmstat/main.ingot),
 [the grayscale blur filter](examples/pgmblur/main.ingot) and
-[the byte histogram client](conformance/programs/bytehist_client/main.ingot).
+[the byte histogram CLI](examples/bytehist/main.ingot).
 
 ```ingot
 import std.Env;
@@ -280,16 +280,31 @@ target/release/ingot test examples/pgmblur
 target/release/ingot test --opt examples/pgmblur
 ```
 
-The [`bytehist` library](packages/bytehist/README.md) counts raw bytes
-with a scalar loop, a `par for` over caller-provided scratch histograms,
-or [`std.par.map_reduce`](docs/03-concurrency.md#191-deterministic-reductions)
-over [fixed-width chunks](packages/bytehist/README.md#choosing-the-chunk-width).
+The [`bytehist` CLI](examples/bytehist/main.ingot) reads binary stdin in
+64 KiB blocks. It prints one tab-separated row per byte value from 0 to
+255, including zero counts. To show only the bytes that occurred, use
+`awk` to filter the second column.
+
+```sh
+target/release/ingot build examples/bytehist -o target/bytehist
+printf '\000A\377A' | target/bytehist | awk '$2 > 0'
+# 0   1
+# 65  2
+# 255 1
+```
+
+The default is `--scalar`. Use `--partitioned` for `par for` over private
+histograms or `--chunked` for [`std.par.map_reduce`](docs/03-concurrency.md#191-deterministic-reductions).
+See the [CLI contract](packages/bytehist/README.md#command-line-use) and
+[benchmark](packages/bytehist/README.md#benchmark).
 
 ```sh
 target/release/ingot test std --filter map_reduce
 target/release/ingot test --opt std --filter map_reduce
 target/release/ingot test packages/bytehist
 target/release/ingot test --opt packages/bytehist
+target/release/ingot test examples/bytehist
+target/release/ingot test --opt examples/bytehist
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

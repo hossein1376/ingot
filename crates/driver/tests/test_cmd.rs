@@ -1131,13 +1131,19 @@ fn pgmblur_runs_its_stream_and_cli_tests_in_both_pipelines() {
 }
 
 #[test]
-fn bytehist_runs_its_counting_and_merge_tests_in_both_pipelines() {
-    let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/bytehist");
-    for opt in BOTH {
-        let run = ingot_test(&package, &[], opt);
-        assert_eq!(run.code, 0, "opt={opt}: {}{}", run.stdout, run.stderr);
-        assert!(int(run.summary(), "passed") >= 7, "{}", run.stdout);
-        assert_eq!(int(run.summary(), "failed"), 0, "{}", run.stdout);
+fn bytehist_runs_its_counting_merge_and_cli_tests_in_both_pipelines() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (source, minimum) in [("packages/bytehist", 7), ("examples/bytehist", 2)] {
+        for opt in BOTH {
+            let run = ingot_test(&root.join(source), &[], opt);
+            assert_eq!(
+                run.code, 0,
+                "{source} opt={opt}: {}{}",
+                run.stdout, run.stderr
+            );
+            assert!(int(run.summary(), "passed") >= minimum, "{}", run.stdout);
+            assert_eq!(int(run.summary(), "failed"), 0, "{}", run.stdout);
+        }
     }
 }
 

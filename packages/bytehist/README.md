@@ -5,6 +5,50 @@ and invalid UTF-8. The result owns 256 `u64` counters. `bins[0]` counts
 `0x00` and `bins[255]` counts `0xff`. All three counting paths work
 without a heap allocator.
 
+## Command-line use
+
+Build the [streaming CLI](../../examples/bytehist/main.ingot) from the
+repository root.
+
+```sh
+cargo build --locked --release --bin ingot
+target/release/ingot build examples/bytehist -o target/bytehist
+target/bytehist < input.bin > counts.tsv
+target/bytehist --chunked - < input.bin > chunked.tsv
+cmp counts.tsv chunked.tsv
+```
+
+`bytehist [--scalar|--partitioned|--chunked] [-]` reads stdin with or
+without the optional dash. After successful EOF it prints 256 rows in
+ascending byte order. Each row contains the decimal byte value, one tab,
+the decimal count and LF. There is no header. An empty input produces
+256 zero counts.
+
+The CLI fills a 64 KiB buffer across short reads. At EOF it counts only
+the bytes present in the final block. It adds each block to the running
+histogram with [checked merging](#combining-inputs). Storage stays
+bounded regardless of the length of the stream.
+
+| Mode | How each block is counted |
+|---|---|
+| `--scalar` (default) | One pass with `count` |
+| `--partitioned` | `count_partitioned` with [eight reusable histograms](#choosing-the-scratch-size) |
+| `--chunked` | `count_chunked` with [8 KiB chunks](#choosing-the-chunk-width) |
+
+| Exit status | Meaning |
+|---|---|
+| 0 | Success |
+| 2 | A byte count would exceed `u64::MAX` |
+| 3 | Missing partition scratch, unreachable with the CLI's eight slots |
+| 4 | Invalid arguments, detected before reading stdin |
+| 5 | Writing stdout failed |
+| 6 | Reading stdin failed |
+
+Diagnostics go to stderr. Only a write failure can leave partial output.
+A failed diagnostic write preserves the original exit status.
+
+## Using the library
+
 For a package under `examples/`, add this dependency to `ingot.toml`.
 
 ```toml
@@ -88,5 +132,52 @@ the repository root.
 ```sh
 target/release/ingot test packages/bytehist
 target/release/ingot test --opt packages/bytehist
+target/release/ingot test examples/bytehist
+target/release/ingot test --opt examples/bytehist
 target/release/ingot conformance conformance/programs/bytehist_client
 ```
+
+## Benchmark
+
+Run the [benchmark](../../scripts/bench_bytehist.py) with Python 3.9 or
+later. It builds one optimized executable and selects the counting
+strategy by flag.
+
+```sh
+cargo build --locked --release --bin ingot
+python3 scripts/bench_bytehist.py --rounds 6
+```
+
+Each input repeats a 1 MiB block and appends its first 8,193 bytes to
+exercise a short final chunk. The broad block uses uniformly distributed
+pseudorandom bytes with seed 42. The skewed block keeps one byte per
+128 from the broad block and sets the rest to zero. Pass `--mib N` one
+or more times to choose the sizes before the tail.
+
+The script warms up each mode once per input, then rotates through all
+six execution orders. Wall time covers process startup through exit,
+including cached file I/O, counting, merging and formatting. Compilation,
+input generation, file setup and comparisons are outside the timer. Every
+output, including warm-ups, matched Python's `collections.Counter`.
+
+These are median wall times in milliseconds from two runs on an Apple
+M4 Pro with macOS 27.3 and LLVM 22.1.8. Each cell covers six timed
+invocations.
+
+| Input before tail | Run | Scalar | Partitioned | Chunked |
+|---|---:|---:|---:|---:|
+| 1 MiB broad | 1 | 3.63 | 3.75 | 3.75 |
+| 1 MiB broad | 2 | 3.93 | 4.07 | 4.20 |
+| 1 MiB skewed | 1 | 4.87 | 4.83 | 4.90 |
+| 1 MiB skewed | 2 | 4.76 | 5.04 | 4.84 |
+| 128 MiB broad | 1 | 45.77 | 50.31 | 54.04 |
+| 128 MiB broad | 2 | 46.01 | 50.15 | 53.76 |
+| 128 MiB skewed | 1 | 225.60 | 229.66 | 231.54 |
+| 128 MiB skewed | 2 | 224.44 | 228.87 | 231.25 |
+
+Scalar had the lowest median on both large inputs in both runs. Timings
+overlapped on the small inputs. The current runtime uses one thread, so
+partitioning and tree reduction add work without running any counts
+concurrently. The input distribution mattered more than the strategy.
+The scalar CLI took about five times as long on the large skewed input
+as on the large broad input.
