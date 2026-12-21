@@ -116,8 +116,10 @@ inspected may contain any linear variant of its type. An explicitly empty
 set of obligations means that every possible payload is absent, consumed
 or discardable. At a join, take the union of the obligations from each
 incoming path, excluding paths where the enclosing variant is absent.
-Moving an aggregate transfers its nested obligations with
-it and leaves its siblings alone.
+For a nested pattern such as `.unsent(.full(item))`, follow the recorded
+inner obligations. Moving `item` discharges that payload. A path that can
+still hold `.closed(item)` keeps its obligation. Moving an aggregate
+transfers its nested obligations with it and leaves its siblings alone.
 
 An intact tuple also uses the recorded variants of its fields. In
 `(i64, ?Token)`, a known `.none` leaves no token to consume even if

@@ -910,3 +910,18 @@ Check CurrentReplay.through_denied.
 Print Assumptions CurrentReplay.through_denied.
 Check CurrentReplay.unsupported.
 Print Assumptions CurrentReplay.unsupported.
+
+(* Sequential nonblocking channel ownership. *)
+Require Channel.
+Check Channel.rejected.
+Print Assumptions Channel.rejected.
+Check Channel.empty_receive.
+Print Assumptions Channel.empty_receive.
+Check Channel.after_close.
+Print Assumptions Channel.after_close.
+Check Channel.closed_trace.
+Print Assumptions Channel.closed_trace.
+Check Channel.conservation.
+Print Assumptions Channel.conservation.
+Check Channel.cleanup_exact.
+Print Assumptions Channel.cleanup_exact.

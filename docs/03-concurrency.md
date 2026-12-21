@@ -200,7 +200,8 @@ its parts do, and a container's allocator counts as a part. The base cases:
 | `&mut T` | if `T: Send` | if `T: Sync` |
 | `*T`, `*mut T` | no | no |
 | `Atomic[T]` | if `T: Send` | if `T: Send`, so that `Atomic[*mut T]` gets neither without an `unsafe impl` |
-| `Mutex[T]`, `Chan[T, A]` | if `T: Send` | if `T: Send` |
+| `Mutex[T]` | if `T: Send` | if `T: Send` |
+| `Chan[T, A]` | if `T: Send` and `A: Send` | if `T: Send` and `A: Sync` |
 | `RwLock[T]` | if `T: Send` | if `T: Send + Sync`, because readers share a `&T` |
 | `Arena`, `FixedBuf` | yes | no |
 | `Arc[T, A]` | if `T: Send + Sync` | if `T: Send + Sync` |
@@ -244,12 +245,15 @@ fn record(n: i64) {
 The guard is a linear view of the mutex. `get(self: &mut Guard[T])` gives
 `&mut T from self`. Forgetting to unlock is a compile error. `RwLock[T]` is the same with `read()` and `write()`.
 
-**Channels.** `Chan[T, A]` is a bounded multi-producer multi-consumer queue of `Owned`
-values.
-`send(&self, v: T)` blocks while the channel is full and returns the value inside the
-error if the channel is closed, because `T` may be linear. `recv(&self)` blocks while it
-is empty and fails with `.closed` after `close()` once the queue has drained.
-`try_send` and `try_recv` never block.
+**Channels.** [`Chan[T, A]`](std/sync.md#6-chant-a) is a bounded multi-producer
+multi-consumer FIFO of `Owned` values. `try_send(v)` transfers ownership on
+success and returns `.full(v)` or `.closed(v)` on failure. `try_recv()` takes
+the oldest value or, when empty, returns `.none` if open and fails with
+`.closed` if closed. Neither operation waits for space or data.
+
+The blocking operations require scheduler parking. `send(&self, v: T)` waits
+while full and returns `v` on failure. `recv(&self)` waits while empty and
+fails with `.closed` once a closed channel has drained.
 
 **Waiting on several things.** A function declared `waitable fn` is an operation the
 scheduler can wait for without committing to it. `select` waits for the first of several:

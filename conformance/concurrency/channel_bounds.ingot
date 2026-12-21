@@ -1,0 +1,28 @@
+//! expect: reject
+//! section: 13.6, 20, 21
+
+import std.mem.FixedBuf;
+import std.mem.Heap;
+import std.sync.Chan;
+
+fn borrowed(q: &Chan[[]u8, Heap]) {} //~ E0801
+
+fn sendable[T: Send](v: &T) {}
+
+fn shareable[T: Sync](v: &T) {}
+
+fn local_value(q: &Chan[*mut u8, Heap]) {
+    sendable(q); //~ E0801
+    shareable(q); //~ E0801
+}
+
+fn local_allocator(q: &Chan[i64, &FixedBuf]) {
+    sendable(q); //~ E0801
+    shareable(q); //~ E0801
+}
+
+linear struct Token {}
+
+fn discard_linear(q: Chan[Token, Heap]) {
+    q.deinit(); //~ E0801
+}

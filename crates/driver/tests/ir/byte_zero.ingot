@@ -1,10 +1,32 @@
 import std.Env;
+import std.mem.Box;
+import std.mem.Heap;
+
+struct Buffers {
+    raw: [49152]u8,
+    text: [65536]u8,
+}
+
+fn boxed(heap: Heap) {
+    var holder = Box[Buffers, Heap].init(heap, @zero) catch _ => {
+        @panic("allocation");
+    };
+    let b = holder.get_mut();
+    @assert(b.raw[0] == 0 && b.text[65535] == 0);
+    var replacement: Buffers = @zero;
+    replacement.raw[49151] = 23;
+    replacement.text[65535] = 42;
+    b.* = replacement;
+    @assert(b.raw[49151] == 23 && b.text[65535] == 42);
+    holder.deinit();
+}
 
 fn clear(bytes: &mut [65537]u8) {
     bytes.* = @zero;
 }
 
 pub fn main(env: &Env) -> u8 {
+    boxed(env.heap);
     var bytes: [65537]u8 = @zero;
     for i in 0..bytes.len {
         @assert(bytes[i] == 0);

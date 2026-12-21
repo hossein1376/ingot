@@ -243,6 +243,11 @@ borrow data that is not live there. This is why the bound is `FnOnce`, not `Send
 
 ## 6. `Chan[T, A]`
 
+The [bootstrap library](../../std/sync.ingot) implements the nonblocking
+operations, queries, close and cleanup. The blocking `send` and waitable
+`recv` below, including `SendErr` and `RecvErr`, require scheduler parking
+and are planned.
+
 ```ingot
 /// A bounded multi-producer, multi-consumer queue. Linear: it owns its buffer.
 pub linear struct Chan[T: Owned, A: Allocator] { ... }
@@ -297,13 +302,30 @@ impl[T: Owned, A: Allocator] Chan[T, A] {
 }
 ```
 
-`Chan` keeps its queued values behind a raw pointer, not in a `Cell`, so it bounds them
-with `Owned` itself (02-memory §15). `Chan` is `Send` when `T: Send` and `A: Send`;
-`Sync` when `T: Send` and `A: Sync`.
-`A` is part of the type because the buffer must be freed by the allocator that made it
-(section 14.3). `close` only stops new values and wakes waiters; it does not discard
-queued values. `send` and `recv` are the cancellation-aware operations; `try_send` and
-`try_recv` never observe cancellation.
+`init` reserves a fixed ring with the supplied allocator. Nonpositive capacity
+fails with `.bad_capacity`. A request above 2^62 bytes fails with
+`.alloc(.bad_request)` before multiplication. Other allocation errors are
+wrapped in `.alloc`. Zero-sized elements still count against capacity.
+
+| Queue state | `try_send(v)` | `try_recv()` |
+|---|---|---|
+| Open, empty | Enqueue `v` | `.none` |
+| Open, partly filled | Enqueue `v` | Take the oldest item |
+| Open, full | Fail with `.full(v)` | Take the oldest item |
+| Closed, nonempty | Fail with `.closed(v)` | Take the oldest item |
+| Closed, empty | Fail with `.closed(v)` | Fail with `.closed` |
+
+These operations take an internal mutex. They allocate no storage, never
+wait for items or space and ignore cancellation. `close` is idempotent.
+`deinit_with` consumes the channel, calls `f` once per remaining value in
+FIFO order outside the lock and frees the buffer with its original
+allocator. Neither cleanup operation requires a prior `close`.
+
+The raw buffer holds only `Owned` values (02-memory §15). `Chan` is `Send`
+when `T: Send` and `A: Send`, and `Sync` when `T: Send` and `A: Sync`.
+Sharing a channel transfers values by move without exposing a shared
+reference to an element. The [Rocq model](../../proofs/core/channel.md)
+covers the sequential ownership and FIFO contract.
 
 ## 7. `WaitGroup`
 

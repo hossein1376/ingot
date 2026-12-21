@@ -19,7 +19,8 @@ steps R2, R3 and R4).
    and the scope wait run pending records on the current stack; `par for` runs its
    chunks in order. An operation that would have to park runs other pending records
    instead, and traps T13 when there are none. The [concurrency tests](../../conformance/concurrency/)
-   exercise scope exit, joining, cancellation, `par for`, atomics and mutexes.
+   exercise scope exit, joining, cancellation, `par for`, atomics, mutexes
+   and nonblocking channel transfers.
    A task record and
    its argument and result record come from a region the runtime reserves from the
    operating system (`Vm`), never from the general heap, and go back to a free list at
@@ -28,7 +29,7 @@ steps R2, R3 and R4).
    thread-local slot from the start, so stages 2 and 3 change no caller.
 2. **Parking** (R3). Stacks with guard pages, taken from a cache; the stack switch (one
    assembly file per target, `rt.md` §2); wait queues with tickets and `select`
-   (03-concurrency §21, `rt.md` §3); channels, timers, the test clock; T11 (stack
+   (03-concurrency §21, `rt.md` §3); blocking channel operations, timers, the test clock; T11 (stack
    exhaustion) and T13 (deadlock); still one worker. **`--seed N`** is this stage with
    every choice taken from a documented generator: which record runs at a spawn and at
    a park, and the order `select` polls its arms. New tests: a channel between two

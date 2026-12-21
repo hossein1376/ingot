@@ -79,6 +79,24 @@ destination unchanged. `CodecErr.invalid(i)` gives an offset relative
 to the source slice. Earlier complete quartets may have been decoded
 into the destination before this error.
 
+## Owned blocks and channels
+
+The [block transform](../../examples/b64/blocks.ingot) exercises the same
+codec with two bounded channels. Each job owns one box containing the
+48 KiB raw buffer and the 64 KiB text buffer. A call to `step` takes at
+most one job and sends the same box back with the byte count or codec
+error. A full or closed output channel returns the entire completion to
+the caller, so it can retry the send or reclaim the block.
+
+The tests exercise capacity-one channels, a scoped task, repeated reuse
+of the same allocation, malformed input and shutdown. The CLI still uses
+the scalar loop. Its behavior and the benchmark below are unchanged.
+
+```sh
+target/release/ingot test examples/b64
+target/release/ingot test --opt examples/b64
+```
+
 ## Benchmark
 
 Run the [benchmark script](../../scripts/bench_b64.py) with Python 3.9+

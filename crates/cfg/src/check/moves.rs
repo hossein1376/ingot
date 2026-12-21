@@ -164,15 +164,10 @@ struct Flow {
 }
 
 impl Flow {
-    /// At a join an untracked projection contributes all possible slots,
-    /// unless the value was moved or an enclosing variant is absent.
-    fn unknown_projection(&self, path: &PathKey) -> bool {
-        if path.proj.is_empty()
-            || self.live.contains_key(path)
-            || self.effective(path).0 == St::Moved
-        {
-            return false;
-        }
+    /// At a join an absent payload contributes nothing, even if we tested
+    /// an inner tag before ruling out its enclosing variant. A present but
+    /// untracked projection may hold every possible slot (return false).
+    fn extend_live_at_join(&self, path: &PathKey, slots: &mut BTreeSet<u32>) -> bool {
         let mut parent = path.clone();
         while let Some(step) = parent.proj.pop() {
             if let Step::Payload(v) = step
@@ -181,10 +176,14 @@ impl Flow {
                     .get(&parent)
                     .is_some_and(|vars| !vars.contains(&v))
             {
-                return false;
+                return true;
             }
         }
-        true
+        if let Some(live) = self.live.get(path) {
+            slots.extend(live);
+            return true;
+        }
+        path.proj.is_empty() || self.effective(path).0 == St::Moved
     }
 
     fn effective(&self, path: &PathKey) -> (St, BTreeSet<MoveSpan>) {
@@ -1349,10 +1348,25 @@ impl<'a> Cx<'a> {
             return false;
         }
         if self.is_enum(ty) {
-            return match flow.live.get(path) {
-                Some(slots) => !slots.is_empty(),
-                None => !path.proj.is_empty() && self.counts_linear(ty),
+            let Some(slots) = flow.live.get(path) else {
+                return !path.proj.is_empty() && self.counts_linear(ty);
             };
+            // A Result is itself an obligation until its selected payload
+            // moves. Other enums own only what remains in their payloads.
+            // A nested pattern such as .unsent(.full(item)) moves the
+            // inner payload without moving .unsent as a whole.
+            if depth >= 64 || matches!(self.kind_ref(ty), TyKind::Result(..)) {
+                return !slots.is_empty();
+            }
+            return slots.iter().any(|&v| {
+                let child = path.push(Step::Payload(v));
+                // Unknown payloads stay live, including when just one
+                // incoming path lacked a variant fact at a join.
+                !flow.live.contains_key(&child)
+                    || self
+                        .payload_ty(ty, v)
+                        .is_none_or(|inner| self.obligation(flow, &child, inner, depth + 1))
+            });
         }
         // An intact tuple can hold only absent variants, e.g. (0, .none)
         // of type (i64, ?Token). Follow known field facts even before the
@@ -2067,17 +2081,10 @@ fn join(a: &Flow, b: &Flow) -> Flow {
     lkeys.extend(a.live.keys().cloned());
     lkeys.extend(b.live.keys().cloned());
     for k in lkeys {
-        if a.unknown_projection(&k) || b.unknown_projection(&k) {
-            continue;
+        let mut slots = BTreeSet::new();
+        if a.extend_live_at_join(&k, &mut slots) && b.extend_live_at_join(&k, &mut slots) {
+            out.live.insert(k, slots);
         }
-        let mut u = BTreeSet::new();
-        if let Some(x) = a.live.get(&k) {
-            u.extend(x.iter().copied());
-        }
-        if let Some(y) = b.live.get(&k) {
-            u.extend(y.iter().copied());
-        }
-        out.live.insert(k, u);
     }
     let mut lkeys = BTreeSet::new();
     lkeys.extend(a.loops.keys().cloned());

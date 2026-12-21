@@ -1,0 +1,30 @@
+//! expect: reject
+//! section: 10, 11, 13, 21
+
+import std.mem.FixedBuf;
+import std.mem.Heap;
+import std.sync.Chan;
+import std.sync.ChanErr;
+
+linear struct Token {
+    id: i64,
+}
+
+fn lose_error(q: &Chan[Token, Heap], t: Token) {
+    q.try_send(t) catch _ => {}; //~ E0414
+}
+
+fn lose_value(q: &Chan[Token, Heap]) {
+    let next = q.try_recv() catch _ => { return; };
+    if let .some(t) = next { //~ E1003
+        _ = t.id;
+    }
+}
+
+fn reset_storage() -> void ! ChanErr {
+    var bytes: [8]u8 = @zero;
+    var pool = FixedBuf.init(&mut bytes[..]);
+    let q = try Chan[u8, &FixedBuf].init(&pool, 8);
+    pool.reset(); //~ E1102
+    q.deinit();
+}

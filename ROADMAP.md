@@ -457,8 +457,26 @@ rejected even across a block boundary.
 [Driver tests](crates/driver/tests/cli.rs) exercise binary data, padding,
 absolute error offsets and stream failures in both native modes. The
 [scalar baseline](packages/base64/README.md#benchmark) measures both
-directions against independent Python output. The next step is to move
-owned buffers through a bounded channel, including recovery on failed sends.
+directions against independent Python output.
+
+## `b64` phase 2. Owned blocks and bounded channels
+
+[`std.sync.Chan`](docs/std/sync.md#6-chant-a) supports nonblocking FIFO
+transfers on the inline runtime. A failed send returns ownership of the
+item. Closing preserves queued items for draining. The [Rocq model](proofs/core/channel.md)
+proves sequential ownership conservation, FIFO order and exact cleanup.
+The native ring and locking protocol remain outside that proof.
+
+The [block tests](examples/b64/blocks.ingot) cycle a 112 KiB allocation
+through two capacity-one channels and recover completions after failed
+sends. Nested enum patterns now discharge the moved payload while retaining
+obligations on other paths. Native lowering uses bulk memory operations
+for large buffer moves and zero initialization, avoiding stack exhaustion
+in fast builds.
+
+The CLI still runs the scalar loop. Blocking channel operations and a
+pipeline that can suspend a stage until its peer makes progress require
+scheduler parking.
 
 ## Core checkpoint
 
@@ -514,7 +532,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 | Area | What remains |
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
-| Runtime (R3–R4) | Pass the manifest's link inputs to the linker so the runtime can use stack-switch assembly. Add parking, wait queues, channels, timers, `select` and seeded scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
+| Runtime (R3–R4) | Pass the manifest's link inputs to the linker so the runtime can use stack-switch assembly. Add parking, wait queues, blocking channel operations, timers, `select` and seeded scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
 | Library (R5) | Add reusable buffered stream wrappers and the rest of §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 

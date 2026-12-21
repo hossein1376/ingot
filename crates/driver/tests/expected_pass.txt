@@ -81,6 +81,9 @@ concurrency/cancel_scope.ingot
 concurrency/canceled_is_not_bool.ingot
 concurrency/cell_interior.ingot
 concurrency/cell_not_sync.ingot
+concurrency/channel_bounds.ingot
+concurrency/channel_ownership.ingot
+concurrency/channel_transfer.ingot
 concurrency/chunks.ingot
 concurrency/chunks_borrow.ingot
 concurrency/constant_par_for.ingot

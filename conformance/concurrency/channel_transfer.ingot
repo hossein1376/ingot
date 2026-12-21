@@ -1,0 +1,53 @@
+//! expect: run
+//! section: 10, 18, 20, 21
+
+import std.Env;
+import std.mem.AllocErr;
+import std.mem.Box;
+import std.mem.Heap;
+import std.sync.Chan;
+import std.sync.ChanErr;
+import std.sync.TryRecvErr;
+import std.task;
+
+type Item = Box[i64, Heap];
+
+// These nonblocking calls still transfer ownership in a canceled scope.
+fn exchange(q: &Chan[Item, Heap], item: Item) -> Item {
+    @assert(task.canceled());
+    let next = q.try_recv() catch _ => { @panic("closed"); };
+    let old = next orelse @panic("missing item");
+    match q.try_send(item) {
+        .ok(_) => {}
+        else => { @panic("expected a free slot"); }
+    }
+    return old;
+}
+
+enum Failure {
+    channel: from ChanErr,
+    alloc: from AllocErr,
+    recv: from TryRecvErr,
+}
+
+pub fn main(env: &Env) -> void ! Failure {
+    let queue = try Chan[Item, Heap].init(env.heap, 1);
+    defer {
+        queue.deinit_with(fn [](v: Item) { v.deinit(); });
+    }
+    let first = try Item.init(env.heap, 11);
+    match queue.try_send(first) {
+        .ok(_) => {}
+        else => { @panic("expected a free slot"); }
+    }
+    let second = try Item.init(env.heap, 22);
+    scope s {
+        s.cancel();
+        let worker = spawn exchange(&queue, second) in s;
+        @assert(worker.join().into_inner() == 11);
+    }
+    queue.close();
+    let next = try queue.try_recv();
+    let last = next orelse @panic("missing item after close");
+    @assert(last.into_inner() == 22);
+}

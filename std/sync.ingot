@@ -1,6 +1,10 @@
 // std.sync (spec sections 13.6, 20, 21 and 35). "Contents are `Owned`": a type with
 // interior mutability holds no borrow.
 
+import std.mem.AllocErr;
+import std.mem.Allocator;
+import std.mem.FixedBuf;
+import std.mem.Heap;
 import std.sys.rt;
 
 /// The cell of section 13.6: the one language item whose contents may be written
@@ -269,6 +273,164 @@ unsafe impl[T: Owned + Send] Send for Mutex[T] {}
 
 unsafe impl[T: Owned + Send] Sync for Mutex[T] {}
 
+pub copy enum ChanErr: u8 {
+    alloc: from AllocErr,
+    bad_capacity,
+}
+
+/// A failed send returns ownership of the value, including a linear value.
+pub enum TrySendErr[T] {
+    full: T,
+    closed: T,
+}
+
+pub copy enum TryRecvErr: u8 {
+    closed,
+}
+
+// Exactly len consecutive slots starting at head are live, wrapping at
+// capacity. Tail follows the live slots. Head and tail coincide both when
+// empty and when full. Zero-sized elements use the same logical slots.
+struct Ring {
+    head: i64,
+    tail: i64,
+    len: i64,
+    closed: bool,
+}
+
+// The indices stay below cap, even when cap is i64::MAX.
+fn advance(index: i64, cap: i64) -> i64 {
+    if index + 1 == cap {
+        return 0;
+    }
+    return index + 1;
+}
+
+/// A bounded FIFO. Only the holder of the ring lock may access the buffer
+/// through a shared borrow. No operation calls user code while holding it.
+pub linear struct Chan[T: Owned, A: Allocator] {
+    a: A,
+    ptr: *mut T,
+    cap: i64,
+    ring: Mutex[Ring],
+}
+
+impl[T: Owned, A: Allocator] Chan[T, A] {
+    /// Allocate a fixed number of slots. Capacity must be positive.
+    pub fn init(a: A, capacity: i64) -> Chan[T, A] ! ChanErr {
+        if capacity < 1 {
+            fail .bad_capacity;
+        }
+        let size = @sizeof(T);
+        if size != 0 && capacity > (1 << 62) / size {
+            fail .alloc(.bad_request);
+        }
+        let ptr = try a.alloc(capacity * size, @alignof(T));
+        return Chan[T, A].{
+            a: a,
+            ptr: ptr as *mut T,
+            cap: capacity,
+            ring: Mutex[Ring].init(@zero),
+        };
+    }
+
+    /// Enqueue immediately or return the original value. Closed takes
+    /// priority over full.
+    pub fn try_send(self: &Chan[T, A], value: T) -> void ! TrySendErr[T] {
+        var guard = self.ring.lock();
+        defer { guard.unlock(); }
+        let r = guard.get();
+        if r.closed {
+            fail .closed(value);
+        }
+        if r.len == self.cap {
+            fail .full(value);
+        }
+        unsafe("tail is an empty, aligned slot in the allocation and the guard excludes other accesses") {
+            @offset(self.ptr, r.tail).* = value;
+        }
+        r.tail = advance(r.tail, self.cap);
+        r.len += 1;
+    }
+
+    /// An open, empty channel returns .none. A closed channel returns
+    /// queued values in order and fails with .closed once drained.
+    pub fn try_recv(self: &Chan[T, A]) -> ?T ! TryRecvErr {
+        var guard = self.ring.lock();
+        defer { guard.unlock(); }
+        let r = guard.get();
+        if r.len == 0 {
+            if r.closed {
+                fail .closed;
+            }
+            return .none;
+        }
+        let value = unsafe("head holds a live T and the guard excludes other accesses until the slot is removed") {
+            @offset(self.ptr, r.head).*
+        };
+        r.head = advance(r.head, self.cap);
+        r.len -= 1;
+        return .some(value);
+    }
+
+    /// Stop accepting sends. Closing again has no effect.
+    pub fn close(self: &Chan[T, A]) -> void {
+        var guard = self.ring.lock();
+        guard.get().closed = true;
+        guard.unlock();
+    }
+
+    pub fn is_closed(self: &Chan[T, A]) -> bool {
+        var guard = self.ring.lock();
+        defer { guard.unlock(); }
+        return guard.get().closed;
+    }
+
+    pub fn len(self: &Chan[T, A]) -> i64 {
+        var guard = self.ring.lock();
+        defer { guard.unlock(); }
+        return guard.get().len;
+    }
+
+    pub fn capacity(self: &Chan[T, A]) -> i64 {
+        return self.cap;
+    }
+
+    /// Consume each queued value in FIFO order without holding a lock,
+    /// then free the buffer. The channel need not be closed first.
+    pub fn deinit_with[F: FnMut(T)](self: Chan[T, A], f: F) -> void {
+        let Chan[T, A].{ a, ptr, cap, ring } = self;
+        let r = ring.into_inner();
+        var head = r.head;
+        for _ in 0..r.len {
+            let value = unsafe("the channel is consumed and each of the len live slots moves out exactly once") {
+                @offset(ptr, head).*
+            };
+            head = advance(head, cap);
+            f(value);
+        }
+        unsafe("the buffer allocated by a with this size and alignment is empty and no longer accessible") {
+            a.free(ptr as *mut u8, cap * @sizeof(T), @alignof(T));
+        }
+    }
+}
+
+impl[T: Owned + Discard, A: Allocator] Chan[T, A] {
+    /// Discard any queued values and free the buffer.
+    pub fn deinit(self: Chan[T, A]) -> void {
+        let Chan[T, A].{ a, ptr, cap, ring: _ } = self;
+        unsafe("the channel owns this allocation from a, no access remains and every queued T is Discard") {
+            a.free(ptr as *mut u8, cap * @sizeof(T), @alignof(T));
+        }
+    }
+}
+
+// Moving a channel transfers both its values and its allocator. Sharing a
+// channel transfers values only by move under the lock; no &T escapes.
+unsafe impl[T: Owned + Send, A: Allocator + Send] Send for Chan[T, A] {}
+
+unsafe impl[T: Owned + Send, A: Allocator + Sync] Sync for Chan[T, A] {}
+
 static test_counter: Atomic[i64] = Atomic[i64].init(0);
 
 noinline fn add_with(a: &Atomic[i64], delta: i64, order: AtomicOrder) -> i64 {
@@ -498,4 +660,145 @@ test "tasks of one scope share a Mutex of a struct" {
     }
     let p = m.into_inner();
     @assert(p.a == 5 && p.b == -5);
+}
+
+test "Chan wraps, closes idempotently and drains in FIFO order" {
+    let q = try Chan[i64, Heap].init(@test_env().env.heap, 3);
+    defer { q.deinit(); }
+    @assert(q.capacity() == 3 && q.len() == 0 && !q.is_closed());
+    match q.try_recv() {
+        .ok(.none) => {}
+        else => { @panic("empty"); }
+    }
+    for i in 0..3 {
+        try q.try_send(i);
+    }
+    for i in 0..20 {
+        @assert(q.len() == 3);
+        match q.try_send(i + 3) {
+            .err(.full(v)) => { @assert(v == i + 3); }
+            else => { @panic("full"); }
+        }
+        @assert((try q.try_recv() orelse @panic("missing")) == i);
+        try q.try_send(i + 3);
+    }
+    q.close();
+    q.close();
+    @assert(q.is_closed() && q.len() == 3);
+    match q.try_send(23) {
+        .err(.closed(v)) => { @assert(v == 23); }
+        else => { @panic("closed takes priority over full"); }
+    }
+    for i in 20..23 {
+        @assert((try q.try_recv() orelse @panic("missing")) == i);
+    }
+    @assert(q.len() == 0);
+    match q.try_recv() {
+        .err(.closed) => {}
+        else => { @panic("drained"); }
+    }
+}
+
+test "Chan validates capacity before allocating and needs no extra space" {
+    var bytes: [1]u8 = @zero;
+    let pool = FixedBuf.init(&mut bytes[..]);
+    for n in -1..1 {
+        match Chan[u8, &FixedBuf].init(&pool, n) {
+            .err(.bad_capacity) => {}
+            else => { @panic("bad capacity"); }
+        }
+    }
+    match Chan[i64, &FixedBuf].init(&pool, (1 << 59) + 1) {
+        .err(.alloc(.bad_request)) => {}
+        else => { @panic("exceeds maximum request"); }
+    }
+    match Chan[i64, &FixedBuf].init(&pool, 1 << 59) {
+        .err(.alloc(.out_of_memory)) => {}
+        else => { @panic("valid but too large for pool"); }
+    }
+    @assert(pool.used() == 0);
+    let q = try Chan[u8, &FixedBuf].init(&pool, 1);
+    defer { q.deinit(); }
+    for i in 0..20 {
+        try q.try_send(@narrow(u8, i));
+        @assert((try q.try_recv() orelse @panic("empty")) as i64 == i);
+    }
+    try q.try_send(42);
+    @assert(pool.used() == 1);
+}
+
+fn enqueue[T: Owned](q: &Chan[T, Heap], value: T) {
+    match q.try_send(value) {
+        .ok(_) => {}
+        else => { @panic("expected a free slot"); }
+    }
+}
+
+linear struct Ticket {
+    id: i64,
+}
+
+fn redeem(ticket: Ticket) -> i64 {
+    let Ticket.{ id } = ticket;
+    return id;
+}
+
+test "Chan returns rejected linear values and consumes the wrapped remainder once" {
+    let q = try Chan[Ticket, Heap].init(@test_env().env.heap, 2);
+    enqueue(&q, Ticket.{ id: 1 });
+    enqueue(&q, Ticket.{ id: 2 });
+    let third = q.try_send(Ticket.{ id: 3 });
+    let received = q.try_recv() catch _ => { @panic("open"); };
+    @assert(redeem(received orelse @panic("empty")) == 1);
+    match third {
+        .err(.full(value)) => { enqueue(&q, value); }
+        else => { @panic("expected full"); }
+    }
+    q.close();
+    match q.try_send(Ticket.{ id: 4 }) {
+        .err(.closed(value)) => { @assert(redeem(value) == 4); }
+        else => { @panic("expected closed"); }
+    }
+    var order: i64 = 0;
+    q.deinit_with(
+        fn [&mut order](t: Ticket) { order.* = order.* * 10 + redeem(t); },
+    );
+    @assert(order == 23);
+}
+
+linear struct Signal {}
+
+test "Chan counts zero-sized linear elements even at maximum capacity" {
+    let q = try Chan[Signal, Heap].init(
+        @test_env().env.heap,
+        9223372036854775807,
+    );
+    for _ in 0..4 {
+        enqueue(&q, Signal.{});
+    }
+    let first = q.try_recv() catch _ => { @panic("open"); };
+    let Signal.{} = first orelse @panic("empty");
+    @assert(q.len() == 3);
+    var drained: i64 = 0;
+    q.deinit_with(
+        fn [&mut drained](s: Signal) {
+            let Signal.{} = s;
+            drained.* += 1;
+        },
+    );
+    @assert(drained == 3);
+}
+
+fn send_cell(q: &Chan[Cell[i64], Heap]) {
+    enqueue(q, Cell[i64].init(7));
+}
+
+test "Chan shares a queue of Send elements that are not Sync" {
+    let q = try Chan[Cell[i64], Heap].init(@test_env().env.heap, 1);
+    defer { q.deinit(); }
+    scope s {
+        spawn send_cell(&q) in s;
+    }
+    let item = try q.try_recv() orelse @panic("empty");
+    @assert(item.into_inner() == 7);
 }

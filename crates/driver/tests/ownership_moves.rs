@@ -412,6 +412,57 @@ fn known_number(flag: bool) {{
 }
 
 #[test]
+fn nested_enum_moves_discharge_only_the_selected_payload() {
+    let src = [
+        TOKEN,
+        "
+enum Rejected { full: Token, closed: Token }
+enum Event { sent, unsent: Rejected }
+
+fn recover(e: Event) {
+    match e {
+        .unsent(.full(t)) => { t.release(); }
+        .unsent(.closed(t)) => { t.release(); }
+        .sent => {}
+    }
+}
+
+fn incomplete(e: Event) {
+    match e {
+        .unsent(.full(t)) => { t.release(); }
+        else => {}
+    }
+}
+
+fn one_path_only(pending: Event, check: bool) {
+    if check {
+        match pending {
+            .unsent(.full(t)) => { t.release(); }
+            .unsent(.closed(t)) => { t.release(); }
+            .sent => {}
+        }
+    }
+}
+
+fn untouched_result() {
+    let r: Result[?Token, i64] = .ok(.none);
+    _ = &r;
+}
+",
+    ]
+    .concat();
+    expect(
+        "nested-variants",
+        &src,
+        &[
+            "E1003 `e` is not consumed; no consuming function `e` scope_end=`}`",
+            "E1003 `pending` is not consumed; no consuming function `pending` scope_end=`}`",
+            "E1003 `r` is not consumed; no consuming function `r` scope_end=`}`",
+        ],
+    );
+}
+
+#[test]
 fn an_unseen_optional_field_can_still_hold_a_token() {
     let src = format!(
         "{TOKEN}

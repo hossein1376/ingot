@@ -2087,6 +2087,11 @@ impl<'p> Codegen<'p> {
     }
 }
 
+// Large aggregate loads and stores expand into one operation per field or
+// element in LLVM's unoptimized pipeline, exhausting the stack on byte buffers.
+// Keep these transfers in memory without changing the ABI.
+const BULK_BYTES: u64 = 256;
+
 impl<'a, 'p> FnGen<'a, 'p> {
     fn emit(&mut self, line: impl Into<String>) {
         self.blocks[self.cur].lines.push(line.into());
@@ -2228,9 +2233,13 @@ impl<'a, 'p> FnGen<'a, 'p> {
                         if size > 16 {
                             let a = format!("%arg{arg}");
                             arg += 1;
-                            let v = self.fresh_tmp();
-                            self.emit(format!("{v} = load {ll}, ptr {a}"));
-                            self.emit(format!("store {ll} {v}, ptr %l{local}"));
+                            if size >= BULK_BYTES {
+                                self.move_bytes(&a, &format!("%l{local}"), size);
+                            } else {
+                                let v = self.fresh_tmp();
+                                self.emit(format!("{v} = load {ll}, ptr {a}"));
+                                self.emit(format!("store {ll} {v}, ptr %l{local}"));
+                            }
                         } else if size > 0 {
                             let first = format!("%arg{arg}");
                             arg += 1;
@@ -2615,34 +2624,75 @@ impl<'a, 'p> FnGen<'a, 'p> {
             }
             return Ok(());
         }
-        let (v, ll) = self.rvalue(value, ty)?;
-        let addr = self.place_addr(place)?;
-        // LLVM can expand an aggregate zero store into one store per element.
-        // Beyond 16 bytes (one wide store), clear direct [N]u8 buffers in place.
-        // Their element count is exactly their byte size, with no padding.
-        if let Rvalue::Use(Operand::Const(Const::Zero { ty: source, .. })) = value
-            && self.cg.resolve_ty(*source) == resolved
-            && let Shape::Array { elem, len } = self.cg.types[&resolved].shape
-            && len > 16
-            && matches!(
-                self.cg.program.decls.types.kind(elem),
-                TyKind::Int(IntTy::U8)
-            )
+        if let Rvalue::Use(op) = value
+            && let Some((size, _)) = self.bulk_layout(op, resolved)?
         {
-            self.cg
-                .externs
-                .entry("llvm.memset.p0.i64".into())
-                .or_insert_with(|| {
-                    "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg) nounwind".into()
-                });
-            self.emit(format!(
-                "call void @llvm.memset.p0.i64(ptr {addr}, i8 0, i64 {len}, i1 false)"
-            ));
+            let addr = self.place_addr(place)?;
+            self.store_bulk(op, &addr, size)?;
         } else {
+            let (v, ll) = self.rvalue(value, ty)?;
+            let addr = self.place_addr(place)?;
             self.emit(format!("store {ll} {v}, ptr {addr}"));
         }
         self.note_variant(place, value);
         Ok(())
+    }
+
+    /// Direct moves and typed zero initializers can use the layout byte
+    /// size when source and destination have exactly the same representation.
+    /// Keep the smaller threshold for direct byte array clears.
+    fn bulk_layout(&mut self, op: &Operand, ty: TypeId) -> Result<Option<(u64, u64)>, BuildError> {
+        if !matches!(op, Operand::Place(..) | Operand::Const(Const::Zero { .. })) {
+            return Ok(None);
+        }
+        let ty = self.cg.resolve_ty(ty);
+        let Some((size, align)) = self.cg.aggregate_size(ty)? else {
+            return Ok(None);
+        };
+        let clear_bytes = matches!(op, Operand::Const(_))
+            && matches!(self.cg.types[&ty].shape, Shape::Array { elem, len }
+                if len > 16 && matches!(self.cg.program.decls.types.kind(elem), TyKind::Int(IntTy::U8)));
+        Ok(
+            ((size >= BULK_BYTES || clear_bytes) && self.operand_ty(op)? == ty)
+                .then_some((size, align)),
+        )
+    }
+
+    fn store_bulk(&mut self, op: &Operand, dst: &str, size: u64) -> Result<(), BuildError> {
+        match op {
+            Operand::Place(place, _) => {
+                let src = self.place_addr(place)?;
+                self.move_bytes(&src, dst, size);
+            }
+            Operand::Const(Const::Zero { .. }) => self.clear_bytes(dst, size),
+            _ => unreachable!("bulk_layout accepts only places and typed zero"),
+        }
+        Ok(())
+    }
+
+    fn clear_bytes(&mut self, dst: &str, size: u64) {
+        self.cg
+            .externs
+            .entry("llvm.memset.p0.i64".into())
+            .or_insert_with(|| {
+                "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg) nounwind".into()
+            });
+        self.emit(format!(
+            "call void @llvm.memset.p0.i64(ptr {dst}, i8 0, i64 {size}, i1 false)"
+        ));
+    }
+
+    // Assignments can alias, including a copy back into the same place.
+    fn move_bytes(&mut self, src: &str, dst: &str, size: u64) {
+        self.cg
+            .externs
+            .entry("llvm.memmove.p0.p0.i64".into())
+            .or_insert_with(|| {
+                "declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg) nounwind".into()
+            });
+        self.emit(format!(
+            "call void @llvm.memmove.p0.p0.i64(ptr {dst}, ptr {src}, i64 {size}, i1 false)"
+        ));
     }
 
     /// Keeps `known_variants` current after `place = value`: a local set to a variant
@@ -6609,6 +6659,28 @@ impl<'a, 'p> FnGen<'a, 'p> {
         Ok(())
     }
 
+    fn abi_operand(
+        &mut self,
+        op: &Operand,
+        pty: TypeId,
+        abi_types: &mut Vec<String>,
+        values: &mut Vec<String>,
+    ) -> Result<(), BuildError> {
+        if let Some((size, align)) = self.bulk_layout(op, pty)? {
+            // The indirect aggregate ABI takes a private snapshot. Never
+            // substitute a pointer into the caller's own live storage.
+            let ll = self.cg.llvm_ty(pty)?;
+            let slot = self.alloca(&ll, align);
+            self.store_bulk(op, &slot, size)?;
+            abi_types.push("ptr".to_string());
+            values.push(slot);
+            Ok(())
+        } else {
+            let (v, vll) = self.value(op)?;
+            self.abi_arg(v, vll, pty, abi_types, values)
+        }
+    }
+
     fn lower_call_args(
         &mut self,
         params: &[TypeId],
@@ -6620,8 +6692,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
             let op = args
                 .get(i)
                 .ok_or_else(|| BuildError::Internal("a call with too few arguments".to_string()))?;
-            let (v, vll) = self.value(op)?;
-            self.abi_arg(v, vll, *pty, &mut abi_types, &mut values)?;
+            self.abi_operand(op, *pty, &mut abi_types, &mut values)?;
         }
         Ok((abi_types, values))
     }
@@ -6849,8 +6920,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
             let op = args.get(i - 1).ok_or_else(|| {
                 BuildError::Internal("a closure call with too few arguments".to_string())
             })?;
-            let (v, vll) = self.value(op)?;
-            self.abi_arg(v, vll, *pty, &mut abi_types, &mut values)?;
+            self.abi_operand(op, *pty, &mut abi_types, &mut values)?;
         }
         self.emit_call(
             &global_ref(&symbol),

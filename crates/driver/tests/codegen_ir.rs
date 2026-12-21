@@ -299,6 +299,30 @@ fn large_byte_array_zeroes_lower_to_a_single_memset_per_assignment() {
 }
 
 #[test]
+fn large_indirect_arguments_stay_in_memory_through_generic_calls() {
+    let ir = ir_of("byte_zero.ingot");
+    let boxed = function_of(&ir, "boxed");
+    assert!(boxed.contains("call void @llvm.memset."), "{boxed}");
+    assert!(boxed.contains("call void @llvm.memmove."), "{boxed}");
+    // Follow the type of the caller's cleared argument through Box.init
+    // and write_value. A single full-width load/store anywhere on this
+    // path can blow the native stack in the fast pipeline.
+    let ty = ir
+        .lines()
+        .find_map(|line| line.strip_suffix(" = type [49152 x i8]"))
+        .unwrap();
+    let buffers = ir
+        .lines()
+        .find_map(|line| {
+            let (name, fields) = line.split_once(" = type { ")?;
+            fields.starts_with(&format!("{ty}, ")).then_some(name)
+        })
+        .unwrap();
+    assert!(!ir.contains(&format!("load {buffers},")));
+    assert!(!ir.contains(&format!("store {buffers} ")));
+}
+
+#[test]
 fn only_a_break_reaches_the_end_of_an_unconditional_loop() {
     // An extra return without a value or result payload would fail IR emission.
     let ir = ir_of("terminal_loop.ingot");

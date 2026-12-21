@@ -12,7 +12,7 @@ The following modules have implementations.
 | [list](../../std/list.ingot) and [str](../../std/str.ingot) | Allocator-backed `List` and `Str` |
 | [text](text.md) | UTF-8 validation and scalar encoding, decimal conversion for `i64` and finite `f64` |
 | [hash](hash.md) | Allocation-free 64-bit hashing, byte keys and native structural `Hash` methods |
-| [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex` and `Guard` |
+| [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex`, `Guard` and [nonblocking `Chan` operations](sync.md#6-chant-a) |
 | [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
 | [io](../../std/io.ingot) | Synchronous standard streams through `Reader.read` and `Writer.write_all` |

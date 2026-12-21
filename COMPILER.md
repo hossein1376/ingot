@@ -18,7 +18,7 @@ The compiler currently checks `aarch64-macos-m4`, `x86_64-linux-znver4` and
 implements B4 vector arithmetic, masks and loads, B5 sequential and SIMD kernel
 dispatch and reductions, and `std.par.Split` and deterministic `map_reduce` on the
 inline runtime. The [conformance passing list](conformance/README.md) contains all
-806 cases. The M4 runtime supports [standard input](docs/std/plan.md#standard-input),
+809 cases. The M4 runtime supports [standard input](docs/std/plan.md#standard-input),
 [standard output and formatting](docs/std/plan.md#standard-output-and-formatting),
 text conversions and hashing.
 
@@ -584,7 +584,8 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R2a | Sonnet | Atomics in the back end: every `@atomic_*` builtin and `@fence`, typed orders (a constant order is one instruction, a variable one a branch over its values); a `static` whose type contains a `Cell` as a writable global | done (2983f3e) |
 | R2b | Sonnet | The inline scheduler (`sched.md` stage 1) and its compiler side: `rt`'s `scope_enter`, `task_spawn`, `task_join`, `scope_wait`, cancellation, `par_for_range` and `start_tasks`; `std.task`'s `Scope` and `Task.join`; spawn thunks and the `par for` chunk function (a range or a slice) in the back end | done (f34564f) |
 | R2c | Haiku | `Mutex` and `Guard` (a contended lock runs pending records, then traps T13). Fixed cost reporting for locks and `Task.join`. `RwLock`, `Once` and `WaitGroup` wait for R3 (*user*) | done (9b74e43) |
-| R3, R4 | — | Parking (stacks, switch, wait queues, `select`, `Chan`, timers, `--seed`, T11, T13); workers and `exec.par` | new concurrency run tests |
+| R2 inline channels | — | Bounded `Chan` with `try_send`, `try_recv`, close and cleanup of linear values | [Owned Base64 blocks](examples/b64/blocks.ingot) and [channel transfer](conformance/concurrency/channel_transfer.ingot) |
+| R3, R4 | — | Parking (stacks, switch, wait queues, `select`, blocking `Chan` operations, timers, `--seed`, T11, T13); workers and `exec.par` | new concurrency run tests |
 | R5 standard output | — | Synchronous writers for stdout and stderr, scalar and structural formatting, integer radices and hex bytes | [JSON CLI](crates/driver/tests/cli.rs) and [formatting tests](crates/driver/tests/test_cmd.rs) |
 | R5 standard input | — | Synchronous reads into a mutable byte slice and buffered input for `jsonfmt -` | [CLI tests](crates/driver/tests/cli.rs) and [short reads and interruptions](crates/driver/tests/test_cmd.rs) |
 | R5 text conversions | — | UTF-8 validation and encoding, signed decimal integers and finite binary64 parsing and printing | [`std.text`](std/text.ingot), [JSON library](packages/json/README.md) and [external client](conformance/programs/json_client/main.ingot) |

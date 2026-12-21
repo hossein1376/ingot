@@ -1,3 +1,6 @@
+import b64_cli.blocks.Mode;
+import b64_cli.blocks.raw_size;
+import b64_cli.blocks.text_size;
 import base64.decode;
 import base64.encode;
 import std.Env;
@@ -5,11 +8,6 @@ import std.io.ReadErr;
 import std.io.Reader;
 import std.io.WriteErr;
 import std.mem.eq;
-
-copy enum Mode {
-    encode,
-    decode,
-}
 
 fn options(args: [][]u8) -> ?Mode {
     if args.len < 2 || (args.len == 2 && eq(args[1], "-")) {
@@ -95,8 +93,8 @@ fn stream(
 }
 
 fn run(env: &Env, mode: Mode) -> void ! StreamErr {
-    var raw: [49152]u8 = @zero;
-    var text: [65536]u8 = @zero;
+    var raw: [raw_size]u8 = @zero;
+    var text: [text_size]u8 = @zero;
     match mode {
         .encode => { try stream(env, mode, &mut raw[..], &mut text[..]); }
         .decode => { try stream(env, mode, &mut text[..], &mut raw[..]); }

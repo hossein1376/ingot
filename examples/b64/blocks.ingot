@@ -1,0 +1,182 @@
+import base64.CodecErr;
+import base64.decode;
+import base64.encode;
+import std.mem.Box;
+import std.mem.Heap;
+import std.sync.Chan;
+import std.sync.TrySendErr;
+
+pub(pkg) const raw_size: i64 = 48 * 1024;
+pub(pkg) const text_size: i64 = 64 * 1024;
+
+pub(pkg) copy enum Mode {
+    encode,
+    decode,
+}
+
+// The two arrays stay in one allocation. Only the owning box and the
+// lengths or error travel between the reader, transform and writer.
+struct Buffers {
+    raw: [raw_size]u8,
+    text: [text_size]u8,
+}
+
+type Block = Box[Buffers, Heap];
+
+linear struct Job {
+    block: Block,
+    mode: Mode,
+    used: i64,
+}
+
+linear struct Completion {
+    block: Block,
+    written: Result[i64, CodecErr],
+}
+
+type Work = Chan[Job, Heap];
+type Results = Chan[Completion, Heap];
+
+enum Step {
+    empty,
+    drained,
+    sent,
+    unsent: TrySendErr[Completion],
+}
+
+// Process at most one job. The caller can retry a full result queue
+// without running the codec again, or reclaim the block on shutdown.
+fn step(work: &Work, results: &Results) -> Step {
+    let next = work.try_recv() catch _ => { return .drained; };
+    let job = next orelse { return .empty; };
+    let Job.{ block: owned, mode, used } = job;
+    var block = owned;
+    let b = block.get_mut();
+    let written = match mode {
+        .encode => encode(&b.raw[..used], &mut b.text[..]),
+        .decode => decode(&b.text[..used], &mut b.raw[..]),
+    };
+    results.try_send(Completion.{ block: block, written: written }) catch e => {
+        return .unsent(e);
+    };
+    return .sent;
+}
+
+fn submit(work: &Work, block: Block, mode: Mode, used: i64) {
+    match work.try_send(Job.{ block: block, mode: mode, used: used }) {
+        .ok(_) => {}
+        else => { @panic("expected work slot"); }
+    }
+}
+
+fn discard_job(job: Job) {
+    let Job.{ block, mode: _, used: _ } = job;
+    block.deinit();
+}
+
+fn discard_completion(c: Completion) {
+    let Completion.{ block, written } = c;
+    match written {
+        .ok(_) => {}
+        .err(_) => {}
+    }
+    block.deinit();
+}
+
+fn take(results: &Results) -> Completion {
+    let next = results.try_recv() catch _ => { @panic("closed results"); };
+    return next orelse @panic("missing completion");
+}
+
+test "one boxed block cycles through both channel directions without copying" {
+    let heap = @test_env().env.heap;
+    let work = try Work.init(heap, 1);
+    defer { work.deinit_with(discard_job); }
+    let results = try Results.init(heap, 1);
+    defer { results.deinit_with(discard_completion); }
+
+    var block = try Block.init(heap, @zero);
+    let address = block.get() as *Buffers;
+    for i in 0..64 {
+        let n = if i == 0 { raw_size } else { i };
+        block.get_mut().raw[n - 1] = @narrow(u8, i + 1);
+        submit(&work, block, .encode, n);
+        scope s {
+            let worker = spawn step(&work, &results) in s;
+            match worker.join() {
+                .sent => {}
+                else => { @panic("expected successful encode"); }
+            }
+        }
+        let Completion.{ block: encoded, written } = take(&results);
+        let size = written catch _ => { @panic("encode failed"); };
+        @assert(size == (n + 2) / 3 * 4);
+        var back = encoded;
+        back.get_mut().raw[n - 1] = 0;
+        submit(&work, back, .decode, size);
+        match step(&work, &results) {
+            .sent => {}
+            else => { @panic("expected successful decode"); }
+        }
+        let Completion.{ block: decoded, written: len } = take(&results);
+        @assert((len catch _ => -1) == n);
+        block = decoded;
+        @assert(block.get() as *Buffers == address);
+        @assert(block.get().raw[n - 1] == @narrow(u8, i + 1));
+    }
+    block.deinit();
+}
+
+test "a full or closed results channel returns the completed block to its owner" {
+    let heap = @test_env().env.heap;
+    let work = try Work.init(heap, 1);
+    defer { work.deinit_with(discard_job); }
+    let results = try Results.init(heap, 1);
+    defer { results.deinit_with(discard_completion); }
+    match step(&work, &results) {
+        .empty => {}
+        else => { @panic("expected no work"); }
+    }
+    // Occupy the only output slot, then decode malformed input. Both the
+    // codec error and the original allocation must survive backpressure.
+    submit(&work, try Block.init(heap, @zero), .encode, 1);
+    match step(&work, &results) {
+        .sent => {}
+        else => { @panic("expected first completion"); }
+    }
+    let block = try Block.init(heap, @zero);
+    let address = block.get() as *Buffers;
+    submit(&work, block, .decode, 4);
+    match step(&work, &results) {
+        .unsent(.full(done)) => {
+            discard_completion(take(&results));
+            match results.try_send(done) {
+                .ok(_) => {}
+                else => { @panic("retry failed"); }
+            }
+        }
+        else => { @panic("expected full"); }
+    }
+    let Completion.{ block: recovered, written } = take(&results);
+    @assert(recovered.get() as *Buffers == address);
+    match written {
+        .err(.invalid(i)) => { @assert(i == 0); }
+        else => { @panic("missing codec error"); }
+    }
+    submit(&work, recovered, .encode, 2);
+    work.close();
+    results.close();
+    match step(&work, &results) {
+        .unsent(.closed(done)) => {
+            let Completion.{ block: last, written: n } = done;
+            @assert(last.get() as *Buffers == address);
+            @assert((n catch _ => -1) == 4);
+            last.deinit();
+        }
+        else => { @panic("expected closed"); }
+    }
+    match step(&work, &results) {
+        .drained => {}
+        else => { @panic("expected closed and drained"); }
+    }
+}
