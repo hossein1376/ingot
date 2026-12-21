@@ -1095,6 +1095,87 @@ fn bytehist_cli_counts_every_byte_in_all_modes_and_both_pipelines() {
 }
 
 #[test]
+fn b64_cli_streams_blocks_and_rejects_noncanonical_input_in_both_pipelines() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/b64");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("b64-cli");
+    let exe = dir.join("b64");
+    let file = dir.join("input");
+    let run = |args: &[&str], bytes: &[u8]| {
+        fs::write(&file, bytes).unwrap();
+        Command::new(&exe)
+            .args(args)
+            .stdin(fs::File::open(&file).unwrap())
+            .output()
+            .unwrap()
+    };
+    // Two distinct full blocks and a padded tail. Use known encodings so
+    // neither direction depends on the other to compute the expected output.
+    let groups = 16 * 1024;
+    let mut raw = b"\x00\xff\x80".repeat(groups);
+    raw.extend(b"\xfb\xef\xff".repeat(groups));
+    raw.extend_from_slice(b"\xfe\x01");
+    let mut encoded = b"AP+A".repeat(groups);
+    encoded.extend(b"++//".repeat(groups));
+    encoded.extend_from_slice(b"/gE=");
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        expect_filter(pipe_through(&exe, b""), 0, b"", "");
+        expect_filter(pipe_through(&exe, b"f"), 0, b"Zg==", "");
+        expect_filter(run(&["-"], &raw), 0, &encoded, "");
+        expect_filter(run(&["--decode", "-"], &encoded), 0, &raw, "");
+        expect_filter(run(&["--decode"], b""), 0, b"", "");
+
+        let invalid = |bytes: &[u8], at: usize, prefix: &[u8]| {
+            expect_filter(
+                run(&["--decode"], bytes),
+                1,
+                prefix,
+                &format!("b64: invalid base64 at byte {at}\n"),
+            );
+        };
+        invalid(b"YQ=", 3, b"");
+        invalid(b"YQ=A", 3, b"");
+        invalid(b"YWJj\n", 4, b"");
+        invalid(b"YR==", 1, b"");
+        invalid(b"YWJ=", 2, b"");
+        // A full encoded block ending in padding must wait for EOF.
+        let mut padded = b"YWFh".repeat(groups - 1);
+        padded.extend_from_slice(b"YQ==");
+        expect_filter(
+            run(&["--decode"], &padded),
+            0,
+            &vec![b'a'; 3 * groups - 2],
+            "",
+        );
+        padded.extend_from_slice(b"Yg==");
+        invalid(&padded, 4 * groups, b"");
+        // A later error reports a stream offset and preserves complete output.
+        let mut late = b"YWJj".repeat(groups);
+        late.extend_from_slice(b"YR==");
+        invalid(&late, 4 * groups + 1, &b"abc".repeat(groups));
+
+        for args in [
+            &["file"][..],
+            &["--unknown"],
+            &["-", "--decode"],
+            &["--decode", "--decode"],
+            &["--decode", "-", "-"],
+        ] {
+            let bad = Command::new(&exe)
+                .args(args)
+                .stdin(fs::File::create(dir.join("write-only")).unwrap())
+                .output()
+                .unwrap();
+            expect_filter(bad, 4, b"", "usage: b64 [--decode] [-]\n");
+        }
+        check_filter_stream_errors("b64", &exe, &dir, &file);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn simd_dispatch_reports_unsupported_vector_elements() {
     let dir = package(
         "simd-elements",

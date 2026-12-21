@@ -19,8 +19,9 @@ reading. For runnable examples, see
 [the JSON formatter](examples/jsonfmt/main.ingot),
 [the line counter](examples/linefreq/main.ingot),
 [the PCM analyzer](examples/pcmstat/main.ingot),
-[the grayscale blur filter](examples/pgmblur/main.ingot) and
-[the byte histogram CLI](examples/bytehist/main.ingot).
+[the grayscale blur filter](examples/pgmblur/main.ingot),
+[the byte histogram CLI](examples/bytehist/main.ingot) and
+[the Base64 codec](examples/b64/main.ingot).
 
 ```ingot
 import std.Env;
@@ -305,6 +306,30 @@ target/release/ingot test packages/bytehist
 target/release/ingot test --opt packages/bytehist
 target/release/ingot test examples/bytehist
 target/release/ingot test --opt examples/bytehist
+```
+
+The [`b64` CLI](examples/b64/main.ingot) encodes binary stdin as standard
+Base64 without line breaks. Use `--decode` to recover the original bytes.
+Decoding requires canonical padding and rejects whitespace, including a
+trailing newline.
+
+```sh
+target/release/ingot build examples/b64 -o target/b64
+printf 'Ingot' | target/b64
+# SW5nb3Q=
+printf 'SW5nb3Q=' | target/b64 --decode
+# Ingot
+```
+
+See the [streaming and error behavior](packages/base64/README.md#command-line-use),
+[slice API](packages/base64/README.md#using-the-library) and
+[scalar benchmark](packages/base64/README.md#benchmark).
+
+```sh
+target/release/ingot test packages/base64
+target/release/ingot test --opt packages/base64
+target/release/ingot test examples/b64
+target/release/ingot test --opt examples/b64
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

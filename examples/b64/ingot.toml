@@ -1,0 +1,4 @@
+name = "b64_cli"
+
+[deps]
+base64 = { path = "../../packages/base64" }

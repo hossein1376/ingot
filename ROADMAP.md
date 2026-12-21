@@ -446,6 +446,20 @@ runs](packages/bytehist/README.md#benchmark), scalar had the lowest median
 on both large inputs and remains the default. All three modes currently
 run on one thread.
 
+## `b64` phase 1. Scalar codec and streaming CLI
+
+The [Base64 library](packages/base64/main.ingot) encodes and strictly
+decodes caller-provided slices. The [CLI](examples/b64/main.ingot) reuses
+48 KiB of raw storage and 64 KiB of encoded storage. Full blocks can
+stream before EOF. A padded block waits for EOF so trailing data is
+rejected even across a block boundary.
+
+[Driver tests](crates/driver/tests/cli.rs) exercise binary data, padding,
+absolute error offsets and stream failures in both native modes. The
+[scalar baseline](packages/base64/README.md#benchmark) measures both
+directions against independent Python output. The next step is to move
+owned buffers through a bounded channel, including recovery on failed sends.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

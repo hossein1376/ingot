@@ -1,0 +1,128 @@
+/// An undersized destination is unchanged. Invalid input may leave a
+/// decoded prefix. Offsets count bytes from zero, with src.len at EOF.
+pub copy enum CodecErr {
+    no_space,
+    invalid: i64,
+}
+
+const alphabet: []u8 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+// Use a single source for the alphabet and build the inverse at compile time.
+// Padding is handled separately from the 64 data symbols.
+fn inverse() -> [256]u8 {
+    var table: [256]u8 = @zero;
+    for i in 0..table.len {
+        table[i] = 255;
+    }
+    for i in 0..alphabet.len {
+        table[alphabet[i] as i64] = @narrow(u8, i);
+    }
+    return table;
+}
+
+static values: [256]u8 = inverse();
+
+/// Encode src with the standard alphabet and '=' padding, without line
+/// breaks. Return the number of bytes written to the start of dst.
+pub fn encode(src: []u8, dst: []mut u8) -> i64 ! CodecErr {
+    // Compare group counts so even the largest slice can't overflow.
+    let groups = src.len / 3 + if src.len % 3 == 0 { 0 } else { 1 };
+    if groups > dst.len / 4 {
+        fail .no_space;
+    }
+    var i: i64 = 0;
+    var j: i64 = 0;
+    while src.len - i >= 3 {
+        let a = src[i];
+        let b = src[i + 1];
+        let c = src[i + 2];
+        dst[j] = alphabet[(a >> 2) as i64];
+        dst[j + 1] = alphabet[(((a & 3) << 4) | (b >> 4)) as i64];
+        dst[j + 2] = alphabet[(((b & 15) << 2) | (c >> 6)) as i64];
+        dst[j + 3] = alphabet[(c & 63) as i64];
+        i += 3;
+        j += 4;
+    }
+    if i < src.len {
+        let a = src[i];
+        let two = i + 1 < src.len;
+        let b: u8 = if two { src[i + 1] } else { 0 };
+        dst[j] = alphabet[(a >> 2) as i64];
+        dst[j + 1] = alphabet[(((a & 3) << 4) | (b >> 4)) as i64];
+        dst[j + 2] = if two { alphabet[((b & 15) << 2) as i64] } else { '=' };
+        dst[j + 3] = '=';
+        j += 4;
+    }
+    return j;
+}
+
+/// Decode canonical, padded standard Base64. Reject whitespace, trailing
+/// data and nonzero unused bits. Return the number of bytes written.
+/// Destination capacity is checked before validating the alphabet.
+pub fn decode(src: []u8, dst: []mut u8) -> i64 ! CodecErr {
+    var need = src.len / 4 * 3;
+    if src.len >= 4 && src.len % 4 == 0 && src[src.len - 1] == '=' {
+        need -= if src[src.len - 2] == '=' { 2 } else { 1 };
+    }
+    if need > dst.len {
+        fail .no_space;
+    }
+    var i: i64 = 0;
+    var j: i64 = 0;
+    while src.len - i >= 4 {
+        let a = values[src[i] as i64];
+        let b = values[src[i + 1] as i64];
+        let c = values[src[i + 2] as i64];
+        let d = values[src[i + 3] as i64];
+        if (a | b | c | d) == 255 {
+            break;
+        }
+        dst[j] = (a << 2) | (b >> 4);
+        dst[j + 1] = (b << 4) | (c >> 2);
+        dst[j + 2] = (c << 6) | d;
+        i += 4;
+        j += 3;
+    }
+    if i == src.len {
+        return j;
+    }
+
+    // Only a padded quartet can remain. Check each byte in order so that
+    // a malformed byte before a truncated ending still gets its own offset.
+    let a = try sextet(src, i);
+    let b = try sextet(src, i + 1);
+    if i + 2 == src.len {
+        fail .invalid(i + 2);
+    }
+    let one = src[i + 2] == '=';
+    let c: u8 = if one { 0 } else { try sextet(src, i + 2) };
+    if i + 3 == src.len || src[i + 3] != '=' {
+        fail .invalid(i + 3);
+    }
+    if one && (b & 15) != 0 {
+        fail .invalid(i + 1);
+    }
+    if !one && (c & 3) != 0 {
+        fail .invalid(i + 2);
+    }
+    if i + 4 != src.len {
+        fail .invalid(i + 4);
+    }
+    dst[j] = (a << 2) | (b >> 4);
+    if one {
+        return j + 1;
+    }
+    dst[j + 1] = (b << 4) | (c >> 2);
+    return j + 2;
+}
+
+fn sextet(src: []u8, at: i64) -> u8 ! CodecErr {
+    if at == src.len {
+        fail .invalid(at);
+    }
+    let value = values[src[at] as i64];
+    if value == 255 {
+        fail .invalid(at);
+    }
+    return value;
+}

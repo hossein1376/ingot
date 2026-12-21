@@ -1114,26 +1114,9 @@ fn pcmstat_cli_tests_the_overflow_diagnostic_in_both_pipelines() {
     }
 }
 
-#[test]
-fn pgmblur_runs_its_stream_and_cli_tests_in_both_pipelines() {
+fn check_package_tests(sources: &[(&str, i64)]) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for (source, minimum) in [("packages/pgmblur", 7), ("examples/pgmblur", 2)] {
-        for opt in BOTH {
-            let run = ingot_test(&root.join(source), &[], opt);
-            assert_eq!(
-                run.code, 0,
-                "{source} opt={opt}: {}{}",
-                run.stdout, run.stderr
-            );
-            assert!(int(run.summary(), "passed") >= minimum, "{}", run.stdout);
-        }
-    }
-}
-
-#[test]
-fn bytehist_runs_its_counting_merge_and_cli_tests_in_both_pipelines() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for (source, minimum) in [("packages/bytehist", 7), ("examples/bytehist", 2)] {
+    for &(source, minimum) in sources {
         for opt in BOTH {
             let run = ingot_test(&root.join(source), &[], opt);
             assert_eq!(
@@ -1145,6 +1128,21 @@ fn bytehist_runs_its_counting_merge_and_cli_tests_in_both_pipelines() {
             assert_eq!(int(run.summary(), "failed"), 0, "{}", run.stdout);
         }
     }
+}
+
+#[test]
+fn pgmblur_runs_its_stream_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/pgmblur", 7), ("examples/pgmblur", 2)]);
+}
+
+#[test]
+fn bytehist_runs_its_counting_merge_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/bytehist", 7), ("examples/bytehist", 2)]);
+}
+
+#[test]
+fn b64_runs_its_codec_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/base64", 5), ("examples/b64", 2)]);
 }
 
 #[test]

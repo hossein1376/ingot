@@ -1,0 +1,97 @@
+import base64.decode;
+import base64.encode;
+import std.mem.eq;
+
+fn pair(raw: []u8, text: []u8) {
+    var out: [8]u8 = @zero;
+    let n = encode(raw, &mut out[..text.len]) catch _ => { @panic("encode"); };
+    @assert(n == text.len && eq(&out[..n], text));
+    let m = decode(text, &mut out[..raw.len]) catch _ => { @panic("decode"); };
+    @assert(m == raw.len && eq(&out[..m], raw));
+}
+
+test "standard vectors fit exactly including empty and padded tails" {
+    pair("", "");
+    pair("f", "Zg==");
+    pair("fo", "Zm8=");
+    pair("foo", "Zm9v");
+    pair("foob", "Zm9vYg==");
+    pair("fooba", "Zm9vYmE=");
+    pair("foobar", "Zm9vYmFy");
+    pair("\xfb\xff\xff", "+///");
+    pair("\0\xff", "AP8=");
+}
+
+test "all byte values round trip through different group boundaries" {
+    var input: [256]u8 = @zero;
+    var text: [344]u8 = @zero;
+    var output: [256]u8 = @zero;
+    for i in 0..input.len {
+        input[i] = @narrow(u8, i);
+    }
+    for size in 0..257 {
+        let n = try encode(&input[..size], &mut text[..]);
+        @assert(n == (size + 2) / 3 * 4);
+        let m = try decode(&text[..n], &mut output[..size]);
+        @assert(m == size && eq(&output[..m], &input[..size]));
+    }
+}
+
+test "short destinations stay unchanged and excess space stays untouched" {
+    var out: [9]u8 = @zero;
+    match encode("foob", &mut out[..7]) {
+        .err(.no_space) => {}
+        else => { @panic("short encode"); }
+    }
+    match decode("Zm9vYg==", &mut out[..3]) {
+        .err(.no_space) => {}
+        else => { @panic("short decode"); }
+    }
+    for byte in &out[..] {
+        @assert(byte == 0);
+    }
+    @assert(try encode("foob", &mut out[..]) == 8);
+    @assert(eq(&out[..], "Zm9vYg==\0"));
+    @assert(try decode("Zm9vYg==", &mut out[..]) == 4);
+    @assert(eq(&out[..], "foobYg==\0"));
+}
+
+fn invalid(text: []u8, at: i64) {
+    var out: [16]u8 = @zero;
+    match decode(text, &mut out[..]) {
+        .err(.invalid(i)) => { @assert(i == at); }
+        else => { @panic("expected invalid input"); }
+    }
+}
+
+test "bad bytes and truncated or misplaced padding have exact offsets" {
+    invalid("A", 1);
+    invalid("AA", 2);
+    invalid("AAA", 3);
+    invalid("AA=", 3);
+    invalid("AAAAAA=", 7);
+    invalid("!A", 0);
+    invalid("A\nAA", 1);
+    invalid("AA A", 2);
+    invalid("AAA\t", 3);
+    invalid("AAAA\r\n", 4);
+    invalid("A-A_", 1);
+    invalid("AA_A", 2);
+    invalid("A\0AA", 1);
+    invalid("AAAA\xff", 4);
+    invalid("=AAA", 0);
+    invalid("A===", 1);
+    invalid("AA=A", 3);
+    invalid("AAA==", 4);
+    invalid("AA==AAAA", 4);
+    invalid("AAAAAAA=\n", 8);
+}
+
+test "nonzero unused bits point to the offending sextet" {
+    invalid("AB==", 1);
+    invalid("AP==", 1);
+    invalid("AAB=", 2);
+    invalid("AAD=", 2);
+    invalid("AAAA//==", 5);
+    invalid("AAAA///=", 6);
+}
