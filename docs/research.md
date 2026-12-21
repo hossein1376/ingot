@@ -3,6 +3,9 @@
 Facts that the specification depends on. Sections 1 to 3 link every number to a source;
 those sources were read on 2026-11-11. Section 4 lists what the specification currently
 states from general knowledge and still needs a source or a measurement on the machine.
+The M4 Pro and Ryzen 7 7800X3D are initial reference systems. New target profiles
+need equivalent research for their CPU feature guarantees, ABI and operating-system
+interfaces.
 
 ## 1. Apple M4 Pro
 

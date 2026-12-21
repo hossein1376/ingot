@@ -151,7 +151,7 @@ libs = ["vulkan-1"]
 * A dependency is source. There is no registry, no version solving and no version
   number the compiler reads (a `version` key may exist for people). See section 33.2.
 * `targets` lists the targets the package supports. A manifest without it, and a
-  file with no manifest, support all three.
+  file with no manifest, support all targets recognized by the compiler.
 * A build is deterministic: the same sources, compiler and target give the same bytes.
 * `--target NAME` selects one of the listed targets and defaults to the host. `ingot
   check --all-targets` type-checks every listed target, which needs nothing from the
@@ -474,7 +474,7 @@ Only the shape is specified here. Each module gets its own document as it is des
 | `std.par` | `Split`, `chunks`, `zip`, `sum`, `map_reduce`, `try_each`, `sort`, `Arenas` |
 | `std.simd` | native-width aliases (`simd.F32`, `simd.U8`, ...), chunked iteration helpers |
 | `std.exec`, `std.gpu` | executors, `Device`, `Queue`, `Buffer`, `Grid` |
-| `std.linalg` | dense vectors and matrices, `matmul` (SME on the M4, AVX-512 on the 7800X3D) |
+| `std.linalg` | dense vectors and matrices, `matmul` with target-specific implementations (such as SME and AVX-512) |
 | `std.math`, `std.hash`, `std.rand`, `std.sort` | correctly rounded elementary functions with the same results on every target; hashing; PRNGs; sorting |
 | `std.sys` | the `unsafe` OS layer everything above is built on, one implementation per operating system (`std.sys.macos`, `std.sys.linux`, `std.sys.windows`) behind a common internal interface. Its items are `pub(pkg)`, so programs cannot import it and `ingot api std` does not print it |
 | `arch.aarch64`, `arch.x86_64` | per-instruction intrinsics |
@@ -547,7 +547,7 @@ Library conventions that every module follows:
   `get_mut`), and a function that copies out says so (`to_owned`, `clone_into`).
 * Nothing in `std` panics on bad input. A trap in `std` is a bug in the caller's use of
   indices or in `std`.
-* The public API is the same on all three targets. Paths, arguments and environment
+* The public API is the same across supported targets. Paths, arguments and environment
   values are `[]u8`. On Windows `std` converts to and from UTF-16 at the system boundary
   using WTF-8, so every Windows file name survives a round trip. `std.fs` accepts `/` as
   a separator everywhere.

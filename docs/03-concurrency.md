@@ -149,8 +149,8 @@ fn histogram(data: []u8, bins: &[256]Atomic[i64]) {
   `fail` is not allowed either. A fallible body uses `par.try_each`, which returns the
   first error and cancels the rest.
 * **Chunking.** The runtime splits the work recursively and lets idle workers steal
-  halves. Because the M4 Pro's performance and efficiency cores run at different speeds,
-  a loop is never divided evenly per thread. The default grain aims for at least eight
+  halves. Work stealing lets chunks be distributed dynamically, including on systems with
+  performance and efficiency cores running at different speeds. The default grain aims for at least eight
   chunks per worker. `par(grain: n) for ...` sets the smallest chunk in items.
 
 ### 19.1 Deterministic reductions
@@ -336,12 +336,12 @@ operation that is not chosen is simply dropped (E1410 otherwise).
 
 This section is normative only where it says "must".
 
-* **Workers.** One worker thread per logical core, created on first use. On macOS the
-  workers are split into a performance group and an efficiency group by quality-of-service
-  class, since the OS offers no thread affinity. `task.set_qos(class)` moves the current
-  task and the tasks it spawns afterwards to the matching group. On the 7800X3D all cores
-  are alike and workers are pinned one per logical core, under Linux and Windows alike,
-  and `set_qos` only adjusts thread priority.
+* **Workers.** One worker thread per logical core, created on first use. On heterogeneous-core macOS systems, workers are grouped by quality-of-service
+  class. `task.set_qos(class)` moves the current task and its subsequent spawns to
+  the matching group where supported. On homogeneous-core Linux and Windows systems,
+  workers are pinned one per logical core where affinity is available, and `set_qos`
+  adjusts thread priority. Other platforms use their available topology and scheduling
+  facilities.
 * **Spawn** must not allocate from the general heap. A new task is first a small
   record, in memory the runtime manages per worker, pushed on the spawning worker's
   deque. If nobody steals it before the parent reaches `join()`, the parent runs it

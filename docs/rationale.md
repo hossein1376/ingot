@@ -1,7 +1,9 @@
 # Ingot v1: rationale
 
 This file records why each major decision in the specification went the way it did and
-what was considered instead. It is not normative.
+what was considered instead. It is not normative. The original design used the M4
+Pro and Ryzen 7 7800X3D as reference machines. The current platform direction
+is broader, as defined in [section 24](04-hardware.md#24-targets).
 
 ## 1. What "for agents" changes
 
@@ -144,8 +146,8 @@ cheap there, so those contexts require the explicit operators.
 * **Unstructured tasks** (Go's `go`). A task that can outlive its caller cannot borrow
   from it, so everything shared must be heap-allocated and reference-counted, and
   leaked tasks and unjoined errors become possible.
-* **Preemption.** Needs safepoints or signals. Core counts on these machines are small
-  and known, and the OS still preempts the worker threads.
+* **Preemption.** Needs safepoints or signals. The runtime adapts to the available logical core count, and the OS still preempts
+  the worker threads.
 
 *Known costs:* a runtime of a few thousand lines linked into concurrent programs; stacks
 are fixed reservations, so very deep recursion inside a task traps where a growable
@@ -159,23 +161,23 @@ why Go-style copying stacks were not an option and reservations with lazy commit
 
 ## 8. SIMD, kernels and the GPU
 
-* **Fixed-width vector types on both CPUs** instead of scalable vectors: the M4 has
+* **Portable fixed-width vector types** instead of scalable vectors: the M4 has
   no SVE, and code written against `f32x16` runs correctly on NEON as four registers.
   `std.simd` aliases give the "widest native" spelling for loops that want it.
 * **No guaranteed auto-vectorization of ordinary loops.** A guarantee the author cannot
   predict is not a guarantee. The optimizer may vectorize, `ingot cost` says whether it
   did, and certainty comes from vector types or kernels.
-* **Kernels** exist because the three wide execution resources on these machines (SIMD
+* **Kernels** exist because three forms of parallel execution (SIMD
   lanes, cores, the GPU) all want the same thing: a function applied independently to
   every index. Defining that subset once, strictly enough that vectorization and GPU
   translation cannot fail, gives one source for all three and makes data races
   impossible by construction. ISPC, Halide and Futhark are the prior art.
 * **Explicit executors.** Whether a GPU wins depends on data size and on where the data
-  already lives. On the M4 Pro with unified memory there is no transfer; on the RTX 4070
-  there is. A compiler that guesses will sometimes be badly wrong, so the choice is in
+  already lives. Unified-memory devices such as the M4 Pro can share buffers; discrete-memory
+  devices such as the RTX 4070 require transfers. A compiler that guesses will sometimes be badly wrong, so the choice is in
   the source and a benchmark decides it.
-* **Metal and Vulkan.** Metal is the only compute API on the M4. For the RTX 4070,
-  Vulkan runs under both Linux and Windows, so one SPIR-V backend covers both systems.
+* **Metal and Vulkan.** Metal covers supported macOS devices. Vulkan runs under Linux and Windows,
+  so one SPIR-V backend can cover compatible devices on both systems.
   Direct3D 12 would be a second backend for Windows alone, and CUDA a vendor SDK for the
   same card.
 
@@ -188,11 +190,11 @@ parameters instead of offering global functions. The benefits are specific to ge
 code: a function's signature shows whether it can touch the disk, tests swap in fakes
 without mocking frameworks, and code from an agent can be handed a restricted `Env`.
 
-## 10. Three operating systems
+## 10. Platform portability
 
-The 7800X3D runs both Linux and Windows, so there are three targets over two CPUs. The
-rule was that an operating system may cost work in the runtime and in `std.sys`, but
-may not appear in the language or in the public standard library.
+The first design selected macOS, Linux and Windows, using two CPU reference systems.
+As platform support grows, the operating system may cost work in the runtime and
+in `std.sys`, while the language and public standard library remain portable.
 
 * **Memory.** Reserve-then-commit arenas were chosen before Windows was in scope, and
   they happen to be the Windows model exactly. Allocation was already fallible, which
@@ -240,7 +242,8 @@ to be part of the normal loop.
 Macros and compile-time code generation. Reflection. Inheritance. Exceptions.
 `async`/`await`. A garbage collector. Implicit conversions of any kind. Global mutable
 state. Separately compiled libraries and a stable ABI between Ingot packages. Run-time
-CPU feature detection. Any CPU or operating system beyond the three targets.
+CPU feature detection at run time. Additional CPU and operating-system profiles are
+part of the platform expansion plan.
 
 **Deferred, not rejected:** tracked in [later.md](later.md), with why each waits and
 what would bring it forward.
@@ -276,9 +279,9 @@ the compiler is built.
   of the Apple arm64 ABI and Mach-O, are worth reading before writing the new ones.
 * The ownership checker needs a control-flow-graph IR between the syntax tree and code
   generation. Build that IR first; everything else hangs off it.
-* Optimized builds emit LLVM IR on all three targets. LLVM has tuned `apple-m4` and
-  `znver4` models, implements all three C ABIs and object formats, and `lld` links all
-  three. The costs are build speed and tracking LLVM's IR across versions. A small
+* Optimized builds use LLVM IR across supported profiles. LLVM provides tuned
+  CPU models, such as `apple-m4` and `znver4`, and supports the initial C ABIs and
+  object formats. The costs are build speed and tracking LLVM's IR across versions. A small
   direct backend for `--fast` builds can come later if compile time demands it. Nothing
   in the language depends on LLVM, so the choice can be revisited.
 * Kernels need their own small IR with three emitters: masked vector code, Metal
@@ -307,8 +310,9 @@ the compiler is built.
     counting, no trait objects where an enum will do, no macros beyond derives, no
     `async`, and as few dependencies as possible. That is what keeps the later port
     mechanical.
-* Hosted CI runners are not these CPUs. Tests run on the two machines themselves, or
-  under an emulator that implements SME and AVX-512.
+* Native conformance tests run on compatible hardware or an emulator that implements
+  the selected profile’s required features. Portable profiles expand the set of
+  suitable CI runners.
 * Profile-guided optimization is planned, but with the author as the first reader of
   the profile and the optimizer as the second. Much of what a profile tells a C++
   compiler is already known statically here: trap paths are cold, there is no dynamic

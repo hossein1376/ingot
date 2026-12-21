@@ -5,7 +5,7 @@ bootstrap compiler does not yet implement. The two design reviews took place on
 2026-11-14 and 2026-11-16. [Design decisions](impl/decisions.md) records the
 changes since the first draft.
 
-The [bootstrap compiler](../COMPILER.md#steps) checks all three targets and
+The [bootstrap compiler](../COMPILER.md#steps) checks the three currently recognized target profiles and
 generates native code for `aarch64-macos-m4` through LLVM 22. See the
 [roadmap](../ROADMAP.md) for the implementation baseline before the redesign
 and the [conformance suite](../conformance/README.md) for known failures.
@@ -18,7 +18,7 @@ and the [conformance suite](../conformance/README.md) for known failures.
 | [01-core.md](01-core.md) | Lexical rules, modules, types, declarations, expressions, statements, errors, generics, compile-time evaluation |
 | [02-memory.md](02-memory.md) | Ownership, moves, borrows, origins, linear resources, allocators, `unsafe`, the full list of traps and undefined behavior |
 | [03-concurrency.md](03-concurrency.md) | Tasks, `scope`/`spawn`, `par for`, `Send`/`Sync`, channels, `select`, cancellation, the runtime's cost model |
-| [04-hardware.md](04-hardware.md) | The three targets, layout, SIMD, kernels and executors, GPU, FFI |
+| [04-hardware.md](04-hardware.md) | Platform and target profiles, layout, SIMD, kernels and executors, GPU, FFI |
 | [05-tooling.md](05-tooling.md) | Diagnostics, cost reports, tests, packages, formatter, standard library outline |
 | [grammar.md](grammar.md) | The complete EBNF |
 | [rationale.md](rationale.md) | Why each major decision of the first draft went the way it did, and what was rejected. Later decisions: [impl/decisions.md](impl/decisions.md) |
@@ -36,11 +36,11 @@ everywhere.
 | Goal | Design response |
 |---|---|
 | **1. For agents, not humans** | Every function signature is a complete contract: types, errors, what the result borrows from, what it consumes. All checking is local to one function body, so a compiler error never depends on code the agent has not read. Syntax and semantics stay close to what models already know from Rust, Zig, Go and Swift, and leave that ground only where it removes a class of mistakes. Diagnostics and performance reports are JSON with fix edits. There are no warnings: a program is accepted or it is not. |
-| **2. Two machines only** | Three targets over two CPUs: `aarch64-macos-m4`, `x86_64-linux-znver4` and `x86_64-windows-znver4`. The compiler assumes every feature of the CPU with no detection and no fallback paths. 64-bit little-endian is part of the language, so there is no `usize`. Cache-line size, page size and native vector width are compile-time constants. The operating system appears only at the FFI boundary and below the standard library. |
+| **2. Portable across platforms** | Support extends to multiple CPU profiles, architectures and operating systems within the 64-bit little-endian language model. Each target declares its guaranteed features and layout properties at compile time. Portable profiles can cover multiple processor models, and specialized profiles can exploit newer instruction sets. Operating-system details are isolated at the FFI boundary and below the public standard library. |
 | **3. Performance first** | No GC, no hidden allocation, no implicit destructor calls, no operator overloading, no dynamic dispatch unless written `dyn`. Monomorphized generics. Arenas are the primary memory strategy. Every run-time check the compiler could not remove is listed by `ingot cost`. |
 | **4. Prevent mistakes** | Safe code has **no undefined behavior**: no dangling borrows, no data races, no uninitialized reads, no out-of-bounds access, no silent integer overflow, no ignored errors, no leaked resources. Each one is either a compile error or a deterministic trap, identical in every build mode. |
 | **5. Parallelism at the core** | Structured concurrency is in the language: `scope`/`spawn` for tasks and `par for` for data parallelism. The borrow rules that give memory safety also give data-race freedom, so parallel code may borrow from its parent's stack. A work-stealing runtime is linked only when a program uses it. |
-| **Bonus: GPU** | A `kernel fn` is a restricted data-parallel function. The same kernel runs on an explicit executor: scalar, SIMD, threads × SIMD, or a GPU (Metal on the M4 Pro, Vulkan on the RTX 4070 under Linux and Windows). Offload is never automatic. |
+| **Bonus: GPU** | A `kernel fn` is a restricted data-parallel function. The same kernel runs on an explicit executor: scalar, SIMD, threads × SIMD, or a GPU (Metal on supported macOS devices, Vulkan on supported Linux and Windows devices). Offload is never automatic. |
 
 ## The design on one page
 
@@ -67,7 +67,7 @@ everywhere.
    Borrowed data reaches a task as a `spawn` argument; locks and channels carry owned
    data only.
    `par for` splits a loop into chunks sized for uneven cores.
-7. **Fixed-width SIMD on both CPUs.** `f32x4` to `f32x16` and friends are value types
+7. **Portable fixed-width SIMD.** `f32x4` to `f32x16` and friends are value types
    everywhere. A width that is wider than the native register is lowered to several
    registers. Comparisons give lane masks.
 8. **Kernels.** One restricted function form that the compiler must be able to vectorize
@@ -75,9 +75,9 @@ everywhere.
 9. **No ambient authority.** Safe code cannot call C and there are no global mutable
    variables, so a program can only touch files, the network, the clock or the heap
    through values that `main` received and passed down.
-10. **One language on three systems.** The standard library's API is identical on macOS,
-    Linux and Windows. `when @target.os == ...` holds what must differ, and
-    `ingot check --all-targets` checks every branch.
+10. **One language across platforms.** The standard library's API is identical across
+    supported platforms. `when @target.os == ...` holds what must differ, and
+    `ingot check --all-targets` checks the branches selected by every listed target.
 11. **Tooling is part of the language.** `ingot check`, `fix`, `explain`, `api`, `cost`,
     `audit`, `test`, `fmt`. All speak JSON.
 
@@ -96,11 +96,13 @@ each is in [rationale.md](rationale.md).
    sometimes stricter than Rust.
 4. **Stackful tasks.** They need a small runtime (scheduler, stacks), linked only into
    concurrent programs.
-5. **Backend.** The design uses LLVM IR for optimized builds on all three targets.
-   The bootstrap compiler currently emits it for the M4.
+5. **Backend.** The design uses LLVM IR for optimized builds across supported targets.
+   The bootstrap compiler currently emits it for the M4 profile.
 6. **Bootstrap language.** The first compiler is written in Rust, in the subset that
    ports directly to Ingot, until the compiler can be written in Ingot itself.
-7. **Operating systems.** macOS on the M4 Pro; Linux and Windows on the 7800X3D.
+7. **Platform scope.** macOS, Linux and Windows are the initial operating systems.
+   AArch64 and x86-64 are the initial architectures, with additional CPU profiles
+   and platform combinations to be introduced incrementally (section 24).
 
 Deciding these does not make them safe. Section 13 of the rationale lists where the
 design is most likely to be wrong and how to test each point with a small prototype

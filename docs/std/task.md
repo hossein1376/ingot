@@ -117,7 +117,7 @@ pub fn yield() -> void
 pub copy enum Qos: u8 { performance, efficiency }
 
 /// Moves the current task and the tasks it spawns afterwards to a quality-of-service
-/// class. On the x86 target it only changes thread priority (section 23).
+/// class. On homogeneous-core targets it changes thread priority where supported (section 23).
 pub fn set_qos(class: Qos) -> void
 
 /// Runs `a` and `b` in a nested scope; the first success cancels the other. If both

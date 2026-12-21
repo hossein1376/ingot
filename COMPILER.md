@@ -13,11 +13,19 @@ the R1 allocators and containers, and the R2 inline scheduler. The parser accept
 `scope` and `spawn` as names outside their keyword positions. The [steps](#steps)
 record the original implementation plan and completed work.
 
-The compiler checks all three targets. Only `aarch64-macos-m4` builds and runs
-programs. The [conformance results](conformance/README.md) distinguish the cases
-that pass from those that still need B4 or B5. The M4 runtime supports
-[standard input](docs/std/plan.md#standard-input) and
-[standard output and formatting](docs/std/plan.md#standard-output-and-formatting).
+The compiler currently checks `aarch64-macos-m4`, `x86_64-linux-znver4` and
+`x86_64-windows-znver4`. Native builds and tests work on the M4 profile. It also
+implements B4 vector arithmetic, masks and loads, B5 sequential and SIMD kernel
+dispatch and reductions, and `std.par.Split` and deterministic `map_reduce` on the
+inline runtime. The [conformance passing list](conformance/README.md) contains all
+806 cases. The M4 runtime supports [standard input](docs/std/plan.md#standard-input),
+[standard output and formatting](docs/std/plan.md#standard-output-and-formatting),
+text conversions and hashing.
+
+These are the initial profiles. The [target specification](docs/04-hardware.md#24-targets)
+now calls for broader platform support, including portable CPU profiles and
+additional architecture/OS combinations. Native support requires code generation,
+ABI, linking and runtime support for each profile, with conformance coverage.
 
 ## History
 
@@ -582,7 +590,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R5 text conversions | — | UTF-8 validation and encoding, signed decimal integers and finite binary64 parsing and printing | [`std.text`](std/text.ingot), [JSON library](packages/json/README.md) and [external client](conformance/programs/json_client/main.ingot) |
 | R5 hashing | — | Allocation-free `Hasher`, generated structural methods and dispatch through `T: Hash` and `&dyn Hash` | [`std.hash`](docs/std/hash.md) and [byte-key client](crates/driver/tests/hash.rs) |
 | B6, B7, remaining R5 | — | The full C ABI; line tables and the optimizer cost items; further `io`, `fmt`, `fs`, `net` | their tests |
-| T2, T3, G1 | — | The Linux and Windows targets; Metal, then Vulkan | the suite on each target |
+| T2, T3, G1 | — | Initial Linux and Windows native profiles; additional portable and specialized profiles; Metal and Vulkan | the suite on each target |
 
 Each B and R step ends with the `run` and `trap` tests it names passing under both
 pipelines. A std design document is accepted only when its declarations pass `ingot

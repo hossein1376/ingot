@@ -2,16 +2,27 @@
 
 ## 24. Targets
 
-Ingot targets machines, not architectures. A target is one CPU model under one operating
-system, and the compiler assumes all of that CPU.
+Ingot supports a growing set of hardware and operating-system platforms. A target
+profile combines an architecture, operating system, ABI and a set of guaranteed CPU
+features. A profile may describe a baseline shared by many CPUs or a particular CPU
+family for more specialized code generation.
 
-| Target | Machine | Order of implementation |
+The language keeps its 64-bit little-endian model. Additional targets must preserve
+the same safe-language semantics and specify their layout, feature guarantees, native
+vector width and system interface. Portable code uses the standard library and target
+queries where specialization is needed.
+
+The initial compiler profiles are listed below. Broader profiles and additional
+architecture/OS combinations are planned; their names and minimum feature sets will
+be defined as they are introduced.
+
+| Initial target | Reference configuration | Original implementation order |
 |---|---|---|
 | `aarch64-macos-m4` | Apple M4 Pro, macOS | first |
 | `x86_64-linux-znver4` | AMD Ryzen 7 7800X3D, Linux | second |
 | `x86_64-windows-znver4` | the same machine, Windows | third |
 
-### 24.1 The two CPUs
+### 24.1 Initial CPU reference profiles
 
 | | M4 Pro | 7800X3D |
 |---|---|---|
@@ -23,10 +34,10 @@ system, and the compiler assumes all of that CPU.
 | Memory | unified, shared with the GPU | DDR5, 96 MB L3 cache |
 | GPU | integrated, shares system memory | RTX 4070 with 12 GB of its own memory |
 
-Everything about code generation that depends on the CPU is identical for the two x86-64
-targets: the same vector types, the same instruction selection, the same layout.
+The initial Linux and Windows x86-64 profiles share the same CPU feature guarantees
+and instruction selection. Future profiles declare their own guarantees.
 
-### 24.2 The three operating systems
+### 24.2 Initial operating-system configurations
 
 | | macOS | Linux | Windows |
 |---|---|---|---|
@@ -41,6 +52,9 @@ targets: the same vector types, the same instruction selection, the same layout.
 | System interface | libSystem, because macOS has no stable system-call ABI | direct system calls | imports from `kernel32` and `ntdll` |
 | Text at the system boundary | UTF-8 | bytes | UTF-16, converted by `std` |
 
+The table describes the initial architecture/OS combinations. Page size and C ABI
+are properties of the target profile and can differ for other combinations.
+
 The operating system is not allowed to shape the language. It shows up in exactly four
 places: the C ABI at the foreign-function boundary (section 29), the `std.sys` layer and
 what is built directly on it, the runtime's I/O and stack handling (section 23), and the
@@ -50,30 +64,32 @@ object format.
 
 * Byte order is little-endian, pointers are 64 bits, and `i64` holds any length. These
   are properties of the language, not of a target.
-* There is no run-time feature detection and no generic fallback. A binary built for one
-  target is not expected to run on any other CPU.
+* Compilation assumes only the features guaranteed by the selected profile. A binary
+  may run on any CPU and system compatible with that profile. Portable baseline
+  profiles use their common feature set; specialized profiles may require additional
+  instructions. Run-time CPU dispatch is outside the current design.
 * `@target` is a compile-time record: `.os`, `.arch`, `.cpu`, `.simd_bits`,
   `.cache_line`, `.page_size`, `.hybrid_cores`, `.smt`, `.gpu_unified`, and
-  `.has(.sme)` style feature queries. `.arch` is `.aarch64` or `.x86_64`; `.cpu` is
-  `.m4` or `.znver4`. A feature query names a row of the tables in section 24.1 in lower
-  case, without punctuation: `.neon`, `.sme`, `.sme2`, `.lse`, `.crc32`, `.aes`,
+  `.has(.sme)` style feature queries. The initial `.arch` values are `.aarch64` and
+  `.x86_64`. The initial `.cpu` values are `.m4` and `.znver4`. New profiles may extend these sets. The initial feature query
+  names are: `.neon`, `.sme`, `.sme2`, `.lse`, `.crc32`, `.aes`,
   `.sha2`, `.sha3`, `.fp16`, `.dotprod` on the M4; `.avx512f`, `.avx512cd`, `.avx512bw`,
   `.avx512dq`, `.avx512vl`, `.avx512ifma`, `.avx512vbmi`, `.avx512vbmi2`,
   `.avx512vnni`, `.avx512bitalg`, `.avx512vpopcntdq`, `.avx512bf16`, `.avx2`, `.fma3`,
   `.bmi1`, `.bmi2`, `.popcnt`, `.lzcnt`, `.movbe`, `.adx`, `.aesni`, `.vaes`, `.gfni`,
-  `.sha` on the 7800X3D. A feature that only the other CPU has is `false`; a name in
-  neither list is error E1606. Use it with `when` (section 7.3). Core counts are
-  not in it: the M4 Pro is sold with different numbers of cores, so the runtime reads
-  them at start-up (`task.workers()`).
+  `.sha` on the 7800X3D. A recognized feature outside the selected profile's
+  guarantees is `false`. An unrecognized name is error E1606. Use it with `when`
+  (section 7.3). Core counts can vary between machines using the same profile, so
+  the runtime reads them at start-up (`task.workers()`).
 * Code that differs per operating system sits under `when @target.os == ...`. Because
   only the taken branch of a `when` is compiled, `ingot check --all-targets` checks a
-  package once per target it lists, so a branch for another system cannot rot unseen.
+  package once per target it lists, so branches selected by those profiles are checked.
   Checking for a target never needs that target's machine or libraries.
-* The standard library's public API is the same on all three targets. A module that
+* The standard library's public API is the same across supported targets. A module that
   exists for one system only (`std.sys.windows`, `arch.aarch64`) says so in its path.
-* The feature, cache-line and page values above must be confirmed on the real machines
-  before they are frozen. [research.md](research.md) holds the sourced facts for the M4
-  and lists what is still unsourced for the 7800X3D and for Windows.
+* Each profile's feature guarantees, cache-line and page values must be validated
+  before it is considered supported. [research.md](research.md) holds the sourced
+  facts for the M4 and lists what is still unsourced for the 7800X3D and for Windows.
 
 ## 25. Layout
 
@@ -112,7 +128,8 @@ A vector type is `<lane>x<count>`: lanes `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64`
 width 128, 256 or 512 bits. `f32x4`, `f32x8`, `f32x16`, `u8x16`, `u8x64`, `i64x2`,
 `f64x8` and so on. `boolxN` is a mask of `N` lanes.
 
-All of these exist on both CPUs:
+All fixed-width vector types are available across supported CPU profiles. The initial
+profiles lower them as follows:
 
 | Width | M4 | znver4 |
 |---|---|---|
@@ -121,9 +138,9 @@ All of these exist on both CPUs:
 | 512 | four NEON registers | `zmm` |
 | `boolxN` | lanes of all-ones or all-zeros | a `k` mask register |
 
-A vector wider than the native width costs proportionally more instructions and nothing
-else. `std.simd` provides `simd.F32`, `simd.U8` and so on as aliases for the widest
-native vector of each lane type, and `@lanes(V)` is the lane count of a vector type, so a
+A vector wider than the native width is lowered using multiple registers or equivalent
+instructions, preserving its defined lane semantics. `std.simd` provides `simd.F32`,
+`simd.U8` and so on as aliases for the widest native vector of each lane type, and `@lanes(V)` is the lane count of a vector type, so a
 loop can be written once and run at 4 lanes on the M4 and 16 on the 7800X3D.
 
 Vectors are `Copy` values. They are passed and returned in registers.
@@ -144,7 +161,7 @@ Vectors are `Copy` values. They are passed and returned in registers.
 | `@any(m)`, `@all(m)`, `@count(m)`, `@first(m)` | mask queries. `@count` and `@first` give `i64`; `@first` is the lowest set lane, or `N` when no lane is set |
 | `@mask_bits(m)` | the mask as a `u64`, lane 0 in bit 0 |
 | `@fma(a, b, c)`, `@sqrt`, `@abs`, `@min`, `@max`, `@floor`, `@ceil`, `@round` | lane-wise. Each is also defined on a float scalar (`f32`, `f64`), with the same type for its operands and result. On integers, scalar or vector, they are not specified yet (the builtin reference, a known gap). On floats, scalars and vectors alike, `@min` and `@max` return the other operand when exactly one is NaN, and order `-0.0` below `0.0`, so the result does not depend on the order of a reduction. `@round` rounds half to even, as `@nearest` does |
-| `@reduce_add`, `@reduce_min`, `@reduce_max`, `@reduce_and`, `@reduce_or` | float `@reduce_add` adds in a halving tree, the same on both CPUs: lane `i` is added to lane `i + N/2` for every `i < N/2`, and the `N/2` sums are reduced the same way until one lane is left. Integer `@reduce_add` wraps modulo 2ⁿ, as `+%` does. `@reduce_min` and `@reduce_max` on floats follow `@min` and `@max` |
+| `@reduce_add`, `@reduce_min`, `@reduce_max`, `@reduce_and`, `@reduce_or` | float `@reduce_add` adds in a halving tree, the same across CPU targets: lane `i` is added to lane `i + N/2` for every `i < N/2`, and the `N/2` sums are reduced the same way until one lane is left. Integer `@reduce_add` wraps modulo 2ⁿ, as `+%` does. `@reduce_min` and `@reduce_max` on floats follow `@min` and `@max` |
 | `@shuffle(v, idx)`, `@shuffle(a, b, idx)` | constant permutation. `v`, `a`, `b`: `LxN`; `idx` a constant `[M]i32` literal, each in `0..N` (in `0..2N` for two sources, the upper half picking from `b`); the result is `LxM`, which must be a vector type (E1501). An index that is not constant or out of range is E1504 |
 | `@lookup(table, idx)` | byte table lookup (`tbl` / `vpermb`): `table: u8xN`, `idx: u8xM`, result `u8xM`; a lane is `table[idx]`, or 0 when `idx >= N` |
 | `as`, `@wrap`, `@sat`, `@nearest`, `@bits` | the conversions of section 5.4, lane-wise between vectors of the same lane count (`@bits`: same total size) |
@@ -321,7 +338,7 @@ The executors:
 ## 28. GPU
 
 Status: specified so that the kernel subset is designed against it. Implementation comes
-after both CPU targets.
+after the CPU execution and runtime foundations are available.
 
 ```ingot
 fn blur_frame(dev: &gpu.Device, pixels: []mut f32) -> void ! gpu.Err {
@@ -347,15 +364,17 @@ fn blur_frame(dev: &gpu.Device, pixels: []mut f32) -> void ! gpu.Err {
   done, and the worker runs other tasks in the meantime.
 * **Moving data is always explicit.** `write` and `read` copy between a slice and a
   buffer.
-  * On the M4, CPU and GPU share memory. `write` and `read` are a `memcpy`, and
+  * On a supported unified-memory target, such as the M4, `write` and `read` are a
+    `memcpy`, and
     `buf.view()` / `buf.view_mut()` give `[]T` / `[]mut T` straight into the buffer with
     no copy. Buffers are page-aligned shared-storage Metal buffers.
-  * On the RTX 4070, `write` and `read` cross PCIe to the card's own 12 GB. `view` does
-    not exist there: it is a compile error under that target, so code that needs it sits
+  * On a supported discrete-memory device, such as the RTX 4070, `write` and `read`
+    transfer data to or from device memory. `view` is a compile error under a target
+    without unified GPU memory, so code that needs it sits
     under `when @target.gpu_unified`.
 * **Backends.** Metal on macOS: each kernel is translated to Metal Shading Language at
   build time. Vulkan compute on Linux and Windows: each kernel is compiled to SPIR-V at
-  build time, and the one backend serves the RTX 4070 under both systems. The compiler
+  build time, and the same backend serves compatible Vulkan devices under both systems. The compiler
   emits both from the same kernel IR that feeds `exec.simd`.
 * **What does not carry over.** `f64` kernels are rejected for Metal. Integer and
   `f32` arithmetic give the same results as on the CPU, except where the GPU's
@@ -390,9 +409,10 @@ export fn ingot_checksum(data: *u8, len: i64) -> u32 {
   namespace (E1711 for two with one name); a package should prefix its exported names
   with its own name, and `std` uses `ingot_rt_`. The body runs outside any task
   (section 23).
-* **The platform C ABI** is the target's: Apple arm64 on macOS, System V AMD64 on Linux,
-  Microsoft x64 on Windows. The compiler implements all three, including their different
-  rules for variadic calls and for structs passed by value.
+* **The platform C ABI** is defined by the target profile. The initial profiles use
+  Apple arm64 on macOS, System V AMD64 on Linux and Microsoft x64 on Windows. Each
+  native backend must implement its ABI, including variadic calls and structs passed
+  by value.
 * FFI types: integers, floats, `bool`, raw pointers, `extern fn(...)` pointers,
   `?extern fn(...)` (a nullable C function pointer, with the null niche), and
   `copy struct`s of FFI types with no raised alignment, passed and returned by each
@@ -404,7 +424,7 @@ export fn ingot_checksum(data: *u8, len: i64) -> u32 {
   anything else has produced an invalid value (section 16.2); C code that uses `int` as
   a truth value is declared with `i32`.
 * Ingot has no unwinding. Every function is marked as not unwinding, and unwind tables
-  are still emitted on all three systems, for the system's own exception dispatch and
+  are still emitted on supported systems, for the system's own exception dispatch and
   for debuggers and profilers.
 * A declaration states exact widths. C's `long` is 64 bits on macOS and Linux and 32 on
   Windows, so a function with `long` in its C prototype is declared once per system,

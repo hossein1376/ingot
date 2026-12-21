@@ -30,7 +30,7 @@ Each term has one meaning throughout the specification and the implementer's doc
 | **instantiation** | A generic item with concrete arguments. Each distinct one is compiled separately | 8 |
 | **visibility** | Where an item or field can be named: its module (no mark), its package (`pub(pkg)`) or everywhere (`pub`) | 2 |
 | **constant expression** | An expression the compiler evaluates | 9 |
-| **target** | One CPU model under one operating system | 24 |
+| **target** | An architecture, operating system, ABI and guaranteed CPU feature profile | 24 |
 
 ## Types and their properties
 
@@ -113,7 +113,7 @@ Each term has one meaning throughout the specification and the implementer's doc
 |---|---|---|
 | **lane** | One element of a vector | 26 |
 | **mask** | A `boolxN`: one truth value per lane | 26 |
-| **native width** | The widest vector that is one register: 128 bits on the M4, 512 on the 7800X3D | 26 |
+| **native width** | The widest native vector provided by a target profile (128 bits for M4, 512 for znver4) | 26 |
 | **kernel** | A `kernel fn`: a function applied independently to every index of a range | 27 |
 | **uniform**, **input**, **output** | The three kinds of kernel parameter after the index | 27.1 |
 | **executor** | The value after `on` in a `dispatch`, which decides how a kernel runs | 27.2 |

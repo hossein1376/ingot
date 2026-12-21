@@ -1,5 +1,23 @@
 # Roadmap
 
+## Current platform direction
+
+Ingot is moving towards broader hardware and operating-system support. The initial
+M4 and Zen 4 profiles remain reference configurations. The compiler currently checks
+all three initial profiles and builds native programs for `aarch64-macos-m4`.
+
+The [platform specification](docs/04-hardware.md#24-targets) allows portable CPU
+profiles alongside specialized ones. The implementation plan is to:
+
+1. Define baseline feature sets for a wider range of AArch64 and x86-64 processors.
+2. Expand native code generation, ABI, linking and runtime support across macOS,
+   Linux and Windows combinations.
+3. Validate each supported profile with conformance tests, including both native
+   build pipelines, and retain target-specific optimization where available.
+
+Exact new target names, minimum instruction sets and rollout order remain to be
+determined. Metal and Vulkan support will cover compatible GPU devices.
+
 ## Parser milestone
 
 The [JSON parser](packages/json/main.ingot) provides
@@ -523,13 +541,13 @@ implemented.
    tables and optimizer cost items (`not_inlined`, `loop`, `frame`, B7),
    `ingot bench` and `ingot asm`.
 
-## 2. Second target: `x86_64-linux-znver4`
+## 2. Initial Linux native target: `x86_64-linux-znver4`
 
 1. x86-64 code generation with AVX-512, ELF, the System V AMD64 C ABI.
 2. `sys.linux` with direct system calls, io_uring in the runtime, thread affinity.
 3. **Done.** `ingot check --all-targets`.
 
-## 3. Third target: `x86_64-windows-znver4`
+## 3. Initial Windows native target: `x86_64-windows-znver4`
 
 1. PE/COFF and the Microsoft x64 C ABI. Code generation is shared with the Linux target.
 2. `sys.windows`: `kernel32`/`ntdll` imports, UTF-16 conversion at the boundary.
@@ -538,8 +556,9 @@ implemented.
 ## 4. Kernels and the GPU
 
 1. Kernel IR, and `exec.seq`, `exec.simd`, `exec.par` on all targets.
-2. Metal backend on the M4 Pro.
-3. Vulkan backend for the RTX 4070, on Linux and Windows.
+2. Metal backend for compatible macOS devices, starting with the M4 reference machine.
+3. Vulkan backend for compatible Linux and Windows devices, starting with the RTX 4070
+   reference configuration.
 
 ## 5. Later
 

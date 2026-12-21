@@ -3,12 +3,13 @@
 </h1>
 
 <p align="center">
-  <strong>A safe systems language for AI agents to write, tuned for two specific machines.</strong>
+  <strong>A safe, performance-oriented systems language for AI agents to write.</strong>
 </p>
 
-Ingot is designed for an Apple M4 Pro and an AMD Ryzen 7 7800X3D, and nothing else. It
-has no garbage collector, no hidden allocation and no implicit behavior. Safe code has
-no undefined behavior: memory errors and data races are compile errors, and bugs such as
+Ingot is designed for multiple hardware and operating-system platforms, with portable
+source code and target-specific optimization. It has no garbage collector, no hidden
+allocation and no implicit behavior. Safe code has no undefined behavior: memory
+errors and data races are compile errors, and bugs such as
 an out-of-range index or an integer overflow are deterministic traps. Parallelism is
 part of the language.
 
@@ -31,7 +32,7 @@ import std.sync.Atomic;
 
 enum AppErr { io: from fs.IoErr, alloc: from AllocErr, usage }
 
-/// Counts newline bytes with native-width vectors: 16 lanes on the M4, 64 on the 7800X3D.
+/// Counts newline bytes using the selected target's native vector width.
 fn count_lines(data: []u8) -> i64 {
     let n = @lanes(simd.U8);
     let nl = @splat(simd.U8, '\n');
@@ -64,33 +65,49 @@ pub fn main(env: &Env) -> void ! AppErr {
 
 | For the agent writing it | For the machine running it |
 |---|---|
-| A signature is a complete contract: errors, what the result borrows from, what is consumed | Three targets over two CPUs, every CPU feature assumed, no run-time detection |
+| A signature is a complete contract: errors, what the result borrows from, what is consumed | Portable source, explicit compile-time target profiles and hardware-specific optimization |
 | Every check is local to one function body | No GC, no hidden calls, no dynamic dispatch unless written `dyn` |
 | Syntax close to Rust, Zig, Go and Swift, new only where it removes a class of mistake | Arenas as the primary memory strategy, allocators with static dispatch |
-| JSON diagnostics with fix edits, and no warnings | Vector types up to 512 bits on both CPUs, with comparisons giving lane masks |
+| JSON diagnostics with fix edits, and no warnings | Portable vector types up to 512 bits, with comparisons giving lane masks |
 | `ingot cost` lists every check, allocation and indirect call that survived | Structured tasks and `par for` on a work-stealing runtime that is linked only when used |
 | The same semantics in every build mode | One kernel form that runs as SIMD, across cores, or on the GPU (Metal, Vulkan) |
 
-## Targets
+## Platforms
 
-| Target | Machine | Bootstrap compiler |
+The project is expanding platform support beyond its original hardware profiles. The
+direction is to support a wider range of 64-bit little-endian systems, including
+AArch64 and x86-64 across macOS, Linux and Windows, with portable standard library
+APIs and CPU-specific tuning where appropriate. General-purpose CPU profiles and
+additional architecture/OS combinations are planned work.
+
+The bootstrap compiler currently recognizes the following profiles. The machines
+listed are reference configurations for implementation and testing.
+
+| Target | Reference configuration | Bootstrap compiler |
 |---|---|---|
 | `aarch64-macos-m4` | Apple M4 Pro, macOS | Check, build, run and test |
 | `x86_64-linux-znver4` | AMD Ryzen 7 7800X3D, Linux | Check only |
 | `x86_64-windows-znver4` | AMD Ryzen 7 7800X3D, Windows | Check only |
 
+Run `ingot targets` to inspect the profiles known to the installed compiler and
+whether native builds are available. See the [target specification](docs/04-hardware.md#24-targets)
+for the platform model.
+
 ## Status
 
-**The bootstrap compiler has reached R2.** The [roadmap](ROADMAP.md) records the
-working baseline before the redesign. The Rust compiler checks types, generics,
-interfaces, constants and ownership. Its LLVM 22 back end supports closures, `&dyn`,
-error returns, atomics and scoped tasks on the M4.
+**In active development.** The Rust bootstrap compiler has completed the R2c
+inline-runtime milestone, with substantial B4–B5 SIMD and kernel support and
+parts of the R5 standard library implemented. It checks types, generics,
+interfaces, constants and ownership for all currently recognized targets. Its
+LLVM 22 back end builds native M4 programs with closures, `&dyn`, error returns,
+atomics and scoped tasks. The [roadmap](ROADMAP.md) tracks outstanding work.
 
 The runtime uses **one thread**. A join or scope exit runs pending tasks on the
 current stack. `par for` supports ranges, slices and [`std.par.Split`](docs/03-concurrency.md#19-par-for)
-iterators, including read-only `chunks`. Parking, channels, `select` at run
-time and parallel workers remain open. The standard library includes allocators,
-`List`, `Str`, `Cell`, `Atomic`, `Mutex`, `Guard`, `Scope` and `Task`.
+iterators, including read-only `chunks`. `std.par.map_reduce` combines results
+in a fixed binary tree for deterministic reductions. Parking, channels, `select`
+at run time, parallel workers and the `exec.par` executor remain open. The standard
+library includes allocators, `List`, `Str`, `Cell`, `Atomic`, `Mutex`, `Guard`, `Scope` and `Task`.
 [`std.text`](docs/std/text.md) handles UTF-8 validation and encoding
 and decimal conversions for `i64` and finite `f64`.
 [`std.hash`](docs/std/hash.md) supports allocation-free hashing of
@@ -115,8 +132,14 @@ The M4 back end supports [vector arithmetic and reductions](conformance/simd/ari
 [comparisons and masks](conformance/simd/vector_values.ingot), full loads
 and [zero-filled tail loads](conformance/simd/load_tail.ingot). Kernels
 can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
-reductions. The [conformance baseline](conformance/README.md) now
-lists all **806 cases**, including vector dispatch and deterministic reductions.
+masked dispatch and reductions. Remaining work includes explicit vector stores
+and indexed memory builtins, the full C ABI, file and network I/O, additional
+native targets and GPU execution. The [conformance passing list](conformance/README.md)
+contains all **806 cases**.
+
+The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
+are developing a formal account of ownership, borrowing and check removal.
+This verification work is in progress alongside the bootstrap compiler.
 
 ## Trying it
 
@@ -280,8 +303,8 @@ target/release/ingot conformance
 `check` prints diagnostics (add `--json` for the machine form), `cost` lists the
 checks that survived check removal, `build` writes an executable, `test` builds and
 runs the `test` blocks, `fmt` puts source in the canonical layout, and `conformance`
-runs the whole suite. Native builds and tests need Homebrew's `llvm@22`
-(`brew install llvm@22`).
+runs the whole suite. Native builds and tests on the current macOS target need
+Homebrew's `llvm@22` (`brew install llvm@22`).
 Run `scripts/verify.sh` to check formatting, Clippy, the workspace tests, the
 exact set of passing cases and deterministic diagnostics.
 

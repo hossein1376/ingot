@@ -172,8 +172,8 @@ compiler's kernel IR, `rt.par_for` for `exec.par`, `std.sys` for Metal/Vulkan, a
 grid kernels are reserved and must not be accepted. The kernel IR and its emitters are
 a pipeline gap (pipeline §11).
 
-**`std.linalg`.** Dense vectors and matrices, `matmul` using SME on the M4 and AVX-512
-on the 7800X3D. Needs `std.simd`, `std.exec`, `std.gpu` and `std.math`; it is the first
+**`std.linalg`.** Dense vectors and matrices, `matmul` with target-specific optimizations such as SME on M4 and AVX-512
+on Zen 4. Needs `std.simd`, `std.exec`, `std.gpu` and `std.math`; it is the first
 consumer of `arch.aarch64.sme`. No language gap beyond the SIMD and kernel gaps.
 
 **`arch.aarch64`, `arch.x86_64`.** Per-instruction intrinsics, under `when`. Needs the

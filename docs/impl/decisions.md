@@ -372,7 +372,9 @@ code alone.
   a nested `ingot.toml` ends a package (workspaces and in-tree path dependencies need
   it); a module imports only its own package, `std` and its own `[deps]` (a transitive
   dependency is an implementation detail of the package that names it); no `targets`
-  key means all three (a single file has no manifest and must check everywhere); the
+  key means every target recognized by the compiler (a single file has no manifest
+  and must check everywhere). The terminology now follows the expanded target model
+  in section 24; the
   hash frames lengths as 8 bytes little-endian; graph order is breadth-first with
   `[deps]` by name; a `[deps]` cycle is E0303 at the entry; an override that matches
   nothing is inert; `ingot` is `MAJOR.MINOR`.
@@ -450,7 +452,7 @@ code alone.
   (the report states what phase 10 guarantees, and both pipelines must agree).
 * **The back end pins upstream LLVM 22** (*user*, 2026-11-17). On macOS that is
   Homebrew's `llvm@22`, found by path; Linux and Windows use the same major version.
-  *Why:* one version on all three targets, checked at start-up. *Rejected:* Apple clang,
+  *Why:* one version across supported targets, checked at start-up. *Rejected:* Apple clang,
   which needs no install on macOS but is a fork that rejects LLVM 22's textual IR (and
   LLVM 22 rejects Apple's: `frame-pointer` and stack-probe attributes), and has no Linux
   or Windows counterpart. Found: `alwaysinline` is honored at `-O0` on LLVM 22.

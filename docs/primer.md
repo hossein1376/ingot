@@ -5,8 +5,8 @@ what trips up someone who already knows Rust, Zig, Go or Swift. No model was tra
 Ingot, so do not guess from a similar language: where this primer is silent, check the
 [specification](README.md) or run `ingot explain CODE`.
 
-The compiler checks ownership on all three targets and builds native programs on
-the M4. For code that runs today, see [the example programs](../conformance/programs/).
+The compiler checks ownership on the three currently recognized profiles and builds native
+programs for the M4 profile. Broader platform support is planned (see [targets](04-hardware.md#24-targets)). For code that runs today, see [the example programs](../conformance/programs/).
 The [roadmap](../ROADMAP.md) lists the remaining gaps.
 
 ## 1. One complete program

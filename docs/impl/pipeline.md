@@ -604,7 +604,7 @@ so that earlier work does not rule it out.
   the source and holds for every later build. A profile fed only to the optimizer is
   invisible and goes stale.
 * **Instrumentation, not sampling.** Compiler-inserted counters are exact and work the
-  same on all three operating systems. Hardware sampling does not.
+  same across supported operating systems. Hardware sampling does not.
 * **Requirements, whenever this is built:**
   1. a profile is an explicit build input, named in `ingot.toml` and hashed, so that
      section 2 (determinism) still holds;
