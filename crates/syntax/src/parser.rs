@@ -3530,7 +3530,7 @@ impl<'a> Parser<'a> {
             self.expect(RBracket);
         }
         let (params, _) = self.params(false);
-        let (ret, error, _, _, _) = self.result();
+        let (ret, error, from, reduce, _) = self.result();
         let body = self.block();
         let span = Span::new(start, body.span.end);
         Expr::new(
@@ -3539,6 +3539,8 @@ impl<'a> Parser<'a> {
                 params,
                 ret,
                 error,
+                from,
+                reduce,
                 body,
                 span,
             },

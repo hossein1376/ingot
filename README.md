@@ -116,7 +116,7 @@ The M4 back end supports [vector arithmetic and reductions](conformance/simd/ari
 and [zero-filled tail loads](conformance/simd/load_tail.ingot). Kernels
 can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
 reductions. The [conformance baseline](conformance/README.md) now
-lists all **804 cases**, including vector dispatch and split iterators.
+lists all **806 cases**, including vector dispatch and deterministic reductions.
 
 ## Trying it
 
@@ -258,11 +258,13 @@ target/release/ingot test --opt examples/pgmblur
 ```
 
 The [`bytehist` library](packages/bytehist/README.md) counts raw bytes
-with a scalar loop or a `par for`. Choose a fixed number of scratch
-histograms or a [chunk width](packages/bytehist/README.md#choosing-the-chunk-width)
-in bytes.
+with a scalar loop, a `par for` over caller-provided scratch histograms,
+or [`std.par.map_reduce`](docs/03-concurrency.md#191-deterministic-reductions)
+over [fixed-width chunks](packages/bytehist/README.md#choosing-the-chunk-width).
 
 ```sh
+target/release/ingot test std --filter map_reduce
+target/release/ingot test --opt std --filter map_reduce
 target/release/ingot test packages/bytehist
 target/release/ingot test --opt packages/bytehist
 ```

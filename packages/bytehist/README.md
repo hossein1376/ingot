@@ -62,10 +62,15 @@ three splits seven bytes into groups of three, three and one. A width
 larger than the input yields a single chunk for nonempty input. Width
 must be positive, even for empty input. Invalid widths trap T08.
 
-Each iteration builds one private histogram, then takes a `Mutex` once
-to add its counts to the total. No caller scratch is needed. Smaller
-widths mean more locks and more 256-bin merges. The current scheduler
-runs the chunks in order on one thread.
+[`map_reduce`](../../docs/03-concurrency.md#191-deterministic-reductions)
+counts each chunk into a private 2 KiB histogram. It splits the chunk
+sequence in half recursively and adds the two results at each split.
+Empty input returns all zeros. For `n` nonempty chunks there are `n - 1`
+merges of 256 bins, so smaller widths cost more work.
+
+The reduction runs on one thread today. It needs no shared lock or
+caller scratch. The stack holds partial results along one path through
+the tree, with depth logarithmic in the chunk count.
 
 ## Combining inputs
 

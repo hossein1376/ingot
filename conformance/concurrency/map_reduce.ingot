@@ -1,0 +1,34 @@
+//! expect: run
+//! section: 5.6, 8, 19
+
+import std.Env;
+import std.par.Split;
+import std.par.map_reduce;
+
+fn add(a: f64, b: f64) -> f64 {
+    return a + b;
+}
+
+fn sum_by[S: Split + Send + Discard, M: Sync + Fn(S.Item) -> f64](
+    xs: S,
+    measure: M,
+) -> f64 {
+    return map_reduce(xs, 0.0, measure, add);
+}
+
+pub fn main(env: &Env) {
+    // Start after the first item. At 2^54, adding one to either large
+    // value rounds back to that value. A left fold would end at one.
+    let values = [5]f64.{
+        99.0,
+        18014398509481984.0,
+        1.0,
+        -18014398509481984.0,
+        1.0,
+    };
+    var parts = (&values[..]).chunks(1);
+    let first = parts.next() orelse @panic("expected a first chunk");
+    @assert(first[0] == 99.0);
+    let read = fn [](part: []f64) -> f64 { return part[0]; };
+    @assert(sum_by(parts, read) == 0.0);
+}

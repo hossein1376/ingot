@@ -53,3 +53,70 @@ impl[T] Split for Chunks[T] {
         );
     }
 }
+
+/// Map each item once and combine adjacent halves in left-to-right order.
+/// The identity is returned only for empty input. The tree depends only on
+/// the remaining length. Both callbacks are shared throughout the reduction.
+pub fn map_reduce[
+    S: Split + Send + Discard,
+    A: Owned + Send + Discard,
+    M: Sync + Fn(S.Item) -> A,
+    C: Sync + Fn(A, A) -> A,
+](xs: S, identity: A, map: M, combine: C) -> A {
+    let n = xs.len();
+    @assert(n >= 0);
+    if n == 0 {
+        var empty = xs;
+        if let .none = empty.next() {
+            return identity;
+        } else {
+            @panic("nonempty Split reported zero length");
+        }
+    }
+    return reduce_part(xs, n, &map, &combine);
+}
+
+fn reduce_part[
+    S: Split + Send + Discard,
+    A: Owned + Send + Discard,
+    M: Sync + Fn(S.Item) -> A,
+    C: Sync + Fn(A, A) -> A,
+](xs: S, n: i64, map: &M, combine: &C) -> A {
+    if n == 1 {
+        var leaf = xs;
+        let item = leaf.next() orelse @panic("missing Split item");
+        let result = map(item);
+        if let .none = leaf.next() {
+            return result;
+        } else {
+            @panic("extra Split item");
+        }
+    }
+    let mid = n / 2;
+    let (left, right) = xs.split_at(mid);
+    @assert(left.len() == mid && right.len() == n - mid);
+    let a = reduce_part(left, mid, map, combine);
+    let b = reduce_part(right, n - mid, map, combine);
+    return combine(a, b);
+}
+
+test "map_reduce returns the identity for empty input and only maps a singleton" {
+    let first = fn [](part: []u8) -> i64 { return part[0] as i64; };
+    let unused_combine = fn [](a: i64, b: i64) -> i64 {
+        @panic("unexpected combine");
+    };
+    @assert(map_reduce("".chunks(2), 99, &first, &unused_combine) == 99);
+    @assert(map_reduce("\x07".chunks(2), 99, &first, &unused_combine) == 7);
+}
+
+test "map_reduce splits odd lengths at the midpoint with left and right in order" {
+    let offset: i64 = 48;
+    let base: i64 = 10;
+    let digit = fn [&offset](part: []u8) -> i64 {
+        return (part[0] as i64) - offset.*;
+    };
+    let join = fn [base](a: i64, b: i64) -> i64 { return base * a + b; };
+    // (1,2) -> 12 and (3,(4,5)) -> 75, then (12,75) -> 195.
+    let value = map_reduce("12345".chunks(1), -1, digit, join);
+    @assert(value == 195);
+}

@@ -28,6 +28,7 @@ pub(super) const STD: &[(&str, &str)] = &[
     ("list", include_str!("../../../std/list.ingot")),
     ("mem", include_str!("../../../std/mem.ingot")),
     ("net", include_str!("../../../std/net.ingot")),
+    ("par", include_str!("../../../std/par.ingot")),
     ("rand", include_str!("../../../std/rand.ingot")),
     ("str", include_str!("../../../std/str.ingot")),
     ("sync", include_str!("../../../std/sync.ingot")),

@@ -14,7 +14,7 @@ The following modules have implementations.
 | [hash](hash.md) | Allocation-free 64-bit hashing, byte keys and native structural `Hash` methods |
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex` and `Guard` |
 | [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
-| [par](../../std/par.ingot) | `Split` and read-only `[]T.chunks(width)` with ordinary and parallel iteration |
+| [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
 | [io](../../std/io.ingot) | Synchronous standard streams through `Reader.read` and `Writer.write_all` |
 
 Timers, reusable buffered stream wrappers, file access and sockets remain open.
@@ -133,10 +133,13 @@ applies to `push`, `insert` and `reserve`.
 scheduler. The compiler can check `par for` over `Chunks[T]` with `T: Sync`
 and over user-defined iterators with a known `Send` item. The language
 cannot yet express a bound on `S.Item` for an arbitrary `S: Split`.
-Remaining work includes `chunks_mut`, `zip`, `enumerate`, `sum`,
-`map_reduce`, `try_each`, `sort` and `Arenas`.
-Reductions must split by length only, never by worker count, so results are
-deterministic. `try_each` and `first_of` share the cancellation rule in task.md D2.
+[`map_reduce`](../03-concurrency.md#191-deterministic-reductions) works
+with a generic `S` because each leaf consumes its own item. It recurses
+inline and splits by remaining length alone. A future scheduler must keep
+that tree when distributing the work.
+
+Remaining work includes `chunks_mut`, `zip`, `enumerate`, `sum`, `try_each`,
+`sort` and `Arenas`. `try_each` and `first_of` share the cancellation rule in task.md D2.
 
 **`std.simd`.** `simd.F32`, `simd.U8` and the other native-width aliases, plus chunked
 iteration helpers. Needs `@target.simd_bits`, `@lanes`, `@load`/`@store` and the vector

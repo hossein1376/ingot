@@ -21,7 +21,8 @@ pub fn main(env: &Env) -> void ! CountErr {
     }
     @assert(at == data.len);
     let whole = count(&data[..]);
-    let chunked = count_chunked(&data[..], 257);
+    // 129 full chunks and a final byte in a chunk of its own.
+    let chunked = count_chunked(&data[..], 255);
 
     // Split inside a run, then reuse part of the same scratch. The
     // first result must survive overwriting its partial histograms.

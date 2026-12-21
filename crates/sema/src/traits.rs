@@ -480,11 +480,13 @@ impl Declarations {
     }
 
     pub fn subst_sig(&mut self, sig: &FnPtrSig, s: &Subst) -> FnPtrSig {
+        // Both callback inference and bound checking compare these types
+        // directly. Substitution may have made S.Item concrete.
         FnPtrSig {
             ext: sig.ext,
-            params: sig.params.iter().map(|t| self.types.subst(*t, s)).collect(),
-            ret: self.types.subst(sig.ret, s),
-            error: sig.error.map(|t| self.types.subst(t, s)),
+            params: sig.params.iter().map(|t| self.instantiate(*t, s)).collect(),
+            ret: self.instantiate(sig.ret, s),
+            error: sig.error.map(|t| self.instantiate(t, s)),
         }
     }
 

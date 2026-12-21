@@ -2189,6 +2189,8 @@ impl Formatter<'_> {
                 params,
                 ret,
                 error,
+                from,
+                reduce,
                 body,
                 span,
             } => {
@@ -2207,7 +2209,7 @@ impl Formatter<'_> {
                 }
                 docs.push(text("]", *span));
                 docs.push(self.params(params, *span));
-                docs.push(self.result(ret, error.as_ref(), &[], None, *span));
+                docs.push(self.result(ret, error.as_ref(), from, reduce.as_deref(), *span));
                 docs.push(text(" ", *span));
                 docs.push(self.one_line_block(body));
                 concat(docs)
@@ -2802,4 +2804,23 @@ fn best_previous(
         }
     }
     same_line.or(before.map(|(index, _)| index))
+}
+
+#[test]
+fn preserve_closure_result_clauses() {
+    for (src, result) in [
+        (
+            "fn f() { let keep = fn [](x: []u8) -> []u8 from x, static { return x; }; }",
+            "-> []u8 from x, static",
+        ),
+        (
+            "fn f() { let add = fn [](x: i64) -> i64 reduce(+) { return x; }; }",
+            "-> i64 reduce(+)",
+        ),
+    ] {
+        let once = format_text(src).unwrap();
+        assert!(once.contains(result), "{once}");
+        verify(src, &once).unwrap();
+        assert_eq!(format_text(&once).unwrap(), once);
+    }
 }

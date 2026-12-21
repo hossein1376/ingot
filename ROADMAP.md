@@ -390,8 +390,8 @@ checked merge.
 
 ## `bytehist` phase 2. Read-only chunks and split iterators
 
-[`count_chunked`](packages/bytehist/README.md#choosing-the-chunk-width)
-counts fixed-width input slices privately and locks once per merge.
+The original [`count_chunked`](packages/bytehist/README.md#choosing-the-chunk-width)
+built a private histogram for each input chunk and locked once per merge.
 The [inline runtime](docs/std/rt.md#4-par-for) recursively divides a
 [`Split`](std/par.ingot) by remaining item count and keeps the original
 indices. The [custom iterator](conformance/concurrency/par_for_split.ingot)
@@ -399,8 +399,22 @@ exercises the same code with linear items.
 
 The compiler now uses the iterator's instantiated item type for `next`,
 initializes and advances the index of ordinary iterator loops, and runs
-deferred cleanup on `continue` in `par for`. The next step is a deterministic
-reduction that combines private histograms without a shared lock.
+deferred cleanup on `continue` in `par for`.
+
+## `bytehist` phase 3. Deterministic map and reduce
+
+[`std.par.map_reduce`](docs/03-concurrency.md#191-deterministic-reductions)
+splits by remaining item count and combines left and right results in a
+fixed tree. [`count_chunked`](packages/bytehist/main.ingot) now combines
+private histograms without a shared lock. It runs inline on one thread.
+
+The compiler resolves `S.Item` in callback signatures during inference
+and bound checking. The formatter preserves closure result clauses.
+[Conformance tests](conformance/concurrency/map_reduce.ingot) distinguish
+the tree from a left fold using floating-point addition. The [package tests](packages/bytehist/tests.ingot)
+compare several chunk widths with independent atomic counts.
+
+Next, build a standalone streaming CLI and benchmark all three counting paths.
 
 ## Core checkpoint
 

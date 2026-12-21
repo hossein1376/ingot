@@ -101,12 +101,16 @@ distinct expected frequencies across three counting paths.
 [Chunks](concurrency/chunks.ingot) tests splits of a partially consumed
 iterator. [Parallel iteration](concurrency/par_for_chunks.ingot) covers
 global indices, generics and cleanup. A [custom `Split`](concurrency/par_for_split.ingot)
-yields linear items. [E1406](concurrency/par_for_not_splittable.ingot)
-rejects an ordinary iterator and a similarly named user interface.
+yields linear items and checks that `map_reduce` consumes each exactly once.
+[Floating-point addition](concurrency/map_reduce.ingot) tests the grouping
+of a reduction after one item has been consumed. [Callback bounds](concurrency/map_reduce_bounds.ingot)
+reject mismatched signatures, unsafe captures and borrowed accumulators.
+[E1406](concurrency/par_for_not_splittable.ingot) rejects an ordinary
+iterator and a similarly named user interface.
 
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **804 cases**.
-The determinism check runs `ingot check --json` three times on 761 entries,
+all **806 cases**.
+The determinism check runs `ingot check --json` three times on 763 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -193,7 +197,7 @@ expects `accept`.
 
 ## What is covered
 
-The 804 cases comprise 173 `accept`, 457 `reject`, 108 `run`, 6 `trap` and 60 `cost`.
+The 806 cases comprise 173 `accept`, 458 `reject`, 109 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

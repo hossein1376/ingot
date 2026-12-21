@@ -2,6 +2,7 @@ import bytehist.Histogram;
 import bytehist.count;
 import bytehist.count_chunked;
 import bytehist.count_partitioned;
+import std.sync.Atomic;
 
 fn same(a: &Histogram, b: &Histogram) {
     for i in 0..256 {
@@ -100,4 +101,31 @@ test "chunked counting covers empty, exact, short and oversized chunks" {
     }
     let wide = count_chunked(bytes, 9223372036854775807);
     same(&wide, &scalar);
+}
+
+test "tree reductions agree with atomic counts across hot bins and odd splits" {
+    var data: [4097]u8 = @zero;
+    for i in 0..data.len {
+        if i % 11 == 0 {
+            data[i] = @narrow(u8, i % 4);
+        }
+    }
+    let hits = [4]Atomic[u64].{
+        Atomic[u64].init(0),
+        Atomic[u64].init(0),
+        Atomic[u64].init(0),
+        Atomic[u64].init(0),
+    };
+    par for byte in &data[..] {
+        _ = hits[byte as i64].add(1, .relaxed);
+    }
+    var expected: Histogram = @zero;
+    for i in 0..4 {
+        expected.bins[i] = hits[i].load(.relaxed);
+    }
+    let widths = [6]i64.{ 1, 7, 64, 256, 1024, 4097 };
+    for width in widths {
+        let reduced = count_chunked(&data[..], width);
+        same(&reduced, &expected);
+    }
 }

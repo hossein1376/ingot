@@ -12,7 +12,7 @@ The [roadmap](../ROADMAP.md) lists the remaining gaps.
 ## 1. One complete program
 
 This example illustrates the language design. It still needs file reading
-and `std.simd`. For a working chunked loop, see [`bytehist`](../packages/bytehist/main.ingot).
+and `std.simd`. For a working chunked reduction, see [`bytehist`](../packages/bytehist/main.ingot).
 
 ```ingot
 import std.Env;
@@ -331,6 +331,9 @@ fn scale(xs: []mut f32, k: f32) {
   `xs.shared().chunks(1024)` for a shared view of a mutable slice.
 * A `par for` body may read outer variables, and may not assign, move or exclusively
   borrow them. Collect results through an `Atomic` or a `Mutex`.
+* For owned results, import [`std.par.map_reduce`](03-concurrency.md#191-deterministic-reductions).
+  `map_reduce(xs.chunks(1024), empty, map, combine)` maps each chunk once
+  and combines pairs in a fixed tree. It uses `empty` only for empty input.
 * `Mutex[T]`, `RwLock[T]`, `Chan[T, A]` take only borrow-free `T`. Send indices,
   handles or owned buffers, not slices.
 * A lock guard is linear: `var g = m.lock(); defer { g.unlock(); }`.

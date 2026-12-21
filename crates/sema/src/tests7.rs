@@ -1228,6 +1228,33 @@ fn a_function_value_fixes_the_parameters_of_its_bound() {
 }
 
 #[test]
+fn callback_inference_and_bound_checks_resolve_the_iterators_item() {
+    let src = r#"
+import std.par.Chunks;
+fn first[S: Iter + Discard, R: Owned, F: Fn(S.Item) -> R](xs: S, f: F) -> ?R {
+    var it = xs;
+    let x = it.next() orelse { return .none; };
+    return .some(f(x));
+}
+fn length(xs: []u8) -> i64 { return xs.len; }
+fn check(xs: []u8) {
+    let parts: Chunks[u8] = xs.chunks(2);
+    let a = first(parts, length);
+    let b = first(xs.chunks(2), fn [](x: []u8) -> i64 { return x.len; });
+    _ = a;
+    _ = b;
+}
+"#;
+    let b = build(src);
+    assert_eq!(b.phase6(), 0);
+    assert_eq!(b.only_codes(), Vec::<String>::new());
+    let b = build(&format!(
+        "{src}\nfn wrong(xs: []i64) {{ _ = first.[Chunks[i64], i64, fn([]u8) -> i64](xs.chunks(2), length); }}"
+    ));
+    assert_eq!(b.only_codes(), ["E0801"]);
+}
+
+#[test]
 fn a_closure_has_its_own_type_and_the_properties_of_its_captures() {
     let b = build(
         "fn f() -> i64 {\n    var total: i64 = 0;\n    let k = 2;\n    let add = fn [k, &mut total](x: i64) { total.* += x * k; };\n    add(1);\n    return total;\n}\n",

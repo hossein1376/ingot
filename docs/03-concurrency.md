@@ -152,10 +152,33 @@ fn histogram(data: []u8, bins: &[256]Atomic[i64]) {
   halves. Because the M4 Pro's performance and efficiency cores run at different speeds,
   a loop is never divided evenly per thread. The default grain aims for at least eight
   chunks per worker. `par(grain: n) for ...` sets the smallest chunk in items.
-* Reductions are library functions built on the same splitting: `par.sum(xs)`,
-  `par.map_reduce(xs, identity, map, combine)`. They split at sizes that depend only on
-  the length, never on the number of workers, give each chunk a private accumulator and
-  combine in a fixed tree. The result is the same on every run and on every target.
+
+### 19.1 Deterministic reductions
+
+[`std.par.map_reduce(xs, identity, map, combine)`](../std/par.ingot)
+consumes the remaining items of a `Split` in a fixed binary tree.
+
+* Empty input returns `identity` without calling either callback.
+* One item returns `map(item)`. On nonempty input the identity is discarded.
+* For `n > 1`, split at `n / 2` rounded down. Reduce each half and call
+  `combine(left, right)`. This gives exactly `n` maps and `n - 1` combines.
+  Five mapped values group as `((a, b), (c, (d, e)))`.
+
+The grouping is independent of worker count and grain. With deterministic
+callbacks, the same input and chunk boundaries give the same result even
+for operations such as floating-point addition. Changing chunk boundaries
+can change the result. The tree fixes operand order without promising an
+order for side effects in separate branches.
+
+The iterator `S` must implement `Split + Send + Discard`. The mapper
+consumes `S.Item` where it is produced. The accumulator `A` must implement
+`Owned + Send + Discard`. Both callbacks are shared. The mapper requires
+`Sync + Fn(S.Item) -> A` and the combiner requires `Sync + Fn(A, A) -> A`.
+
+The current implementation evaluates both halves inline on one thread.
+A negative length or inconsistent child lengths trap T08. A missing or
+extra item in a leaf, including a nonempty iterator reporting zero items,
+traps T09.
 
 ## 20. `Send` and `Sync`
 

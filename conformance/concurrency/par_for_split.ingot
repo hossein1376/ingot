@@ -3,6 +3,7 @@
 
 import std.Env;
 import std.par.Split;
+import std.par.map_reduce;
 import std.sync.Atomic;
 
 linear struct Ticket {
@@ -12,6 +13,7 @@ linear struct Ticket {
 struct Tickets {
     start: i64,
     end: i64,
+    grain: i64,
     splits: &Atomic[i64],
 }
 
@@ -34,12 +36,22 @@ impl Split for Tickets {
     }
 
     fn split_at(self: Tickets, mid: i64) -> (Tickets, Tickets) from self {
-        @assert(mid == self.len() / 2 && mid >= 3);
+        @assert(mid == self.len() / 2 && mid >= self.grain);
         _ = self.splits.add(1, .relaxed);
         let cut = self.start + mid;
         return (
-            Tickets.{ start: self.start, end: cut, splits: self.splits },
-            Tickets.{ start: cut, end: self.end, splits: self.splits },
+            Tickets.{
+                start: self.start,
+                end: cut,
+                grain: self.grain,
+                splits: self.splits,
+            },
+            Tickets.{
+                start: cut,
+                end: self.end,
+                grain: self.grain,
+                splits: self.splits,
+            },
         );
     }
 }
@@ -47,7 +59,7 @@ impl Split for Tickets {
 pub fn main(env: &Env) {
     let splits = Atomic[i64].init(0);
     let sum = Atomic[i64].init(0);
-    let jobs = Tickets.{ start: 17, end: 28, splits: &splits };
+    let jobs = Tickets.{ start: 17, end: 28, grain: 3, splits: &splits };
     par (grain: 3) for i, ticket in jobs {
         let Ticket.{ id } = ticket;
         @assert(id == 17 + i);
@@ -56,4 +68,24 @@ pub fn main(env: &Env) {
     // Eleven items split into 5 and 6, and then the 6 into two 3s.
     @assert(splits.load(.relaxed) == 2);
     @assert(sum.load(.relaxed) == 242);
+
+    // The mapper consumes each linear ticket exactly once. Shared captures
+    // count invocations without relying on their scheduling order.
+    let seen = Atomic[u64].init(0);
+    let joins = Atomic[i64].init(0);
+    let redeem = fn [&seen](ticket: Ticket) -> i64 {
+        let Ticket.{ id } = ticket;
+        let bit: u64 = 1 << id;
+        @assert((seen.or(bit, .relaxed) & bit) == 0);
+        return id;
+    };
+    let join = fn [&joins](left: i64, right: i64) -> i64 {
+        _ = joins.add(1, .relaxed);
+        return left + right;
+    };
+    let more = Tickets.{ start: 0, end: 11, grain: 1, splits: &splits };
+    @assert(map_reduce(more, 0, redeem, join) == 55);
+    @assert(seen.load(.relaxed) == 2047);
+    @assert(joins.load(.relaxed) == 10);
+    @assert(splits.load(.relaxed) == 12);
 }

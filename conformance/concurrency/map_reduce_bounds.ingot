@@ -1,0 +1,35 @@
+//! expect: reject
+//! section: 5.6, 8, 19, 20
+
+import std.par.map_reduce;
+
+fn add(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+
+fn wrong_callbacks(xs: []u8, ptr: *u8) {
+    let byte = fn [](x: u8) -> i64 { return x as i64; };
+    let size = fn [](part: []u8) -> i64 { return part.len; };
+    let both = fn [](a: i64, b: i64) -> bool { return a == b; };
+    _ = map_reduce(xs.chunks(1), 0, byte, add); //~ E0801
+    _ = map_reduce(xs.chunks(1), 0, size, both); //~ E0801
+
+    let shared = fn [ptr](part: []u8) -> i64 {
+        _ = ptr;
+        return part.len;
+    };
+    _ = map_reduce(xs.chunks(1), 0, shared, add); //~ E0801
+
+    var n: i64 = 0;
+    let exclusive = fn [&mut n](a: i64, b: i64) -> i64 {
+        n.* += 1;
+        return a + b;
+    };
+    _ = map_reduce(xs.chunks(1), 0, size, exclusive); //~ E0801
+}
+
+fn borrowed_result(xs: []u8) {
+    let stay = fn [](part: []u8) -> []u8 from part { return part; };
+    let left = fn [](a: []u8, b: []u8) -> []u8 from a { return a; };
+    _ = map_reduce(xs.chunks(1), xs, stay, left); //~ E0801
+}

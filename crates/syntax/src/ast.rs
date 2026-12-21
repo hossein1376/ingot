@@ -829,6 +829,8 @@ pub enum ExprKind {
         params: Vec<Param>,
         ret: Ty,
         error: Option<Ty>,
+        from: Vec<Origin>,
+        reduce: Option<String>,
         body: Block,
         span: Span,
     },

@@ -1800,6 +1800,9 @@ impl<'r, 'a> Lowerer<'r, 'a> {
                 error,
                 body,
                 span: cspan,
+                // Calls through closure values conservatively include all
+                // argument and capture origins regardless of syntax (§13.5).
+                ..
             } => hir::ExprKind::Closure(Box::new(
                 self.lower_closure(captures, params, ret, error, body, *cspan),
             )),

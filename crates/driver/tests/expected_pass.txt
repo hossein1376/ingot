@@ -88,6 +88,8 @@ concurrency/constant_spawn.ingot
 concurrency/guard_not_send.ingot
 concurrency/join_keeps_borrow.ingot
 concurrency/lock_holds_owned_only.ingot
+concurrency/map_reduce.ingot
+concurrency/map_reduce_bounds.ingot
 concurrency/mutex_deadlock.ingot
 concurrency/mutex_tasks.ingot
 concurrency/nested_scope_releases.ingot

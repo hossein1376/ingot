@@ -532,17 +532,18 @@ fn split_rejects_invalid_chunk_sizes_boundaries_and_iterator_lengths() {
         &dir,
         "main.ingot",
         r#"import std.par.Split;
+import std.par.map_reduce;
 
 struct Bad {
     n: i64,
-    extra: bool,
+    remaining: i64,
 }
 
 impl Iter for Bad {
     type Item = i64;
     fn next(self: &mut Bad) -> ?i64 {
-        if self.extra {
-            self.extra = false;
+        if self.remaining > 0 {
+            self.remaining -= 1;
             return .some(1);
         }
         return .none;
@@ -552,33 +553,49 @@ impl Iter for Bad {
 impl Split for Bad {
     fn len(self: &Bad) -> i64 { return self.n; }
     fn split_at(self: Bad, mid: i64) -> (Bad, Bad) {
-        return (self, Bad.{ n: 0, extra: false });
+        return (self, Bad.{ n: 0, remaining: 0 });
     }
 }
 
-fn run(n: i64, extra: bool) {
-    let bad = Bad.{ n: n, extra: extra };
+fn run(n: i64, remaining: i64) {
+    let bad = Bad.{ n: n, remaining: remaining };
     par for _ in bad {}
+}
+
+fn reduce(n: i64, remaining: i64) {
+    let bad = Bad.{ n: n, remaining: remaining };
+    let map = fn [](v: i64) -> i64 { return v; };
+    let add = fn [](a: i64, b: i64) -> i64 { return a + b; };
+    _ = map_reduce(bad, 0, map, add);
 }
 
 test "zero width on empty input" { _ = "".chunks(0); }
 test "negative width" { _ = "a".chunks(-1); }
 test "negative split" { _ = "a".chunks(1).split_at(-1); }
 test "split past last chunk" { _ = "abc".chunks(2).split_at(3); }
-test "negative length" { run(-1, false); }
-test "invalid halves" { run(2, false); }
-test "early end" { run(1, false); }
-test "extra item" { run(0, true); }
+test "negative length" { run(-1, 0); }
+test "invalid halves" { run(2, 0); }
+test "early end" { run(1, 0); }
+test "extra item" { run(0, 1); }
+test "negative reduction length" { reduce(-1, 0); }
+test "invalid reduction halves" { reduce(2, 0); }
+test "false empty" { reduce(0, 1); }
+test "missing leaf" { reduce(1, 0); }
+test "extra leaf" { reduce(1, 2); }
 "#,
     );
     for opt in BOTH {
         let run = ingot_test(&dir, &[], opt);
         assert_eq!(run.code, 1, "opt={opt}: {}{}", run.stdout, run.stderr);
-        assert_eq!(run.tests().len(), 8, "{}", run.stdout);
+        assert_eq!(run.tests().len(), 13, "{}", run.stdout);
         for case in run.tests() {
             assert_eq!(text(case, "status"), "trapped", "{case:?}");
             let trap = case.get("trap").expect("trap details");
-            assert_eq!(text(trap, "code"), "T08", "{case:?}");
+            let code = match text(case, "name").as_str() {
+                "false empty" | "missing leaf" | "extra leaf" => "T09",
+                _ => "T08",
+            };
+            assert_eq!(text(trap, "code"), code, "{case:?}");
         }
     }
     fs::remove_dir_all(dir).unwrap();
@@ -1119,7 +1136,7 @@ fn bytehist_runs_its_counting_and_merge_tests_in_both_pipelines() {
     for opt in BOTH {
         let run = ingot_test(&package, &[], opt);
         assert_eq!(run.code, 0, "opt={opt}: {}{}", run.stdout, run.stderr);
-        assert!(int(run.summary(), "passed") >= 6, "{}", run.stdout);
+        assert!(int(run.summary(), "passed") >= 7, "{}", run.stdout);
         assert_eq!(int(run.summary(), "failed"), 0, "{}", run.stdout);
     }
 }
