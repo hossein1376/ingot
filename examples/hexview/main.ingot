@@ -1,0 +1,246 @@
+import hexview.View;
+import hexview.ViewErr;
+import std.Env;
+import std.fs.OpenErr;
+import std.io.BufferedWriter;
+import std.io.ReadErr;
+import std.io.Reader;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.mem.eq;
+import std.text.parse_i64;
+
+const max_width: i64 = 256;
+const block: i64 = 32768;
+
+copy enum Mode {
+    direct,
+    buffered,
+    specialized,
+}
+
+copy struct Options {
+    mode: Mode,
+    width: i64,
+    path: []u8,
+}
+
+fn options(args: [][]u8) -> ?Options from args {
+    var mode: ?Mode = .none;
+    var width: i64 = 0;
+    var i: i64 = 1;
+    while i < args.len {
+        let arg = args[i];
+        if eq(arg, "--") {
+            i += 1;
+            break;
+        }
+        if arg.len <= 1 || arg[0] != '-' {
+            break;
+        }
+        i += 1;
+        if eq(arg, "-w") {
+            if width != 0 || i >= args.len {
+                return .none;
+            }
+            let n = args[i];
+            if n.len == 0 || n[0] == '+' {
+                return .none;
+            }
+            width = parse_i64(n) catch _ => { return .none; };
+            if width < 1 || width > max_width {
+                return .none;
+            }
+            i += 1;
+        } else {
+            if let .some(_) = mode {
+                return .none;
+            }
+            if eq(arg, "--direct") {
+                mode = .some(.direct);
+            } else if eq(arg, "--buffered") {
+                mode = .some(.buffered);
+            } else if eq(arg, "--specialized") {
+                mode = .some(.specialized);
+            } else {
+                return .none;
+            }
+        }
+    }
+    if i + 1 < args.len {
+        return .none;
+    }
+    return .some(Options.{
+        mode: mode orelse .specialized,
+        width: if width == 0 { 16 } else { width },
+        path: if i < args.len { args[i] } else { "-" },
+    });
+}
+
+copy enum StreamErr {
+    read: from ReadErr,
+    view: from ViewErr,
+    write: from WriteErr,
+}
+
+fn stream(
+    input: &Reader,
+    out: &Writer,
+    buffer: ?&BufferedWriter,
+    opts: Options,
+) -> void ! StreamErr {
+    var row: [max_width]u8 = @zero;
+    var line: [3 * max_width + 23]u8 = @zero;
+    var view = if opts.mode == .specialized {
+        try View.init_specialized(out, &mut row[..opts.width], &mut line[..], 0)
+    } else {
+        try View.init(out, &mut row[..opts.width])
+    };
+    var data: [block]u8 = @zero;
+    loop {
+        let n = try input.read(&mut data[..]);
+        if n == 0 {
+            break;
+        }
+        try view.feed(&data[..n]);
+        // A pipe producer may be waiting for these rows before sending more.
+        if let .some(b) = buffer {
+            try b.flush();
+        }
+    }
+    try view.finish();
+}
+
+fn dump(input: &Reader, out: &Writer, opts: Options) -> void ! StreamErr {
+    if opts.mode == .direct {
+        try stream(input, out, .none, opts);
+        return;
+    }
+    var storage: [block]u8 = @zero;
+    let buffer = BufferedWriter.init(out, &mut storage[..]);
+    {
+        errdefer { buffer.discard(); }
+        try stream(input, buffer.writer(), .some(&buffer), opts);
+    }
+    try buffer.finish();
+}
+
+fn open_error(e: OpenErr) -> []u8 from static {
+    match e {
+        .not_found => { return "file not found"; }
+        .denied => { return "permission denied"; }
+        .invalid_path => { return "invalid path"; }
+        .too_long => { return "path too long"; }
+        .failed => { return "failed to open"; }
+    }
+}
+
+fn file_error(env: &Env, path: []u8, message: []u8) -> u8 {
+    @format(env.stderr, "hexview: {}: {}\n", path, message) catch _ => {};
+    return 6;
+}
+
+fn report(env: &Env, status: u8, message: []u8) -> u8 {
+    env.stderr.write_all(message) catch _ => {};
+    return status;
+}
+
+fn run(env: &Env, input: &Reader, opts: Options) -> u8 {
+    dump(input, env.stdout, opts) catch e => {
+        match e {
+            .read(_) => {
+                if eq(opts.path, "-") {
+                    return report(env, 6, "hexview: failed to read stdin\n");
+                }
+                return file_error(env, opts.path, "failed to read");
+            }
+            .view(.overflow) => {
+                return report(env, 2, "hexview: offset overflow\n");
+            }
+            .view(.width) => { @panic("invalid row scratch"); }
+            .view(.closed) => { @panic("view reused after finish"); }
+            else => {
+                return report(env, 5, "hexview: failed to write stdout\n");
+            }
+        }
+    };
+    return 0;
+}
+
+pub fn main(env: &Env) -> u8 {
+    let opts = options(env.args) orelse {
+        return report(
+            env,
+            4,
+            "usage: hexview [--direct|--buffered|--specialized] [-w N] [--] [FILE|-]\n",
+        );
+    };
+    if eq(opts.path, "-") {
+        return run(env, env.stdin, opts);
+    }
+    let file = env.fs.open(opts.path) catch e => {
+        return file_error(env, opts.path, open_error(e));
+    };
+    let status = run(env, file.reader(), opts);
+    file.close() catch _ => {
+        let close_status = file_error(env, opts.path, "failed to close");
+        if status == 0 {
+            return close_status;
+        }
+    };
+    return status;
+}
+
+test "default mode, flag order and dash-prefixed file names" {
+    let basic = [2][]u8.{ "hexview", "-" };
+    for n in 1..3 {
+        let opts = options(&basic[..n]) orelse @panic("default");
+        @assert(
+            opts.mode == .specialized && opts.width == 16 && eq(opts.path, "-"),
+        );
+    }
+    let a = [6][]u8.{ "hexview", "-w", "001", "--direct", "--", "--buffered" };
+    let direct = options(&a[..]) orelse @panic("direct");
+    @assert(direct.mode == .direct && direct.width == 1);
+    @assert(eq(direct.path, "--buffered"));
+    let b = [5][]u8.{ "hexview", "--buffered", "-w", "256", "file" };
+    let buffered = options(&b[..]) orelse @panic("buffered");
+    @assert(buffered.mode == .buffered && buffered.width == max_width);
+    @assert(eq(buffered.path, "file"));
+    let c = [3][]u8.{ "hexview", "--specialized", "--" };
+    let specialized = options(&c[..]) orelse @panic("specialized");
+    @assert(specialized.mode == .specialized && eq(specialized.path, "-"));
+}
+
+test "reject invalid widths, duplicate flags and extra operands before I/O" {
+    for text in [8][]u8.{
+        "",
+        "0",
+        "-1",
+        "+1",
+        " 8",
+        "16x",
+        "257",
+        "18446744073709551616",
+    } {
+        let args = [3][]u8.{ "hexview", "-w", text };
+        if let .some(_) = options(&args[..]) {
+            @panic("bad width");
+        }
+    }
+    let flags = [3][]u8.{ "hexview", "--buffered", "--direct" };
+    let extra = [3][]u8.{ "hexview", "file", "-" };
+    let repeated = [5][]u8.{ "hexview", "-w", "1", "-w", "2" };
+    let bad = [2][]u8.{ "hexview", "-x" };
+    for args in [5][][]u8.{
+        &flags[..],
+        &extra[..],
+        &repeated[..],
+        &repeated[..2],
+        &bad[..],
+    } {
+        if let .some(_) = options(args) {
+            @panic("bad flags");
+        }
+    }
+}

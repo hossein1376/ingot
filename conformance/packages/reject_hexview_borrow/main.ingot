@@ -31,3 +31,22 @@ fn duplicate(out: &Writer) -> void ! ViewErr {
     try view.feed("old"); //~ E1001
     try moved.finish();
 }
+
+fn overwrite_line(out: &Writer) -> void ! ViewErr {
+    var row: [4]u8 = @zero;
+    var line: [35]u8 = @zero;
+    var view = try View.init_specialized(out, &mut row[..], &mut line[..], 0);
+    line[0] = 0; //~ E1101
+    try view.feed("data");
+}
+
+fn overlap_line(out: &Writer) -> void ! ViewErr {
+    var line: [35]u8 = @zero;
+    var view = try View.init_specialized(out, &mut line[..4], &mut line[..], 0); //~ E1102
+    try view.feed("data");
+}
+
+fn escape_line(out: &Writer, row: []mut u8) -> View ! ViewErr from out, row {
+    var line: [35]u8 = @zero;
+    return try View.init_specialized(out, row, &mut line[..], 0); //~ E1203
+}

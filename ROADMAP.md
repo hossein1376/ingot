@@ -603,6 +603,21 @@ uses the same renderer with direct and buffered output. Tests check
 delivery when the buffer fills, errors delayed until `finish` and
 [short writes during formatting](crates/driver/tests/test_cmd.rs).
 
+## `hexview` phase 4. Standalone CLI and rendering benchmark
+
+The [Ingot CLI](examples/hexview/main.ingot) streams stdin or one file
+through the same incremental view in three modes. Direct and buffered
+output use native formatting. The specialized default builds a whole
+line in borrowed scratch before writing to the buffer. [Driver tests](crates/driver/tests/cli.rs)
+compare all three against a Rust reference and check delivery before EOF.
+[Injected errors](crates/driver/tests/test_cmd.rs) check file cleanup and
+exit status when both streaming and closing fail.
+
+The [benchmark](packages/hexview/README.md#rendering-benchmark) shows the
+largest gain came from buffering. At 16 bytes per row, specialized rendering
+improved throughput further at the same write count. At 256 bytes per row,
+buffered native formatting led on the same input.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

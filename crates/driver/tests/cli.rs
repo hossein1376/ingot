@@ -715,32 +715,33 @@ fn line_reader_preserves_binary_lines_from_files_and_stdin() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn hexview_matches_byte_rows_across_input_boundaries_in_both_pipelines() {
+fn hexview_reference(input: &[u8], width: usize, start: u64) -> Vec<u8> {
     use std::fmt::Write;
 
-    fn reference(input: &[u8], width: usize) -> Vec<u8> {
-        let mut text = String::new();
-        for (i, row) in input.chunks(width).enumerate() {
-            let offset = 0xffff_fff0_u64 + (i * width) as u64;
-            write!(text, "{offset:08x}  ").unwrap();
-            for b in row {
-                write!(text, "{b:02x}").unwrap();
-            }
-            text.extend(std::iter::repeat_n(' ', 2 * (width - row.len())));
-            text.push_str("  |");
-            for &b in row {
-                text.push(if b.is_ascii_graphic() || b == b' ' {
-                    char::from(b)
-                } else {
-                    '.'
-                });
-            }
-            text.push_str("|\n");
+    let mut text = String::new();
+    for (i, row) in input.chunks(width).enumerate() {
+        let offset = start + (i * width) as u64;
+        write!(text, "{offset:08x}  ").unwrap();
+        for b in row {
+            write!(text, "{b:02x}").unwrap();
         }
-        text.into_bytes()
+        text.extend(std::iter::repeat_n(' ', 2 * (width - row.len())));
+        text.push_str("  |");
+        for &b in row {
+            text.push(if b.is_ascii_graphic() || b == b' ' {
+                char::from(b)
+            } else {
+                '.'
+            });
+        }
+        text.push_str("|\n");
     }
+    text.into_bytes()
+}
 
+#[test]
+fn hexview_matches_byte_rows_across_input_boundaries_in_both_pipelines() {
+    let reference = |bytes: &[u8], width| hexview_reference(bytes, width, 0xffff_fff0);
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/hexview_stream");
     let check = ingot(&["check", "--all-targets"], &source);
     assert!(check.status.success(), "{check:?}");
@@ -803,6 +804,94 @@ fn hexview_matches_byte_rows_across_input_boundaries_in_both_pipelines() {
                 .unwrap();
             expect_filter(output, code, b"", "");
         }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hexview_cli_streams_identical_rows_and_reports_failures_in_both_pipelines() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hexview");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("hexview-cli");
+    let exe = dir.join("hexview");
+    let file = dir.join("input bytes");
+    let bytes: Vec<u8> = (0..=255).cycle().take(65549).collect();
+    fs::write(&file, &bytes).unwrap();
+    fs::write(dir.join("-w"), b"|\0~\xff").unwrap();
+    let run = |args: &[&str], data: &[u8]| {
+        let stdin = dir.join("stdin");
+        fs::write(&stdin, data).unwrap();
+        Command::new(&exe)
+            .current_dir(&dir)
+            .args(args)
+            .stdin(fs::File::open(stdin).unwrap())
+            .output()
+            .unwrap()
+    };
+    let rows = hexview_reference(&bytes, 17, 0);
+    let wide = hexview_reference(&bytes, 256, 0);
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        expect_filter(pipe_through(&exe, b""), 0, b"", "");
+        expect_filter(
+            pipe_through(&exe, &bytes[..33]),
+            0,
+            &hexview_reference(&bytes[..33], 16, 0),
+            "",
+        );
+        expect_filter(
+            run(&["-w", "01", "--", "-w"], b"ignored"),
+            0,
+            &hexview_reference(b"|\0~\xff", 1, 0),
+            "",
+        );
+        for mode in ["--direct", "--buffered", "--specialized"] {
+            // Width 17 crosses both 32 KiB read boundaries. A final
+            // short row must be emitted exactly once on either input path.
+            expect_filter(
+                run(&[mode, "-w", "17", "input bytes"], b"ignored"),
+                0,
+                &rows,
+                "",
+            );
+            expect_filter(run(&["-w", "256", mode, "-"], &bytes), 0, &wide, "");
+            output_before_eof(
+                &exe,
+                &[mode],
+                &bytes[..32],
+                &hexview_reference(&bytes[..32], 16, 0),
+            );
+            check_filter_stream_errors("hexview", &exe, &[mode], &dir, &file);
+            // A short row reaches the destination only at EOF.
+            check_filter_broken_pipe("hexview", &exe, &[mode], &dir.join("-w"));
+        }
+        for args in [
+            &["--unknown"][..],
+            &["--direct", "--buffered"],
+            &["-w"],
+            &["-w", "0"],
+            &["-w", "257"],
+            &["-w", "99999999999999999999999"],
+            &["-w", "+1"],
+            &["-w", "1", "-w", "2"],
+            &["-", "--direct"],
+            &["input bytes", "-"],
+        ] {
+            expect_filter(
+                run(args, b""),
+                4,
+                b"",
+                "usage: hexview [--direct|--buffered|--specialized] [-w N] [--] [FILE|-]\n",
+            );
+        }
+        expect_filter(
+            run(&["missing"], b""),
+            6,
+            b"",
+            "hexview: missing: file not found\n",
+        );
+        expect_filter(run(&["."], b""), 6, b"", "hexview: .: failed to read\n");
     }
     fs::remove_dir_all(dir).unwrap();
 }
@@ -1021,6 +1110,10 @@ fn check_filter_stream_errors(name: &str, exe: &Path, args: &[&str], dir: &Path,
         .unwrap();
     expect_filter(silent, 6, b"", "");
 
+    check_filter_broken_pipe(name, exe, args, file);
+}
+
+fn check_filter_broken_pipe(name: &str, exe: &Path, args: &[&str], file: &Path) {
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     let bad = Command::new(exe)

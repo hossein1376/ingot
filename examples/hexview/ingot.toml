@@ -1,0 +1,4 @@
+name = "hexview_cli"
+
+[deps]
+hexview = { path = "../../packages/hexview" }

@@ -1241,8 +1241,8 @@ fn b64_runs_its_codec_and_cli_tests_in_both_pipelines() {
 }
 
 #[test]
-fn hexview_runs_its_renderer_tests_in_both_pipelines() {
-    check_package_tests(&[("packages/hexview", 5)]);
+fn hexview_runs_its_renderer_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/hexview", 7), ("examples/hexview", 2)]);
 }
 
 #[test]
@@ -1994,9 +1994,11 @@ pub fn main(env: &Env) {
     fs::remove_dir_all(app.parent().unwrap()).unwrap();
 }
 
-fn scripted_igrep(std: &Path, dir: &Path, opt: bool) -> Command {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/igrep");
-    let exe = dir.join("igrep");
+fn scripted_example(name: &str, std: &Path, dir: &Path, opt: bool) -> Command {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples")
+        .join(name);
+    let exe = dir.join(name);
     let mut build = command(&["build"], dir);
     if !opt {
         build.arg("--fast");
@@ -2012,6 +2014,63 @@ fn scripted_igrep(std: &Path, dir: &Path, opt: bool) -> Command {
     let mut run = Command::new(exe);
     run.current_dir(dir);
     run
+}
+
+#[test]
+fn hexview_closes_files_after_stream_errors_and_preserves_the_first_status() {
+    let (std, dir) = scripted_io(
+        &[("let n = ", "read"), ("return ", "close")],
+        r#"
+static reads: Atomic[i64] = Atomic[i64].init(0);
+
+fn scripted_read(fd: i32, buf: *mut u8, len: i64) -> i64 {
+    unsafe("the runtime provides a writable buffer and errno belongs to this thread") {
+        if reads.add(1, .relaxed) == 0 {
+            return read(fd, buf, len);
+        }
+        let errno = __error() as *mut i32;
+        errno.* = 5;
+        return -1;
+    }
+}
+
+unsafe fn scripted_close(fd: i32) -> i32 {
+    unsafe("relinquish the file before simulating a failed close") {
+        @assert(close(fd) == 0);
+    }
+    return -1;
+}
+"#,
+    );
+    for opt in BOTH {
+        let mut cmd = scripted_example("hexview", &std, &dir, opt);
+        cmd.args(["-w", "4", "data"]);
+        write(&dir, "data", "");
+        let run = cmd.output().unwrap();
+        assert_eq!(run.status.code(), Some(6), "{run:?}");
+        assert_eq!(run.stderr, b"hexview: data: failed to close\n");
+
+        // The failed second read does not turn the pending byte into an EOF row.
+        write(&dir, "data", "ABCDE");
+        let run = cmd.output().unwrap();
+        assert_eq!(run.status.code(), Some(6), "{run:?}");
+        assert_eq!(run.stdout, b"00000000  41424344  |ABCD|\n");
+        assert_eq!(
+            run.stderr,
+            b"hexview: data: failed to read\nhexview: data: failed to close\n"
+        );
+
+        let run = cmd
+            .stdout(fs::File::open(dir.join("data")).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(5), "{run:?}");
+        assert_eq!(
+            run.stderr,
+            b"hexview: failed to write stdout\nhexview: data: failed to close\n"
+        );
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -2045,7 +2104,7 @@ unsafe fn scripted_close(fd: i32) -> i32 {
     write(&dir, "first", "hit\n");
     write(&dir, "last", "hit\nhit\n");
     for opt in BOTH {
-        let run = scripted_igrep(&std, &dir, opt)
+        let run = scripted_example("igrep", &std, &dir, opt)
             .args(["-c", "hit", "-", "first", "last"])
             .stdin(fs::File::open(dir.join("input")).unwrap())
             .output()
@@ -2097,7 +2156,7 @@ unsafe fn scripted_closedir(stream: *mut u8) -> i32 {
         write(&dir, name, "hit\n");
     }
     for opt in BOTH {
-        let run = scripted_igrep(&std, &dir, opt)
+        let run = scripted_example("igrep", &std, &dir, opt)
             .args(["-r", "hit", "bad-read", "bad-close", "good"])
             .output()
             .unwrap();

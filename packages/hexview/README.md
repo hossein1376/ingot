@@ -1,10 +1,47 @@
-# Incremental hex rendering
+# `hexview`
 
-[`hexview.View`](main.ingot) writes a hex dump to a borrowed `std.io.Writer`.
-Supply one mutable byte slice as scratch space. Its length sets the number
-of input bytes per row. The renderer uses no heap allocation.
+The [CLI](../../examples/hexview/main.ingot) streams a hex dump to stdout.
+The [library](main.ingot) renders the same rows to any borrowed `std.io.Writer`
+without heap allocation.
+
+## Command-line use
+
+```sh
+target/release/ingot build examples/hexview -o target/hexview
+printf 'Ingot!\0' | target/hexview -w 4
+target/hexview --buffered examples/hexview/ingot.toml
+```
+
+```text
+hexview [--direct|--buffered|--specialized] [-w N] [--] [FILE|-]
+```
+
+Read from stdin with no operand or `-`, or supply one file. Use `--`
+before a path starting with a dash. Options precede the operand. Specify
+the rendering mode and width at most once each. `-w` takes an unsigned
+decimal byte count from 1 through 256, defaulting to 16.
+
+| Mode | How a row reaches stdout |
+|---|---|
+| `--direct` | Write fields directly with native `@format` and `write_all`. |
+| `--buffered` | Send the same field writes through a 32 KiB `BufferedWriter`. |
+| `--specialized` (default) | Assemble the row in Ingot and send it to the same buffer with one `write_all`. |
+
+Each mode reads up to 32 KiB at a time. Complete rows reach stdout after
+each read, even if the next read blocks. A short read can leave a partial
+row for the next chunk. Only EOF emits that final row. A read error
+discards it and a write error can leave a visible prefix.
+
+Diagnostics go to stderr. Success exits with 0, offset overflow with 2,
+invalid arguments with 4, output failure with 5 and input or file failure
+with 6. The CLI closes a named file even on a streaming error. If closing
+also fails, it reports both errors and keeps the first status.
 
 ## Using the library
+
+Supply a mutable byte slice as row scratch. Its length sets the number
+of input bytes per row. The CLI's width limit applies only to its own
+fixed-size storage.
 
 For a package under `examples/`, add this dependency to `ingot.toml`.
 
@@ -39,6 +76,13 @@ when `finish` runs.
 to display a subrange starting at a particular `u64` offset. Neither
 constructor reads from a file or seeks. The caller supplies the bytes.
 
+`View.init_specialized(writer, row, line, offset)` also borrows a separate
+mutable byte slice for the output line. Supply at least `3 * row.len + 23`
+bytes for two hex digits and one character per input byte, up to 16 offset
+digits and seven separator bytes including LF. The view retains exclusive
+access to both slices until its last use. Each line takes one `write_all`
+call, which can still require multiple system calls.
+
 ## Row format
 
 Each line starts with the first byte's lowercase hex offset, zero-padded
@@ -66,7 +110,7 @@ The caller retains ownership of the writer.
 
 | `ViewErr` | Behavior |
 |---|---|
-| `.width` | A constructor received an empty scratch slice. |
+| `.width` | The row is empty or the specialized line buffer is too short. |
 | `.overflow` | The offset immediately after the proposed input would exceed `u64`. The whole feed is rejected before any writes or state changes. A smaller feed or `finish()` is still possible. |
 | `.write(error)` | A write failed. A prefix may have reached the destination. Further calls to `feed` and `finish` return `.closed` to prevent replay. |
 | `.closed` | The caller fed a finished view or used a view after a write failure. |
@@ -106,3 +150,45 @@ to deliver pending output. A write error can surface at either step.
 Call `buffer.flush()` between feeds if the reader needs to see complete
 rows before supplying more input. Flushing the writer leaves any partial
 input row in the view.
+
+## Rendering benchmark
+
+Run the [benchmark](../../scripts/bench_hexview.py) from the repository
+root on macOS with Python 3.9 or later.
+
+```sh
+cargo build --locked --release --bin ingot
+python3 scripts/bench_hexview.py
+python3 scripts/bench_hexview.py --kib 2048 --width 256
+```
+
+The script appends 13 input bytes to each requested size to exercise a
+short last row at the widths below. It runs one optimized executable in
+all three modes, with cached regular files for stdin and stdout. Each
+mode gets one warm-up, then six timed runs covering all six orders.
+The timer includes process launch through exit. The script checks status,
+stderr and every output byte against a Python reference outside the timer.
+
+These medians are from an Apple M4 Pro running macOS 27.3.1 with LLVM
+22.1.8. Throughput counts input bytes. A separate build counts stdout
+`write(2)` attempts in a temporary copy of `std`. Peak RSS comes from
+`wait4` on the uninstrumented warm-up.
+
+| Input bytes | Width | Mode | Median ms | MiB/s | Writes | Peak KiB |
+|---:|---:|---|---:|---:|---:|---:|
+| 65,549 | 16 | Direct | 33.81 | 1.85 | 28,680 | 1,456 |
+| 65,549 | 16 | Buffered | 1.45 | 43.04 | 9 | 1,472 |
+| 65,549 | 16 | Specialized | 1.36 | 45.92 | 9 | 1,472 |
+| 2,097,165 | 16 | Direct | 1,046.20 | 1.91 | 917,512 | 1,472 |
+| 2,097,165 | 16 | Buffered | 8.41 | 237.91 | 257 | 1,472 |
+| 2,097,165 | 16 | Specialized | 5.92 | 338.00 | 257 | 1,472 |
+| 2,097,165 | 256 | Direct | 100.84 | 19.83 | 81,935 | 1,472 |
+| 2,097,165 | 256 | Buffered | 4.13 | 484.76 | 257 | 1,472 |
+| 2,097,165 | 256 | Specialized | 4.42 | 452.60 | 257 | 1,472 |
+
+Buffering accounts for the largest gain. At the default width, assembling
+each row in scratch improved throughput by 42% on the larger fixture at
+the same write count. That result motivates the specialized default. At
+256 bytes per row, buffered native formatting was faster. The CLI keeps
+both options available. Startup weighs heavily on the small fixture,
+and a terminal or slow pipe can change the balance.

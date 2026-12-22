@@ -1,6 +1,8 @@
 //! expect: run
 //! stderr: 00000000  0041ff7e  |.A.~|
 //! stderr: 00000004  207c7f    | |.|
+//! stderr: fffffffffffffffa  0041ff7e  |.A.~|
+//! stderr: fffffffffffffffe  7c        |||
 //! section: 10, 12, 13.1, 33.2, 35
 
 import hexview.View;
@@ -23,4 +25,20 @@ pub fn main(env: &Env) -> void ! ViewErr {
     // The exclusive scratch borrow ends with the last use of the view.
     scratch[1] = 42;
     @assert(scratch[0] == 11 && scratch[1] == 42 && scratch[5] == 22);
+
+    // A full row at a 16-digit offset needs exactly 35 bytes.
+    var line: [37]u8 = @zero;
+    line[0] = 33;
+    line[36] = 44;
+    var full = try View.init_specialized(
+        env.stderr,
+        &mut scratch[1..5],
+        &mut line[1..36],
+        0xffff_ffff_ffff_fffa,
+    );
+    try full.feed("\0A");
+    try full.feed(&input[..]);
+    try full.feed("|");
+    try full.finish();
+    @assert(line[0] == 33 && line[36] == 44);
 }

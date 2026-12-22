@@ -144,9 +144,10 @@ pattern on a fixed allocator while rewriting the candidate buffer.
 pattern and allocator and reject retaining a callback's line slice.
 
 The [`hexview` client](programs/hexview_client/main.ingot) moves a partial
-row and reuses the input buffer. [Borrow checks](packages/reject_hexview_borrow/main.ingot)
-reject overlapping input and scratch, mutation of a live row, returning
-a view of local storage and use of a moved view.
+row, reuses the input buffer and renders a 16-digit offset in the minimum
+line buffer. [Borrow checks](packages/reject_hexview_borrow/main.ingot)
+reject overlapping buffers, mutation of borrowed storage, returning a
+view of local storage and use of a moved view.
 
 The [nested output example](format/buffered_writer.ingot) checks flush
 ordering, moves and discard. The [borrow cases](borrows/buffered_writer.ingot)

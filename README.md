@@ -23,7 +23,7 @@ The example below shows the language design. It still needs `std.simd` and
 [the byte histogram CLI](examples/bytehist/main.ingot),
 [the Base64 codec](examples/b64/main.ingot),
 [fixed-string search](examples/igrep/main.ingot) and
-[incremental hex rendering](conformance/programs/hexview_client/main.ingot).
+[the hex dump CLI](examples/hexview/main.ingot).
 
 ```ingot
 import std.Env;
@@ -374,17 +374,22 @@ target/release/ingot test examples/igrep
 target/release/ingot test --opt examples/igrep
 ```
 
-The [`hexview` library](packages/hexview/README.md) renders byte offsets,
-hex digits and printable ASCII. One caller-provided row sets the width.
-It accepts [direct or buffered writers](packages/hexview/README.md#buffered-output).
-The [example client](conformance/programs/hexview_client/main.ingot)
-feeds binary data in chunks and writes the result to stderr.
+The [`hexview` CLI](examples/hexview/main.ingot) dumps stdin or one file
+as byte offsets, hex digits and printable ASCII. It uses 16 bytes per row
+by default. See the [command-line options](packages/hexview/README.md#command-line-use),
+[reusable renderer](packages/hexview/README.md#using-the-library) and
+[rendering benchmark](packages/hexview/README.md#rendering-benchmark).
 
 ```sh
-target/release/ingot build conformance/programs/hexview_client -o target/hexview-client
-target/hexview-client
+target/release/ingot build examples/hexview -o target/hexview
+printf 'Ingot!\0' | target/hexview -w 4
+# 00000000  496e676f  |Ingo|
+# 00000004  742100    |t!.|
+target/hexview examples/hexview/ingot.toml
 target/release/ingot test packages/hexview
 target/release/ingot test --opt packages/hexview
+target/release/ingot test examples/hexview
+target/release/ingot test --opt examples/hexview
 ```
 
 Run the standard library tests, formatting check and conformance suite together.
