@@ -1,6 +1,13 @@
+import b64_cli.StreamErr;
+import b64_cli.check_end;
+import b64_cli.codec_error;
+import b64_cli.fill;
 import base64.CodecErr;
 import base64.decode;
 import base64.encode;
+import std.Env;
+import std.io.Reader;
+import std.io.Writer;
 import std.mem.Box;
 import std.mem.Heap;
 import std.sync.Chan;
@@ -8,6 +15,10 @@ import std.sync.TrySendErr;
 
 pub(pkg) const raw_size: i64 = 48 * 1024;
 pub(pkg) const text_size: i64 = 64 * 1024;
+
+// Two jobs per logical block, split on complete triples and quartets.
+const raw_chunk: i64 = raw_size / 2;
+const text_chunk: i64 = text_size / 2;
 
 pub(pkg) copy enum Mode {
     encode,
@@ -17,8 +28,8 @@ pub(pkg) copy enum Mode {
 // The two arrays stay in one allocation. Only the owning box and the
 // lengths or error travel between the reader, transform and writer.
 struct Buffers {
-    raw: [raw_size]u8,
-    text: [text_size]u8,
+    raw: [raw_chunk]u8,
+    text: [text_chunk]u8,
 }
 
 type Block = Box[Buffers, Heap];
@@ -64,7 +75,7 @@ fn step(work: &Work, results: &Results) -> Step {
     return .sent;
 }
 
-// A single worker owns the output stream. Shutdown may interrupt a
+// One worker produces completions in order. Shutdown may interrupt a
 // blocked send, in which case the worker still owns the completion.
 fn run_worker(work: &Work, results: &Results) {
     defer { results.close(); }
@@ -84,6 +95,109 @@ fn send_job(work: &Work, job: Job) {
     match work.send(job) {
         .ok(_) => {}
         else => { @panic("input closed"); }
+    }
+}
+
+fn read_chunk(
+    reader: &Reader,
+    mode: Mode,
+    buf: &mut Buffers,
+) -> i64 ! StreamErr {
+    match mode {
+        .encode => { return try fill(reader, &mut buf.raw[..]); }
+        .decode => { return try fill(reader, &mut buf.text[..]); }
+    }
+}
+
+fn write_chunk(
+    writer: &Writer,
+    mode: Mode,
+    buf: &Buffers,
+    n: i64,
+) -> void ! StreamErr {
+    match mode {
+        .encode => { try writer.write_all(&buf.text[..n]); }
+        .decode => { try writer.write_all(&buf.raw[..n]); }
+    }
+}
+
+// Keep the stream handles on the main task. Never wait for input from
+// the next block before publishing this one, except to verify final '='.
+fn pump(
+    env: &Env,
+    mode: Mode,
+    work: &Work,
+    results: &Results,
+) -> void ! StreamErr {
+    var left = Block.init(env.heap, @zero) catch _ => { fail .alloc; };
+    defer { left.deinit(); }
+    var right = Block.init(env.heap, @zero) catch _ => { fail .alloc; };
+    defer { right.deinit(); }
+    let width = if mode == .encode { raw_chunk } else { text_chunk };
+    var base: u64 = 0;
+    loop {
+        let left_len = try read_chunk(env.stdin, mode, left.get_mut());
+        if left_len == 0 {
+            return;
+        }
+        let left_padded = mode == .decode
+            && left.get().text[left_len - 1] == '=';
+        let right_len = if left_len == width && !left_padded {
+            try read_chunk(env.stdin, mode, right.get_mut())
+        } else {
+            0
+        };
+
+        // At capacity one, sending the second job hands control to the
+        // worker. Recover both boxes before any fallible validation or I/O.
+        send_job(work, Job.{ block: left, mode: mode, used: left_len });
+        send_job(work, Job.{ block: right, mode: mode, used: right_len });
+        let first = results.recv() catch _ => { @panic("worker stopped"); };
+        let second = results.recv() catch _ => { @panic("worker stopped"); };
+        let Completion.{ block: first_block, written: first_count } = first;
+        let Completion.{ block: second_block, written: second_count } = second;
+        left = first_block;
+        right = second_block;
+        let left_out = first_count catch e => {
+            _ = second_count catch _ => 0;
+            fail codec_error(base, 0, e);
+        };
+        let right_out = second_count catch e => {
+            fail codec_error(base, left_len, e);
+        };
+
+        // Partial reads already saw EOF. A full padded left half skips
+        // the right read, so probe just one byte in either boundary case.
+        let full_padding = (left_padded && left_len == width)
+            || (mode == .decode
+                && right_len == width
+                && right.get().text[right_len - 1] == '=');
+        if full_padding {
+            try check_end(env.stdin, base, left_len + right_len);
+        }
+        try write_chunk(env.stdout, mode, left.get(), left_out);
+        try write_chunk(env.stdout, mode, right.get(), right_out);
+        if right_len < width || full_padding {
+            return;
+        }
+        base = base +| @narrow(u64, left_len + right_len);
+    }
+}
+
+pub(pkg) fn pipeline(env: &Env, mode: Mode) -> void ! StreamErr {
+    let work = Work.init(env.heap, 1) catch _ => { fail .alloc; };
+    defer { work.deinit_with(discard_job); }
+    let results = Results.init(env.heap, 1) catch _ => { fail .alloc; };
+    defer { results.deinit_with(discard_completion); }
+    scope s {
+        let worker = spawn run_worker(&work, &results) in s;
+        defer { worker.join(); }
+        defer { work.close(); }
+        errdefer {
+            s.cancel();
+            results.close();
+        }
+        try pump(env, mode, &work, &results);
     }
 }
 
@@ -125,34 +239,34 @@ test "one worker parks and resumes across repeated full-size block transfers" {
         let worker = spawn run_worker(&work, &results) in s;
         for i in 0..64 {
             let mark = @narrow(u8, i + 1);
-            block.get_mut().raw[raw_size - 1] = mark;
+            block.get_mut().raw[raw_chunk - 1] = mark;
             let encode_job = Job.{
                 block: block,
                 mode: .encode,
-                used: raw_size,
+                used: raw_chunk,
             };
             send_job(&work, encode_job);
             let encoded = results.recv() catch _ => {
                 @panic("missing encode");
             };
             let Completion.{ block: text, written: n } = encoded;
-            @assert((n catch _ => -1) == text_size);
+            @assert((n catch _ => -1) == text_chunk);
             var back = text;
-            back.get_mut().raw[raw_size - 1] = 0;
+            back.get_mut().raw[raw_chunk - 1] = 0;
             let decode_job = Job.{
                 block: back,
                 mode: .decode,
-                used: text_size,
+                used: text_chunk,
             };
             send_job(&work, decode_job);
             let decoded = results.recv() catch _ => {
                 @panic("missing decode");
             };
             let Completion.{ block: raw, written: count } = decoded;
-            @assert((count catch _ => -1) == raw_size);
+            @assert((count catch _ => -1) == raw_chunk);
             block = raw;
             @assert(block.get() as *Buffers == address);
-            @assert(block.get().raw[raw_size - 1] == mark);
+            @assert(block.get().raw[raw_chunk - 1] == mark);
         }
         work.close();
         match results.recv() {
@@ -206,7 +320,7 @@ test "one boxed block cycles through both channel directions without copying" {
     var block = try Block.init(heap, @zero);
     let address = block.get() as *Buffers;
     for i in 0..64 {
-        let n = if i == 0 { raw_size } else { i };
+        let n = if i == 0 { raw_chunk } else { i };
         block.get_mut().raw[n - 1] = @narrow(u8, i + 1);
         submit(&work, block, .encode, n);
         scope s {

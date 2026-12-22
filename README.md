@@ -313,7 +313,9 @@ target/release/ingot test --opt examples/bytehist
 The [`b64` CLI](examples/b64/main.ingot) encodes binary stdin as standard
 Base64 without line breaks. Use `--decode` to recover the original bytes.
 Decoding requires canonical padding and rejects whitespace, including a
-trailing newline.
+trailing newline. The default scalar loop is faster on large inputs on
+the current single worker. Add `--pipeline` in either direction to stream
+blocks through a scoped task over bounded channels.
 
 ```sh
 target/release/ingot build examples/b64 -o target/b64
@@ -321,12 +323,14 @@ printf 'Ingot' | target/b64
 # SW5nb3Q=
 printf 'SW5nb3Q=' | target/b64 --decode
 # Ingot
+target/b64 --pipeline < input.bin | target/b64 --pipeline --decode > restored.bin
+cmp input.bin restored.bin
 ```
 
 See the [streaming and error behavior](packages/base64/README.md#command-line-use),
 [slice API](packages/base64/README.md#using-the-library),
 [owned block transfers](packages/base64/README.md#owned-blocks-and-channels) and
-[scalar benchmark](packages/base64/README.md#benchmark).
+[scalar and pipeline benchmark](packages/base64/README.md#benchmark).
 
 ```sh
 target/release/ingot test packages/base64

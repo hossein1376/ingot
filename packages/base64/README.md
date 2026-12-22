@@ -1,9 +1,9 @@
 # Base64 in Ingot
 
 The [scalar codec](main.ingot) reads and writes byte slices. The
-[`b64` CLI](../../examples/b64/main.ingot) uses the same codec to
-process standard input with two fixed buffers. Neither needs a heap
-allocator.
+[`b64` CLI](../../examples/b64/main.ingot) calls it directly by default
+or runs it in a scoped worker with `--pipeline`. Both modes stream stdin
+to stdout with bounded storage.
 
 ## Command-line use
 
@@ -13,9 +13,13 @@ target/release/ingot build examples/b64 -o target/b64
 target/b64 < input.bin > encoded.txt
 target/b64 --decode - < encoded.txt > restored.bin
 cmp input.bin restored.bin
+target/b64 --pipeline < input.bin > encoded.txt
+target/b64 --decode --pipeline < encoded.txt > restored.bin
+cmp input.bin restored.bin
 ```
 
-`b64 [--decode] [-]` reads stdin with or without the final dash. The
+`b64 [--decode] [--pipeline] [-]` reads stdin with or without the final
+dash. Each flag may appear once, in either order. The
 default output uses the standard alphabet (`+` and `/`), adds `=` padding
 as needed and contains no line breaks. Empty input produces empty output
 in either direction.
@@ -25,8 +29,8 @@ misplaced or missing padding, bytes after padding and nonzero unused bits.
 For example, `YQ==` represents `a`. The decoder rejects `YR==` at byte 1
 because the low four bits of the second symbol must be zero.
 
-The CLI fills a 48 KiB raw buffer or a 64 KiB encoded buffer across short
-reads. Both hold 16,384 groups. A full unpadded block can be written
+The CLI fills a 48 KiB raw block or a 64 KiB encoded block across short
+reads. Both hold 16,384 groups. A full unpadded block is written
 immediately. When padding ends a full block, the decoder reads once more
 to verify EOF before writing it.
 
@@ -35,6 +39,7 @@ to verify EOF before writing it.
 | 0 | Success |
 | 1 | Invalid Base64. The diagnostic gives the zero-based byte offset in stdin, or the input length for an incomplete group at EOF. |
 | 2 | Invalid Base64 at an offset beyond `u64::MAX` |
+| 3 | Pipeline buffer or channel allocation failed |
 | 4 | Invalid arguments, detected before reading stdin |
 | 5 | Writing stdout failed |
 | 6 | Reading stdin failed |
@@ -81,20 +86,24 @@ into the destination before this error.
 
 ## Owned blocks and channels
 
-The [block transform](../../examples/b64/blocks.ingot) exercises the same
-codec with two bounded channels. Each job owns one box containing the
-48 KiB raw buffer and the 64 KiB text buffer. A call to `step` takes at
-most one job and sends the same box back with the byte count or codec
-error. A full or closed output channel returns the entire completion to
-the caller, so it can retry the send or reclaim the block.
+The scalar loop uses stack buffers. The [pipeline](../../examples/b64/blocks.ingot)
+allocates two boxes and two capacity-one channels once per invocation.
+Each box holds 24 KiB of raw data and 32 KiB of text. Both modes use
+112 KiB of payload storage. The pipeline also needs the channel slots,
+task record and [worker stack](../../docs/std/sched.md#single-worker-parking).
 
-`run_worker` keeps one task alive across jobs. It parks on an empty input
-or a full output, drains input on close and closes the results channel
-on exit. A failed send leaves the worker responsible for freeing the
-unsent block. The blocking test reuses one allocation for 64 full-size
-encode/decode cycles on capacity-one channels. A second test closes the
-output or cancels the scope while the worker is waiting for output space.
-The CLI and benchmark below still use the scalar loop.
+The main task owns stdin and stdout. For each block it hands both boxes
+to the same codec task in order, splitting only between complete groups.
+The worker returns each box with a byte count or an error. The main task
+recovers both boxes and checks both results before writing either half.
+If padding ends a full half, a one-byte read checks for trailing data.
+Otherwise a full block reaches stdout before the next read, so a pipe
+producer can wait for its output with stdin still open.
+
+On success the main task closes the work channel and joins the worker.
+On failure it also cancels the scope and closes the results channel.
+A rejected send returns the unsent completion to the worker for cleanup.
+The channels are destroyed after the join.
 
 ```sh
 target/release/ingot test examples/b64
@@ -116,15 +125,32 @@ an independent input and expected output. The script checks every byte
 after each warm-up and timed run. Pass `--mib N` repeatedly to choose
 other raw input sizes.
 
-Two runs on an Apple M4 Pro with macOS 27.3 and LLVM 22.1.8 produced
-these medians. Each direction ran once to warm up and six times for
-measurement, alternating which ran first. Wall time covers process
-startup through exit, including cached file I/O. Build time, data
-generation and comparisons are excluded. Both rates use raw bytes.
+Three runs on an Apple M4 Pro with macOS 27.3.1 and LLVM 22.1.8 used
+one warm-up and six timed rounds per strategy and direction. Each round
+paired the strategies on the same files. Both the direction and strategy
+order reversed each round. Wall time covers startup through exit, including
+cached file I/O. It excludes compilation, data generation and verification.
 
-| Raw size | Run | Encode time | Encode MiB/s | Decode time | Decode MiB/s |
-|---|---:|---:|---:|---:|---:|
-| 1 MiB | 1 | 2.85 ms | 350.9 | 2.86 ms | 350.1 |
-| 1 MiB | 2 | 2.78 ms | 360.2 | 2.85 ms | 351.1 |
-| 32 MiB | 1 | 22.21 ms | 1440.9 | 22.59 ms | 1416.7 |
-| 32 MiB | 2 | 22.61 ms | 1415.4 | 23.07 ms | 1386.9 |
+Times are medians in milliseconds. Rates use raw MiB per second in both
+directions. The last column takes the median of the six paired time ratios
+(pipeline divided by scalar). A value above 1 means the pipeline took longer.
+
+| Raw size | Direction | Run | Scalar ms | Pipeline ms | Scalar MiB/s | Pipeline MiB/s | Paired ratio |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1 MiB | Encode | 1 | 2.89 | 2.93 | 345.7 | 341.3 | 1.018 |
+| 1 MiB | Encode | 2 | 3.02 | 3.07 | 331.1 | 326.0 | 1.050 |
+| 1 MiB | Encode | 3 | 2.72 | 2.80 | 367.8 | 357.5 | 0.993 |
+| 1 MiB | Decode | 1 | 3.07 | 3.11 | 326.2 | 321.7 | 1.048 |
+| 1 MiB | Decode | 2 | 3.01 | 2.94 | 332.5 | 340.7 | 0.973 |
+| 1 MiB | Decode | 3 | 2.74 | 3.04 | 365.2 | 328.9 | 1.089 |
+| 32 MiB | Encode | 1 | 21.92 | 23.73 | 1459.8 | 1348.5 | 1.063 |
+| 32 MiB | Encode | 2 | 21.67 | 23.75 | 1476.9 | 1347.1 | 1.091 |
+| 32 MiB | Encode | 3 | 20.92 | 23.34 | 1529.4 | 1371.1 | 1.121 |
+| 32 MiB | Decode | 1 | 22.44 | 24.82 | 1425.8 | 1289.2 | 1.111 |
+| 32 MiB | Decode | 2 | 21.99 | 24.63 | 1455.3 | 1299.0 | 1.115 |
+| 32 MiB | Decode | 3 | 21.94 | 24.42 | 1458.8 | 1310.2 | 1.115 |
+
+The 1 MiB results varied in both directions. At 32 MiB scalar won in
+every run. The pipeline adds channel transfers, stack switches and
+smaller I/O requests, and the single worker executes the stages serially.
+Scalar remains the default.

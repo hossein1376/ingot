@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Measure the optimized scalar b64 CLI and check every run against Python.
+"""Compare scalar and pipeline b64 in one optimized CLI, verified against Python.
 
 Requires Python 3.9+ and cargo build --locked --release --bin ingot.
 Wall times include process startup and cached regular file I/O. Both
-throughputs use the raw byte count, before Base64 expansion.
+throughputs use the raw byte count, before Base64 expansion. Each round
+pairs the two strategies on the same input and reverses the previous order.
 """
 
 import argparse
@@ -56,21 +57,28 @@ def benchmark(exe, mib, rounds):
         ("encode", [exe], raw, encoded),
         ("decode", [exe, "--decode"], encoded, raw),
     ]
-    times = {name: [] for name, *_ in jobs}
+    strategies = [("scalar", []), ("pipeline", ["--pipeline"])]
+    times = {name: {mode: [] for mode, _ in strategies} for name, *_ in jobs}
     for r in range(rounds + 1):
         for name, command, source, reference in jobs:
-            elapsed = measure(command, source, reference, output)
-            if r:  # The first pair warms both paths.
-                times[name].append(elapsed)
+            for mode, flags in strategies:
+                elapsed = measure(command + flags, source, reference, output)
+                if r:  # Warm every direction and strategy once.
+                    times[name][mode].append(elapsed)
         jobs.reverse()
+        strategies.reverse()
 
     print(f"{mib} MiB raw, {rounds} timed rounds, all outputs verified")
-    for name, samples in times.items():
-        mid = median(samples)
-        print(
-            f"  {name} median {mid * 1000:.2f} ms, {mib / mid:.1f} MiB/s, "
-            f"range {min(samples) * 1000:.2f}–{max(samples) * 1000:.2f} ms"
-        )
+    for name, modes in times.items():
+        for mode, samples in modes.items():
+            mid = median(samples)
+            print(
+                f"  {name} {mode} median {mid * 1000:.2f} ms, {mib / mid:.1f} MiB/s, "
+                f"range {min(samples) * 1000:.2f}–{max(samples) * 1000:.2f} ms"
+            )
+        pairs = zip(modes["pipeline"], modes["scalar"])
+        ratio = median(pipeline / scalar for pipeline, scalar in pairs)
+        print(f"  {name} median paired time ratio (pipeline/scalar) {ratio:.3f}x")
 
 
 def main():

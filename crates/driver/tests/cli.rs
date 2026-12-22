@@ -640,16 +640,21 @@ fn check_filter_errors(name: &str, exe: &Path, dir: &Path, file: &Path) {
             .unwrap();
         expect_filter(bad, 4, b"", &format!("usage: {name} [-]\n"));
     }
-    check_filter_stream_errors(name, exe, dir, file);
+    check_filter_stream_errors(name, exe, &[], dir, file);
 }
 
-fn check_filter_stream_errors(name: &str, exe: &Path, dir: &Path, file: &Path) {
+fn check_filter_stream_errors(name: &str, exe: &Path, args: &[&str], dir: &Path, file: &Path) {
     let unreadable = || fs::File::create(dir.join("write-only")).unwrap();
-    let bad = Command::new(exe).stdin(unreadable()).output().unwrap();
+    let bad = Command::new(exe)
+        .args(args)
+        .stdin(unreadable())
+        .output()
+        .unwrap();
     expect_filter(bad, 6, b"", &format!("{name}: failed to read stdin\n"));
 
     // A failed diagnostic write must preserve the original status.
     let silent = Command::new(exe)
+        .args(args)
         .stdin(unreadable())
         .stderr(fs::File::open(file).unwrap())
         .output()
@@ -659,6 +664,7 @@ fn check_filter_stream_errors(name: &str, exe: &Path, dir: &Path, file: &Path) {
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     let bad = Command::new(exe)
+        .args(args)
         .stdin(fs::File::open(file).unwrap())
         .stdout(writer)
         .output()
@@ -907,7 +913,7 @@ fn pgmblur_cli_filters_binary_pixels_and_reports_errors_in_both_pipelines() {
                 .unwrap();
             expect_filter(bad, 4, b"", "usage: pgmblur [--scalar|--seq|--simd] [-]\n");
         }
-        check_filter_stream_errors("pgmblur", &exe, &dir, &file);
+        check_filter_stream_errors("pgmblur", &exe, &[], &dir, &file);
     }
     fs::remove_dir_all(dir).unwrap();
 }
@@ -1089,7 +1095,7 @@ fn bytehist_cli_counts_every_byte_in_all_modes_and_both_pipelines() {
                 "usage: bytehist [--scalar|--partitioned|--chunked] [-]\n",
             );
         }
-        check_filter_stream_errors("bytehist", &exe, &dir, &file);
+        check_filter_stream_errors("bytehist", &exe, &[], &dir, &file);
     }
     fs::remove_dir_all(dir).unwrap();
 }
@@ -1124,6 +1130,46 @@ pub fn main(env: &Env) {
     fs::remove_dir_all(dir).unwrap();
 }
 
+// A pipe producer can wait for each unpadded block's output before
+// sending more input. Keep stdin open until that whole output arrives.
+fn b64_before_eof(exe: &Path, args: &[&str], input: &[u8], expected: &[u8]) {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let mut child = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            let mut block = vec![0; expected.len()];
+            for chunk in input.chunks(997) {
+                stdin.write_all(chunk).unwrap();
+            }
+            let read = stdout.read_exact(&mut block);
+            drop(stdin);
+            tx.send((read, block, stdout)).unwrap();
+        });
+        let Ok((read, block, stdout)) = rx.recv_timeout(Duration::from_secs(10)) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("b64 {args:?} failed to stream before EOF");
+        };
+        child.stdout = Some(stdout);
+        expect_filter(child.wait_with_output().unwrap(), 0, b"", "");
+        read.unwrap();
+        assert_eq!(block, expected);
+    });
+}
+
 #[test]
 fn b64_cli_streams_blocks_and_rejects_noncanonical_input_in_both_pipelines() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/b64");
@@ -1153,44 +1199,65 @@ fn b64_cli_streams_blocks_and_rejects_noncanonical_input_in_both_pipelines() {
         build_native(&source, &exe, fast);
         expect_filter(pipe_through(&exe, b""), 0, b"", "");
         expect_filter(pipe_through(&exe, b"f"), 0, b"Zg==", "");
-        expect_filter(run(&["-"], &raw), 0, &encoded, "");
-        expect_filter(run(&["--decode", "-"], &encoded), 0, &raw, "");
-        expect_filter(run(&["--decode"], b""), 0, b"", "");
+        for flags in [&[][..], &["--pipeline"]] {
+            let mut decode = flags.to_vec();
+            decode.push("--decode");
+            expect_filter(run(flags, b""), 0, b"", "");
+            expect_filter(run(&decode, b""), 0, b"", "");
+            expect_filter(run(flags, b"f"), 0, b"Zg==", "");
+            expect_filter(run(&[flags, &["-"]].concat(), &raw), 0, &encoded, "");
+            let decode_dash = [&["--decode"][..], flags, &["-"]].concat();
+            expect_filter(run(&decode_dash, &encoded), 0, &raw, "");
+            b64_before_eof(&exe, flags, &raw[..3 * groups], &encoded[..4 * groups]);
+            b64_before_eof(&exe, &decode, &encoded[..4 * groups], &raw[..3 * groups]);
 
-        let invalid = |bytes: &[u8], at: usize, prefix: &[u8]| {
-            expect_filter(
-                run(&["--decode"], bytes),
-                1,
-                prefix,
-                &format!("b64: invalid base64 at byte {at}\n"),
-            );
-        };
-        invalid(b"YQ=", 3, b"");
-        invalid(b"YQ=A", 3, b"");
-        invalid(b"YWJj\n", 4, b"");
-        invalid(b"YR==", 1, b"");
-        invalid(b"YWJ=", 2, b"");
-        // A full encoded block ending in padding must wait for EOF.
-        let mut padded = b"YWFh".repeat(groups - 1);
-        padded.extend_from_slice(b"YQ==");
-        expect_filter(
-            run(&["--decode"], &padded),
-            0,
-            &vec![b'a'; 3 * groups - 2],
-            "",
-        );
-        padded.extend_from_slice(b"Yg==");
-        invalid(&padded, 4 * groups, b"");
-        // A later error reports a stream offset and preserves complete output.
-        let mut late = b"YWJj".repeat(groups);
-        late.extend_from_slice(b"YR==");
-        invalid(&late, 4 * groups + 1, &b"abc".repeat(groups));
+            let invalid = |bytes: &[u8], at: usize, prefix: &[u8]| {
+                expect_filter(
+                    run(&decode, bytes),
+                    1,
+                    prefix,
+                    &format!("b64: invalid base64 at byte {at}\n"),
+                );
+            };
+            invalid(b"YQ=", 3, b"");
+            invalid(b"YQ=A", 3, b"");
+            invalid(b"YWJj\n", 4, b"");
+            invalid(b"YR==", 1, b"");
+            invalid(b"YWJ=", 2, b"");
+            // Padding at the worker split and at the stream block boundary
+            // is legal only at EOF. Neither half may escape on error.
+            for n in [groups / 2, groups] {
+                let mut padded = b"YWFh".repeat(n - 1);
+                padded.extend_from_slice(b"YQ==");
+                expect_filter(run(&decode, &padded), 0, &vec![b'a'; 3 * n - 2], "");
+                padded.extend_from_slice(b"Yg==");
+                invalid(&padded, 4 * n, b"");
+            }
+            // Preserve earlier output and translate errors in either half
+            // of a later block to absolute stream offsets.
+            for n in [0, groups / 2] {
+                let mut late = b"YWJj".repeat(groups + n);
+                late.extend_from_slice(b"YR==");
+                invalid(&late, 4 * (groups + n) + 1, &b"abc".repeat(groups));
+            }
+            let mut both_invalid = encoded.clone();
+            both_invalid[7] = b'!';
+            both_invalid[2 * groups] = b'!';
+            invalid(&both_invalid, 7, b"");
+            // Lose stdout while there is more input, in both directions.
+            fs::write(&file, &encoded).unwrap();
+            check_filter_stream_errors("b64", &exe, flags, &dir, &file);
+            check_filter_stream_errors("b64", &exe, &decode, &dir, &file);
+        }
 
         for args in [
             &["file"][..],
             &["--unknown"],
             &["-", "--decode"],
             &["--decode", "--decode"],
+            &["--pipeline", "--pipeline"],
+            &["--pipeline", "-", "--decode"],
+            &["--decode", "--pipeline", "file"],
             &["--decode", "-", "-"],
         ] {
             let bad = Command::new(&exe)
@@ -1198,9 +1265,8 @@ fn b64_cli_streams_blocks_and_rejects_noncanonical_input_in_both_pipelines() {
                 .stdin(fs::File::create(dir.join("write-only")).unwrap())
                 .output()
                 .unwrap();
-            expect_filter(bad, 4, b"", "usage: b64 [--decode] [-]\n");
+            expect_filter(bad, 4, b"", "usage: b64 [--decode] [--pipeline] [-]\n");
         }
-        check_filter_stream_errors("b64", &exe, &dir, &file);
     }
     fs::remove_dir_all(dir).unwrap();
 }

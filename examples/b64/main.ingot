@@ -1,6 +1,8 @@
 import b64_cli.blocks.Mode;
+import b64_cli.blocks.pipeline;
 import b64_cli.blocks.raw_size;
 import b64_cli.blocks.text_size;
+import base64.CodecErr;
 import base64.decode;
 import base64.encode;
 import std.Env;
@@ -9,24 +11,33 @@ import std.io.Reader;
 import std.io.WriteErr;
 import std.mem.eq;
 
-fn options(args: [][]u8) -> ?Mode {
-    if args.len < 2 || (args.len == 2 && eq(args[1], "-")) {
-        return .some(.encode);
-    }
-    if args.len > 3 || (args.len == 3 && !eq(args[2], "-")) {
-        return .none;
-    }
-    if eq(args[1], "--decode") {
-        return .some(.decode);
-    }
-    return .none;
+copy struct Options {
+    mode: Mode,
+    pipeline: bool,
 }
 
-copy enum StreamErr {
+fn options(args: [][]u8) -> ?Options {
+    var mode: Mode = .encode;
+    var use_pipeline = false;
+    for i in 1..args.len {
+        let flag = args[i];
+        if eq(flag, "--decode") && mode == .encode {
+            mode = .decode;
+        } else if eq(flag, "--pipeline") && !use_pipeline {
+            use_pipeline = true;
+        } else if i != args.len - 1 || !eq(flag, "-") {
+            return .none;
+        }
+    }
+    return .some(Options.{ mode: mode, pipeline: use_pipeline });
+}
+
+pub(pkg) copy enum StreamErr {
     read: from ReadErr,
     write: from WriteErr,
     invalid: u64,
     offset_overflow,
+    alloc,
 }
 
 // All decode blocks start on multiples of 65536. Saturation to u64::MAX
@@ -39,7 +50,22 @@ fn invalid(base: u64, local: i64) -> StreamErr {
     return .invalid(at);
 }
 
-fn fill(reader: &Reader, buf: []mut u8) -> i64 ! ReadErr {
+pub(pkg) fn codec_error(base: u64, start: i64, e: CodecErr) -> StreamErr {
+    match e {
+        .invalid(i) => { return invalid(base, start + i); }
+        .no_space => { @panic("incorrect base64 buffer sizes"); }
+    }
+}
+
+// Verify EOF even if padding lands exactly on a block boundary.
+pub(pkg) fn check_end(reader: &Reader, base: u64, n: i64) -> void ! StreamErr {
+    var probe: [1]u8 = @zero;
+    if try reader.read(&mut probe[..]) != 0 {
+        fail invalid(base, n);
+    }
+}
+
+pub(pkg) fn fill(reader: &Reader, buf: []mut u8) -> i64 ! ReadErr {
     var used: i64 = 0;
     while used < buf.len {
         let n = try reader.read(buf[used..]);
@@ -70,19 +96,10 @@ fn stream(
             .encode => encode(block, dst),
             .decode => decode(block, dst),
         };
-        let written = result catch e => {
-            match e {
-                .invalid(i) => { fail invalid(base, i); }
-                .no_space => { @panic("incorrect base64 buffer sizes"); }
-            }
-        };
+        let written = result catch e => { fail codec_error(base, 0, e); };
         let padded = mode == .decode && block[n - 1] == '=';
         if padded && n == src.len {
-            // Verify EOF even if padding lands exactly on a block boundary.
-            var probe: [1]u8 = @zero;
-            if try env.stdin.read(&mut probe[..]) != 0 {
-                fail invalid(base, n);
-            }
+            try check_end(env.stdin, base, n);
         }
         try env.stdout.write_all(dst.shared()[..written]);
         if padded || n < src.len {
@@ -92,7 +109,7 @@ fn stream(
     }
 }
 
-fn run(env: &Env, mode: Mode) -> void ! StreamErr {
+fn scalar(env: &Env, mode: Mode) -> void ! StreamErr {
     var raw: [raw_size]u8 = @zero;
     var text: [text_size]u8 = @zero;
     match mode {
@@ -107,10 +124,15 @@ fn report(env: &Env, status: u8, message: []u8) -> u8 {
 }
 
 pub fn main(env: &Env) -> u8 {
-    let mode = options(env.args) orelse {
-        return report(env, 4, "usage: b64 [--decode] [-]\n");
+    let config = options(env.args) orelse {
+        return report(env, 4, "usage: b64 [--decode] [--pipeline] [-]\n");
     };
-    run(env, mode) catch e => {
+    let result = if config.pipeline {
+        pipeline(env, config.mode)
+    } else {
+        scalar(env, config.mode)
+    };
+    _ = result catch e => {
         match e {
             .invalid(i) => {
                 @format(
@@ -127,6 +149,7 @@ pub fn main(env: &Env) -> u8 {
                     "b64: invalid base64 beyond byte offset range\n",
                 );
             }
+            .alloc => { return report(env, 3, "b64: allocation failed\n"); }
             .write(_) => {
                 return report(env, 5, "b64: failed to write stdout\n");
             }
@@ -138,16 +161,31 @@ pub fn main(env: &Env) -> u8 {
     return 0;
 }
 
-test "only --decode and an optional final dash select a mode" {
+test "decode and pipeline are independent flags with an optional final dash" {
     let defaults = [2][]u8.{ "b64", "-" };
-    @assert((options(&defaults[..1]) orelse @panic("no args")) == .encode);
-    @assert((options(&defaults[..]) orelse @panic("dash")) == .encode);
-    let args = [3][]u8.{ "b64", "--decode", "-" };
-    @assert((options(&args[..2]) orelse @panic("flag")) == .decode);
-    @assert((options(&args[..]) orelse @panic("flag and dash")) == .decode);
+    for i in 1..3 {
+        let opts = options(&defaults[..i]) orelse @panic("defaults");
+        @assert(opts.mode == .encode && !opts.pipeline);
+    }
+    let a = [4][]u8.{ "b64", "--decode", "--pipeline", "-" };
+    let b = [4][]u8.{ "b64", "--pipeline", "--decode", "-" };
+    let decode = options(&a[..2]) orelse @panic("scalar decode");
+    @assert(decode.mode == .decode && !decode.pipeline);
+    let encode = options(&b[..2]) orelse @panic("pipeline encode");
+    @assert(encode.mode == .encode && encode.pipeline);
+    for i in 3..5 {
+        let x = options(&a[..i]) orelse @panic("decode first");
+        let y = options(&b[..i]) orelse @panic("pipeline first");
+        @assert(x.mode == .decode && x.pipeline);
+        @assert(y.mode == .decode && y.pipeline);
+    }
     let bad = [3][]u8.{ "b64", "-", "--decode" };
+    let twice = [3][]u8.{ "b64", "--pipeline", "--pipeline" };
     if let .some(_) = options(&bad[..]) {
-        @panic("invalid arguments");
+        @panic("misplaced dash");
+    }
+    if let .some(_) = options(&twice[..]) {
+        @panic("repeated flag");
     }
 }
 

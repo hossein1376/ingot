@@ -467,7 +467,7 @@ item. Closing preserves queued items for draining. The [Rocq model](proofs/core/
 proves sequential ownership conservation, FIFO order and exact cleanup.
 The native ring and locking protocol remain outside that proof.
 
-The [block tests](examples/b64/blocks.ingot) cycle a 112 KiB allocation
+The [block tests](examples/b64/blocks.ingot) cycle an owned allocation
 through two capacity-one channels and recover completions after failed
 sends. Nested enum patterns now discharge the moved payload while retaining
 obligations on other paths. Native lowering uses bulk memory operations
@@ -492,9 +492,20 @@ The [Rocq model](proofs/core/channel.md#blocking-calls-on-a-single-worker)
 accounts for pending sends through wake, retry and cancellation. It
 assumes atomic attempts and makes no progress guarantee.
 
-The next application step is to connect the reader, worker and writer
-in the streaming CLI. Keep the current scalar loop for comparison and
-exercise shutdown with a full queue, including codec and stream errors.
+## `b64` phase 4. Streaming CLI and benchmark
+
+The [CLI](examples/b64/main.ingot) accepts `--pipeline` for encoding and
+decoding. The main task keeps the synchronous streams and sends two
+owned chunks per block to one [codec worker](examples/b64/blocks.ingot).
+Both results are checked before the first write. A full unpadded block
+reaches stdout before the next read. The [driver tests](crates/driver/tests/cli.rs)
+check this with stdin held open and exercise errors on both sides of the
+chunk boundary, broken pipes and shutdown.
+
+Keep scalar as the default. In three [paired benchmark runs](packages/base64/README.md#benchmark)
+on the M4 Pro, the pipeline took 6–12% longer to encode 32 MiB and 11–12%
+longer to decode. The single worker runs the stages serially. Revisit the
+comparison when the runtime can overlap work.
 
 ## Core checkpoint
 
