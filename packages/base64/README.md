@@ -88,9 +88,13 @@ most one job and sends the same box back with the byte count or codec
 error. A full or closed output channel returns the entire completion to
 the caller, so it can retry the send or reclaim the block.
 
-The tests exercise capacity-one channels, a scoped task, repeated reuse
-of the same allocation, malformed input and shutdown. The CLI still uses
-the scalar loop. Its behavior and the benchmark below are unchanged.
+`run_worker` keeps one task alive across jobs. It parks on an empty input
+or a full output, drains input on close and closes the results channel
+on exit. A failed send leaves the worker responsible for freeing the
+unsent block. The blocking test reuses one allocation for 64 full-size
+encode/decode cycles on capacity-one channels. A second test closes the
+output or cancels the scope while the worker is waiting for output space.
+The CLI and benchmark below still use the scalar loop.
 
 ```sh
 target/release/ingot test examples/b64

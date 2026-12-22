@@ -29,7 +29,7 @@ and a backing allocation, including relocation and allocation failure.
 The [removal and destruction proof](list-removal.md) checks `pop`,
 `remove`, `swap_remove` and the ordered callbacks of `deinit_with`.
 The [channel proof](channel.md) checks ownership and FIFO order across
-nonblocking sends, receives, close and final cleanup.
+sends, retries, cancellation, receives, close and final cleanup.
 The [list borrowing proof](list-borrowing.md) shows how `get`, `get_mut`,
 `items` and `items_mut` exclude conflicting access and keep their
 projections valid until release.

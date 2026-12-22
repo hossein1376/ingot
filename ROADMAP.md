@@ -474,9 +474,27 @@ obligations on other paths. Native lowering uses bulk memory operations
 for large buffer moves and zero initialization, avoiding stack exhaustion
 in fast builds.
 
-The CLI still runs the scalar loop. Blocking channel operations and a
-pipeline that can suspend a stage until its peer makes progress require
-scheduler parking.
+## `b64` phase 3. Parking and blocking channels
+
+The [single-worker scheduler](docs/std/sched.md#single-worker-parking)
+parks tasks on channels, contended mutexes, joins and scope exit.
+The native driver links the [M4 stack switch](std/sys/switch.s) from
+the standard library manifest when the switch is reachable. A root
+task can block without a `scope`. T13 lists the parked tasks and their
+wait reasons when no runnable task remains. A `never` call in a `catch`
+handler now terminates its control-flow path.
+
+The [Base64 worker](examples/b64/blocks.ingot) stays alive for repeated
+full-block encode and decode jobs on two capacity-one channels.
+The [cancellation test](conformance/concurrency/channel_cancel.ingot)
+checks a sender woken before cancellation and a still-parked receiver.
+The [Rocq model](proofs/core/channel.md#blocking-calls-on-a-single-worker)
+accounts for pending sends through wake, retry and cancellation. It
+assumes atomic attempts and makes no progress guarantee.
+
+The next application step is to connect the reader, worker and writer
+in the streaming CLI. Keep the current scalar loop for comparison and
+exercise shutdown with a full queue, including codec and stream errors.
 
 ## Core checkpoint
 
@@ -532,7 +550,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 | Area | What remains |
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
-| Runtime (R3–R4) | Pass the manifest's link inputs to the linker so the runtime can use stack-switch assembly. Add parking, wait queues, blocking channel operations, timers, `select` and seeded scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
+| Runtime (R3–R4) | Add stack configuration, T11, timers, `select` and seeded scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
 | Library (R5) | Add reusable buffered stream wrappers and the rest of §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 

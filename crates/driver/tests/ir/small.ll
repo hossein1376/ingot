@@ -1679,7 +1679,7 @@ bb7:
   store i64 %tmp50, ptr %l41
   br label %bb9
 bb8:
-  br label %bb7
+  unreachable
 bb9:
   %tmp51 = load i64, ptr %l27
   store i64 %tmp51, ptr %l42

@@ -96,19 +96,20 @@ for the platform model.
 
 ## Status
 
-**In active development.** The Rust bootstrap compiler has completed the R2c
-inline-runtime milestone, with substantial B4–B5 SIMD and kernel support and
-parts of the R5 standard library implemented. It checks types, generics,
+**In active development.** The Rust bootstrap compiler supports single-worker
+task parking, B4–B5 SIMD and kernel features and parts of the R5 standard
+library. It checks types, generics,
 interfaces, constants and ownership for all currently recognized targets. Its
 LLVM 22 back end builds native M4 programs with closures, `&dyn`, error returns,
 atomics and scoped tasks. The [roadmap](ROADMAP.md) tracks outstanding work.
 
-The runtime uses **one thread**. A join or scope exit runs pending tasks on the
-current stack. `par for` supports ranges, slices and [`std.par.Split`](docs/03-concurrency.md#19-par-for)
+The [scheduler](docs/std/sched.md) uses **one thread**. Tasks can park on
+channels, contended mutexes, joins and scope exit. `par for` runs inline
+and supports ranges, slices and [`std.par.Split`](docs/03-concurrency.md#19-par-for)
 iterators, including read-only `chunks`. `std.par.map_reduce` combines results
 in a fixed binary tree for deterministic reductions. [`std.sync.Chan`](docs/std/sync.md#6-chant-a)
-supports bounded FIFO transfers with `try_send` and `try_recv`. Parking, blocking
-channel operations, `select` at run time, parallel workers and `exec.par` remain open. The standard
+supports bounded FIFO transfers with `send`, `recv`, `try_send` and `try_recv`.
+Timers, `select` at run time, parallel workers and `exec.par` remain open. The standard
 library includes allocators, `List`, `Str`, `Cell`, `Atomic`, `Mutex`, `Guard`, `Scope` and `Task`.
 [`std.text`](docs/std/text.md) handles UTF-8 validation and encoding
 and decimal conversions for `i64` and finite `f64`.
@@ -137,7 +138,7 @@ can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
 masked dispatch and reductions. Remaining work includes explicit vector stores
 and indexed memory builtins, the full C ABI, file and network I/O, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **809 cases**.
+contains all **812 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.
@@ -332,6 +333,8 @@ target/release/ingot test packages/base64
 target/release/ingot test --opt packages/base64
 target/release/ingot test std --filter Chan
 target/release/ingot test --opt std --filter Chan
+target/release/ingot test std --filter parking
+target/release/ingot test --opt std --filter parking
 target/release/ingot test examples/b64
 target/release/ingot test --opt examples/b64
 ```

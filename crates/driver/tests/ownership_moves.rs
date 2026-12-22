@@ -1266,3 +1266,24 @@ fn h(xs: [3]i64) -> i64 {
 ",
     );
 }
+
+#[test]
+fn never_call_in_a_catch_block_cannot_join_with_an_uninitialized_value() {
+    let analysis = analyze_main(
+        "never_catch",
+        r#"
+fn die() -> never { @panic("failed"); }
+fn read() -> i64 ! i64 { return 3; }
+fn f() -> i64 {
+    let v = read() catch _ => { die(); };
+    return v;
+}
+"#,
+    );
+    assert_reached_phase_8(&analysis);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+}

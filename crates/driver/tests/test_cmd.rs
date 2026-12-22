@@ -1142,7 +1142,7 @@ fn bytehist_runs_its_counting_merge_and_cli_tests_in_both_pipelines() {
 
 #[test]
 fn b64_runs_its_codec_and_cli_tests_in_both_pipelines() {
-    check_package_tests(&[("packages/base64", 5), ("examples/b64", 4)]);
+    check_package_tests(&[("packages/base64", 5), ("examples/b64", 6)]);
 }
 
 #[test]

@@ -67,11 +67,17 @@ pub enum LinkError {
     Link(String),
 }
 
-/// Compile one IR file to an executable with the pinned clang. `fast` is `-O0`;
+/// Compile one IR file and any std assembly with the pinned clang. `fast` is `-O0`;
 /// the optimizing pipeline is `-O2`. The program is one module, so there is no
 /// LTO and no object-file intermediate. The target is passed explicitly, because
 /// the driver must not silently override the IR's triple.
-pub fn link(ir: &Path, output: &Path, fast: bool, target: &str) -> Result<(), LinkError> {
+pub fn link(
+    ir: &Path,
+    output: &Path,
+    fast: bool,
+    target: &str,
+    asm: &[PathBuf],
+) -> Result<(), LinkError> {
     let (triple, cpu) = target_flags(target)?;
     let clang = find().map_err(LinkError::Toolchain)?;
     let mut command = Command::new(clang);
@@ -79,7 +85,7 @@ pub fn link(ir: &Path, output: &Path, fast: bool, target: &str) -> Result<(), Li
     command.arg("-fPIC");
     command.arg(format!("--target={triple}"));
     command.arg(format!("-mcpu={cpu}"));
-    command.arg("-o").arg(output).arg(ir);
+    command.arg("-o").arg(output).arg(ir).args(asm);
     let result = command
         .output()
         .map_err(|e| LinkError::Link(format!("could not run clang: {e}")))?;

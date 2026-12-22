@@ -61,11 +61,21 @@ pub fn build_analysis_as(
             default_artifact(root, &package)
         }
     });
+    // Only std may name assembly sources. Resolve its manifest entries
+    // relative to std even when the build runs in another package.
+    let mut std_asm = Vec::new();
+    if let Some(link) = analysis.link.get(&analysis.target)
+        && !link.asm.is_empty()
+    {
+        let dir = crate::loader::std_root()
+            .ok_or_else(|| BuildError::Io("cannot locate std assembly sources".into()))?;
+        std_asm.extend(link.asm.iter().map(|source| dir.join(source)));
+    }
     let options = BuildOptions {
         target: analysis.target.clone(),
         fast,
         output: path,
-        root: root.to_path_buf(),
+        std_asm,
     };
     let result = {
         let program = ingot_codegen::Program {

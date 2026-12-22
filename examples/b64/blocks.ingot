@@ -44,11 +44,7 @@ enum Step {
     unsent: TrySendErr[Completion],
 }
 
-// Process at most one job. The caller can retry a full result queue
-// without running the codec again, or reclaim the block on shutdown.
-fn step(work: &Work, results: &Results) -> Step {
-    let next = work.try_recv() catch _ => { return .drained; };
-    let job = next orelse { return .empty; };
+fn transform(job: Job) -> Completion {
     let Job.{ block: owned, mode, used } = job;
     var block = owned;
     let b = block.get_mut();
@@ -56,10 +52,39 @@ fn step(work: &Work, results: &Results) -> Step {
         .encode => encode(&b.raw[..used], &mut b.text[..]),
         .decode => decode(&b.text[..used], &mut b.raw[..]),
     };
-    results.try_send(Completion.{ block: block, written: written }) catch e => {
-        return .unsent(e);
-    };
+    return Completion.{ block: block, written: written };
+}
+
+// Process at most one job. The caller can retry a full result queue
+// without running the codec again, or reclaim the block on shutdown.
+fn step(work: &Work, results: &Results) -> Step {
+    let next = work.try_recv() catch _ => { return .drained; };
+    let job = next orelse { return .empty; };
+    results.try_send(transform(job)) catch e => { return .unsent(e); };
     return .sent;
+}
+
+// A single worker owns the output stream. Shutdown may interrupt a
+// blocked send, in which case the worker still owns the completion.
+fn run_worker(work: &Work, results: &Results) {
+    defer { results.close(); }
+    loop {
+        let job = work.recv() catch _ => { return; };
+        results.send(transform(job)) catch e => {
+            match e {
+                .closed(c) => { discard_completion(c); }
+                .canceled(c) => { discard_completion(c); }
+            }
+            return;
+        };
+    }
+}
+
+fn send_job(work: &Work, job: Job) {
+    match work.send(job) {
+        .ok(_) => {}
+        else => { @panic("input closed"); }
+    }
 }
 
 fn submit(work: &Work, block: Block, mode: Mode, used: i64) {
@@ -86,6 +111,89 @@ fn discard_completion(c: Completion) {
 fn take(results: &Results) -> Completion {
     let next = results.try_recv() catch _ => { @panic("closed results"); };
     return next orelse @panic("missing completion");
+}
+
+test "one worker parks and resumes across repeated full-size block transfers" {
+    let heap = @test_env().env.heap;
+    let work = try Work.init(heap, 1);
+    defer { work.deinit_with(discard_job); }
+    let results = try Results.init(heap, 1);
+    defer { results.deinit_with(discard_completion); }
+    var block = try Block.init(heap, @zero);
+    let address = block.get() as *Buffers;
+    scope s {
+        let worker = spawn run_worker(&work, &results) in s;
+        for i in 0..64 {
+            let mark = @narrow(u8, i + 1);
+            block.get_mut().raw[raw_size - 1] = mark;
+            let encode_job = Job.{
+                block: block,
+                mode: .encode,
+                used: raw_size,
+            };
+            send_job(&work, encode_job);
+            let encoded = results.recv() catch _ => {
+                @panic("missing encode");
+            };
+            let Completion.{ block: text, written: n } = encoded;
+            @assert((n catch _ => -1) == text_size);
+            var back = text;
+            back.get_mut().raw[raw_size - 1] = 0;
+            let decode_job = Job.{
+                block: back,
+                mode: .decode,
+                used: text_size,
+            };
+            send_job(&work, decode_job);
+            let decoded = results.recv() catch _ => {
+                @panic("missing decode");
+            };
+            let Completion.{ block: raw, written: count } = decoded;
+            @assert((count catch _ => -1) == raw_size);
+            block = raw;
+            @assert(block.get() as *Buffers == address);
+            @assert(block.get().raw[raw_size - 1] == mark);
+        }
+        work.close();
+        match results.recv() {
+            .err(.closed) => {}
+            else => { @panic("expected end of results"); }
+        }
+        worker.join();
+    }
+    block.deinit();
+}
+
+test "a parked worker reclaims an unsent block on shutdown" {
+    let heap = @test_env().env.heap;
+    for i in 0..2 {
+        let work = try Work.init(heap, 1);
+        defer { work.deinit_with(discard_job); }
+        let results = try Results.init(heap, 1);
+        defer { results.deinit_with(discard_completion); }
+        // Fill both slots. The next submission can only complete once the
+        // worker has taken its input and parked on the full output.
+        submit(&work, try Block.init(heap, @zero), .encode, 1);
+        match step(&work, &results) {
+            .sent => {}
+            else => { @panic("missing first result"); }
+        }
+        submit(&work, try Block.init(heap, @zero), .decode, 4);
+        let last = try Block.init(heap, @zero);
+        scope s {
+            let worker = spawn run_worker(&work, &results) in s;
+            send_job(&work, Job.{ block: last, mode: .encode, used: 2 });
+            if i == 0 {
+                results.close();
+            } else {
+                s.cancel();
+            }
+            worker.join();
+        }
+        // Only the first completion and the last job belong to the queues.
+        @assert(results.is_closed() && results.len() == 1);
+        @assert(work.len() == 1);
+    }
 }
 
 test "one boxed block cycles through both channel directions without copying" {

@@ -1095,6 +1095,36 @@ fn bytehist_cli_counts_every_byte_in_all_modes_and_both_pipelines() {
 }
 
 #[test]
+fn mutex_only_build_finds_the_stack_switch_relative_to_std() {
+    // No spawn to root the scheduler. The contention path can still
+    // reference the switch and its indirect entry in an unoptimized build.
+    let dir = package(
+        "mutex-only",
+        "name = \"app\"\n",
+        r#"import std.Env;
+import std.sync.Mutex;
+
+pub fn main(env: &Env) {
+    let m = Mutex[i64].init(17);
+    var guard = m.lock();
+    @assert(guard.get().* == 17);
+    guard.unlock();
+}
+"#,
+    );
+    let built = Command::new(env!("CARGO_BIN_EXE_ingot"))
+        .current_dir(&dir)
+        .args(["build", "--fast", "--json", ".", "-o", "app"])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    assert!(stdout(&built).contains(r#""asm":["sys/switch.s"]"#));
+    let run = Command::new(dir.join("app")).output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn b64_cli_streams_blocks_and_rejects_noncanonical_input_in_both_pipelines() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/b64");
     let check = ingot(&["check", "--all-targets"], &source);

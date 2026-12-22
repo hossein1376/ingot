@@ -251,9 +251,12 @@ success and returns `.full(v)` or `.closed(v)` on failure. `try_recv()` takes
 the oldest value or, when empty, returns `.none` if open and fails with
 `.closed` if closed. Neither operation waits for space or data.
 
-The blocking operations require scheduler parking. `send(&self, v: T)` waits
-while full and returns `v` on failure. `recv(&self)` waits while empty and
-fails with `.closed` once a closed channel has drained.
+`send(&self, v: T)` parks while full and returns `v` on failure. `recv(&self)`
+parks while empty and fails with `.closed` once a closed channel has drained.
+Both check cancellation before each attempt, including after a wake.
+Cancellation returns `.canceled(v)` or `.canceled` without changing the
+queue. Direct calls work on the [single-worker scheduler](std/sched.md).
+Runtime support for `select` remains open.
 
 **Waiting on several things.** A function declared `waitable fn` is an operation the
 scheduler can wait for without committing to it. `select` waits for the first of several:

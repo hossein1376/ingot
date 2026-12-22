@@ -4682,6 +4682,12 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         self.kill();
         self.cur = next;
         self.reachable = true;
+        // A never-returning call still runs, but cannot fall through to a
+        // join (e.g. an error handler that supplied no success value).
+        if ty == self.cx.decls.types.never {
+            self.end_block(Terminator::Unreachable);
+            return None;
+        }
         match dest {
             Some(p) => Some(self.read_place(p, ty)),
             None => Some(Operand::Const(Const::Unit)),

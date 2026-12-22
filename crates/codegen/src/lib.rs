@@ -103,8 +103,8 @@ pub struct BuildOptions {
     pub fast: bool,
     /// The artifact path; the caller supplies the default.
     pub output: PathBuf,
-    /// The package root, for relative paths in the link step.
-    pub root: PathBuf,
+    /// Target-specific assembly paths resolved against std's manifest.
+    pub std_asm: Vec<PathBuf>,
 }
 
 /// A successful build.
@@ -116,6 +116,10 @@ pub struct Artifact {
 
 /// Emit the program's IR text. Deterministic: the same `Program` gives the same bytes.
 pub fn emit(program: Program<'_>) -> Result<String, BuildError> {
+    lower(program)?.finish()
+}
+
+fn lower(program: Program<'_>) -> Result<Codegen<'_>, BuildError> {
     if program.target != "aarch64-macos-m4" {
         return Err(BuildError::NotImplemented(format!(
             "building for {} (T-steps)",
@@ -135,12 +139,20 @@ pub fn emit(program: Program<'_>) -> Result<String, BuildError> {
     }
     let mut cg = Codegen::new(program);
     cg.run()?;
-    cg.finish()
+    Ok(cg)
 }
 
 /// Emit, write the IR next to the artifact, and link it with the pinned `clang`.
 pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, BuildError> {
-    let ir = emit(program)?;
+    let cg = lower(program)?;
+    // Programs without a reachable stack switch need only their IR. Use
+    // the actual extern declarations, including those from runtime helpers.
+    let asm = if cg.externs.contains_key("ingot_switch") {
+        options.std_asm.as_slice()
+    } else {
+        &[]
+    };
+    let ir = cg.finish()?;
     if let Some(parent) = options.output.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| BuildError::Io(format!("could not create {}: {e}", parent.display())))?;
@@ -148,7 +160,14 @@ pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, B
     let ir_path = options.output.with_extension("ll");
     std::fs::write(&ir_path, &ir)
         .map_err(|e| BuildError::Io(format!("could not write {}: {e}", ir_path.display())))?;
-    llvm::link(&ir_path, &options.output, options.fast, &options.target).map_err(|e| match e {
+    llvm::link(
+        &ir_path,
+        &options.output,
+        options.fast,
+        &options.target,
+        asm,
+    )
+    .map_err(|e| match e {
         llvm::LinkError::Toolchain(message) => BuildError::Toolchain(message),
         llvm::LinkError::Link(message) => BuildError::Link(message),
     })?;
@@ -476,11 +495,7 @@ impl<'p> Codegen<'p> {
             });
         }
         for key in roots {
-            if seen.insert(key.clone()) {
-                let symbol = self.symbol_for_key(&key);
-                self.symbols.insert(key.clone(), symbol);
-                queue.push(key);
-            }
+            self.add_runtime_root(key, &mut queue, &mut seen);
         }
         // A `static` or `const` initializer can hold a function address. It has no
         // CFG, so phase 11a's call walk does not see it; add the function instance
@@ -517,6 +532,11 @@ impl<'p> Codegen<'p> {
         mut queue: Vec<InstanceKey>,
         mut seen: BTreeSet<InstanceKey>,
     ) -> Result<Vec<Body>, BuildError> {
+        // A direct blocking call can park the root task even if the program
+        // has no scope or spawn. Match the runtime definition, not its spelling
+        // in user code.
+        let park_channel = find_module_item(self.program.sema, "std.sys.rt", "park_channel");
+        let resume_task = find_module_item(self.program.sema, "std.sys.rt", "resume_task");
         let mut bodies = Vec::new();
         let mut at = 0;
         while at < queue.len() {
@@ -538,15 +558,19 @@ impl<'p> Codegen<'p> {
                 }
                 continue;
             };
-            if !self.uses_scheduler && Self::cfg_uses_scheduler(&cfg) {
+            if !self.uses_scheduler
+                && (Some(key.owner) == park_channel || Self::cfg_uses_scheduler(&cfg))
+            {
                 self.uses_scheduler = true;
                 for root in self.scheduler_roots()? {
-                    if seen.insert(root.clone()) {
-                        let symbol = self.symbol_for_key(&root);
-                        self.symbols.insert(root.clone(), symbol);
-                        queue.push(root);
-                    }
+                    self.add_runtime_root(root, &mut queue, &mut seen);
                 }
+            }
+            // Mutex-only programs can reach the switch through the contention
+            // path without starting the scheduler. Its trampoline is supplied
+            // by address to assembly, so the walk of direct calls misses it.
+            if Some(key.owner) == resume_task {
+                self.add_runtime_root(self.rt_key("run_task")?, &mut queue, &mut seen);
             }
             let sig = self.body_sig(&key, &cfg)?;
             let symbol = self
@@ -568,6 +592,19 @@ impl<'p> Codegen<'p> {
         }
         bodies.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         Ok(bodies)
+    }
+
+    fn add_runtime_root(
+        &mut self,
+        root: InstanceKey,
+        queue: &mut Vec<InstanceKey>,
+        seen: &mut BTreeSet<InstanceKey>,
+    ) {
+        if seen.insert(root.clone()) {
+            let symbol = self.symbol_for_key(&root);
+            self.symbols.insert(root.clone(), symbol);
+            queue.push(root);
+        }
     }
 
     /// The signature of a body. A closure has no item signature: its parameters are

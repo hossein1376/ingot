@@ -1,0 +1,18 @@
+//! expect: run
+//! exit: 101
+//! stderr: <runtime>:0:0: trap T13: deadlock: all 1 tasks are waiting
+//! stderr: root: channel receive
+//! section: 21, 23
+
+import std.Env;
+import std.mem.Heap;
+import std.sync.Chan;
+import std.sync.ChanErr;
+
+// A blocking call alone must enter the scheduler. There is no scope or
+// spawn here and no peer that could make this receive ready.
+pub fn main(env: &Env) -> void ! ChanErr {
+    let q = try Chan[i64, Heap].init(env.heap, 1);
+    defer { q.deinit(); }
+    _ = q.recv() catch _ => { @panic("unexpected receive failure"); };
+}

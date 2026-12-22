@@ -174,21 +174,10 @@ impl[T: Owned] Mutex[T] {
         };
     }
 
-    /// Takes the lock, waiting for it. While it is held, the wait runs one pending record
-    /// of the current task's scopes (`rt.run_pending`), and when there is none the program
-    /// traps T13. Does not observe cancellation (section 22).
-    ///
-    /// Why this is the stage 1 wait (docs/std/sched.md): one task runs at a time, and a
-    /// task that holds a guard has not finished, so it is on this stack: this task, or one
-    /// further down. Such a holder cannot finish before this call returns, so running a
-    /// pending record cannot release the lock. The loop runs the records anyway, because
-    /// the runtime promises that other pending work runs before T13. A later stage can
-    /// park the task here instead.
+    /// Park on contention. Like a join, lock ignores cancellation.
     pub fn lock(self: &Mutex[T]) -> Guard[T] from self {
         while !self.try_take() {
-            if !rt.run_pending() {
-                rt.deadlock_trap();
-            }
+            rt.park_mutex(self as *Mutex[T] as *u8);
         }
         return self.guard();
     }
@@ -253,6 +242,7 @@ impl[T: Owned] Guard[T] {
     pub fn unlock(self: Guard[T]) -> void {
         let Guard[T].{ mutex, value: _, not_send: _ } = self;
         mutex.state.store(0, .release);
+        rt.wake_mutex(mutex as *Mutex[T] as *u8);
     }
 }
 
@@ -276,6 +266,17 @@ unsafe impl[T: Owned + Send] Sync for Mutex[T] {}
 pub copy enum ChanErr: u8 {
     alloc: from AllocErr,
     bad_capacity,
+}
+
+/// Both failure paths leave ownership with the sender.
+pub enum SendErr[T] {
+    closed: T,
+    canceled: T,
+}
+
+pub copy enum RecvErr: u8 {
+    closed,
+    canceled,
 }
 
 /// A failed send returns ownership of the value, including a linear value.
@@ -334,6 +335,42 @@ impl[T: Owned, A: Allocator] Chan[T, A] {
         };
     }
 
+    /// Wait for room without giving up ownership. Cancellation wins
+    /// before each attempt, including after a wake.
+    pub fn send(self: &Chan[T, A], value: T) -> void ! SendErr[T] {
+        var pending = value;
+        loop {
+            if rt.task_canceled() {
+                fail .canceled(pending);
+            }
+            match self.try_send(pending) {
+                .ok(_) => { return; }
+                .err(.closed(v)) => { fail .closed(v); }
+                .err(.full(v)) => {
+                    pending = v;
+                    rt.park_channel(self as *Chan[T, A] as *u8, true);
+                }
+            }
+        }
+    }
+
+    /// Wait for a value, closure of the drained queue or cancellation.
+    /// Parking retains the shared channel borrow but no lock.
+    pub fn recv(self: &Chan[T, A]) -> T ! RecvErr {
+        loop {
+            if rt.task_canceled() {
+                fail .canceled;
+            }
+            match self.try_recv() {
+                .ok(.some(v)) => { return v; }
+                .ok(.none) => {
+                    rt.park_channel(self as *Chan[T, A] as *u8, false);
+                }
+                .err(.closed) => { fail .closed; }
+            }
+        }
+    }
+
     /// Enqueue immediately or return the original value. Closed takes
     /// priority over full.
     pub fn try_send(self: &Chan[T, A], value: T) -> void ! TrySendErr[T] {
@@ -351,6 +388,7 @@ impl[T: Owned, A: Allocator] Chan[T, A] {
         }
         r.tail = advance(r.tail, self.cap);
         r.len += 1;
+        rt.wake_channel(self as *Chan[T, A] as *u8, false);
     }
 
     /// An open, empty channel returns .none. A closed channel returns
@@ -370,6 +408,7 @@ impl[T: Owned, A: Allocator] Chan[T, A] {
         };
         r.head = advance(r.head, self.cap);
         r.len -= 1;
+        rt.wake_channel(self as *Chan[T, A] as *u8, true);
         return .some(value);
     }
 
@@ -378,6 +417,8 @@ impl[T: Owned, A: Allocator] Chan[T, A] {
         var guard = self.ring.lock();
         guard.get().closed = true;
         guard.unlock();
+        rt.wake_channel(self as *Chan[T, A] as *u8, true);
+        rt.wake_channel(self as *Chan[T, A] as *u8, false);
     }
 
     pub fn is_closed(self: &Chan[T, A]) -> bool {
@@ -801,4 +842,101 @@ test "Chan shares a queue of Send elements that are not Sync" {
     }
     let item = try q.try_recv() orelse @panic("empty");
     @assert(item.into_inner() == 7);
+}
+
+type Inbox = Chan[i64, Heap];
+
+fn produce(q: &Inbox) {
+    var buffer: [257]i64 = @zero;
+    for i in 0..buffer.len {
+        buffer[i] = i + 1;
+    }
+    for i in 0..4096 {
+        q.send(buffer[i % buffer.len]) catch _ => { @panic("send failed"); };
+    }
+    q.close();
+}
+
+fn consume(q: &Inbox) -> f64 {
+    var sum: f64 = 0.25;
+    for i in 0..4096 {
+        let n = q.recv() catch _ => { @panic("missing value"); };
+        @assert(n == i % 257 + 1);
+        sum += @narrow(i32, n) as f64;
+    }
+    match q.recv() {
+        .err(.closed) => {}
+        else => { @panic("expected drained"); }
+    }
+    return sum;
+}
+
+test "parking preserves sibling stack and floating point state through a join" {
+    let q = try Inbox.init(@test_env().env.heap, 1);
+    defer { q.deinit(); }
+    scope s {
+        spawn produce(&q) in s;
+        let reader = spawn consume(&q) in s;
+        @assert(reader.join() == 526456.25);
+    }
+}
+
+fn blocked_send(q: &Chan[Ticket, Heap]) -> Ticket {
+    match q.send(Ticket.{ id: 2 }) {
+        .err(.closed(v)) => { return v; }
+        else => { @panic("expected closed"); }
+    }
+}
+
+fn blocked_receive(q: &Inbox) {
+    match q.recv() {
+        .err(.closed) => {}
+        else => { @panic("expected closed"); }
+    }
+}
+
+fn close_both(full: &Chan[Ticket, Heap], empty: &Inbox) {
+    full.close();
+    empty.close();
+}
+
+test "parking ends on close and returns the unsent linear value" {
+    let heap = @test_env().env.heap;
+    let empty = try Inbox.init(heap, 1);
+    defer { empty.deinit(); }
+    let full = try Chan[Ticket, Heap].init(heap, 1);
+    enqueue(&full, Ticket.{ id: 1 });
+    scope s {
+        let h = spawn blocked_send(&full) in s;
+        spawn blocked_receive(&empty) in s;
+        spawn close_both(&full, &empty) in s;
+        @assert(redeem(h.join()) == 2);
+    }
+    let first = full.recv() catch _ => { @panic("lost value"); };
+    @assert(redeem(first) == 1);
+    @assert(full.len() == 0);
+    full.deinit_with(fn [](t: Ticket) { _ = redeem(t); });
+}
+
+fn hold_while_waiting(m: &Mutex[i64], q: &Inbox) {
+    var g = m.lock();
+    let v = q.recv() catch _ => { @panic("missing signal"); };
+    g.get().* = v;
+    g.unlock();
+}
+
+fn signal(q: &Inbox) {
+    q.try_send(41) catch _ => { @panic("room"); };
+}
+
+test "parking on a mutex lets the holder run after a channel wake" {
+    let q = try Inbox.init(@test_env().env.heap, 1);
+    defer { q.deinit(); }
+    let m = Mutex[i64].init(0);
+    scope s {
+        spawn hold_while_waiting(&m, &q) in s;
+        spawn bump(&m) in s;
+        spawn signal(&q) in s;
+    }
+    @assert(m.into_inner() == 42);
 }

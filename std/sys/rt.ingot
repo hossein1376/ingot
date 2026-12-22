@@ -2,7 +2,7 @@
 //
 // B1 needs the core: the trap record, `trap`, the generated process entry, and
 // the decimal integer printing a trap line uses. B3 adds `test_start`, the entry of
-// a test executable. R2 adds the inline scheduler (the end of this file).
+// a test executable. The cooperative scheduler follows the entry points.
 
 import std.Env;
 import std.Vars;
@@ -371,10 +371,9 @@ pub fn test_start(env: &Env, tests: []fn(&testing.TestEnv) -> i32) -> i32 {
 
 // ------------------------------------------------------------------ the scheduler
 //
-// Stage 1 of docs/std/sched.md: one thread and no stack switch. `task_spawn` copies the
-// arguments into a task record and appends it to its scope; the task runs on the
-// current stack when it is joined, or when its scope is waited for. The current task is
-// found through one OS thread-local slot, so the later stages change no caller.
+// One cooperative worker. A spawn creates a ready record; the first
+// dispatch attaches a guarded stack. Blocking operations park that task
+// until a state change allows it to retry.
 
 /// Runtime state behind `std.task.Scope` (rt.md §2). The compiler puts one in the frame
 /// of each `scope` block and calls `scope_enter` before the body.
@@ -389,6 +388,7 @@ pub struct ScopeState {
     /// Every record spawned into this scope and not yet recycled, in spawn order.
     first: *mut TaskRecord,
     last: *mut TaskRecord,
+    active: i64,
     canceled: bool,
 }
 
@@ -402,13 +402,17 @@ pub struct TaskRecord {
     home: *mut ScopeState,
     /// The innermost scope the task's body has opened and not yet waited for, or null.
     open: *mut ScopeState,
-    /// The task whose stack this one runs on, while it runs.
-    caller: *mut TaskRecord,
+    /// Scheduler queue link, independent of the scope list.
+    queued: *mut TaskRecord,
+    stack: *mut u8,
+    sp: *mut u8,
+    event: Event,
+    key: *u8,
     start: fn(*mut u8),
     args: *mut u8,
     state: i64,
-    /// A statement-form spawn: nothing joins it, so the scope's wait recycles it as soon
-    /// as it has run.
+    /// No handle exists for a statement-form spawn. The dispatcher
+    /// recycles the record when the task finishes.
     detached: bool,
     /// The size class of the block, which a free record goes back to.
     class: i64,
@@ -420,9 +424,10 @@ pub copy struct TaskRef {
     pub result: *mut u8,
 }
 
-const task_pending: i64 = 0;
+const task_ready: i64 = 0;
 const task_running: i64 = 1;
 const task_finished: i64 = 2;
+const task_parked: i64 = 3;
 
 /// Records are cut from one region reserved from the operating system, never from the
 /// general heap (03-concurrency §23). The reservation is address space only; pages are
@@ -434,7 +439,7 @@ const commit_chunk: i64 = 1048576;
 const record_min: i64 = 128;
 const record_classes: i64 = 24;
 
-/// The scheduler's state. Stage 1 has one, in the frame of `start_tasks`.
+/// The scheduler's state, in the frame of `start_tasks`.
 struct Sched {
     /// The thread-local slot that holds the current task.
     key: u64,
@@ -445,6 +450,11 @@ struct Sched {
     limit: i64,
     /// Recycled blocks by size class, linked through `TaskRecord.next`.
     free: [record_classes]*mut TaskRecord,
+    ready: Queue,
+    waiting: Queue,
+    worker_sp: *mut u8,
+    stacks: *mut u8,
+    cached: i64,
 }
 
 /// The address of the `Sched` of this process, or 0 before `start_tasks` has made it.
@@ -487,17 +497,40 @@ fn no_task_memory() -> never {
     trap(&site, 0, 0, 0);
 }
 
-/// T13: the task that was asked to wait for a task that is running on the same stack.
-/// Another task could run instead in a later stage, but stage 1 has no other.
+/// No runnable task remains. Keep scheduler state out of the ordinary
+/// trap path. Number the parked children in wait order, without addresses.
 fn deadlock(waiting: i64) -> never {
-    let site = TrapSite.{
-        code: .t13,
-        file: "<runtime>",
-        line: 0,
-        col: 0,
-        text: "deadlock: all \x01 tasks are waiting",
-    };
-    trap(&site, waiting, 0, 0);
+    write_bytes("<runtime>:0:0: trap T13: deadlock: all ");
+    print_i64(waiting);
+    write_bytes(" tasks are waiting\n");
+    let s = sched();
+    if is_null(s) {
+        write_bytes("root: mutex lock\n");
+        os_exit(101);
+    }
+    unsafe("the ready queue is empty and every member of the waiting queue is still parked") {
+        var at = s.*.waiting.first;
+        var child: i64 = 0;
+        while !is_null(at) {
+            if is_null(at.*.home) {
+                write_bytes("root");
+            } else {
+                child += 1;
+                write_bytes("task ");
+                print_i64(child);
+            }
+            match at.*.event {
+                .readable => { write_bytes(": channel receive\n"); }
+                .writable => { write_bytes(": channel send\n"); }
+                .joined => { write_bytes(": join\n"); }
+                .unlocked => { write_bytes(": mutex lock\n"); }
+                .scope_done => { write_bytes(": scope wait\n"); }
+                .cancel => { @unreachable(); }
+            }
+            at = at.*.queued;
+        }
+    }
+    os_exit(101);
 }
 
 /// T17: a scope, spawn or `par for` on a thread that is not running a task.
@@ -531,7 +564,9 @@ fn current() -> *mut TaskRecord {
 fn set_current(task: *mut TaskRecord) -> void {
     let s = sched();
     unsafe("the Sched outlives every task, and its slot belongs to this thread's tasks") {
-        _ = os_tls_set(s.*.key, task as *mut u8);
+        if !os_tls_set(s.*.key, task as *mut u8) {
+            no_task_memory();
+        }
     }
 }
 
@@ -557,21 +592,11 @@ fn install(s: *mut Sched, root: *mut TaskRecord) -> void {
         .none => { no_task_memory(); }
     }
     let start = address(base);
-    unsafe("s and root are the live locals of start_tasks, which nothing else refers to yet") {
+    unsafe("s is a live local of start_tasks, which nothing else refers to yet") {
         s.*.key = key;
         s.*.next = start;
         s.*.committed = start;
         s.*.limit = start + region_size;
-        root.*.prev = null_task();
-        root.*.next = null_task();
-        root.*.home = null_scope();
-        root.*.open = null_scope();
-        root.*.caller = null_task();
-        root.*.start = no_start;
-        root.*.args = null_bytes();
-        root.*.state = task_running;
-        root.*.detached = false;
-        root.*.class = 0;
     }
     sched_at.store(address(s), .relaxed);
     set_current(root);
@@ -591,7 +616,11 @@ pub fn start_tasks(
         next: null_task(),
         home: null_scope(),
         open: null_scope(),
-        caller: null_task(),
+        queued: null_task(),
+        stack: null_bytes(),
+        sp: null_bytes(),
+        event: .joined,
+        key: null_bytes() as *u8,
         start: no_start,
         args: null_bytes(),
         state: task_running,
@@ -707,6 +736,7 @@ pub fn scope_enter(state: *mut ScopeState) -> void {
         state.*.parent = if is_null(open) { task.*.home } else { open };
         state.*.first = null_task();
         state.*.last = null_task();
+        state.*.active = 0;
         state.*.canceled = false;
         task.*.open = state;
     }
@@ -760,129 +790,290 @@ pub fn task_spawn(
             next: null_task(),
             home: state,
             open: null_scope(),
-            caller: null_task(),
+            queued: null_task(),
+            stack: null_bytes(),
+            sp: null_bytes(),
+            event: .joined,
+            key: null_bytes() as *u8,
             start: start,
             args: copy_to,
-            state: task_pending,
+            state: task_ready,
             detached: detached,
             class: class,
         };
     }
     link(state, task);
+    unsafe("the scope is open and the fresh task has not yet been scheduled") {
+        state.*.active += 1;
+        s.*.ready.push(task);
+    }
     return TaskRef.{
         record: task,
         result: @wrap(u64, args_start + result_at) as *mut u8,
     };
 }
 
-/// Runs a pending record on the current stack, as the task it is.
-fn run_record(task: *mut TaskRecord) -> void {
-    unsafe("task is a live pending record, and its thunk was made for the argument copy it holds") {
-        let caller = current();
-        task.*.state = task_running;
-        task.*.caller = caller;
-        set_current(task);
+// The process stack doubles as the dispatcher stack while the root is
+// parked. A child always switches back here, never directly to a sibling.
+// Only the dispatcher may free a finished task's stack.
+extern "c" {
+    fn ingot_switch(save: *mut *mut u8, stack: *mut u8, entry: *u8) -> void;
+}
+
+const stack_size: i64 = 1048576;
+const cache_limit: i64 = 32;
+
+fn take_stack(s: *mut Sched) -> *mut u8 {
+    unsafe("only the dispatcher accesses the stack cache, linked through the first writable word of each idle stack") {
+        let cached = s.*.stacks;
+        if !is_null(cached) {
+            s.*.stacks = (cached as *mut *mut u8).*;
+            s.*.cached -= 1;
+            return cached;
+        }
+    }
+    let vm = Vm.init();
+    let page = vm.page_size();
+    let base = vm.reserve(page + stack_size) catch _ => { no_task_memory(); };
+    let stack = @offset(base, page);
+    unsafe("the top stack_size bytes of this fresh reservation are writable on demand; the lowest page remains PROT_NONE") {
+        if !vm.commit(stack, stack_size) {
+            no_task_memory();
+        }
+    }
+    return stack;
+}
+
+fn recycle_stack(s: *mut Sched, stack: *mut u8) {
+    unsafe("the task has returned to the dispatcher permanently; its stack is the block from take_stack and has no remaining users") {
+        if s.*.cached < cache_limit {
+            (stack as *mut *mut u8).* = s.*.stacks;
+            s.*.stacks = stack;
+            s.*.cached += 1;
+        } else {
+            let vm = Vm.init();
+            let page = vm.page_size();
+            vm.release(@offset(stack, -page), page + stack_size);
+        }
+    }
+}
+
+type Entry = fn() -> void;
+
+// The assembly entry calls this once on the fresh stack. A subsequent
+// switch into this task returns from suspend instead.
+fn run_task() -> void {
+    let task = require_task();
+    unsafe("the dispatcher installed this task with its own argument record and matching thunk") {
         let thunk = task.*.start;
         thunk(task.*.args);
-        set_current(caller);
         task.*.state = task_finished;
-        task.*.caller = null_task();
+    }
+    suspend(task);
+    @panic("finished task resumed");
+}
+
+fn suspend(task: *mut TaskRecord) {
+    let s = sched();
+    unsafe("the worker saved its stack before entering this child; save the child's stack until it is resumed or finished") {
+        ingot_switch(
+            &mut task.*.sp as *mut *mut u8,
+            s.*.worker_sp,
+            null_bytes() as *u8,
+        );
     }
 }
 
-fn chain_length(task: *mut TaskRecord) -> i64 {
-    var n: i64 = 0;
-    var at = task;
-    unsafe("the callers of a running task are live records") {
-        while !is_null(at) {
-            n += 1;
-            at = at.*.caller;
+fn resume_task(root: *mut TaskRecord, task: *mut TaskRecord) {
+    let s = sched();
+    let entry: Entry = run_task;
+    var start = null_bytes() as *u8;
+    unsafe("the popped task is either new or suspended on a reserved stack; the dispatcher frame stays live until it switches back") {
+        if is_null(task.*.stack) {
+            let stack = take_stack(s);
+            task.*.stack = stack;
+            task.*.sp = @offset(stack, stack_size);
+            start = &entry as *Entry as *u8;
+        }
+        task.*.state = task_running;
+        set_current(task);
+        ingot_switch(&mut s.*.worker_sp as *mut *mut u8, task.*.sp, start);
+        set_current(root);
+        if task.*.state == task_finished {
+            recycle_stack(s, task.*.stack);
+            task.*.stack = null_bytes();
+            task.*.sp = null_bytes();
+            let home = task.*.home;
+            home.*.active -= 1;
+            if home.*.active == 0 {
+                wake(.scope_done, home as *u8);
+            }
+            if task.*.detached {
+                unlink(task);
+                release(task);
+            } else {
+                wake(.joined, task as *u8);
+            }
         }
     }
-    return n;
 }
 
-/// The T13 entry of `std.sync`: a lock that cannot be taken while no pending record is
-/// left to run (sched.md stage 1). The count is the tasks on this stack. With no
-/// scheduler (`start`) the thread runs one task, so the count is at least one.
-pub fn deadlock_trap() -> never {
-    var waiting = chain_length(current());
-    if waiting == 0 {
-        waiting = 1;
+// The two FIFO lists are intrusive. Each record can wait for just one
+// event and belongs to at most one list. The independent scope list also
+// retains finished records for handles that have not been joined yet.
+struct Queue {
+    first: *mut TaskRecord,
+    last: *mut TaskRecord,
+    len: i64,
+}
+
+impl Queue {
+    fn push(self: &mut Queue, task: *mut TaskRecord) {
+        unsafe("task is live and on neither queue; the last record, if present, belongs to this queue") {
+            task.*.queued = null_task();
+            if is_null(self.last) {
+                self.first = task;
+            } else {
+                self.last.*.queued = task;
+            }
+            self.last = task;
+            self.len += 1;
+        }
     }
-    deadlock(waiting);
+
+    fn pop(self: &mut Queue) -> *mut TaskRecord {
+        let head = self.first;
+        if !is_null(head) {
+            unsafe("the head belongs to this queue and its successor is the new head") {
+                self.first = head.*.queued;
+            }
+            if is_null(self.first) {
+                self.last = null_task();
+            }
+            self.len -= 1;
+        }
+        return head;
+    }
 }
 
-/// Waits for this task without consuming the handle: it runs now if it has not run.
-/// A task that is running further up this stack cannot finish before this call returns.
+copy enum Event {
+    readable,
+    writable,
+    unlocked,
+    joined,
+    scope_done,
+    cancel,
+}
+
+// There is one worker and no preemption. No switch is possible between
+// checking a condition and recording the wait. In particular no channel
+// or scheduler lock is held over a switch.
+fn park(event: Event, key: *u8) {
+    let task = require_task();
+    let s = sched();
+    unsafe("the current task is live and on neither queue; the waiting call keeps the event's object live") {
+        task.*.event = event;
+        task.*.key = key;
+        task.*.state = task_parked;
+        s.*.waiting.push(task);
+        if is_null(task.*.home) {
+            while task.*.state == task_parked {
+                let next = s.*.ready.pop();
+                if is_null(next) {
+                    deadlock(s.*.waiting.len);
+                }
+                resume_task(task, next);
+            }
+        } else {
+            suspend(task);
+        }
+    }
+}
+
+fn canceled(task: *mut TaskRecord) -> bool {
+    unsafe("a live task's innermost open scope and home are live until it leaves them") {
+        let open = task.*.open;
+        let innermost = if is_null(open) { task.*.home } else { open };
+        return scope_canceled(innermost as *ScopeState);
+    }
+}
+
+// Move every matching waiter to ready in arrival order. Retrying the
+// operation decides who commits: a waiter canceled after waking cannot
+// consume the sole notification. Cancellation affects only channel waits.
+fn wake(event: Event, key: *u8) {
+    let s = sched();
+    if is_null(s) {
+        return;
+    }
+    unsafe("on this worker, the waiting list holds only live parked tasks and cannot change except through this loop") {
+        let n = s.*.waiting.len;
+        for _ in 0..n {
+            let task = s.*.waiting.pop();
+            let on = task.*.event;
+            let ready = if event == .cancel {
+                (on == .readable || on == .writable) && canceled(task)
+            } else {
+                on == event && task.*.key == key
+            };
+            if !ready {
+                s.*.waiting.push(task);
+            } else if is_null(task.*.home) {
+                // The root is already on the dispatcher stack.
+                task.*.state = task_running;
+            } else {
+                task.*.state = task_ready;
+                s.*.ready.push(task);
+            }
+        }
+    }
+}
+
+pub(pkg) fn park_channel(key: *u8, sending: bool) {
+    park(if sending { .writable } else { .readable }, key);
+}
+
+pub(pkg) fn wake_channel(key: *u8, sending: bool) {
+    wake(if sending { .writable } else { .readable }, key);
+}
+
+pub(pkg) fn park_mutex(key: *u8) {
+    if is_null(sched()) {
+        // With no scheduler this process can only contend with itself.
+        deadlock(1);
+    }
+    park(.unlocked, key);
+}
+
+pub(pkg) fn wake_mutex(key: *u8) {
+    wake(.unlocked, key);
+}
+
+/// Wait without consuming the handle or observing cancellation.
 pub fn task_wait(task: TaskRef) -> void {
-    unsafe("the handle is live, so its record is") {
-        let state = task.record.*.state;
-        if state == task_pending {
-            run_record(task.record);
-        } else if state == task_running {
-            deadlock(chain_length(current()));
+    unsafe("this handle keeps its task record live until task_join") {
+        while task.record.*.state != task_finished {
+            park(.joined, task.record as *u8);
         }
     }
 }
 
-/// Waits for this task and releases its record. `Task.join` calls `task_wait`, moves the
-/// result out of `result`, and only then calls this, so the result is never read from a
-/// recycled record.
+/// The joiner has moved out the result. Only now can the record be reused.
 pub fn task_join(task: TaskRef) -> void {
     task_wait(task);
     unlink(task.record);
     release(task.record);
 }
 
-/// Runs one pending record of a scope the current task is inside, on this stack, and
-/// gives true. Gives false when there is none, or when no scheduler runs. The scopes
-/// searched are the task's innermost open scope, or else its home scope, and then each
-/// `parent` up the chain. Each of them is open, since its block has not been left. A
-/// contended `Mutex.lock` calls this before it traps (std.sync). The record stays linked,
-/// so the join of its handle, or the scope's wait, still finds it and recycles it.
-pub fn run_pending() -> bool {
-    let task = current();
-    if is_null(task) {
-        return false;
-    }
-    unsafe("task is the live record of this thread's task, and each scope on its chain is open, so its list is live") {
-        let open = task.*.open;
-        var at = if is_null(open) { task.*.home } else { open };
-        while !is_null(at) {
-            var record = at.*.first;
-            while !is_null(record) {
-                if record.*.state == task_pending {
-                    run_record(record);
-                    return true;
-                }
-                record = record.*.next;
-            }
-            at = at.*.parent;
-        }
-    }
-    return false;
-}
-
-/// Waits for every task spawned in the scope, then closes it. A task may spawn more into
-/// the scope while it runs, and they come after it in the list, so one pass runs them
-/// all. A statement-form record is recycled as soon as it has run; a handle that was
-/// never joined (`@forget`) is recycled at the end.
+/// Wait for all tasks including additional spawns by the scope's children.
+/// A handle can be held by another child, so reclaim forgotten records
+/// only after every child has returned.
 pub fn scope_wait(state: *mut ScopeState) -> void {
-    unsafe("state is the live state of the scope block being waited for, and each record in its list is live") {
-        var at = state.*.first;
-        while !is_null(at) {
-            if at.*.state == task_pending {
-                run_record(at);
-            }
-            let next = at.*.next;
-            if at.*.detached {
-                unlink(at);
-                release(at);
-            }
-            at = next;
+    unsafe("state is the open scope of the current task; when its active count reaches zero all remaining records are finished") {
+        while state.*.active != 0 {
+            park(.scope_done, state as *u8);
         }
-        at = state.*.first;
+        var at = state.*.first;
         while !is_null(at) {
             let next = at.*.next;
             release(at);
@@ -900,6 +1091,7 @@ pub fn scope_cancel(state: *mut ScopeState) -> void {
     unsafe("state is the live state of a scope block") {
         state.*.canceled = true;
     }
+    wake(.cancel, null_bytes() as *u8);
 }
 
 /// Whether the scope, or a scope it is nested in, was canceled.
@@ -923,11 +1115,7 @@ pub fn task_canceled() -> bool {
     if is_null(task) {
         return false;
     }
-    unsafe("task is the live record of this thread's task") {
-        let open = task.*.open;
-        let innermost = if is_null(open) { task.*.home } else { open };
-        return scope_canceled(innermost as *ScopeState);
-    }
+    return canceled(task);
 }
 
 /// Runs `body(captures, lo, hi)` over the iteration indices `lo..hi`, in chunks of at

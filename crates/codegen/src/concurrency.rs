@@ -15,9 +15,8 @@
 use super::*;
 use ingot_cfg::model::{BodyKey, CfgId, CfgKey, CfgLocal, Local, PlaceUse};
 
-/// The scheduler entry points the back end calls, the entry that starts it, and the
-/// function the root task's record names as its start, which only a function value in
-/// `start_tasks` refers to (the walk of calls does not follow function values).
+/// The scheduler entry points and the root task's start function. The
+/// stack switch trampoline is added separately when its caller is reached.
 const SCHEDULER_ROOTS: [&str; 7] = [
     "no_start",
     "start_tasks",

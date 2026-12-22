@@ -184,13 +184,12 @@ pub fn scope_canceled(state: *ScopeState) -> bool
 
 pub fn task_canceled() -> bool
 
-/// Runs one pending record of a scope the current task is inside (its innermost open
-/// scope, or else its home scope, then each enclosing scope), and gives true; false when
-/// there is none. The wait of a contended `Mutex.lock` in stage 1 (sched.md).
-pub fn run_pending() -> bool
-
-/// T13 for `std.sync`: a lock that cannot be taken, with nothing left to run.
-pub fn deadlock_trap() -> never
+/// Single-worker waits used by std.sync. The suspended call keeps the
+/// keyed object live. A wake lets each matching task retry.
+pub(pkg) fn park_channel(key: *u8, sending: bool)
+pub(pkg) fn wake_channel(key: *u8, sending: bool)
+pub(pkg) fn park_mutex(key: *u8)
+pub(pkg) fn wake_mutex(key: *u8)
 
 pub fn yield_now() -> void
 
@@ -240,7 +239,20 @@ The scheduler owns per-worker caches for task records and stacks. `task_spawn` a
 must not call the general heap. A `scope` whose state is left without `scope_wait` is a
 compiler bug, not a user-visible condition.
 
+On M4 the compiler selects `start_tasks` for a reachable `park_channel`
+even in a program without a `scope`. It also includes `run_task` when it
+discovers `resume_task`, since the dispatcher passes that entry by address
+to assembly. A mutex-only program can reach this code through its contention
+path. The driver resolves assembly paths against the standard library
+directory and passes them to Clang when the module references `ingot_switch`.
+
 ## 3. Park, wake and select
+
+The [single-worker implementation](sched.md#single-worker-parking) uses
+the package-private operations in §2. The ticket, deadline and `select`
+interfaces below are planned. A second worker or a foreign callback
+could signal during registration, so the current check followed by
+enqueueing on the same worker would then need synchronization.
 
 ```ingot
 /// A waiter is allocated by the caller and stays valid until `wake` or the return of
@@ -339,7 +351,7 @@ shared borrows. The compiler checks that `S.Item` is `Send` at the loop.
 The callback takes the same three arguments even when the loop omits
 the index or discards the item.
 
-The inline scheduler starts at index zero with `n = it.len()`. It uses
+The single-worker runtime starts at index zero with `n = it.len()`. It uses
 the requested positive grain or one item by default. If `mid = n / 2`
 is at least the grain, it splits at `mid`. The left part keeps the
 starting index and the right part starts `mid` items later. It runs the

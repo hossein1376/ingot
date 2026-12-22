@@ -620,14 +620,14 @@ so that earlier work does not rule it out.
 
 ## 11. Known gaps in this document
 
-* The runtime's design is drafted in `docs/std/rt.md` (the compiler boundary) and
-  `docs/std/sched.md` (the scheduler's three stages); the deque, wait-queue and timer
-  algorithms and the I/O layer per operating system are not chosen yet.
+* The [runtime boundary](../std/rt.md) and [single-worker scheduler](../std/sched.md)
+  cover task parking. Cross-worker synchronization, work stealing, timers
+  and task-aware I/O remain open.
 * [Sequential and masked SIMD dispatch](kernels.md) use the checked kernel
   CFG. The structured representation for Metal Shading Language and SPIR-V
   remains open. COMPILER.md records the cross-executor requirements.
 * R2 implements the `Mutex` operations named in §8 and reports their lock costs.
-  The `RwLock` operations and task parking remain open.
+  The `RwLock` operations remain open.
 * The debug-information format is the platform's; only line tables and function names
   are planned for the first back end (COMPILER.md).
 * **There is no builtin reference.** Builtins are named across eight sections. One

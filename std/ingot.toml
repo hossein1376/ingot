@@ -1,1 +1,4 @@
 name = "std"
+
+[link.aarch64-macos-m4]
+asm = ["sys/switch.s"]

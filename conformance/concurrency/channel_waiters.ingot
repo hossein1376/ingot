@@ -1,0 +1,52 @@
+//! expect: run
+//! section: 18, 21, 23
+
+import std.Env;
+import std.mem.Heap;
+import std.sync.Chan;
+import std.sync.ChanErr;
+
+type Queue = Chan[i64, Heap];
+
+fn offer(q: &Queue, value: i64) {
+    q.send(value) catch _ => { @panic("send failed"); };
+}
+
+fn take(q: &Queue) -> i64 {
+    return q.recv() catch _ => { @panic("receive failed"); };
+}
+
+const count: i64 = 48;
+
+fn producer(ready: &Queue, q: &Queue, id: i64) {
+    offer(ready, id);
+    offer(q, id);
+}
+
+pub fn main(env: &Env) -> void ! ChanErr {
+    let ready = try Queue.init(env.heap, count);
+    defer { ready.deinit(); }
+    let q = try Queue.init(env.heap, 1);
+    defer { q.deinit(); }
+    // More simultaneous senders than the stack cache holds. Every wake
+    // permits a retry, but only one sender can claim the free slot.
+    for _ in 0..3 {
+        offer(&q, -1);
+        scope s {
+            for i in 0..count {
+                spawn producer(&ready, &q, i) in s;
+            }
+            for _ in 0..count {
+                _ = take(&ready);
+            }
+            @assert(take(&q) == -1);
+            var seen: [count]bool = @zero;
+            for _ in 0..count {
+                let id = take(&q);
+                @assert(!seen[id]);
+                seen[id] = true;
+            }
+        }
+        @assert(q.len() == 0 && ready.len() == 0);
+    }
+}

@@ -2,8 +2,10 @@
 // only way to make a `Scope` and `spawn` the only way to make a `Task`: the compiler
 // builds both, so their fields are private and a program cannot construct either.
 
+import std.mem.Heap;
 import std.sync.Atomic;
 import std.sync.Cell;
+import std.sync.Chan;
 import std.sys.rt;
 
 /// The scope of a `scope s { ... }` block. Lowering declares one per block and binds
@@ -93,7 +95,7 @@ test "join gives the result of the task" {
     scope s {
         let a = spawn square(7) in s;
         let b = spawn square(9) in s;
-        // Joined in the other order: each task runs when it is first needed.
+        // Results remain available even when joined in the opposite order.
         @assert(b.join() == 81);
         @assert(a.join() == 49);
     }
@@ -150,4 +152,47 @@ test "a scope opened inside a canceled scope is canceled" {
         }
     }
     @assert(!canceled());
+}
+
+fn join_sibling(h: Task[i64], result: &mut i64) {
+    result.* = h.join();
+}
+
+test "parking a scope retains a result handle transferred to a sibling" {
+    var result: i64 = 0;
+    scope s {
+        let h = spawn square(9) in s;
+        spawn join_sibling(h, &mut result) in s;
+    }
+    @assert(result == 81);
+}
+
+fn cancel_after_park(s: &Scope) {
+    s.cancel();
+}
+
+fn wait_in_inner_scope(q: &Chan[i64, Heap]) -> bool {
+    scope inner {
+        match q.recv() {
+            .err(.canceled) => { return inner.is_canceled(); }
+            else => { @panic("expected cancellation"); }
+        }
+    }
+}
+
+test "parking in an inner scope observes ancestor cancellation while join still waits" {
+    let q = try Chan[i64, Heap].init(@test_env().env.heap, 1);
+    defer { q.deinit(); }
+    scope outer {
+        let waiter = spawn wait_in_inner_scope(&q) in outer;
+        spawn cancel_after_park(outer) in outer;
+        @assert(waiter.join());
+        @assert(outer.is_canceled());
+        try q.try_send(1);
+        match q.recv() {
+            .err(.canceled) => {}
+            else => { @panic("cancellation takes priority"); }
+        }
+    }
+    @assert(try q.recv() == 1);
 }

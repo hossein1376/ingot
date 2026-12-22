@@ -3,7 +3,7 @@
 ## Implemented in the bootstrap compiler
 
 The [library source](../../std/) contains the process and test entries, traps,
-the macOS system interface and the first [scheduler stage](sched.md).
+the macOS system interface and [single-worker parking](sched.md#single-worker-parking).
 The following modules have implementations.
 
 | Module | Available in the bootstrap compiler |
@@ -12,7 +12,7 @@ The following modules have implementations.
 | [list](../../std/list.ingot) and [str](../../std/str.ingot) | Allocator-backed `List` and `Str` |
 | [text](text.md) | UTF-8 validation and scalar encoding, decimal conversion for `i64` and finite `f64` |
 | [hash](hash.md) | Allocation-free 64-bit hashing, byte keys and native structural `Hash` methods |
-| [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex`, `Guard` and [nonblocking `Chan` operations](sync.md#6-chant-a) |
+| [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex`, `Guard` and [blocking and nonblocking channels](sync.md#6-chant-a) |
 | [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
 | [io](../../std/io.ingot) | Synchronous standard streams through `Reader.read` and `Writer.write_all` |
@@ -84,7 +84,7 @@ of an unsupported form reports a build error.
 timers. Needs the monotonic clock and the park deadline from `rt`, and the manual clock
 from `@test_env`. Review 2 settled the test-clock step (`TestEnv.clock`) and the
 fallible waitable timer (`try` in a `select` arm). The design is complete.
-Implementing timers depends on parking.
+The current parking implementation has no deadlines.
 
 **`std.sys`.** The `unsafe` OS layer: `std.sys.macos`, `std.sys.linux`,
 `std.sys.windows` behind one internal interface. Needs `when @target.os`, `extern`,
@@ -129,8 +129,8 @@ Every one is linear, carries its allocator, and uses `deinit` for `Discard` elem
 `deinit_with` for linear elements. The linear-argument failure shape of mem.md L2
 applies to `push`, `insert` and `reserve`.
 
-**`std.par`.** [`Split`](rt.md#4-par-for) and `chunks` work on the inline
-scheduler. The compiler can check `par for` over `Chunks[T]` with `T: Sync`
+**`std.par`.** [`Split`](rt.md#4-par-for) and `chunks` run inline on one
+worker. The compiler can check `par for` over `Chunks[T]` with `T: Sync`
 and over user-defined iterators with a known `Send` item. The language
 cannot yet express a bound on `S.Item` for an arbitrary `S: Split`.
 [`map_reduce`](../03-concurrency.md#191-deterministic-reductions) works

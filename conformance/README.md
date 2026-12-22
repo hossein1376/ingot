@@ -112,10 +112,15 @@ iterator and a similarly named user interface.
 canceled scope and drains a closed channel. [Bounds](concurrency/channel_bounds.ingot)
 and [ownership](concurrency/channel_ownership.ingot) cover element and allocator
 constraints, lost values and early reuse of backing storage.
+[Cancellation](concurrency/channel_cancel.ingot) interrupts a woken sender
+and a parked receiver. [Competing senders](concurrency/channel_waiters.ingot)
+retry on a single slot across several waves of tasks. The
+[root receive](concurrency/channel_deadlock.ingot) and
+[nested mutex](concurrency/mutex_deadlock.ingot) cases check T13 wait lists.
 
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **809 cases**.
-The determinism check runs `ingot check --json` three times on 766 entries,
+all **812 cases**.
+The determinism check runs `ingot check --json` three times on 769 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -202,7 +207,7 @@ expects `accept`.
 
 ## What is covered
 
-The 809 cases comprise 173 `accept`, 460 `reject`, 110 `run`, 6 `trap` and 60 `cost`.
+The 812 cases comprise 173 `accept`, 460 `reject`, 113 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

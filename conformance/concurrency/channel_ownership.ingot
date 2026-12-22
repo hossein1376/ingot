@@ -14,6 +14,15 @@ fn lose_error(q: &Chan[Token, Heap], t: Token) {
     q.try_send(t) catch _ => {}; //~ E0414
 }
 
+fn lose_blocking_error(q: &Chan[Token, Heap], t: Token) {
+    q.send(t) catch _ => {}; //~ E0414
+}
+
+fn lose_blocking_value(q: &Chan[Token, Heap]) {
+    let t = q.recv() catch _ => { return; }; //~ E1003
+    _ = t.id;
+}
+
 fn lose_value(q: &Chan[Token, Heap]) {
     let next = q.try_recv() catch _ => { return; };
     if let .some(t) = next { //~ E1003

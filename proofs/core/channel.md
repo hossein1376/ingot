@@ -25,8 +25,25 @@ Each remaining token goes to the callback once in FIFO order, followed
 by one buffer release event. Together the callback tokens and the
 caller’s remaining tokens account for the original inventory exactly.
 
-The model assumes each callback takes ownership and returns. The events
-describe a contract. They do not verify [the implementation](../../std/sync.ingot),
-unsafe ring storage, allocator behavior, locking, scheduling, cancellation,
-concurrent execution or compiler refinement. The [audit](Audit.v) checks
+## Blocking calls on a single worker
+
+A blocking sender takes its token out of the caller’s available inventory.
+It keeps the token while parked. Waking only makes the sender ready to
+retry. Another sender may fill the queue first. Each atomic attempt
+checks cancellation before inspecting the channel. Cancellation or
+closure returns the original token. A full queue parks the sender again.
+An empty receive may retry later. A canceled receive changes no ownership.
+
+`blocking_conservation` proves the same FIFO equation and capacity bound
+for arbitrary finite interleavings. Uniqueness now covers pending senders
+as well as queued and caller-held tokens. `returned_once` places a
+returned token in the caller’s hands exactly once across all three
+inventories, including after wakeup. It says nothing about when a sender
+will run. Cleanup assumes all calls have finished.
+
+The model assumes atomic attempts, a supplied cancellation decision
+and callbacks that take ownership and return. It does not verify
+[the implementation](../../std/sync.ingot), unsafe ring storage, allocator
+behavior, locking, scheduling, cancellation delivery, progress, parallel
+execution or compiler refinement. The [audit](Audit.v) checks
 the theorems as part of [Core replay](README.md#replay).

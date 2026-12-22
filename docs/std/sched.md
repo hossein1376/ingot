@@ -1,14 +1,41 @@
 # The scheduler: how it is built
 
-**Stage 1 is implemented** in [the runtime](../../std/sys/rt.ingot) and
-[compiler](../../crates/codegen/src/concurrency.rs). The inline scheduler runs
-on one thread. Stages 2 and 3 remain plans. `ingot test` accepts and reports a
-seed, but the scheduler does not yet use it to choose which task runs.
+**Stage 2 is in progress.** The M4 [runtime](../../std/sys/rt.ingot)
+supports cooperative parking on one worker. [The language rules](../03-concurrency.md)
+describe the full design. [The runtime boundary](rt.md) describes the
+entries the compiler calls.
 
-03-concurrency §23 defines the rules. `rt.md` is the boundary the compiler calls.
-The deque, wait-queue and timer algorithms remain open for R3 and R4. As with
-other library designs, the declarations must pass `ingot check` as stubs before
-the design is accepted.
+## Single-worker parking
+
+`spawn` puts a record on the ready queue. A task runs until it returns or
+parks. When the root parks, it dispatches ready tasks from the process
+stack until the root's condition changes. Children switch back to this
+dispatcher on suspension and completion. Only the dispatcher recycles
+a finished stack. `par for` and `map_reduce` still run inline.
+
+* Each child gets a 1 MiB stack with a guard page on first dispatch. The
+  worker keeps up to 32 idle stacks and releases the excess. The
+  [Darwin arm64 switch](../../std/sys/switch.s) saves the callee-saved
+  registers, stack pointer and floating-point environment.
+* A parked task records the object address and wait reason. Its suspended
+  call keeps the object alive. Neither preemption nor a switch can occur
+  between testing a condition and joining the wait queue. The queues
+  reuse links in task records. The scope's list has separate links.
+* A wake scans the wait queue and moves matching children to the ready
+  queue in arrival order. A woken root resumes when the current child
+  yields the worker. Each waiter rechecks its condition. A channel slot
+  can be claimed by another task before the waiter runs.
+* Scope cancellation wakes channel waiters in that scope and its descendants.
+  Joins, mutexes and scope waits ignore cancellation. A scope waits for
+  its active count to reach zero before reclaiming unjoined results, since
+  a sibling may hold the handle.
+* If the root is parked and the ready queue is empty, T13 reports the
+  waiting tasks and their reasons. Standard streams still use synchronous
+  I/O, which can block the entire worker.
+
+The guard page does not yet translate faults into T11. Package stack size
+overrides, deadlines, `select`, scheduling by test seed and parallel workers
+remain open. `ingot test` accepts and reports a seed.
 
 ## Three stages
 
@@ -27,10 +54,10 @@ steps R2, R3 and R4).
    `join` or, for a statement-form spawn, when the task finishes; a scope's pending
    records are a list in its `ScopeState`. The current task is found through the OS
    thread-local slot from the start, so stages 2 and 3 change no caller.
-2. **Parking** (R3). Stacks with guard pages, taken from a cache; the stack switch (one
-   assembly file per target, `rt.md` §2); wait queues with tickets and `select`
-   (03-concurrency §21, `rt.md` §3); blocking channel operations, timers, the test clock; T11 (stack
-   exhaustion) and T13 (deadlock); still one worker. **`--seed N`** is this stage with
+2. **Parking** (R3). The single-worker implementation above covers stacks,
+   the switch, blocking channels, wait queues and T13. The remaining design
+   includes tickets for `select` (03-concurrency §21, `rt.md` §3), timers,
+   the test clock and T11 (stack exhaustion). **`--seed N`** is this stage with
    every choice taken from a documented generator: which record runs at a spawn and at
    a park, and the order `select` polls its arms. New tests: a channel between two
    tasks, a `select` with a timer on the test clock, a deadlock trap, a

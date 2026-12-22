@@ -1,6 +1,9 @@
 //! expect: run
 //! exit: 101
 //! stderr: <runtime>:0:0: trap T13: deadlock: all 3 tasks are waiting
+//! stderr: root: scope wait
+//! stderr: task 1: join
+//! stderr: task 2: mutex lock
 //! section: 18, 22
 
 import std.Env;

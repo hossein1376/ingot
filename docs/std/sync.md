@@ -243,10 +243,11 @@ borrow data that is not live there. This is why the bound is `FnOnce`, not `Send
 
 ## 6. `Chan[T, A]`
 
-The [bootstrap library](../../std/sync.ingot) implements the nonblocking
-operations, queries, close and cleanup. The blocking `send` and waitable
-`recv` below, including `SendErr` and `RecvErr`, require scheduler parking
-and are planned.
+The [bootstrap library](../../std/sync.ingot) implements direct calls to
+`send` and `recv` on the [single worker](sched.md#single-worker-parking),
+along with both nonblocking operations, queries, close and cleanup.
+`recv` currently has an ordinary function body. Its `waitable` form below
+is the design for use in `select`.
 
 ```ingot
 /// A bounded multi-producer, multi-consumer queue. Linear: it owns its buffer.
@@ -315,17 +316,30 @@ wrapped in `.alloc`. Zero-sized elements still count against capacity.
 | Closed, nonempty | Fail with `.closed(v)` | Take the oldest item |
 | Closed, empty | Fail with `.closed(v)` | Fail with `.closed` |
 
-These operations take an internal mutex. They allocate no storage, never
-wait for items or space and ignore cancellation. `close` is idempotent.
+`try_send` and `try_recv` take an internal mutex. They allocate no storage,
+never wait for items or space and ignore cancellation. `close` is idempotent.
 `deinit_with` consumes the channel, calls `f` once per remaining value in
 FIFO order outside the lock and frees the buffer with its original
 allocator. Neither cleanup operation requires a prior `close`.
+
+`send` parks when full and `recv` parks when empty and open. Neither holds
+the mutex while parked. Each successful enqueue wakes readers and each
+successful dequeue wakes writers, including when the operation was
+nonblocking. Closing wakes both groups. A wake allows a retry without
+reserving an item or a slot.
+
+Blocking calls check cancellation before every attempt, including the
+first and after wakeup. Cancellation takes precedence over readiness and
+closure. `.canceled(v)` and `.closed(v)` return the original unsent value.
+A canceled receive leaves the queue intact. Outside a canceled scope,
+`recv` drains a closed queue before reporting `.closed`.
 
 The raw buffer holds only `Owned` values (02-memory §15). `Chan` is `Send`
 when `T: Send` and `A: Send`, and `Sync` when `T: Send` and `A: Sync`.
 Sharing a channel transfers values by move without exposing a shared
 reference to an element. The [Rocq model](../../proofs/core/channel.md)
-covers the sequential ownership and FIFO contract.
+covers ownership and FIFO order across finite interleavings, including
+the values held by parked senders.
 
 ## 7. `WaitGroup`
 

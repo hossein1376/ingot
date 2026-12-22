@@ -925,3 +925,11 @@ Check Channel.conservation.
 Print Assumptions Channel.conservation.
 Check Channel.cleanup_exact.
 Print Assumptions Channel.cleanup_exact.
+
+(* Pending ownership between atomic attempts. *)
+Check Channel.retry_returns.
+Print Assumptions Channel.retry_returns.
+Check Channel.blocking_conservation.
+Print Assumptions Channel.blocking_conservation.
+Check Channel.returned_once.
+Print Assumptions Channel.returned_once.

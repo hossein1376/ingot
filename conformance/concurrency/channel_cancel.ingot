@@ -1,0 +1,75 @@
+//! expect: run
+//! section: 10, 18, 21, 22
+
+import std.Env;
+import std.mem.AllocErr;
+import std.mem.Box;
+import std.mem.Heap;
+import std.sync.Chan;
+import std.sync.ChanErr;
+
+type Item = Box[i64, Heap];
+type Queue = Chan[Item, Heap];
+type Signal = Chan[i64, Heap];
+
+enum Failure {
+    channel: from ChanErr,
+    alloc: from AllocErr,
+}
+
+fn announce(ready: &Signal) {
+    ready.send(1) catch _ => { @panic("signal failed"); };
+}
+
+fn blocked_sender(q: &Queue, ready: &Signal, value: Item) -> Item {
+    announce(ready);
+    match q.send(value) {
+        .err(.canceled(original)) => { return original; }
+        else => { @panic("expected canceled send"); }
+    }
+}
+
+fn blocked_receiver(q: &Queue, ready: &Signal) {
+    scope nested {
+        announce(ready);
+        match q.recv() {
+            .err(.canceled) => {}
+            else => { @panic("expected canceled receive"); }
+        }
+    }
+}
+
+fn free_item(item: Item) {
+    item.deinit();
+}
+
+pub fn main(env: &Env) -> void ! Failure {
+    let full = try Queue.init(env.heap, 1);
+    defer { full.deinit_with(free_item); }
+    let empty = try Queue.init(env.heap, 1);
+    defer { empty.deinit_with(free_item); }
+    let ready = try Signal.init(env.heap, 2);
+    defer { ready.deinit(); }
+    match full.send(try Item.init(env.heap, 1)) {
+        .ok(_) => {}
+        else => { @panic("expected space"); }
+    }
+    let pending = try Item.init(env.heap, 2);
+    let address = pending.get() as *i64;
+    scope s {
+        let sender = spawn blocked_sender(&full, &ready, pending) in s;
+        spawn blocked_receiver(&empty, &ready) in s;
+        for _ in 0..2 {
+            _ = ready.recv() catch _ => { @panic("missing signal"); };
+        }
+        // Receiving wakes the sender but does not commit its send. Cancel
+        // before it retries. The nested receiver is still parked.
+        let first = full.recv() catch _ => { @panic("expected first item"); };
+        @assert(first.into_inner() == 1);
+        s.cancel();
+        let original = sender.join();
+        @assert(original.get() as *i64 == address);
+        @assert(original.into_inner() == 2);
+    }
+    @assert(full.len() == 0 && empty.len() == 0);
+}
