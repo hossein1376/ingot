@@ -1,0 +1,4 @@
+name = "reject_hexview_borrow"
+
+[deps]
+hexview = { path = "../../../packages/hexview" }

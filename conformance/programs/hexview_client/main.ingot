@@ -1,0 +1,26 @@
+//! expect: run
+//! stderr: 00000000  0041ff7e  |.A.~|
+//! stderr: 00000004  207c7f    | |.|
+//! section: 10, 12, 13.1, 33.2, 35
+
+import hexview.View;
+import hexview.ViewErr;
+import std.Env;
+
+pub fn main(env: &Env) -> void ! ViewErr {
+    var scratch = [6]u8.{ 11, 0, 0, 0, 0, 22 };
+    var view = try View.init(env.stderr, &mut scratch[1..5]);
+    var input = [2]u8.{ 0, 'A' };
+    try view.feed(&input[..]);
+    // A pending row survives a move and immediate reuse of the input.
+    var moved = view;
+    input[0] = 255;
+    input[1] = '~';
+    try moved.feed(&input[..]);
+    try moved.feed(" |\x7f");
+    try moved.finish();
+    try moved.finish();
+    // The exclusive scratch borrow ends with the last use of the view.
+    scratch[1] = 42;
+    @assert(scratch[0] == 11 && scratch[1] == 42 && scratch[5] == 22);
+}

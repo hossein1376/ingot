@@ -1241,6 +1241,11 @@ fn b64_runs_its_codec_and_cli_tests_in_both_pipelines() {
 }
 
 #[test]
+fn hexview_runs_its_renderer_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/hexview", 5)]);
+}
+
+#[test]
 fn igrep_runs_its_matcher_and_cli_tests_in_both_pipelines() {
     check_package_tests(&[("packages/igrep", 4), ("examples/igrep", 4)]);
 }

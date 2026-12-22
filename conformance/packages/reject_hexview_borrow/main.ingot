@@ -1,0 +1,33 @@
+//! expect: reject
+//! section: 10, 12, 13.1, 33.2
+
+import hexview.View;
+import hexview.ViewErr;
+import std.io.Writer;
+
+fn overwrite(out: &Writer) -> void ! ViewErr {
+    var row: [16]u8 = @zero;
+    var view = try View.init(out, &mut row[..]);
+    try view.feed("partial");
+    row[0] = 0; //~ E1101
+    try view.finish();
+}
+
+fn overlap(out: &Writer) -> void ! ViewErr {
+    var row: [16]u8 = @zero;
+    var view = try View.init(out, &mut row[..]);
+    try view.feed(&row[..]); //~ E1103
+}
+
+fn escape(out: &Writer) -> View ! ViewErr from out {
+    var row: [16]u8 = @zero;
+    return try View.init(out, &mut row[..]); //~ E1203
+}
+
+fn duplicate(out: &Writer) -> void ! ViewErr {
+    var row: [16]u8 = @zero;
+    var view = try View.init(out, &mut row[..]);
+    var moved = view;
+    try view.feed("old"); //~ E1001
+    try moved.finish();
+}

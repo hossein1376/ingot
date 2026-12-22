@@ -143,9 +143,14 @@ pattern on a fixed allocator while rewriting the candidate buffer.
 [Borrow checks](packages/reject_igrep_borrow/main.ingot) protect the
 pattern and allocator and reject retaining a callback's line slice.
 
+The [`hexview` client](programs/hexview_client/main.ingot) moves a partial
+row and reuses the input buffer. [Borrow checks](packages/reject_hexview_borrow/main.ingot)
+reject overlapping input and scratch, mutation of a live row, returning
+a view of local storage and use of a moved view.
+
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **827 cases**.
-The determinism check runs `ingot check --json` three times on 784 entries,
+all **829 cases**.
+The determinism check runs `ingot check --json` three times on 786 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -232,7 +237,7 @@ expects `accept`.
 
 ## What is covered
 
-The 827 cases comprise 176 `accept`, 469 `reject`, 116 `run`, 6 `trap` and 60 `cost`.
+The 829 cases comprise 176 `accept`, 470 `reject`, 117 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

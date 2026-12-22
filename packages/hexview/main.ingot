@@ -1,0 +1,286 @@
+import std.io.WriteErr;
+import std.io.Writer;
+import std.mem;
+
+pub copy enum ViewErr {
+    width,
+    overflow,
+    write: from WriteErr,
+    closed,
+}
+
+copy enum State {
+    open,
+    done,
+    failed,
+}
+
+/// An incremental hex dump. The view borrows one row of scratch space
+/// exclusively and overwrites it. Feed any number of chunks, then call
+/// finish to emit a final short row. Abandoning a view discards that row.
+pub struct View {
+    writer: &Writer,
+    row: []mut u8,
+    used: i64,
+    offset: u64,
+    state: State,
+}
+
+impl View {
+    /// The row width is row.len in bytes, which must be positive.
+    pub fn init(
+        writer: &Writer,
+        row: []mut u8,
+    ) -> View ! ViewErr from writer, row {
+        return try View.init_at(writer, row, 0);
+    }
+
+    /// Begin at a particular byte offset, for example when displaying a subrange.
+    pub fn init_at(
+        writer: &Writer,
+        row: []mut u8,
+        offset: u64,
+    ) -> View ! ViewErr from writer, row {
+        if row.len == 0 {
+            fail .width;
+        }
+        return View.{
+            writer: writer,
+            row: row,
+            used: 0,
+            offset: offset,
+            state: .open,
+        };
+    }
+
+    /// Emit each completed row immediately. No borrow of bytes survives
+    /// the call. If the next byte offset would overflow u64, reject the
+    /// entire chunk without modifying the view or writing any output.
+    pub fn feed(self: &mut View, bytes: []u8) -> void ! ViewErr {
+        try self.push(bytes, false, write_row);
+    }
+
+    /// Repeated finish calls after success do nothing. A write error in
+    /// feed or finish may have emitted a prefix. Both operations then
+    /// fail with .closed to prevent replay.
+    pub fn finish(self: &mut View) -> void ! ViewErr {
+        try self.push("", true, write_row);
+    }
+
+    fn push[F: FnMut(&Writer, u64, []mut u8, i64) -> void ! WriteErr](
+        self: &mut View,
+        bytes: []u8,
+        last: bool,
+        emit: F,
+    ) -> void ! ViewErr {
+        if self.state == .done && last {
+            return;
+        }
+        if self.state != .open {
+            fail .closed;
+        }
+        // offset is the start of the pending row. Its buffered bytes
+        // already passed this check when they arrived.
+        let next = self.offset + @narrow(u64, self.used);
+        if next +% @narrow(u64, bytes.len) < next {
+            fail .overflow;
+        }
+        errdefer { self.state = .failed; }
+        let width = self.row.len;
+        var at: i64 = 0;
+        while at < bytes.len {
+            let room = width - self.used;
+            let left = bytes.len - at;
+            let n = if left < room { left } else { room };
+            mem.copy(self.row[self.used..], bytes[at..at + n]);
+            self.used += n;
+            at += n;
+            if self.used == width {
+                try emit(self.writer, self.offset, self.row, width);
+                self.offset += @narrow(u64, width);
+                self.used = 0;
+            }
+        }
+        if last {
+            if self.used > 0 {
+                try emit(
+                    self.writer,
+                    self.offset,
+                    self.row[..self.used],
+                    width,
+                );
+            }
+            self.state = .done;
+        }
+    }
+}
+
+fn printable(data: []mut u8) {
+    for i in 0..data.len {
+        if data[i] < 0x20 || data[i] > 0x7e {
+            data[i] = '.';
+        }
+    }
+}
+
+fn write_row(
+    writer: &Writer,
+    offset: u64,
+    data: []mut u8,
+    width: i64,
+) -> void ! WriteErr {
+    if width == 16 {
+        try @format(writer, "{:08x}  {:<32x}", offset, data);
+    } else {
+        try @format(writer, "{:08x}  {:x}", offset, data);
+        // Only the last row can need padding. Format widths are literals,
+        // so emit two spaces per missing byte in bounded chunks.
+        let spaces = "                                                                ";
+        var missing = width - data.len;
+        while missing > 0 {
+            let n = if missing < spaces.len / 2 {
+                missing
+            } else {
+                spaces.len / 2
+            };
+            try writer.write_all(spaces[..2 * n]);
+            missing -= n;
+        }
+    }
+    // The original bytes are no longer needed after the hex field.
+    printable(data);
+    try @format(writer, "  |{}|\n", data);
+}
+
+test "width must be positive and finishing empty input is idempotent" {
+    let out = @test_env().env.stdout;
+    var row: [1]u8 = @zero;
+    match View.init(out, &mut row[..0]) {
+        .err(.width) => {}
+        else => { @panic("expected width error"); }
+    }
+    var view = try View.init(out, &mut row[..]);
+    try view.feed("");
+    try view.finish();
+    try view.finish();
+    match view.feed("") {
+        .err(.closed) => {}
+        else => { @panic("expected closed view"); }
+    }
+}
+
+test "every first split emits full rows immediately and the last partial row once" {
+    let input = "a\0c\xffefg";
+    let start: u64 = 0xffff_ffff;
+    for split in 0..=input.len {
+        var row: [3]u8 = @zero;
+        var view = try View.init_at(
+            @test_env().env.stdout,
+            &mut row[..],
+            start,
+        );
+        var seen: i64 = 0;
+        var fed: i64 = 0;
+        for i, part in [3][]u8.{ input[..split], input[split..], "" } {
+            let last = i == 2;
+            let check = fn [&mut seen, start, input](
+                writer: &Writer,
+                offset: u64,
+                data: []mut u8,
+                width: i64,
+            ) -> void ! WriteErr {
+                @assert(width == 3);
+                @assert(offset == start + @narrow(u64, seen.*));
+                let n: i64 = if seen.* == 6 { 1 } else { 3 };
+                @assert(mem.eq(data.shared(), input[seen.*..seen.* + n]));
+                seen.* += n;
+            };
+            try view.push(part, last, check);
+            fed += part.len;
+            if !last {
+                @assert(seen == fed - fed % 3);
+                try view.feed("");
+            }
+        }
+        @assert(seen == input.len);
+        try view.finish();
+    }
+}
+
+test "offset overflow rejects the whole feed and preserves previously copied bytes" {
+    let max: u64 = 0xffff_ffff_ffff_ffff;
+    var row: [2]u8 = @zero;
+    var view = try View.init_at(@test_env().env.stdout, &mut row[..], max - 2);
+    var input = [1]u8.{ 'a' };
+    try view.feed(&input[..]);
+    input[0] = 'b';
+    match view.feed("zz") {
+        .err(.overflow) => {}
+        else => { @panic("expected offset overflow"); }
+    }
+    try view.push(
+        &input[..],
+        false,
+        fn [max](
+            writer: &Writer,
+            offset: u64,
+            data: []mut u8,
+            width: i64,
+        ) -> void ! WriteErr {
+            @assert(offset == max - 2 && mem.eq(data.shared(), "ab"));
+        },
+    );
+    @assert(view.offset == max);
+    try view.feed("");
+    match view.feed("x") {
+        .err(.overflow) => {}
+        else => { @panic("expected offset overflow"); }
+    }
+    try view.finish();
+}
+
+test "a failed write stops all further output even on finish" {
+    for last in [2]bool.{ true, false } {
+        var row: [2]u8 = @zero;
+        var view = try View.init(@test_env().env.stdout, &mut row[..]);
+        try view.feed("a");
+        let more = if last { "" } else { "bcd" };
+        let reject = fn [last](
+            writer: &Writer,
+            offset: u64,
+            data: []mut u8,
+            width: i64,
+        ) -> void ! WriteErr {
+            @assert(offset == 0);
+            @assert(mem.eq(data.shared(), if last { "a" } else { "ab" }));
+            fail .failed;
+        };
+        match view.push(more, last, reject) {
+            .err(.write(.failed)) => {}
+            else => { @panic("expected write error"); }
+        }
+        match view.finish() {
+            .err(.closed) => {}
+            else => { @panic("expected closed view"); }
+        }
+        match view.feed("next") {
+            .err(.closed) => {}
+            else => { @panic("expected closed view"); }
+        }
+    }
+}
+
+test "only printable ASCII survives in the character column" {
+    var bytes: [256]u8 = @zero;
+    for i in 0..bytes.len {
+        bytes[i] = @narrow(u8, i);
+    }
+    printable(&mut bytes[..]);
+    for i in 0..bytes.len {
+        if i < 32 || i >= 127 {
+            @assert(bytes[i] == '.');
+        } else {
+            @assert(bytes[i] == @narrow(u8, i));
+        }
+    }
+}

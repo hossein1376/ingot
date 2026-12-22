@@ -1,0 +1,4 @@
+name = "hexview_stream"
+
+[deps]
+hexview = { path = "../../../../../packages/hexview" }

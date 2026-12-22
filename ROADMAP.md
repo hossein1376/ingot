@@ -577,6 +577,19 @@ bytes, integer limits, evaluation order and a failed write during padding.
 The [library plan](docs/std/plan.md#standard-output-and-formatting)
 tracks the remaining native formats.
 
+## `hexview` phase 2. Incremental hex rendering
+
+The [`hexview` package](packages/hexview/README.md) borrows a writer and
+one mutable row whose length sets the width. `feed` emits complete rows
+as they fill. `finish` emits any short final row once. The renderer rejects
+an overflowing feed before changing the row and stops after a write error.
+
+The [external client](conformance/programs/hexview_client/main.ingot) moves
+a view with pending bytes and reuses its input buffer. [Borrow checks](conformance/packages/reject_hexview_borrow/main.ingot)
+keep the scratch row exclusive. [Native tests](crates/driver/tests/cli.rs)
+compare output with a Rust reference across chunk boundaries, check
+delivery before EOF and exercise broken pipes in both `feed` and `finish`.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

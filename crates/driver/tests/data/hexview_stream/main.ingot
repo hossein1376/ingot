@@ -1,0 +1,45 @@
+import hexview.View;
+import hexview.ViewErr;
+import std.Env;
+import std.text.parse_i64;
+
+// A real write failure can leave part of a row on stdout. Neither operation
+// may retry the row or accept more input.
+fn failed(view: &mut View, error: ViewErr) -> u8 {
+    match error {
+        .write(.failed) => {}
+        else => { @panic("unexpected renderer error"); }
+    }
+    match view.feed("more") {
+        .err(.closed) => {}
+        else => { @panic("accepted input after write failure"); }
+    }
+    match view.finish() {
+        .err(.closed) => {}
+        else => { @panic("retried output after write failure"); }
+    }
+    return 7;
+}
+
+pub fn main(env: &Env) -> u8 {
+    // Cross the eight-digit boundary in a small stream. Read chunks of a
+    // different size from the rows and reuse the same input buffer.
+    let width = parse_i64(env.args[1]) catch _ => { return 1; };
+    var row: [257]u8 = @zero;
+    @assert(width > 0 && width <= row.len);
+    var view = View.init_at(
+        env.stdout,
+        &mut row[..width],
+        0xffff_fff0,
+    ) catch _ => { return 2; };
+    var buf: [31]u8 = @zero;
+    loop {
+        let n = env.stdin.read(&mut buf[..]) catch _ => { return 3; };
+        if n == 0 {
+            break;
+        }
+        view.feed(&buf[..n]) catch e => { return failed(&mut view, e); };
+    }
+    view.finish() catch e => { return failed(&mut view, e); };
+    return 0;
+}

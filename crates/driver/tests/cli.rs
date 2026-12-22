@@ -716,6 +716,76 @@ fn line_reader_preserves_binary_lines_from_files_and_stdin() {
 }
 
 #[test]
+fn hexview_matches_byte_rows_across_input_boundaries_in_both_pipelines() {
+    use std::fmt::Write;
+
+    fn reference(input: &[u8], width: usize) -> Vec<u8> {
+        let mut text = String::new();
+        for (i, row) in input.chunks(width).enumerate() {
+            let offset = 0xffff_fff0_u64 + (i * width) as u64;
+            write!(text, "{offset:08x}  ").unwrap();
+            for b in row {
+                write!(text, "{b:02x}").unwrap();
+            }
+            text.extend(std::iter::repeat_n(' ', 2 * (width - row.len())));
+            text.push_str("  |");
+            for &b in row {
+                text.push(if b.is_ascii_graphic() || b == b' ' {
+                    char::from(b)
+                } else {
+                    '.'
+                });
+            }
+            text.push_str("|\n");
+        }
+        text.into_bytes()
+    }
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/hexview_stream");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("hexview");
+    let exe = dir.join("stream");
+    let input = dir.join("bytes");
+    let bytes: Vec<u8> = (0..=255).cycle().take(1029).collect();
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        let run = |width: usize, data: &[u8]| {
+            fs::write(&input, data).unwrap();
+            let output = Command::new(&exe)
+                .arg(width.to_string())
+                .stdin(fs::File::open(&input).unwrap())
+                .output()
+                .unwrap();
+            expect_filter(output, 0, &reference(data, width), "");
+        };
+        run(16, &[]);
+        for tail in 0..16 {
+            run(16, &bytes[..32 + tail]);
+        }
+        for width in [1, 3, 8, 16, 30, 31, 32, 65, 257] {
+            run(width, &bytes);
+        }
+        output_before_eof(&exe, &["16"], &bytes[..32], &reference(&bytes[..32], 16));
+
+        // Fail in finish for a short row and in feed for a complete one.
+        for n in [15, 16] {
+            fs::write(&input, &bytes[..n]).unwrap();
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let output = Command::new(&exe)
+                .arg("16")
+                .stdin(fs::File::open(&input).unwrap())
+                .stdout(writer)
+                .output()
+                .unwrap();
+            expect_filter(output, 7, b"", "");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn igrep_cli_matches_literal_bytes_in_files_and_stdin_in_both_pipelines() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/igrep");
     let check = ingot(&["check", "--all-targets"], &source);

@@ -21,8 +21,9 @@ The example below shows the language design. It still needs `std.simd` and
 [the PCM analyzer](examples/pcmstat/main.ingot),
 [the grayscale blur filter](examples/pgmblur/main.ingot),
 [the byte histogram CLI](examples/bytehist/main.ingot),
-[the Base64 codec](examples/b64/main.ingot) and
-[fixed-string search](examples/igrep/main.ingot).
+[the Base64 codec](examples/b64/main.ingot),
+[fixed-string search](examples/igrep/main.ingot) and
+[incremental hex rendering](conformance/programs/hexview_client/main.ingot).
 
 ```ingot
 import std.Env;
@@ -147,7 +148,7 @@ can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
 masked dispatch and reductions. Remaining work includes explicit vector stores
 and indexed memory builtins, the full C ABI, file writes, networking, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **827 cases**.
+contains all **829 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.
@@ -369,6 +370,18 @@ target/release/ingot test packages/igrep
 target/release/ingot test --opt packages/igrep
 target/release/ingot test examples/igrep
 target/release/ingot test --opt examples/igrep
+```
+
+The [`hexview` library](packages/hexview/README.md) renders byte offsets,
+hex digits and printable ASCII. One caller-provided row sets the width.
+The [example client](conformance/programs/hexview_client/main.ingot)
+feeds binary data in chunks and writes the result to stderr.
+
+```sh
+target/release/ingot build conformance/programs/hexview_client -o target/hexview-client
+target/hexview-client
+target/release/ingot test packages/hexview
+target/release/ingot test --opt packages/hexview
 ```
 
 Run the standard library tests, formatting check and conformance suite together.
