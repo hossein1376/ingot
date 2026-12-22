@@ -1,5 +1,11 @@
 // std.io (spec section 35) provides synchronous streams for Env and File.
 
+import std.mem;
+import std.mem.AllocErr;
+import std.mem.Allocator;
+import std.mem.FixedBuf;
+import std.mem.Heap;
+import std.str.Str;
 import std.sys.macos.os_close;
 import std.sys.macos.os_read_bytes;
 import std.sys.macos.os_write_bytes;
@@ -41,6 +47,104 @@ impl Reader {
     }
 }
 
+pub copy enum LineErr {
+    read: from ReadErr,
+    alloc: from AllocErr,
+}
+
+const line_buffer: i64 = 8192;
+
+/// A buffered byte stream. Reads ahead from input, so use this wrapper
+/// exclusively until finished. Deinit discards unread buffered bytes.
+pub linear struct LineReader[A: Allocator] {
+    input: &Reader,
+    buf: [line_buffer]u8,
+    at: i64,
+    end: i64,
+    eof: bool,
+    spill: Str[A],
+    delivered: bool,
+}
+
+impl[A: Allocator] LineReader[A] {
+    /// Allocate nothing initially. Only lines spanning reads use allocator.
+    pub fn init(
+        input: &Reader,
+        allocator: A,
+    ) -> LineReader[A] from input, allocator {
+        return LineReader[A].{
+            input: input,
+            buf: @zero,
+            at: 0,
+            end: 0,
+            eof: false,
+            spill: Str[A].init(allocator),
+            delivered: false,
+        };
+    }
+
+    /// Strip LF only. A blank line is .some(""), EOF is .none. The last
+    /// nonempty line needs no LF. Borrow the bytes until the next mutable
+    /// use. After a read or allocation error, retry resumes the same line.
+    pub fn next(self: &mut LineReader[A]) -> ?[]u8 ! LineErr from self {
+        let input = self.input;
+        let read = fn [input](dst: []mut u8) -> i64 ! ReadErr {
+            return try input.read(dst);
+        };
+        return try self.next_with(read);
+    }
+
+    fn next_with[F: FnMut([]mut u8) -> i64 ! ReadErr](
+        self: &mut LineReader[A],
+        read: F,
+    ) -> ?[]u8 ! LineErr from self {
+        if self.eof {
+            return .none;
+        }
+        // Keep a partial line across errors. Clear a completed line only
+        // after its borrow ends, retaining capacity for the next long line.
+        if self.delivered {
+            self.spill.clear();
+            self.delivered = false;
+        }
+        loop {
+            if self.at == self.end {
+                self.end = try read(&mut self.buf[..]);
+                self.at = 0;
+                if self.end == 0 {
+                    self.eof = true;
+                    if self.spill.is_empty() {
+                        return .none;
+                    }
+                    return .some(self.spill.bytes());
+                }
+            }
+            let start = self.at;
+            var i = start;
+            while i < self.end && self.buf[i] != '\n' {
+                i += 1;
+            }
+            if i < self.end && self.spill.is_empty() {
+                self.at = i + 1;
+                return .some(&self.buf[start..i]);
+            }
+            // Advance only after a successful append. No read can
+            // overwrite pending bytes while an allocation needs retry.
+            try self.spill.append(&self.buf[start..i]);
+            if i < self.end {
+                self.at = i + 1;
+                self.delivered = true;
+                return .some(self.spill.bytes());
+            }
+            self.at = i;
+        }
+    }
+
+    pub fn deinit(self: LineReader[A]) {
+        self.spill.deinit();
+    }
+}
+
 /// The stream reported an error or made no progress. A prefix may already
 /// have reached the destination.
 pub copy enum WriteErr {
@@ -77,4 +181,128 @@ test "an empty stdin read returns zero without changing the buffer" {
     var bytes = [2]u8.{ 7, 9 };
     let n = try input.read(&mut bytes[1..1]);
     @assert(n == 0 && bytes[0] == 7 && bytes[1] == 9);
+}
+
+test "line reader borrows complete lines without allocating or reading ahead again" {
+    var empty: [0]u8 = @zero;
+    let pool = FixedBuf.init(&mut empty[..]);
+    var lines = LineReader[&FixedBuf].init(@test_env().env.stdin, &pool);
+    defer { lines.deinit(); }
+    let input = [6]u8.{ 0, 255, 13, 10, 10, 10 };
+    let first = try lines.next_with(
+        fn [input](dst: []mut u8) -> i64 ! ReadErr {
+            mem.copy(dst, &input[..]);
+            return input.len;
+        },
+    ) orelse @panic("missing first line");
+    @assert(mem.eq(first, &input[..3]));
+    for _ in 0..2 {
+        let line = try lines.next_with(no_read) orelse @panic(
+            "missing blank line",
+        );
+        @assert(line.len == 0);
+    }
+    if let .some(_) = try lines.next_with(end_input) {
+        @panic("extra line after LF");
+    }
+    if let .some(_) = try lines.next_with(no_read) {
+        @panic("line after EOF");
+    }
+}
+
+fn no_read(dst: []mut u8) -> i64 ! ReadErr {
+    @panic("unexpected read");
+}
+
+fn end_input(dst: []mut u8) -> i64 ! ReadErr {
+    return 0;
+}
+
+test "line reader resumes partial lines after a read error and returns the EOF suffix once" {
+    let env = @test_env().env;
+    var lines = LineReader[Heap].init(env.stdin, env.heap);
+    defer { lines.deinit(); }
+    var at: i64 = 0;
+    let read = fn [&mut at](dst: []mut u8) -> i64 ! ReadErr {
+        if at.* == 3 {
+            fail .failed;
+        }
+        dst[0] = "abc"[at.*];
+        at.* += 1;
+        return 1;
+    };
+    match lines.next_with(read) {
+        .err(.read(.failed)) => {}
+        else => { @panic("expected read error"); }
+    }
+    let line = try lines.next_with(
+        fn [](dst: []mut u8) -> i64 ! ReadErr {
+            mem.copy(dst, "d\nlast");
+            return 6;
+        },
+    ) orelse @panic("missing line");
+    @assert(mem.eq(line, "abcd"));
+    let final = try lines.next_with(end_input) orelse @panic("missing suffix");
+    @assert(mem.eq(final, "last"));
+    if let .some(_) = try lines.next_with(no_read) {
+        @panic("duplicate suffix");
+    }
+}
+
+test "line reader retains pending bytes on initial and later allocation failures" {
+    for size in [2]i64.{ 0, 4 } {
+        var storage: [4]u8 = @zero;
+        let pool = FixedBuf.init(&mut storage[..size]);
+        var lines = LineReader[&FixedBuf].init(@test_env().env.stdin, &pool);
+        defer { lines.deinit(); }
+        var at: i64 = 0;
+        let chunks = [2][]u8.{ "abcd", "efgh\n" };
+        let read = fn [chunks, &mut at](dst: []mut u8) -> i64 ! ReadErr {
+            let part = chunks[at.*];
+            at.* += 1;
+            mem.copy(dst, part);
+            return part.len;
+        };
+        match lines.next_with(read) {
+            .err(.alloc(.out_of_memory)) => {}
+            else => { @panic("expected allocation failure"); }
+        }
+        @assert(lines.spill.len() == size);
+        match lines.next_with(no_read) {
+            .err(.alloc(.out_of_memory)) => {}
+            else => { @panic("lost pending bytes"); }
+        }
+        @assert(lines.spill.len() == size);
+    }
+}
+
+test "line reader grows across many refills then reuses capacity" {
+    var storage: [65536]u8 = @zero;
+    let pool = FixedBuf.init(&mut storage[..]);
+    var lines = LineReader[&FixedBuf].init(@test_env().env.stdin, &pool);
+    defer { lines.deinit(); }
+    var used: i64 = 0;
+    for i in 0..2 {
+        var remaining: i64 = 3;
+        let read = fn [&mut remaining](dst: []mut u8) -> i64 ! ReadErr {
+            if remaining.* == 0 {
+                dst[0] = '\n';
+                return 1;
+            }
+            remaining.* -= 1;
+            mem.fill(dst, @wrap(u8, remaining.*));
+            return dst.len;
+        };
+        let line = try lines.next_with(read) orelse @panic("missing line");
+        @assert(line.len == 3 * line_buffer);
+        @assert(
+            line[0] == 2 && line[line_buffer] == 1 && line[line.len - 1] == 0,
+        );
+        if i == 0 {
+            used = pool.used();
+            @assert(used >= line.len);
+        } else {
+            @assert(pool.used() == used);
+        }
+    }
 }

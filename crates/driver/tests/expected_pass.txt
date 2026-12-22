@@ -31,6 +31,9 @@ borrows/file_reader.ingot
 borrows/forget_while_borrowed.ingot
 borrows/growing_while_sliced.ingot
 borrows/last_use_ends_borrow.ingot
+borrows/line_reader_advance.ingot
+borrows/line_reader_loop.ingot
+borrows/line_reader_owner.ingot
 borrows/loop_local_borrow_escapes.ingot
 borrows/loop_local_borrow_inside.ingot
 borrows/match_else.ingot

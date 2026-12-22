@@ -73,3 +73,7 @@ The [macOS implementation](../../std/sys/macos.ingot) retries interrupted
 opens and reads. Both are synchronous and can block the single worker.
 See the [native test client](../../crates/driver/tests/data/fs_read/main.ingot)
 for a complete read loop.
+
+For [buffered line reading](plan.md#buffered-line-reading), pass
+`file.reader()` to `LineReader[A].init`. Register the file's deferred close
+first so the line reader's deferred `deinit` runs before it.

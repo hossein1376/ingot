@@ -15,10 +15,10 @@ The following modules have implementations.
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex`, `Guard` and [blocking and nonblocking channels](sync.md#6-chant-a) |
 | [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
-| [io](../../std/io.ingot) | Synchronous standard streams through `Reader.read` and `Writer.write_all` |
+| [io](../../std/io.ingot) | Synchronous streams through `Reader.read` and `Writer.write_all`, plus [buffered line reading](#buffered-line-reading) |
 | [fs](fs.md) | Read-only byte paths, linear files, borrowed readers and isolated test directories |
 
-Timers, reusable buffered stream wrappers, file writes and sockets remain open.
+Timers, buffered output, file writes and sockets remain open.
 
 ### Standard input
 
@@ -37,6 +37,52 @@ Use a nonempty buffer in a loop. Stop at zero and process only
 buffer length. A read can end in the middle of a UTF-8 sequence. The
 [JSON formatter](../../examples/jsonfmt/main.ingot) appends
 each prefix to an explicitly allocated byte list and parses once at EOF.
+
+### Buffered line reading
+
+Pass `env.stdin` or [`file.reader()`](fs.md#reading) to the same function.
+This example writes one length per line in bytes, excluding the LF.
+
+```ingot
+import std.io.LineErr;
+import std.io.LineReader;
+import std.io.Reader;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.mem.Allocator;
+
+enum ReportErr { input: from LineErr, output: from WriteErr }
+
+fn lengths[A: Allocator](input: &Reader, out: &Writer, a: A) -> void ! ReportErr {
+    var lines = LineReader[A].init(input, a);
+    defer { lines.deinit(); }
+    loop {
+        let bytes = try lines.next() orelse { return; };
+        try @format(out, "{}\n", bytes.len);
+    }
+}
+```
+
+`next()` returns `?[]u8 ! LineErr from self`. Each LF ends a line,
+including an empty one. CR, NUL and non-UTF-8 bytes are data. At EOF
+a nonempty suffix is returned once. Further calls return `.none` without
+reading the stream again. For example, `"a\r\n\nb"` yields `"a\r"`, `""`,
+`"b"`, then `.none`.
+
+The reader holds an 8 KiB buffer. Lines ending within one read borrow
+that buffer directly. A line split across reads, including a final suffix
+waiting for EOF, uses a reusable [`Str`](str.md) with the supplied allocator.
+Finish using the slice before calling `next` again or moving the reader.
+Copy the bytes if they must outlive that borrow.
+
+`LineErr.read(e)` and `LineErr.alloc(e)` leave the unfinished line available
+for retry. The next call resumes where it stopped. Reads are synchronous
+and can block the worker. Avoid interleaving reads through another handle
+to the same stream because the wrapper reads ahead.
+
+`LineReader` is linear. `deinit()` releases its storage and discards any
+unread buffered bytes. The caller still owns the underlying file and must
+close it after releasing the wrapper.
 
 ### Standard output and formatting
 
@@ -95,8 +141,8 @@ public API above it must not expose those types. It is not designed as one surfa
 up front: each module above it defines the slice it needs, and its items are
 `pub(pkg)`.
 
-**`std.io`.** The synchronous standard streams are described above.
-Buffered wrappers and task-aware operations remain open. Parking calls need
+**`std.io`.** The synchronous standard streams and line reader are described above.
+Buffered output and task-aware operations remain open. Parking calls need
 `rt.park`/`rt.wake`, `std.sys`, `std.mem` buffers and `std.time` for deadlines.
 They must report cancellation in a canceled scope.
 

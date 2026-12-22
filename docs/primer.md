@@ -336,6 +336,10 @@ fn split_words(text: []u8, a: &Arena) -> []mut []u8 ! AllocErr from text, a { ..
 * `try env.fs.open(path)` takes a byte slice and returns a [linear file](std/fs.md).
   Use `file.reader()` to borrow a reader for the same file position. A helper
   taking `&Reader` can handle both a file and `env.stdin`.
+* [`LineReader[A]`](std/plan.md#buffered-line-reading) takes a reader and an
+  allocator. `try lines.next()` returns `.some(bytes)` for a line without its
+  LF and `.none` at EOF. Finish using the bytes before advancing. Register
+  `defer { lines.deinit(); }` after constructing the line reader.
 * `try env.stdin.read(&mut buf[..])` returns the number of bytes read. Process only
   that prefix and read again after a positive short read. With a nonempty buffer,
   zero means EOF. `env.stdout.write_all(bytes)` and `@format` return write errors.

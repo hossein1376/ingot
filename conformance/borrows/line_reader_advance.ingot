@@ -1,0 +1,33 @@
+//! expect: reject
+//! section: 12, 13.1, 35
+
+import std.io.LineErr;
+import std.io.LineReader;
+import std.io.Reader;
+import std.mem.FixedBuf;
+import std.mem.Heap;
+
+fn stale(lines: &mut LineReader[Heap]) -> i64 ! LineErr {
+    let first = try lines.next() orelse { return 0; };
+    let alias = first;
+    let second = try lines.next() orelse { return 0; }; //~ E1102
+    return alias.len + second.len;
+}
+
+fn previous_iteration(lines: &mut LineReader[Heap]) -> i64 ! LineErr {
+    var previous: []u8 = "";
+    var n: i64 = 0;
+    loop {
+        let next = try lines.next(); //~ E1102
+        n += previous.len;
+        previous = next orelse { return n; };
+    }
+}
+
+fn reset_while_in_use(input: &Reader) {
+    var buf: [64]u8 = @zero;
+    var pool = FixedBuf.init(&mut buf[..]);
+    let lines = LineReader[&FixedBuf].init(input, &pool);
+    pool.reset(); //~ E1102
+    lines.deinit();
+}

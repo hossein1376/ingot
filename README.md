@@ -128,6 +128,8 @@ and uses the same interface as standard input.
 `env.stdin.read(&mut buf[..])` returns `i64 ! std.io.ReadErr`. The
 [reader](docs/std/plan.md#standard-input) can fill part of the buffer.
 With a nonempty buffer, zero means end of input.
+[`std.io.LineReader`](docs/std/plan.md#buffered-line-reading) buffers
+either source and returns borrowed byte slices with the LF removed.
 `env.stdout.write_all(bytes)` and `@format(env.stdout, "{}\n", n)` both
 return `void ! std.io.WriteErr`. Native `@format` and `@debug` print integers,
 floats, booleans, byte slices and structured values. They also support
@@ -141,7 +143,7 @@ can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
 masked dispatch and reductions. Remaining work includes explicit vector stores
 and indexed memory builtins, the full C ABI, file writes, networking, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **818 cases**.
+contains all **821 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.

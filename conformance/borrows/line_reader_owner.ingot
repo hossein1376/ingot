@@ -1,0 +1,21 @@
+//! expect: reject
+//! section: 10, 12, 13.1, 35
+
+import std.fs.File;
+import std.io.LineReader;
+import std.io.Reader;
+import std.mem.Heap;
+
+fn early_close(file: File, heap: Heap) {
+    let lines = LineReader[Heap].init(file.reader(), heap);
+    file.close() catch _ => {}; //~ E1104
+    lines.deinit();
+}
+
+fn early_deinit(input: &Reader, heap: Heap) -> i64 {
+    var lines = LineReader[Heap].init(input, heap);
+    let item = lines.next() catch _ => .none;
+    lines.deinit(); //~ E1104
+    let line = item orelse { return 0; };
+    return line.len;
+}

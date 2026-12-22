@@ -1620,6 +1620,82 @@ pub fn main(env: &Env) -> void ! ReadErr {
 }
 
 #[test]
+fn line_reader_retries_the_same_line_after_allocation_and_read_failures() {
+    let (std, app) = scripted_io(
+        &[("let n = ", "read"), ("p = ", "malloc")],
+        r#"
+static reads: Atomic[i64] = Atomic[i64].init(0);
+static allocations: Atomic[i64] = Atomic[i64].init(0);
+
+unsafe fn scripted_malloc(size: i64) -> *mut u8 {
+    // Fail the first attempt to save the unfinished "ab" prefix.
+    if allocations.add(1, .relaxed) == 0 {
+        return @wrap(u64, 0) as *mut u8;
+    }
+    unsafe("forward the original size to malloc") {
+        return malloc(size);
+    }
+}
+
+fn scripted_read(fd: i32, buf: *mut u8, len: i64) -> i64 {
+    @assert(fd == 0 && len >= 5);
+    let step = reads.add(1, .relaxed);
+    @assert(step < 4);
+    unsafe("the buffer is writable for len bytes and errno belongs to this thread") {
+        if step == 0 { return read(fd, buf, 5); }
+        if step == 1 {
+            let errno = __error() as *mut i32;
+            errno.* = 5;
+            return -1;
+        }
+        return read(fd, buf, len);
+    }
+}
+"#,
+    );
+    write(
+        &app,
+        "main.ingot",
+        r#"import std.Env;
+import std.io.LineErr;
+import std.io.LineReader;
+import std.mem.Heap;
+import std.mem.eq;
+
+pub fn main(env: &Env) -> void ! LineErr {
+    var lines = LineReader[Heap].init(env.stdin, env.heap);
+    defer { lines.deinit(); }
+    @assert(eq(try lines.next() orelse @panic("first"), "ok"));
+    match lines.next() {
+        .err(.alloc(.out_of_memory)) => {}
+        else => { @panic("expected allocation failure"); }
+    }
+    match lines.next() {
+        .err(.read(.failed)) => {}
+        else => { @panic("expected read failure"); }
+    }
+    @assert(eq(try lines.next() orelse @panic("retry"), "abcdef"));
+    @assert(eq(try lines.next() orelse @panic("suffix"), "last"));
+    for _ in 0..2 {
+        if let .some(_) = try lines.next() { @panic("extra line"); }
+    }
+}
+"#,
+    );
+    write(&app, "input", "ok\nabcdef\nlast");
+    for args in [&["build", "--fast"][..], &["build"][..]] {
+        let build = command(args, &app).env("INGOT_STD", &std).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let run = Command::new(app.join("target/ingot/prog"))
+            .stdin(fs::File::open(app.join("input")).unwrap())
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+    }
+    fs::remove_dir_all(app.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn fs_retries_interrupted_open_but_never_retries_close() {
     let (std, app) = scripted_io(
         &[("let fd = ", "openat"), ("return ", "close")],

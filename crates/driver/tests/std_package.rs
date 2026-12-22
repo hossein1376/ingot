@@ -4,7 +4,7 @@
 
 use ingot_diag::source::Source;
 use ingot_driver::pipeline::{self, UNCHECKED};
-use ingot_syntax::ast::{Item, StructDecl};
+use ingot_syntax::ast::{Item, StructDecl, Ty};
 use ingot_syntax::lexer::lex;
 use ingot_syntax::parser::parse;
 use std::path::{Path, PathBuf};
@@ -108,7 +108,7 @@ fn capability_types_have_no_public_field() {
         ("net.ingot", &["Net"]),
         ("time.ingot", &["Clock"]),
         ("rand.ingot", &["Rand"]),
-        ("io.ingot", &["Reader", "Writer"]),
+        ("io.ingot", &["Reader", "Writer", "LineReader"]),
         ("gpu.ingot", &["Device"]),
     ] {
         let (_, ast) = module(file);
@@ -185,25 +185,38 @@ fn capability_constructors_are_package_private() {
         let mut bodies = Vec::new();
         for item in &ast.items {
             if let Item::Fn(f) = item {
-                bodies.push(f);
+                bodies.push((None, f));
             }
             if let Item::Impl(imp) = item {
+                let owner = match &imp.target {
+                    Ty::Path(p) => Some(p.name()),
+                    _ => None,
+                };
                 for member in &imp.members {
                     if let Item::Fn(f) = member {
-                        bodies.push(f);
+                        bodies.push((owner, f));
                     }
                 }
             }
         }
-        let allowed = |f: &&ingot_syntax::ast::FnDecl| {
+        let allowed = |(owner, f): (Option<&str>, &ingot_syntax::ast::FnDecl)| {
             let internal = f.mods.pkg && !f.mods.public;
             if file == "fs.ingot" {
                 (matches!(f.name.as_str(), "init" | "rooted") && internal)
                     || (matches!(f.name.as_str(), "open" | "read" | "reader" | "close")
                         && f.mods.public)
             } else if file == "io.ingot" {
-                (matches!(f.name.as_str(), "init" | "from_fd" | "close") && internal)
-                    || (matches!(f.name.as_str(), "read" | "write_all") && f.mods.public)
+                // A buffered wrapper may be constructed from a borrowed
+                // reader. Only the runtime can create the underlying stream.
+                match (owner, f.name.as_str()) {
+                    (Some("Reader" | "Writer"), "init") | (Some("Reader"), "from_fd" | "close") => {
+                        internal
+                    }
+                    (Some("Reader"), "read")
+                    | (Some("Writer"), "write_all")
+                    | (Some("LineReader"), "init" | "next" | "deinit") => f.mods.public,
+                    _ => !f.mods.pkg && !f.mods.public,
+                }
             } else if file == "testing.ingot" {
                 (f.name == "init" && internal)
                     || (f.name == "unit" && !f.mods.pkg && !f.mods.public && f.params.is_empty())
@@ -212,7 +225,7 @@ fn capability_constructors_are_package_private() {
             }
         };
         assert!(
-            bodies.iter().all(allowed),
+            bodies.into_iter().all(allowed),
             "{file}: unexpected capability method or visibility"
         );
     }

@@ -672,6 +672,49 @@ fn fs_reads_byte_paths_and_shares_position_with_a_borrowed_reader() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn line_reader_preserves_binary_lines_from_files_and_stdin() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/line_reader");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("line-reader");
+    let exe = dir.join("lines");
+    let file = dir.join("input");
+    let mut input = Vec::new();
+    // Place delimiters immediately before, on and after refill boundaries.
+    for offset in [8190, 8191, 8192, 16384, 65537] {
+        input.resize(offset, b'x');
+        input.push(b'\n');
+    }
+    input.extend(b"\r\n\n\xff\0\t\n");
+    input.extend([b'y'; 32768]);
+    let mut expected = Vec::new();
+    for part in input.split_inclusive(|&b| b == b'\n') {
+        let bytes = part.strip_suffix(b"\n").unwrap_or(part);
+        expected.extend(format!("{}:", bytes.len()).as_bytes());
+        expected.extend(bytes);
+        expected.push(b'\n');
+    }
+    fs::write(&file, &input).unwrap();
+
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        expect_filter(pipe_through(&exe, b""), 0, b"", "");
+        expect_filter(pipe_through(&exe, b"\n\n"), 0, b"0:\n0:\n", "");
+        output_before_eof(&exe, &[], b"a\n\r\n", b"1:a\n1:\r\n");
+        let from_file = Command::new(&exe).arg(&file).output().unwrap();
+        expect_filter(from_file, 0, &expected, "");
+        let redirected = Command::new(&exe)
+            .stdin(fs::File::open(&file).unwrap())
+            .output()
+            .unwrap();
+        expect_filter(redirected, 0, &expected, "");
+        let unreadable = Command::new(&exe).arg(&dir).output().unwrap();
+        expect_filter(unreadable, 6, b"", "");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 // These filters accept stdin with no arguments or a single dash.
 fn check_filter_errors(name: &str, exe: &Path, dir: &Path, file: &Path) {
     // Invalid arguments must win even when reading stdin would fail.
@@ -1174,9 +1217,9 @@ pub fn main(env: &Env) {
     fs::remove_dir_all(dir).unwrap();
 }
 
-// A pipe producer can wait for each unpadded block's output before
-// sending more input. Keep stdin open until that whole output arrives.
-fn b64_before_eof(exe: &Path, args: &[&str], input: &[u8], expected: &[u8]) {
+// A producer can wait for a complete line or block before sending more.
+// Keep stdin open until that whole output arrives.
+fn output_before_eof(exe: &Path, args: &[&str], input: &[u8], expected: &[u8]) {
     use std::io::{Read, Write};
     use std::process::Stdio;
     use std::sync::mpsc;
@@ -1205,7 +1248,7 @@ fn b64_before_eof(exe: &Path, args: &[&str], input: &[u8], expected: &[u8]) {
         let Ok((read, block, stdout)) = rx.recv_timeout(Duration::from_secs(10)) else {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("b64 {args:?} failed to stream before EOF");
+            panic!("{exe:?} {args:?} failed to stream before EOF");
         };
         child.stdout = Some(stdout);
         expect_filter(child.wait_with_output().unwrap(), 0, b"", "");
@@ -1252,8 +1295,8 @@ fn b64_cli_streams_blocks_and_rejects_noncanonical_input_in_both_pipelines() {
             expect_filter(run(&[flags, &["-"]].concat(), &raw), 0, &encoded, "");
             let decode_dash = [&["--decode"][..], flags, &["-"]].concat();
             expect_filter(run(&decode_dash, &encoded), 0, &raw, "");
-            b64_before_eof(&exe, flags, &raw[..3 * groups], &encoded[..4 * groups]);
-            b64_before_eof(&exe, &decode, &encoded[..4 * groups], &raw[..3 * groups]);
+            output_before_eof(&exe, flags, &raw[..3 * groups], &encoded[..4 * groups]);
+            output_before_eof(&exe, &decode, &encoded[..4 * groups], &raw[..3 * groups]);
 
             let invalid = |bytes: &[u8], at: usize, prefix: &[u8]| {
                 expect_filter(

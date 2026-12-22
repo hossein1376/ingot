@@ -1,0 +1,22 @@
+//! expect: accept
+//! section: 10, 12, 13.1, 35
+
+import std.fs.File;
+import std.io.LineErr;
+import std.io.LineReader;
+import std.mem.Heap;
+
+// Each view ends before the back edge. The wrapper releases its file
+// borrow before the deferred close, including on a failed read.
+fn total(file: File, heap: Heap) -> i64 ! LineErr {
+    defer {
+        file.close() catch _ => {};
+    }
+    var lines = LineReader[Heap].init(file.reader(), heap);
+    defer { lines.deinit(); }
+    var n: i64 = 0;
+    loop {
+        let line = try lines.next() orelse { return n; };
+        n += line.len;
+    }
+}

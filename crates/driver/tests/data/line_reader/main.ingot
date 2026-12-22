@@ -1,0 +1,38 @@
+import std.Env;
+import std.io.LineReader;
+import std.io.Reader;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.mem.Allocator;
+
+// Length prefixes make empty lines and the exact bytes in each line visible.
+fn stream[A: Allocator](input: &Reader, out: &Writer, a: A) -> u8 ! WriteErr {
+    var lines = LineReader[A].init(input, a);
+    defer { lines.deinit(); }
+    loop {
+        let item = lines.next() catch e => {
+            match e {
+                .read(_) => { return 6; }
+                .alloc(_) => { return 7; }
+            }
+        };
+        let bytes = item orelse { break; };
+        try @format(out, "{}:{}\n", bytes.len, bytes);
+    }
+    match lines.next() {
+        .ok(.none) => {}
+        else => { @panic("EOF must persist"); }
+    }
+    return 0;
+}
+
+pub fn main(env: &Env) -> u8 ! WriteErr {
+    if env.args.len == 1 {
+        return try stream(env.stdin, env.stdout, env.heap);
+    }
+    let file = env.fs.open(env.args[1]) catch _ => { return 4; };
+    defer {
+        file.close() catch _ => { @panic("close"); };
+    }
+    return try stream(file.reader(), env.stdout, env.heap);
+}

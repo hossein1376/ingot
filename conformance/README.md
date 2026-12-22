@@ -126,9 +126,14 @@ protect [file construction](names/file_construction.ingot) and
 [runtime entries](names/runtime_entries.ingot). A [variadic C call](decls/variadic_scalars.ingot)
 passes mixed integers, a pointer and a double to `snprintf`.
 
+The [line reader loop](borrows/line_reader_loop.ingot) releases each
+borrow before advancing. [Live aliases](borrows/line_reader_advance.ingot)
+prevent advancing and [live views](borrows/line_reader_owner.ingot)
+prevent early cleanup of the wrapper or file.
+
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **818 cases**.
-The determinism check runs `ingot check --json` three times on 775 entries,
+all **821 cases**.
+The determinism check runs `ingot check --json` three times on 778 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -215,7 +220,7 @@ expects `accept`.
 
 ## What is covered
 
-The 818 cases comprise 174 `accept`, 464 `reject`, 114 `run`, 6 `trap` and 60 `cost`.
+The 821 cases comprise 175 `accept`, 466 `reject`, 114 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 
