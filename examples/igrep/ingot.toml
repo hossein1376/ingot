@@ -1,0 +1,4 @@
+name = "igrep_cli"
+
+[deps]
+igrep = { path = "../../packages/igrep" }

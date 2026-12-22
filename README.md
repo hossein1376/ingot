@@ -20,8 +20,9 @@ The example below shows the language design. It still needs `std.simd` and
 [the line counter](examples/linefreq/main.ingot),
 [the PCM analyzer](examples/pcmstat/main.ingot),
 [the grayscale blur filter](examples/pgmblur/main.ingot),
-[the byte histogram CLI](examples/bytehist/main.ingot) and
-[the Base64 codec](examples/b64/main.ingot).
+[the byte histogram CLI](examples/bytehist/main.ingot),
+[the Base64 codec](examples/b64/main.ingot) and
+[fixed-string search](examples/igrep/main.ingot).
 
 ```ingot
 import std.Env;
@@ -143,7 +144,7 @@ can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
 masked dispatch and reductions. Remaining work includes explicit vector stores
 and indexed memory builtins, the full C ABI, file writes, networking, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **821 cases**.
+contains all **823 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.
@@ -346,6 +347,23 @@ target/release/ingot test std --filter parking
 target/release/ingot test --opt std --filter parking
 target/release/ingot test examples/b64
 target/release/ingot test --opt examples/b64
+```
+
+The [`igrep` CLI](examples/igrep/main.ingot) searches for a literal byte
+pattern in stdin or named files. Use `-n` for line numbers and `-c` for
+matching line counts. See the [CLI contract](packages/igrep/README.md#command-line-use)
+and [reusable matcher](packages/igrep/README.md#using-the-library).
+
+```sh
+target/release/ingot build examples/igrep -o target/igrep
+printf 'ready\nerror 1\nerror 2' | target/igrep -n error
+# 2:error 1
+# 3:error 2
+target/igrep -c 'pub fn' std/fs.ingot std/io.ingot
+target/release/ingot test packages/igrep
+target/release/ingot test --opt packages/igrep
+target/release/ingot test examples/igrep
+target/release/ingot test --opt examples/igrep
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

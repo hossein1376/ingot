@@ -1212,6 +1212,11 @@ fn b64_runs_its_codec_and_cli_tests_in_both_pipelines() {
 }
 
 #[test]
+fn igrep_runs_its_matcher_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/igrep", 4), ("examples/igrep", 3)]);
+}
+
+#[test]
 fn the_tests_of_a_dependency_are_not_built_or_run() {
     for opt in BOTH {
         let dir = scratch(&format!("dep-{opt}"));
@@ -1755,6 +1760,63 @@ pub fn main(env: &Env) {
         assert!(run.status.success(), "{run:?}");
     }
     fs::remove_dir_all(app.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn igrep_withholds_counts_on_late_read_and_close_errors_and_continues() {
+    let (std, dir) = scripted_io(
+        &[("let n = ", "read"), ("return ", "close")],
+        r#"
+static reads: Atomic[i64] = Atomic[i64].init(0);
+static closes: Atomic[i64] = Atomic[i64].init(0);
+
+fn scripted_read(fd: i32, buf: *mut u8, len: i64) -> i64 {
+    unsafe("the runtime provides a writable buffer and errno belongs to this thread") {
+        if fd == 0 && reads.add(1, .relaxed) > 0 {
+            let errno = __error() as *mut i32;
+            errno.* = 5;
+            return -1;
+        }
+        return read(fd, buf, len);
+    }
+}
+
+unsafe fn scripted_close(fd: i32) -> i32 {
+    unsafe("relinquish the file before simulating a failed close") {
+        @assert(close(fd) == 0);
+    }
+    return if closes.add(1, .relaxed) == 0 { -1 } else { 0 };
+}
+"#,
+    );
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/igrep");
+    let exe = dir.join("igrep");
+    write(&dir, "input", "hit\n");
+    write(&dir, "first", "hit\n");
+    write(&dir, "last", "hit\nhit\n");
+    for args in [&["build", "--fast"][..], &["build"][..]] {
+        let build = command(args, &dir)
+            .arg(&source)
+            .arg("-o")
+            .arg(&exe)
+            .env("INGOT_STD", &std)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let run = Command::new(&exe)
+            .current_dir(&dir)
+            .args(["-c", "hit", "-", "first", "last"])
+            .stdin(fs::File::open(dir.join("input")).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(2), "{run:?}");
+        assert_eq!(run.stdout, b"last:2\n", "{run:?}");
+        assert_eq!(
+            run.stderr, b"igrep: (standard input): failed to read\nigrep: first: failed to close\n",
+            "{run:?}"
+        );
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
 #[test]

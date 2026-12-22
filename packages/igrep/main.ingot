@@ -1,0 +1,119 @@
+import std.io.LineErr;
+import std.io.LineReader;
+import std.io.Reader;
+import std.io.WriteErr;
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.Allocator;
+
+/// A fixed byte pattern, borrowed for the matcher's lifetime. The matcher
+/// owns the Knuth-Morris-Pratt prefix table and reuses it for every line.
+pub linear struct Matcher[A: Allocator] {
+    pattern: []u8,
+    prefix: List[i64, A],
+}
+
+// After matching k bytes, mismatches fall back to the longest proper
+// prefix that is also a suffix. Each fallback strictly decreases k.
+fn advance(pattern: []u8, prefix: []i64, k: i64, byte: u8) -> i64 {
+    var n = k;
+    while n > 0 && pattern[n] != byte {
+        n = prefix[n - 1];
+    }
+    return if pattern[n] == byte { n + 1 } else { 0 };
+}
+
+impl[A: Allocator] Matcher[A] {
+    pub fn init(
+        pattern: []u8,
+        allocator: A,
+    ) -> Matcher[A] ! AllocErr from pattern, allocator {
+        var prefix = List[i64, A].init(allocator);
+        errdefer { prefix.deinit(); }
+        if pattern.len > 1 {
+            try prefix.reserve(pattern.len);
+            try prefix.push(0);
+            var n: i64 = 0;
+            for i in 1..pattern.len {
+                n = advance(pattern, prefix.items(), n, pattern[i]);
+                try prefix.push(n);
+            }
+        }
+        return Matcher[A].{ pattern: pattern, prefix: prefix };
+    }
+
+    /// True on the first exact occurrence, including an empty pattern in
+    /// an empty line. No allocations and no state carried across lines.
+    pub fn matches(self: &Matcher[A], line: []u8) -> bool {
+        let pattern = self.pattern;
+        if pattern.len == 0 {
+            return true;
+        }
+        if line.len < pattern.len {
+            return false;
+        }
+        let prefix = self.prefix.items();
+        var n: i64 = 0;
+        for byte in line {
+            n = advance(pattern, prefix, n, byte);
+            if n == pattern.len {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn deinit(self: Matcher[A]) {
+        self.prefix.deinit();
+    }
+}
+
+pub copy enum SearchErr {
+    line: from LineErr,
+    write: from WriteErr,
+    overflow,
+}
+
+fn next_number(n: u64) -> u64 ! SearchErr {
+    if n == 0xffff_ffff_ffff_ffff {
+        fail .overflow;
+    }
+    return n + 1;
+}
+
+/// Visit each matching line once, with its one-based number and borrowed
+/// bytes excluding LF. Return the matching line count. Stop at the first
+/// error. The caller retains the reader, which may have read ahead.
+pub fn search[
+    A: Allocator,
+    B: Allocator,
+    F: FnMut(u64, []u8) -> void ! WriteErr,
+](
+    matcher: &Matcher[A],
+    reader: &Reader,
+    allocator: B,
+    emit: F,
+) -> u64 ! SearchErr {
+    var lines = LineReader[B].init(reader, allocator);
+    defer { lines.deinit(); }
+    var number: u64 = 0;
+    var count: u64 = 0;
+    while let .some(line) = try lines.next() {
+        number = try next_number(number);
+        if matcher.matches(line) {
+            try emit(number, line);
+            // Each line contributes at most one, so count <= number.
+            count += 1;
+        }
+    }
+    return count;
+}
+
+test "one-based numbers include the final u64 and never wrap" {
+    let last: u64 = 0xffff_ffff_ffff_ffff;
+    @assert(try next_number(last - 1) == last);
+    match next_number(last) {
+        .err(.overflow) => {}
+        else => { @panic("expected line number overflow"); }
+    }
+}

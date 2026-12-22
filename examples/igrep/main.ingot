@@ -1,0 +1,216 @@
+import igrep.Matcher;
+import igrep.SearchErr;
+import igrep.search;
+import std.Env;
+import std.fs.CloseErr;
+import std.fs.OpenErr;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.mem.Heap;
+import std.mem.eq;
+
+copy enum Mode {
+    lines,
+    numbered,
+    count,
+}
+
+copy struct Options {
+    mode: Mode,
+    pattern: i64,
+}
+
+fn options(args: [][]u8) -> ?Options {
+    var mode: Mode = .lines;
+    var i: i64 = 1;
+    while i < args.len {
+        let arg = args[i];
+        if eq(arg, "--") {
+            i += 1;
+            break;
+        }
+        if eq(arg, "-c") {
+            mode = .count;
+        } else if eq(arg, "-n") {
+            if mode != .count {
+                mode = .numbered;
+            }
+        } else if arg.len > 1 && arg[0] == '-' {
+            return .none;
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    if i >= args.len {
+        return .none;
+    }
+    return .some(Options.{ mode: mode, pattern: i });
+}
+
+copy enum SourceErr {
+    open: from OpenErr,
+    close: from CloseErr,
+    search: from SearchErr,
+}
+
+fn diagnostic(e: SourceErr) -> []u8 from static {
+    match e {
+        .open(.not_found) => { return "file not found"; }
+        .open(.denied) => { return "permission denied"; }
+        .open(.invalid_path) => { return "invalid path"; }
+        .open(.too_long) => { return "path too long"; }
+        .open(.failed) => { return "failed to open"; }
+        .close(_) => { return "failed to close"; }
+        .search(.line(.read(_))) => { return "failed to read"; }
+        .search(.line(.alloc(_))) => { return "allocation failed"; }
+        .search(.overflow) => { return "line number overflow"; }
+        .search(.write(_)) => { return "failed to write stdout"; }
+    }
+}
+
+fn report(env: &Env, name: []u8, e: SourceErr) {
+    @format(env.stderr, "igrep: {}: {}\n", name, diagnostic(e)) catch _ => {};
+}
+
+fn prefix(out: &Writer, name: []u8, multiple: bool) -> void ! WriteErr {
+    if multiple {
+        try @format(out, "{}:", name);
+    }
+}
+
+fn print_count(
+    out: &Writer,
+    name: []u8,
+    multiple: bool,
+    count: u64,
+) -> void ! SearchErr {
+    try prefix(out, name, multiple);
+    try @format(out, "{}\n", count);
+}
+
+fn scan(
+    env: &Env,
+    matcher: &Matcher[Heap],
+    mode: Mode,
+    name: []u8,
+    stdin: bool,
+    multiple: bool,
+) -> u64 ! SourceErr {
+    let out = env.stdout;
+    let emit = fn [mode, multiple, out, name](
+        n: u64,
+        line: []u8,
+    ) -> void ! WriteErr {
+        if mode != .count {
+            try prefix(out, name, multiple);
+            if mode == .numbered {
+                try @format(out, "{}:", n);
+            }
+            try @format(out, "{}\n", line);
+        }
+    };
+    var count: u64 = 0;
+    if stdin {
+        count = try search(matcher, env.stdin, env.heap, emit);
+    } else {
+        let file = try env.fs.open(name);
+        count = search(matcher, file.reader(), env.heap, emit) catch e => {
+            // Keep the first error, especially a fatal write error, even
+            // if closing the file also fails.
+            file.close() catch err => { report(env, name, .close(err)); };
+            fail .search(e);
+        };
+        try file.close();
+    }
+    if mode == .count {
+        try print_count(out, name, multiple, count);
+    }
+    return count;
+}
+
+fn fatal(env: &Env, message: []u8) -> u8 {
+    env.stderr.write_all(message) catch _ => {};
+    return 2;
+}
+
+pub fn main(env: &Env) -> u8 {
+    let opts = options(env.args) orelse {
+        return fatal(env, "usage: igrep [-n] [-c] [--] PATTERN [FILE ...]\n");
+    };
+    let pattern = env.args[opts.pattern];
+    let matcher = Matcher[Heap].init(pattern, env.heap) catch _ => {
+        return fatal(env, "igrep: allocation failed\n");
+    };
+    defer { matcher.deinit(); }
+
+    let implicit = [1][]u8.{ "-" };
+    let paths = env.args[opts.pattern + 1..];
+    let inputs = if paths.len == 0 { &implicit[..] } else { paths };
+    let multiple = inputs.len > 1;
+    var status: u8 = 1;
+    for path in inputs {
+        let stdin = eq(path, "-");
+        let name = if stdin { "(standard input)" } else { path };
+        let count = scan(
+            env,
+            &matcher,
+            opts.mode,
+            name,
+            stdin,
+            multiple,
+        ) catch e => {
+            match e {
+                .search(.write(_)) => {
+                    return fatal(env, "igrep: failed to write stdout\n");
+                }
+                else => {
+                    report(env, name, e);
+                    status = 2;
+                    continue;
+                }
+            }
+        };
+        if status == 1 && count > 0 {
+            status = 0;
+        }
+    }
+    return status;
+}
+
+test "option parsing stops at the pattern and count takes precedence" {
+    let a = [6][]u8.{ "igrep", "-n", "-c", "-n", "x", "--" };
+    let opts = options(&a[..]) orelse @panic("flags");
+    @assert(opts.mode == .count && opts.pattern == 4);
+    let b = [5][]u8.{ "igrep", "-n", "-n", "--", "-c" };
+    let numbered = options(&b[..]) orelse @panic("dash pattern");
+    @assert(numbered.mode == .numbered && numbered.pattern == 4);
+    let c = [3][]u8.{ "igrep", "-", "-c" };
+    let plain = options(&c[..]) orelse @panic("literal dash");
+    @assert(plain.mode == .lines && plain.pattern == 1);
+}
+
+test "missing patterns and unknown options are usage errors" {
+    let args = [4][]u8.{ "igrep", "-c", "-c", "--" };
+    for size in 1..5 {
+        if let .some(_) = options(&args[..size]) {
+            @panic("no pattern");
+        }
+    }
+    let bad = [3][]u8.{ "igrep", "-x", "needle" };
+    if let .some(_) = options(&bad[..]) {
+        @panic("unknown flag");
+    }
+}
+
+test "diagnostics distinguish resource and counter errors" {
+    @assert(eq(diagnostic(.open(.denied)), "permission denied"));
+    @assert(eq(diagnostic(.close(.failed)), "failed to close"));
+    @assert(
+        eq(
+            diagnostic(.search(.line(.alloc(.out_of_memory)))),
+            "allocation failed",
+        ),
+    );
+    @assert(eq(diagnostic(.search(.overflow)), "line number overflow"));
+}

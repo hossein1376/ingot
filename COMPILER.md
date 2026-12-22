@@ -18,7 +18,7 @@ The compiler currently checks `aarch64-macos-m4`, `x86_64-linux-znver4` and
 implements B4 vector arithmetic, masks and loads, B5 sequential and SIMD kernel
 dispatch and reductions, `std.par.Split` and deterministic `map_reduce`. The M4
 [scheduler](docs/std/sched.md) parks tasks on one worker. The
-[conformance passing list](conformance/README.md) contains all 821 cases.
+[conformance passing list](conformance/README.md) contains all 823 cases.
 The M4 runtime supports [standard input](docs/std/plan.md#standard-input),
 [standard output and formatting](docs/std/plan.md#standard-output-and-formatting),
 [read-only files](docs/std/fs.md), text conversions and hashing.
@@ -591,7 +591,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R5 standard output | — | Synchronous writers for stdout and stderr, scalar and structural formatting, integer radices and hex bytes | [JSON CLI](crates/driver/tests/cli.rs) and [formatting tests](crates/driver/tests/test_cmd.rs) |
 | R5 standard input | — | Synchronous reads into a mutable byte slice and buffered input for `jsonfmt -` | [CLI tests](crates/driver/tests/cli.rs) and [short reads and interruptions](crates/driver/tests/test_cmd.rs) |
 | R5 read-only files | — | Byte paths, linear `File`, borrowed readers and a separate root for each test | [`std.fs`](docs/std/fs.md) and [file client](crates/driver/tests/data/fs_read/main.ingot) |
-| R5 buffered lines | — | `LineReader[A]` over `&Reader`, borrowed bytes per call and retry after read or allocation failure | [Line semantics](docs/std/plan.md#buffered-line-reading) and [native client](crates/driver/tests/data/line_reader/main.ingot) |
+| R5 buffered lines | — | `LineReader[A]` over `&Reader`, borrowed bytes per call and retry after read or allocation failure | [Line semantics](docs/std/plan.md#buffered-line-reading) and [`igrep`](packages/igrep/README.md) |
 | B6 variadic calls | — | M4 direct calls to variadic C functions with promoted scalar arguments | [Mixed arguments](conformance/decls/variadic_scalars.ingot) and [LLVM tests](crates/driver/tests/codegen_ir.rs) |
 | R5 text conversions | — | UTF-8 validation and encoding, signed decimal integers and finite binary64 parsing and printing | [`std.text`](std/text.ingot), [JSON library](packages/json/README.md) and [external client](conformance/programs/json_client/main.ingot) |
 | R5 hashing | — | Allocation-free `Hasher`, generated structural methods and dispatch through `T: Hash` and `&dyn Hash` | [`std.hash`](docs/std/hash.md) and [byte-key client](crates/driver/tests/hash.rs) |

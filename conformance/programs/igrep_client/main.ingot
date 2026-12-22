@@ -1,0 +1,29 @@
+//! expect: run
+//! section: 10, 12, 13.1, 33.2
+
+import igrep.Matcher;
+import std.Env;
+import std.mem.AllocErr;
+import std.mem.FixedBuf;
+
+// The matcher retains the pattern and allocator. Each candidate can be
+// overwritten immediately, even if a match needed several prefix fallbacks.
+pub fn main(env: &Env) -> void ! AllocErr {
+    var storage: [128]u8 = @zero;
+    var pool = FixedBuf.init(&mut storage[..]);
+    var pattern = [3]u8.{ 0, 0, 255 };
+    let matcher = try Matcher[&FixedBuf].init(&pattern[..], &pool);
+    let used = pool.used();
+    var line: [64]u8 = @zero;
+    for i in 0..line.len {
+        line[i] = 255;
+        @assert(matcher.matches(&line[..]) == (i >= 2));
+        line[i] = 0;
+        @assert(!matcher.matches(&line[..]));
+    }
+    @assert(pool.used() == used);
+    matcher.deinit();
+    pattern[0] = 255;
+    pool.reset();
+    @assert(pattern[0] == 255 && pool.used() == 0);
+}

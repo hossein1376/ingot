@@ -1,0 +1,72 @@
+import igrep.Matcher;
+import std.mem.FixedBuf;
+import std.mem.Heap;
+import std.mem.eq;
+
+test "prefix fallback preserves overlaps and never carries a partial match to the next line" {
+    let matcher = try Matcher[Heap].init("ababaca", @test_env().env.heap);
+    defer { matcher.deinit(); }
+    @assert(matcher.matches("abababaca"));
+    @assert(matcher.matches("xababaca"));
+    @assert(!matcher.matches("ABABACA"));
+    @assert(!matcher.matches("abababa"));
+    @assert(!matcher.matches("cababab"));
+    @assert(!matcher.matches("ababac"));
+    @assert(!matcher.matches(""));
+}
+
+fn contains(pattern: []u8, line: []u8) -> bool {
+    if pattern.len > line.len {
+        return false;
+    }
+    for start in 0..=line.len - pattern.len {
+        if eq(pattern, line[start..start + pattern.len]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The high bit marks the length, so 1 enumerates the empty slice,
+// 2 and 3 the one-byte slices, and so on.
+fn binary(dst: []mut u8, code: i64) -> i64 {
+    var bits = code;
+    var len: i64 = 0;
+    while bits > 1 {
+        dst[len] = if (bits & 1) == 0 { 0 } else { 255 };
+        len += 1;
+        bits = bits >> 1;
+    }
+    return len;
+}
+
+test "all binary patterns up to five bytes and lines up to eight agree with naive search" {
+    let heap = @test_env().env.heap;
+    for p in 1..64 {
+        var needle: [5]u8 = @zero;
+        let n = binary(&mut needle[..], p);
+        let matcher = try Matcher[Heap].init(&needle[..n], heap);
+        defer { matcher.deinit(); }
+        for s in 1..512 {
+            var bytes: [8]u8 = @zero;
+            let size = binary(&mut bytes[..], s);
+            let line = &bytes[..size];
+            @assert(matcher.matches(line) == contains(&needle[..n], line));
+        }
+    }
+}
+
+test "empty and single-byte patterns need no storage and table growth is fallible" {
+    var storage: [0]u8 = @zero;
+    let pool = FixedBuf.init(&mut storage[..]);
+    let empty = try Matcher[&FixedBuf].init("", &pool);
+    defer { empty.deinit(); }
+    @assert(empty.matches("") && empty.matches("abc"));
+    let one = try Matcher[&FixedBuf].init("\0", &pool);
+    defer { one.deinit(); }
+    @assert(one.matches("a\0b") && !one.matches("ab"));
+    match Matcher[&FixedBuf].init("longer", &pool) {
+        .err(.out_of_memory) => {}
+        else => { @panic("expected allocation failure"); }
+    }
+}

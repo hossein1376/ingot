@@ -715,6 +715,104 @@ fn line_reader_preserves_binary_lines_from_files_and_stdin() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn igrep_cli_matches_literal_bytes_in_files_and_stdin_in_both_pipelines() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/igrep");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("igrep");
+    let exe = dir.join("igrep");
+    fs::write(dir.join("first file"), b"no\nabaaba\n\nababa\r\n").unwrap();
+    fs::write(dir.join("-n"), b"ab\na\n").unwrap();
+    fs::write(dir.join("last"), b"\xff\0aba").unwrap();
+    // The first match straddles a refill. The last line exceeds four full buffers.
+    let mut long = vec![b'x'; 8191];
+    long.extend_from_slice(b"aba\n");
+    long.extend_from_slice(&[b'a'; 32768]);
+    long.extend_from_slice(b"ba");
+    fs::write(dir.join("long"), &long).unwrap();
+    long.push(b'\n');
+
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        let run = |args: &[&str], input: &[u8]| {
+            fs::write(dir.join("stdin"), input).unwrap();
+            Command::new(&exe)
+                .current_dir(&dir)
+                .args(args)
+                .stdin(fs::File::open(dir.join("stdin")).unwrap())
+                .output()
+                .unwrap()
+        };
+        expect_filter(run(&[""], b""), 1, b"", "");
+        expect_filter(
+            run(&["-n", ""], b"\n\r\ntail"),
+            0,
+            b"1:\n2:\r\n3:tail\n",
+            "",
+        );
+        expect_filter(run(&["a.b"], b"aab\na.b\nA.B\n"), 0, b"a.b\n", "");
+        expect_filter(run(&["--", "-n"], b"x-n\n"), 0, b"x-n\n", "");
+        expect_filter(run(&["aba", "-n"], b"aba\n"), 1, b"", "");
+        expect_filter(run(&["-c", "absent", "-"], b"ab\n"), 1, b"0\n", "");
+        expect_filter(run(&["aba", "long"], b""), 0, &long, "");
+        output_before_eof(&exe, &["-n", "aba"], b"no\nababa\n", b"2:ababa\n");
+        expect_filter(
+            run(&["-n", "aba", "first file", "-", "last"], b"aba\n"),
+            0,
+            b"first file:2:abaaba\nfirst file:4:ababa\r\n(standard input):1:aba\nlast:1:\xff\0aba\n",
+            "",
+        );
+        expect_filter(
+            run(&["-c", "-n", "aba", "first file", "-n", "last"], b""),
+            0,
+            b"first file:2\n-n:0\nlast:1\n",
+            "",
+        );
+
+        // A bad input must leave a failing status even if later sources match.
+        expect_filter(
+            run(&["-c", "aba", "missing", "first file", ".", "last"], b""),
+            2,
+            b"first file:2\nlast:1\n",
+            "igrep: missing: file not found\nigrep: .: failed to read\n",
+        );
+        let bad_stdin = Command::new(&exe)
+            .arg("x")
+            .stdin(fs::File::create(dir.join("write-only")).unwrap())
+            .output()
+            .unwrap();
+        expect_filter(
+            bad_stdin,
+            2,
+            b"",
+            "igrep: (standard input): failed to read\n",
+        );
+        for args in [&[][..], &["-n"], &["--"], &["-x", "abc"]] {
+            expect_filter(
+                run(args, b"abc\n"),
+                2,
+                b"",
+                "usage: igrep [-n] [-c] [--] PATTERN [FILE ...]\n",
+            );
+        }
+        // Stop on stdout failure before trying to open the missing operand.
+        for flags in [&[][..], &["-c"]] {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let broken = Command::new(&exe)
+                .current_dir(&dir)
+                .args(flags)
+                .args(["aba", "last", "missing"])
+                .stdout(writer)
+                .output()
+                .unwrap();
+            expect_filter(broken, 2, b"", "igrep: failed to write stdout\n");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 // These filters accept stdin with no arguments or a single dash.
 fn check_filter_errors(name: &str, exe: &Path, dir: &Path, file: &Path) {
     // Invalid arguments must win even when reading stdin would fail.

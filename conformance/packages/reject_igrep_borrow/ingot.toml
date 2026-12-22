@@ -1,0 +1,4 @@
+name = "reject_igrep_borrow"
+
+[deps]
+igrep = { path = "../../../packages/igrep" }

@@ -131,9 +131,14 @@ borrow before advancing. [Live aliases](borrows/line_reader_advance.ingot)
 prevent advancing and [live views](borrows/line_reader_owner.ingot)
 prevent early cleanup of the wrapper or file.
 
+The [`igrep` client](programs/igrep_client/main.ingot) reuses a binary
+pattern on a fixed allocator while rewriting the candidate buffer.
+[Borrow checks](packages/reject_igrep_borrow/main.ingot) protect the
+pattern and allocator and reject retaining a callback's line slice.
+
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **821 cases**.
-The determinism check runs `ingot check --json` three times on 778 entries,
+all **823 cases**.
+The determinism check runs `ingot check --json` three times on 780 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -220,7 +225,7 @@ expects `accept`.
 
 ## What is covered
 
-The 821 cases comprise 175 `accept`, 466 `reject`, 114 `run`, 6 `trap` and 60 `cost`.
+The 823 cases comprise 175 `accept`, 467 `reject`, 115 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

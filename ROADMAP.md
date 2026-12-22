@@ -534,8 +534,19 @@ that complete lines arrive before pipe EOF. [Injected failures](crates/driver/te
 exercise retries on the same line. The [borrow checks](conformance/borrows/line_reader_advance.ingot)
 reject advancing with a live alias and resetting a borrowed allocator.
 
-Next, build fixed-string matching over these borrowed lines for the
-`igrep` CLI.
+## `igrep` phase 3. Fixed-string matching and standalone CLI
+
+The [library](packages/igrep/README.md#using-the-library) builds one
+Knuth–Morris–Pratt prefix table per pattern. Search borrows each line,
+calls a visitor once per matching line and returns a checked count.
+The [CLI](examples/igrep/main.ingot) accepts stdin and named files in
+order, including `-n` for line numbers and `-c` for counts. It continues
+after a failed input and stops on stdout failure.
+
+[Matcher tests](packages/igrep/tests.ingot) compare 32,193 pattern and
+line pairs with a direct search. [Native CLI tests](crates/driver/tests/cli.rs)
+check output before EOF and across buffer boundaries. [Injected failures](crates/driver/tests/test_cmd.rs)
+check that a late read or close error suppresses the count for that input.
 
 ## Core checkpoint
 

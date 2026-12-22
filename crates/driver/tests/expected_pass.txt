@@ -636,6 +636,7 @@ packages/reject_dependency_error/main.ingot
 packages/reject_dependency_key/main.ingot
 packages/reject_duplicate_export/main.ingot
 packages/reject_hash_mismatch/main.ingot
+packages/reject_igrep_borrow/main.ingot
 packages/reject_json_representation/main.ingot
 packages/reject_linefreq_borrow/main.ingot
 packages/reject_missing_dependency/main.ingot
@@ -650,6 +651,7 @@ programs/arena_list.ingot
 programs/bytehist_client/main.ingot
 programs/expr_eval.ingot
 programs/generic_sort_heap.ingot
+programs/igrep_client/main.ingot
 programs/json_client/main.ingot
 programs/linefreq_client/main.ingot
 programs/sha256.ingot

@@ -1,0 +1,40 @@
+//! expect: reject
+//! section: 12, 13.1, 13.2, 33.2
+
+import igrep.Matcher;
+import igrep.SearchErr;
+import igrep.search;
+import std.io.Reader;
+import std.io.WriteErr;
+import std.mem.AllocErr;
+import std.mem.FixedBuf;
+import std.mem.Heap;
+
+fn change_pattern(heap: Heap) -> bool ! AllocErr {
+    var pattern = [3]u8.{ 'a', 'b', 'a' };
+    let matcher = try Matcher[Heap].init(&pattern[..], heap);
+    defer { matcher.deinit(); }
+    pattern[1] = 'a'; //~ E1101
+    return matcher.matches("aba");
+}
+
+fn reset_before_release(pattern: []u8) -> void ! AllocErr {
+    var storage: [128]u8 = @zero;
+    var pool = FixedBuf.init(&mut storage[..]);
+    let matcher = try Matcher[&FixedBuf].init(pattern, &pool);
+    pool.reset(); //~ E1102
+    matcher.deinit();
+}
+
+fn retain_line(
+    matcher: &Matcher[Heap],
+    input: &Reader,
+    heap: Heap,
+) -> i64 ! SearchErr {
+    var saved: []u8 = "";
+    let emit = fn [&mut saved](number: u64, line: []u8) -> void ! WriteErr {
+        saved.* = line; //~ E1204
+    };
+    _ = try search(matcher, input, heap, emit);
+    return saved.len;
+}
