@@ -118,9 +118,17 @@ retry on a single slot across several waves of tasks. The
 [root receive](concurrency/channel_deadlock.ingot) and
 [nested mutex](concurrency/mutex_deadlock.ingot) cases check T13 wait lists.
 
+[File transfer](ownership/file_transfer.ingot) checks that a file can
+outlive its path. [Ownership](ownership/file_handle.ingot) and
+[borrow](borrows/file_reader.ingot) cases reject leaks, repeated close,
+read after close and a reader that would survive its owner. Other cases
+protect [file construction](names/file_construction.ingot) and
+[runtime entries](names/runtime_entries.ingot). A [variadic C call](decls/variadic_scalars.ingot)
+passes mixed integers, a pointer and a double to `snprintf`.
+
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **812 cases**.
-The determinism check runs `ingot check --json` three times on 769 entries,
+all **818 cases**.
+The determinism check runs `ingot check --json` three times on 775 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -207,7 +215,7 @@ expects `accept`.
 
 ## What is covered
 
-The 812 cases comprise 173 `accept`, 460 `reject`, 113 `run`, 6 `trap` and 60 `cost`.
+The 818 cases comprise 174 `accept`, 464 `reject`, 114 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

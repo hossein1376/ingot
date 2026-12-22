@@ -60,6 +60,10 @@ wants to give one capability to a task passes the field it needs (`&Fs`, `&Clock
 outer slice are `[]u8`/`[][]u8`; the runtime owns the memory and keeps it alive until
 `main` returns. `vars` is the same for the environment block.
 
+`env.fs` opens [read-only files](fs.md) using the process's path resolution.
+`@test_env().env.fs` resolves paths relative to the test directory and
+rejects absolute paths, parent components and symlinks.
+
 `gpu` is `.none` on a machine with no usable device. `env.heap` and `env.vm` are `Copy`
 capabilities; copying one does not give new authority, it is the same allocator or
 reservation authority.

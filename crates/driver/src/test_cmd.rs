@@ -271,7 +271,16 @@ fn make_temp_dir() -> Result<PathBuf, String> {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::SeqCst)
         ));
-        match std::fs::create_dir(&dir) {
+        #[cfg(unix)]
+        let created = {
+            use std::os::unix::fs::DirBuilderExt;
+            // Only the owner should have access from the moment we
+            // create the directory backing the test's Fs capability.
+            std::fs::DirBuilder::new().mode(0o700).create(&dir)
+        };
+        #[cfg(not(unix))]
+        let created = std::fs::create_dir(&dir);
+        match created {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => {

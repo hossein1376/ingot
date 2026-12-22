@@ -1,0 +1,52 @@
+import std.Env;
+import std.fs.File;
+import std.io.Writer;
+
+extern "c" {
+    fn close(fd: i32) -> i32;
+}
+
+fn stream(file: &File, out: &Writer) -> u8 {
+    var buf: [257]u8 = @zero;
+    @assert((file.read(&mut buf[..0]) catch _ => -1) == 0);
+    let first = file.read(&mut buf[..1]) catch _ => { return 6; };
+    out.write_all(&buf[..first]) catch _ => { return 7; };
+    let input = file.reader();
+    loop {
+        let n = input.read(&mut buf[..]) catch _ => { return 6; };
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]) catch _ => { return 7; };
+    }
+    @assert((file.read(&mut buf[..]) catch _ => -1) == 0);
+    return 0;
+}
+
+pub fn main(env: &Env) -> u8 {
+    let closed_stdin = env.args.len == 3;
+    if closed_stdin {
+        unsafe("simulate a process started with no standard input") {
+            @assert(close(0) == 0);
+        }
+    }
+    let file = env.fs.open(env.args[1]) catch e => {
+        match e {
+            .invalid_path => { return 1; }
+            .too_long => { return 2; }
+            .not_found => { return 3; }
+            .denied => { return 4; }
+            .failed => { return 5; }
+        }
+    };
+    if closed_stdin {
+        var buf: [1]u8 = @zero;
+        match env.stdin.read(&mut buf[..]) {
+            .err(.failed) => {}
+            else => { @panic("stdin aliases the file"); }
+        }
+    }
+    let status = stream(&file, env.stdout);
+    file.close() catch _ => { return 8; };
+    return status;
+}

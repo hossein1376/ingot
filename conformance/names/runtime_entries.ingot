@@ -1,0 +1,7 @@
+//! expect: reject
+//! section: 2, 32, 33.1
+
+// Only the generated process entry may supply a fresh Env.
+import std.sys.rt.start; //~ E0306
+import std.sys.rt.start_tasks; //~ E0306
+import std.sys.rt.test_start; //~ E0306

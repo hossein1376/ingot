@@ -59,13 +59,12 @@ pub fn stack_overflow() -> never
 /// compiler-generated `fn(&Env) -> i32` for the root package (for `ingot test`, a
 /// wrapper that calls `test_start` with the package's tests). The compiler emits the
 /// target's process entry symbol, which calls this (pipeline §8).
-pub fn start(argc: i32, argv: *mut *mut u8, envp: *mut *mut u8, entry: fn(&Env) -> i32) -> never
+pub(pkg) fn start(argc: i32, argv: *mut *mut u8, envp: *mut *mut u8, entry: fn(&Env) -> i32) -> never
 
 /// Runs the one test the harness named: `env.args[1]` is its index in `tests`, in
-/// decimal, and `env.args[2]` its temporary directory. Builds the test's `Env` (the
-/// same capabilities, `args` holding `argv[0]` only) and its `TestEnv` on this frame,
-/// calls the test, and returns its status: 0 passed, 1 failed.
-pub fn test_start(env: &Env, tests: []fn(&testing.TestEnv) -> i32) -> i32
+/// decimal, and `env.args[2]` its temporary directory. The test's `Env` has a
+/// filesystem rooted in that directory and `args` holding `argv[0]` only.
+pub(pkg) fn test_start(env: &Env, tests: []fn(&testing.TestEnv) -> i32) -> i32
 ```
 
 A test block is compiled as a function `fn(&testing.TestEnv) -> i32`, and
@@ -73,7 +72,13 @@ A test block is compiled as a function `fn(&testing.TestEnv) -> i32`, and
 `test_start`'s frame for the whole test, so no global state holds it. A `try` that
 leaves the block prints `error: ` and the structural form of its error to standard
 error, then returns 1. Arguments the harness did not write (a wrong count, an index
-out of range, a non-decimal index) are a harness bug: `test_start` returns 2.
+out of range, a non-decimal index) make `test_start` return 2.
+
+The harness creates a private directory for each test. `test_start` opens it
+before calling the test and closes it on return. Failure at either step
+also returns 2. The [filesystem capability](fs.md) uses that directory's
+descriptor for all opens. Entry points that create environments are package
+private so a test cannot obtain the process capability by calling `start`.
 
 `start` builds the process's `Env` from `argc`, `argv` and `envp`, installs the
 guard-page handler, and calls `entry` once. It exits with status 101 after `trap` and
@@ -197,7 +202,7 @@ pub copy enum QosClass: u8 { performance, efficiency }
 pub fn set_qos(class: QosClass) -> void
 
 /// The process entry when the scheduler is linked. `entry` runs as the root task.
-pub fn start_tasks(
+pub(pkg) fn start_tasks(
     argc: i32,
     argv: *mut *mut u8,
     envp: *mut *mut u8,
@@ -375,7 +380,8 @@ The following are the OS layer, declared in `std.sys.rt.os` under `when`:
 
 | Declaration | Used by |
 |---|---|
-| `read(fd: i32, buf: *mut u8, len: i64) -> i64` | standard input |
+| `openat`, `fcntl`, `close` (macOS) | opening read-only files and test roots, keeping descriptors above 2 and closing them |
+| `read(fd: i32, buf: *mut u8, len: i64) -> i64` | standard input and files |
 | `write(fd: i32, buf: *u8, len: i64) -> i64` | `trap`, `entry` error line, standard output and error |
 | `__error`, `signal` (macOS) | retry interrupted reads and writes and ignore `SIGPIPE` at startup |
 | `exit(status: i32) -> never` | `start`, `start_tasks` |

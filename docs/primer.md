@@ -211,16 +211,24 @@ let last = numbers.pop() orelse 0;              // the same for ?i64
 | linear | `linear struct`, every `T ! E`, `Task[R]`, owning containers, composites containing linear values | **must be consumed exactly once on every path** |
 
 ```ingot
-fn first_line(files: &Fs, path: []u8, out: []mut u8) -> i64 ! IoErr {
+import std.fs.File;
+import std.fs.Fs;
+import std.fs.OpenErr;
+import std.io.ReadErr;
+
+enum IoErr { open: from OpenErr, read: from ReadErr, empty }
+
+fn read_prefix(files: &Fs, path: []u8, out: []mut u8) -> i64 ! IoErr {
     let f = try files.open(path);
-    defer { f.close() catch _ => {}; }     // without this: E1003, `f` is not consumed
-    return try f.read_until(out, '\n');
+    defer { f.close() catch _ => {}; }     // a missing close would give E1003
+    return try f.read(out);
 }
 
-fn open_checked(files: &Fs, path: []u8) -> File ! IoErr {
+fn open_after_first_byte(files: &Fs, path: []u8) -> File ! IoErr {
     let f = try files.open(path);
     errdefer { f.close() catch _ => {}; }  // only on failure
-    try f.check_header();
+    var first: [1]u8 = @zero;
+    if try f.read(&mut first[..]) == 0 { fail .empty; }
     return f;                              // on success the caller owns it
 }
 ```
@@ -325,6 +333,9 @@ fn split_words(text: []u8, a: &Arena) -> []mut []u8 ! AllocErr from text, a { ..
   contribute equal byte sequences, and a table must compare keys after a hash match.
 * Everything from outside (`heap`, `vm`, `fs`, `net`, `clock`, `stdout`) arrives through
   `main`'s `env` and is passed down as parameters. There are no global functions for I/O.
+* `try env.fs.open(path)` takes a byte slice and returns a [linear file](std/fs.md).
+  Use `file.reader()` to borrow a reader for the same file position. A helper
+  taking `&Reader` can handle both a file and `env.stdin`.
 * `try env.stdin.read(&mut buf[..])` returns the number of bytes read. Process only
   that prefix and read again after a positive short read. With a nonempty buffer,
   zero means EOF. `env.stdout.write_all(bytes)` and `@format` return write errors.

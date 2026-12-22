@@ -1,0 +1,15 @@
+//! expect: reject
+//! section: 10, 12, 35
+
+import std.fs.File;
+import std.io.Reader;
+
+fn move_out(f: &File) -> Reader {
+    return f.reader().*; //~ E1002
+}
+
+fn close_with_live_reader(f: File, buf: []mut u8) -> i64 {
+    let view = f.reader();
+    f.close() catch _ => {}; //~ E1104
+    return view.read(buf) catch _ => 0;
+}

@@ -1,0 +1,14 @@
+import std.Env;
+
+extern "c" {
+    fn probe(first: i32, ...) -> i32;
+    fn tail(...) -> void;
+}
+
+pub fn main(env: &Env) {
+    unsafe("the IR-only probes take the promoted scalars shown") {
+        _ = probe(3);
+        _ = probe(2, @narrow(i32, 1), 2.5, c"end");
+        tail(3);
+    }
+}

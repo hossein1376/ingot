@@ -1,0 +1,30 @@
+//! expect: accept
+//! section: 6.4, 10, 12, 35
+
+import std.fs.File;
+import std.fs.Fs;
+import std.fs.OpenErr;
+import std.io.ReadErr;
+
+enum Failure {
+    open: from OpenErr,
+    read: from ReadErr,
+}
+
+// The returned file owns its descriptor independently of the path.
+fn open(fs: &Fs) -> File ! OpenErr {
+    let path = [1]u8.{ 'a' };
+    return try fs.open(&path[..]);
+}
+
+fn read_once(file: File, buf: []mut u8) -> i64 ! ReadErr {
+    defer {
+        file.close() catch _ => {};
+    }
+    return try file.reader().read(buf);
+}
+
+fn transfer(fs: &Fs, buf: []mut u8) -> i64 ! Failure {
+    let f = try open(fs);
+    return try read_once(f, buf);
+}

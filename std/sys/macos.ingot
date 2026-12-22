@@ -3,7 +3,12 @@
 // An `extern` block is private to its module, so the small wrappers are the
 // module's package-visible surface. They are the only place the runtime calls the OS.
 
+import std.fs.OpenErr;
+
 extern "c" {
+    fn openat(dir: i32, path: *u8, flags: i32, ...) -> i32;
+    fn fcntl(fd: i32, op: i32, ...) -> i32;
+    fn close(fd: i32) -> i32;
     fn read(fd: i32, buf: *mut u8, len: i64) -> i64;
     fn write(fd: i32, buf: *u8, len: i64) -> i64;
     fn __error() -> *i32;
@@ -53,6 +58,115 @@ pub(pkg) fn os_ignore_sigpipe() {
 // sys/errno.h: retry only a failed operation interrupted by a signal.
 // A positive short count is progress, even with a stale errno.
 const eintr: i32 = 4;
+
+// sys/syslimits.h and sys/fcntl.h. O_RDONLY is zero. PATH_MAX includes
+// the terminating NUL. Keep these details out of std.fs.
+const path_max: i64 = 1024;
+const at_fdcwd: i32 = -2;
+const o_cloexec: i32 = 0x01000000;
+const o_directory: i32 = 0x00100000;
+const o_nofollow: i32 = 0x00000100;
+const o_nofollow_any: i32 = 0x20000000;
+const o_resolve_beneath: i32 = 0x00001000;
+const f_dupfd_cloexec: i32 = 67;
+
+// The harness passes a trusted directory path. All subsequent test opens
+// resolve from its descriptor. Reject parent components even when they
+// could resolve within the tree. The kernel rejects symlinks at any depth.
+fn confined(path: []u8) -> bool {
+    if path[0] == '/' {
+        return false;
+    }
+    var start: i64 = 0;
+    for i in 0..=path.len {
+        if i == path.len || path[i] == '/' {
+            if i - start == 2 && path[start] == '.' && path[start + 1] == '.' {
+                return false;
+            }
+            start = i + 1;
+        }
+    }
+    return true;
+}
+
+// sys/errno.h: ENOENT, ENOTDIR; EPERM, EACCES, ELOOP, ENOTCAPABLE;
+// ENAMETOOLONG. Preserve the other failures as a portable fallback.
+fn open_error(errno: i32) -> OpenErr {
+    match errno {
+        2 | 20 => { return .not_found; }
+        1 | 13 | 62 | 107 => { return .denied; }
+        63 => { return .too_long; }
+        else => { return .failed; }
+    }
+}
+
+// A closed standard stream can leave a free slot below 3. A file must
+// never become visible through a borrowed stream like env.stdin.
+fn file_descriptor(fd: i32) -> i32 ! OpenErr {
+    let first_file: i32 = 3;
+    if fd >= first_file {
+        return fd;
+    }
+    defer { _ = os_close(fd); }
+    unsafe("duplicate our live fd into an unused slot above the standard streams") {
+        loop {
+            let duplicate = fcntl(fd, f_dupfd_cloexec, first_file);
+            if duplicate >= 0 {
+                return duplicate;
+            }
+            let err = __error().*;
+            if err != eintr {
+                fail open_error(err);
+            }
+        }
+    }
+}
+
+pub(pkg) fn os_open(path: []u8, root: ?i32, directory: bool) -> i32 ! OpenErr {
+    if path.len == 0 {
+        fail .invalid_path;
+    }
+    if path.len >= path_max {
+        fail .too_long;
+    }
+    var name: [path_max]u8 = @zero;
+    for i in 0..path.len {
+        if path[i] == 0 {
+            fail .invalid_path;
+        }
+        name[i] = path[i];
+    }
+    var flags = o_cloexec;
+    if directory {
+        flags |= o_directory | o_nofollow;
+    }
+    if let .some(_) = root {
+        if !confined(path) {
+            fail .denied;
+        }
+        flags |= o_nofollow_any | o_resolve_beneath;
+    }
+    let dir = root orelse at_fdcwd;
+    unsafe("name is NUL terminated, flags never create a file, and errno belongs to this thread") {
+        loop {
+            let fd = openat(dir, &name[0] as *u8, flags);
+            if fd >= 0 {
+                return try file_descriptor(fd);
+            }
+            let err = __error().*;
+            if err != eintr {
+                fail open_error(err);
+            }
+        }
+    }
+}
+
+// Never retry close: on error the descriptor number may already be free.
+pub(pkg) fn os_close(fd: i32) -> bool {
+    unsafe("the caller relinquishes this descriptor exactly once") {
+        return close(fd) == 0;
+    }
+}
 
 // Darwin rejects counts larger than INT_MAX.
 fn io_count(len: i64) -> i64 {

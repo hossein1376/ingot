@@ -401,3 +401,22 @@ fn a_static_with_interior_mutability_is_a_writable_global() {
     assert!(writable[0].contains("align 8"), "{writable:?}");
     assert!(!writable[0].contains("unnamed_addr"), "{writable:?}");
 }
+
+#[test]
+fn variadic_calls_name_the_fixed_prefix_even_when_either_half_is_empty() {
+    let ir = ir_of("variadic.ingot");
+    assert!(ir.contains("declare i32 @probe(i32, ...)"));
+    assert!(ir.contains("declare void @tail(...)"));
+    let calls = ir
+        .lines()
+        .filter(|l| l.contains("call i32 (i32, ...) @probe("))
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(!calls[0].split("@probe(").nth(1).unwrap().contains(','));
+    assert!(
+        calls[1].contains(", i32 ")
+            && calls[1].contains(", double ")
+            && calls[1].contains(", ptr ")
+    );
+    assert!(ir.contains("call void (...) @tail(i64 "));
+}

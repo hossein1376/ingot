@@ -27,6 +27,7 @@ borrows/closure_last_call_releases.ingot
 borrows/container_keeps_borrow.ingot
 borrows/disjoint_fields.ingot
 borrows/disjoint_fields_through_param.ingot
+borrows/file_reader.ingot
 borrows/forget_while_borrowed.ingot
 borrows/growing_while_sliced.ingot
 borrows/last_use_ends_borrow.ingot
@@ -345,6 +346,7 @@ decls/type_size_above_limit_in_body.ingot
 decls/unknown_abi.ingot
 decls/unknown_associated_path.ingot
 decls/unknown_associated_type.ingot
+decls/variadic_scalars.ingot
 decls/wrong_type_argument_count.ingot
 errors/catch_not_result.ingot
 errors/defer_break.ingot
@@ -492,6 +494,7 @@ names/duplicate_test_name.ingot
 names/fieldless_pattern_other_module/main.ingot
 names/fieldless_permit_own_module/main.ingot
 names/fieldless_token_consumed.ingot
+names/file_construction.ingot
 names/impl_for_ref/main.ingot
 names/impl_for_ref_type_parameter.ingot
 names/impl_for_ref_wrong_module/main.ingot
@@ -504,6 +507,7 @@ names/private_field_rest/main.ingot
 names/private_item/main.ingot
 names/pub_pkg/main.ingot
 names/qualify_name/main.ingot
+names/runtime_entries.ingot
 names/shadowing.ingot
 names/shadowing_nested.ingot
 names/test_env_captured.ingot
@@ -570,6 +574,8 @@ ownership/discard_result.ingot
 ownership/enum_payload_not_consumed.ingot
 ownership/errdefer_hands_off.ingot
 ownership/fallible_results_consumed.ingot
+ownership/file_handle.ingot
+ownership/file_transfer.ingot
 ownership/fnmut_capture_move.ingot
 ownership/for_moves_array.ingot
 ownership/forget.ingot

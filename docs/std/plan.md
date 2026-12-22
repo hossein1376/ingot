@@ -16,8 +16,9 @@ The following modules have implementations.
 | [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
 | [io](../../std/io.ingot) | Synchronous standard streams through `Reader.read` and `Writer.write_all` |
+| [fs](fs.md) | Read-only byte paths, linear files, borrowed readers and isolated test directories |
 
-Timers, reusable buffered stream wrappers, file access and sockets remain open.
+Timers, reusable buffered stream wrappers, file writes and sockets remain open.
 
 ### Standard input
 
@@ -104,10 +105,10 @@ and structural value, and the compile-time format string. Needs `std.io` for the
 writer and error, `std.text` for number printing, and the compiler's checked format
 string. The `Format` interface is built in and cannot move.
 
-**`std.fs`.** Files, directories, metadata, memory mapping and paths. Needs `std.sys`,
-`std.io`, `std.mem` and `std.time`; `Fs` is the capability already in `Env`. Paths are
-`[]u8`, `/` works everywhere, and Windows converts at the boundary with WTF-8. No
-language gap.
+**`std.fs`.** [Read-only files](fs.md) use the `Fs` capability in `Env`.
+File writes, directory iteration, metadata and memory mapping remain open.
+The portable design keeps paths as `[]u8` and accepts `/` everywhere.
+Windows will convert at the OS boundary with WTF-8.
 
 **`std.net`.** TCP and UDP sockets, addresses and listeners. Needs `std.sys`, `std.io`,
 `std.mem` and `std.time`. `Net` is the capability in `Env`; the public address type is

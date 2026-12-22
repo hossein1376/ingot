@@ -104,7 +104,7 @@ fn capability_types_have_no_public_field() {
     for (file, names) in [
         ("main.ingot", &["Vars"][..]),
         ("mem.ingot", &["Heap", "Vm"]),
-        ("fs.ingot", &["Fs"]),
+        ("fs.ingot", &["Fs", "File"]),
         ("net.ingot", &["Net"]),
         ("time.ingot", &["Clock"]),
         ("rand.ingot", &["Rand"]),
@@ -166,8 +166,8 @@ fn capability_constructors_are_package_private() {
     // is a real module since R1b (allocators, arenas, `Box`, the bulk operations), so
     // neither is in this list: their bodies are what the `test` blocks of `std` check.
     // `task.ingot` has real bodies since R2b (`Scope`, `Task.join`), checked the same way.
-    // The capability modules add one `pub(pkg) fn init` each, which `rt.start` uses to
-    // build `Env` (docs/std/env.md). `io.ingot` also exposes read and write_all. `testing.ingot`
+    // Only std may construct capabilities and wrap or close raw descriptors.
+    // Clients open paths through Fs and close the resulting linear File. `testing.ingot`
     // (B3) has constructors that take their parts, and a private `unit` that gives the
     // `void` value of `TestEnv`'s private field; nothing else.
     for file in [
@@ -196,14 +196,19 @@ fn capability_constructors_are_package_private() {
             }
         }
         let allowed = |f: &&ingot_syntax::ast::FnDecl| {
-            if file == "io.ingot" {
-                (f.name == "init" && f.mods.pkg && !f.mods.public)
+            let internal = f.mods.pkg && !f.mods.public;
+            if file == "fs.ingot" {
+                (matches!(f.name.as_str(), "init" | "rooted") && internal)
+                    || (matches!(f.name.as_str(), "open" | "read" | "reader" | "close")
+                        && f.mods.public)
+            } else if file == "io.ingot" {
+                (matches!(f.name.as_str(), "init" | "from_fd" | "close") && internal)
                     || (matches!(f.name.as_str(), "read" | "write_all") && f.mods.public)
             } else if file == "testing.ingot" {
-                (f.name == "init" && f.mods.pkg && !f.mods.public)
+                (f.name == "init" && internal)
                     || (f.name == "unit" && !f.mods.pkg && !f.mods.public && f.params.is_empty())
             } else {
-                f.name == "init" && f.mods.pkg && !f.mods.public && f.params.is_empty()
+                f.name == "init" && internal && f.params.is_empty()
             }
         };
         assert!(

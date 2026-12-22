@@ -6795,9 +6795,6 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 }
             })
             .collect();
-        if sig.variadic && args.len() > params.len() {
-            return self.cg.ni("variadic extern calls (B2)");
-        }
         let ret = if external {
             sig.ret
         } else {
@@ -6844,13 +6841,21 @@ impl<'a, 'p> FnGen<'a, 'p> {
         } else {
             self.lower_call_args(&params, args)?
         };
-        self.emit_call(
-            &global_ref(symbol),
-            &ret_abi,
-            &mut abi_types,
-            &mut values,
-            dest,
-        )?;
+        let mut callee = global_ref(symbol);
+        if sig.variadic {
+            // LLVM needs the explicit fixed prefix to select the C varargs
+            // ABI (on Darwin arm64 the extra arguments go on the stack).
+            // E1602 already requires C-promoted scalars for that suffix.
+            let mut fixed = abi_types.clone();
+            fixed.push("...".to_string());
+            callee = format!("({}) {callee}", fixed.join(", "));
+            for op in &args[params.len()..] {
+                let (v, ll) = self.value(op)?;
+                abi_types.push(ll);
+                values.push(v);
+            }
+        }
+        self.emit_call(&callee, &ret_abi, &mut abi_types, &mut values, dest)?;
         self.emit(format!("br label %{}", self.label_of(next)));
         Ok(())
     }
@@ -7326,9 +7331,11 @@ impl<'p> Codegen<'p> {
                 params_ll.push(self.llvm_ty(p.ty)?);
             }
             let noreturn = sig.ret == self.program.decls.types.never;
-            let variadic = if sig.variadic { ", ..." } else { "" };
+            if sig.variadic {
+                params_ll.push("...".to_string());
+            }
             let decl = format!(
-                "declare {ret_ll} {}({}{variadic}){} nounwind",
+                "declare {ret_ll} {}({}){} nounwind",
                 global_ref(&symbol),
                 params_ll.join(", "),
                 if noreturn { " noreturn" } else { "" }

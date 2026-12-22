@@ -628,6 +628,50 @@ fn expect_filter(run: Output, code: i32, out: &[u8], err: &str) {
     assert_eq!(run.stdout, out);
 }
 
+#[test]
+fn fs_reads_byte_paths_and_shares_position_with_a_borrowed_reader() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fs_read");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("fs-read");
+    let exe = dir.join("fs-read");
+    let name = "café input";
+    let bytes: Vec<u8> = (0..=255).cycle().take(8193).collect();
+    fs::write(dir.join(name), &bytes).unwrap();
+    fs::write(dir.join("empty"), []).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(name, dir.join("link")).unwrap();
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        let run = |path: &Path| {
+            Command::new(&exe)
+                .current_dir(&dir)
+                .arg(path)
+                .output()
+                .unwrap()
+        };
+        expect_filter(run(Path::new(name)), 0, &bytes, "");
+        expect_filter(run(&dir.join(name)), 0, &bytes, "");
+        #[cfg(unix)]
+        expect_filter(run(Path::new("link")), 0, &bytes, "");
+        expect_filter(run(Path::new("empty")), 0, b"", "");
+        expect_filter(run(Path::new("")), 1, b"", "");
+        expect_filter(run(Path::new(&"x".repeat(1024))), 2, b"", "");
+        expect_filter(run(Path::new("missing")), 3, b"", "");
+        assert!(!dir.join("missing").exists());
+        expect_filter(run(Path::new("empty/child")), 3, b"", "");
+        expect_filter(run(Path::new(".")), 6, b"", "");
+        let closed = Command::new(&exe)
+            .current_dir(&dir)
+            .args([name, "close-stdin"])
+            .output()
+            .unwrap();
+        expect_filter(closed, 0, &bytes, "");
+        assert_eq!(fs::read(dir.join(name)).unwrap(), bytes);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 // These filters accept stdin with no arguments or a single dash.
 fn check_filter_errors(name: &str, exe: &Path, dir: &Path, file: &Path) {
     // Invalid arguments must win even when reading stdin would fail.

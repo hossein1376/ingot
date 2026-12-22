@@ -738,6 +738,72 @@ fn a_seed_that_is_not_a_number_is_a_named_failure() {
 
 // -------------------------------------------------------------------- the temporary directory
 
+#[cfg(unix)]
+#[test]
+fn fs_uses_the_test_directory_and_rejects_symlinks_at_any_depth() {
+    use std::os::unix::fs::symlink;
+
+    let dir = scratch("rooted");
+    write(&dir, "ingot.toml", "name = \"rooted\"\n");
+    write(&dir, "outside", "ambient");
+    let root = dir.join("root");
+    write(&root, "sub/input", "inside");
+    symlink("root", dir.join("root-link")).unwrap();
+    symlink("../outside", root.join("leaf")).unwrap();
+    symlink("..", root.join("via")).unwrap();
+    symlink("sub/input", root.join("alias")).unwrap();
+    write(
+        &dir,
+        "main.ingot",
+        r#"import std.mem.eq;
+
+test "empty root" {
+    match @test_env().env.fs.open("outside") {
+        .err(.not_found) => {}
+        else => { @panic("opened the working directory's file"); }
+    }
+}
+
+test "populated root" {
+    let t = @test_env();
+    let fs = t.env.fs;
+    for path in [5][]u8.{ t.dir, "sub/../../outside", "leaf", "via/outside", "alias" } {
+        match fs.open(path) {
+            .err(.denied) => {}
+            else => { @panic("unsafe test path"); }
+        }
+    }
+    let file = try fs.open("sub/./input");
+    defer { file.close() catch _ => { @panic("close"); }; }
+    var buf: [8]u8 = @zero;
+    let n = try file.read(&mut buf[..]);
+    @assert(eq(&buf[..n], "inside"));
+}
+"#,
+    );
+    for opt in BOTH {
+        let run = ingot_test(&dir, &["--filter", "empty root"], opt);
+        assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+        assert_eq!(run.tests().len(), 1);
+        // Supply a prepared root through the same entry point as the harness.
+        let run_with_root = |path: &Path| {
+            Command::new(dir.join("target/ingot/rooted-test"))
+                .current_dir(&dir)
+                .arg("1")
+                .arg(path)
+                .output()
+                .unwrap()
+        };
+        let output = run_with_root(&root);
+        assert!(output.status.success(), "{output:?}");
+        for invalid in ["missing", "outside", "root-link"] {
+            let output = run_with_root(&dir.join(invalid));
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 const TMPDIRS: &str = r#"import std.testing;
 
 extern "c" {
@@ -1396,10 +1462,10 @@ pub fn main(env: &Env) {
     );
 }
 
-// Replace one syscall in an isolated std copy. EINTR, short transfers
+// Replace syscall sites in an isolated std copy. EINTR, short transfers
 // and zero progress are otherwise timing- and OS-dependent.
-fn scripted_io(op: &str, script: &str) -> (PathBuf, PathBuf) {
-    let dir = scratch(op);
+fn scripted_io(sites: &[(&str, &str)], script: &str) -> (PathBuf, PathBuf) {
+    let dir = scratch(sites[0].1);
     let std = dir.join("std");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
     for sub in ["", "sys"] {
@@ -1412,12 +1478,12 @@ fn scripted_io(op: &str, script: &str) -> (PathBuf, PathBuf) {
         }
     }
     let os = std.join("sys/macos.ingot");
-    let original = fs::read_to_string(&os).unwrap();
-    let calls = original.replace(
-        &format!("let n = {op}("),
-        &format!("let n = scripted_{op}("),
-    );
-    assert_ne!(original, calls);
+    let mut calls = fs::read_to_string(&os).unwrap();
+    for (prefix, op) in sites {
+        let site = format!("{prefix}{op}(");
+        assert!(calls.contains(&site), "missing {site}");
+        calls = calls.replace(&site, &format!("{prefix}scripted_{op}("));
+    }
     fs::write(os, format!("import std.sync.Atomic;\n{calls}{script}")).unwrap();
     let app = dir.join("app");
     write(&app, "ingot.toml", "name = \"prog\"\n");
@@ -1451,7 +1517,7 @@ fn scripted_write(fd: i32, buf: *u8, len: i64) -> i64 {
     }
 }
 "#;
-    let (std, app) = scripted_io("write", script);
+    let (std, app) = scripted_io(&[("let n = ", "write")], script);
     write(
         &app,
         "main.ingot",
@@ -1489,7 +1555,7 @@ pub fn main(env: &Env) -> u8 {
 fn stdin_retries_interruption_and_returns_one_raw_prefix() {
     use std::io::Write;
     let (std, app) = scripted_io(
-        "read",
+        &[("let n = ", "read")],
         r#"
 static calls: Atomic[i64] = Atomic[i64].init(0);
 
@@ -1551,6 +1617,68 @@ pub fn main(env: &Env) -> void ! ReadErr {
             .unwrap();
         assert!(run.status.success(), "{run:?}");
     }
+}
+
+#[test]
+fn fs_retries_interrupted_open_but_never_retries_close() {
+    let (std, app) = scripted_io(
+        &[("let fd = ", "openat"), ("return ", "close")],
+        r#"
+static calls: Atomic[i64] = Atomic[i64].init(0);
+
+unsafe fn scripted_openat(dir: i32, path: *u8, flags: i32) -> i32 {
+    @assert(dir == -2 && flags == 0x01000000);
+    let step = calls.add(1, .relaxed);
+    unsafe("the runtime provides a PATH_MAX array and this thread owns errno") {
+        let name: []u8 = @slice_from_raw(path, 1024);
+        @assert(name[0] == 255 && name[1022] == 255 && name[1023] == 0);
+        if step == 1 { return 42; }
+        @assert(step == 0 || step == 3);
+        let errno = __error() as *mut i32;
+        errno.* = if step == 0 { 4 } else { 13 };
+        return -1;
+    }
+}
+
+unsafe fn scripted_close(fd: i32) -> i32 {
+    @assert(fd == 42 && calls.add(1, .relaxed) == 2);
+    unsafe("this thread owns errno") {
+        let errno = __error() as *mut i32;
+        errno.* = 4;
+    }
+    return -1;
+}
+"#,
+    );
+    write(
+        &app,
+        "main.ingot",
+        r#"import std.Env;
+
+pub fn main(env: &Env) {
+    var path: [1023]u8 = @zero;
+    for i in 0..path.len { path[i] = 255; }
+    let file = env.fs.open(&path[..]) catch _ => { @panic("open"); };
+    match file.close() {
+        .err(.failed) => {}
+        else => { @panic("expected close failure"); }
+    }
+    match env.fs.open(&path[..]) {
+        .err(.denied) => {}
+        else => { @panic("expected permission error"); }
+    }
+}
+"#,
+    );
+    for args in [&["build", "--fast"][..], &["build"][..]] {
+        let build = command(args, &app).env("INGOT_STD", &std).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let run = Command::new(app.join("target/ingot/prog"))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+    }
+    fs::remove_dir_all(app.parent().unwrap()).unwrap();
 }
 
 #[test]

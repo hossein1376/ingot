@@ -1,0 +1,16 @@
+//! expect: reject
+//! section: 4.2, 10, 35
+
+import std.fs.File;
+
+fn make() -> File {
+    return @zero; //~ E0315
+}
+
+fn forge(raw: u64) -> File {
+    return @bits(File, raw); //~ E0315
+}
+
+fn unpack(file: File) {
+    let File.{ .. } = file; //~ E0307
+}

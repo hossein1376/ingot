@@ -13,8 +13,8 @@ errors and data races are compile errors, and bugs such as
 an out-of-range index or an integer overflow are deterministic traps. Parallelism is
 part of the language.
 
-The example below shows the language design. It still needs `std.simd` and file
-reading. For runnable examples, see
+The example below shows the language design. It still needs `std.simd` and
+`fs.read_all`. For runnable examples, see
 [the word counter](conformance/programs/arena_list.ingot),
 [the JSON formatter](examples/jsonfmt/main.ingot),
 [the line counter](examples/linefreq/main.ingot),
@@ -121,7 +121,10 @@ diagnostics with fixes, cost and API reports, queries and an LSP adapter. See
 [COMPILER.md](COMPILER.md#steps) for the milestones and [LSP.md](LSP.md) for
 editor coverage.
 
-The M4 runtime supports synchronous standard input, output and error.
+The M4 runtime supports synchronous standard input, output, error and
+[read-only files](docs/std/fs.md). `env.fs.open(path)` takes a byte slice
+and returns a linear `File`. Its borrowed reader shares the file position
+and uses the same interface as standard input.
 `env.stdin.read(&mut buf[..])` returns `i64 ! std.io.ReadErr`. The
 [reader](docs/std/plan.md#standard-input) can fill part of the buffer.
 With a nonempty buffer, zero means end of input.
@@ -136,9 +139,9 @@ The M4 back end supports [vector arithmetic and reductions](conformance/simd/ari
 and [zero-filled tail loads](conformance/simd/load_tail.ingot). Kernels
 can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
 masked dispatch and reductions. Remaining work includes explicit vector stores
-and indexed memory builtins, the full C ABI, file and network I/O, additional
+and indexed memory builtins, the full C ABI, file writes, networking, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **812 cases**.
+contains all **818 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.

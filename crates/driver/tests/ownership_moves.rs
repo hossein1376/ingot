@@ -1179,6 +1179,48 @@ fn f() -> i64 {
 }
 
 #[test]
+fn e1003_lists_fallible_close_without_swallowing_its_error() {
+    expect(
+        "fallible_close",
+        "\
+import std.fs.Fs;
+import std.fs.OpenErr;
+
+fn leak(fs: &Fs, path: []u8) -> void ! OpenErr {
+    let f = try fs.open(path);
+}
+",
+        &["E1003 `f` is not consumed; consuming functions: close `f` scope_end=`}`"],
+    );
+}
+
+#[test]
+fn e1003_only_counts_infallible_methods_for_automatic_defer() {
+    let src = format!(
+        "{TOKEN}
+enum Error {{ failed }}
+impl Token {{
+    fn commit(self: Token) -> void ! Error {{ self.release(); }}
+    fn inspect(self: &Token) -> i32 {{ return self.id; }}
+    fn send(self: Token, n: i32) -> void ! Error {{ self.release(); }}
+}}
+fn parameter(t: Token) {{}}
+fn local() {{
+    let x = Token.make(1);
+}}
+"
+    );
+    expect(
+        "mixed_consumers",
+        &src,
+        &[
+            "E1003 `t` is not consumed; consuming functions: release, commit `t` scope_end=`}`",
+            "E1003 `x` is not consumed `x` scope_end=`}` fix=`\n    defer { x.release(); }`",
+        ],
+    );
+}
+
+#[test]
 fn an_e1003_fix_follows_the_whole_let() {
     let src = "\
 linear struct Token { id: i32 }

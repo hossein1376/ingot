@@ -1,5 +1,6 @@
-// std.io (spec section 35): the standard streams of Env.
+// std.io (spec section 35) provides synchronous streams for Env and File.
 
+import std.sys.macos.os_close;
 import std.sys.macos.os_read_bytes;
 import std.sys.macos.os_write_bytes;
 
@@ -7,7 +8,7 @@ pub copy enum ReadErr {
     failed,
 }
 
-/// The process owns stdin. Like Writer, this capability is task-local.
+/// A task-local stream borrowed from the process or an open file.
 pub struct Reader {
     fd: i32,
     not_send: [0]*u8,
@@ -15,7 +16,15 @@ pub struct Reader {
 
 impl Reader {
     pub(pkg) fn init() -> Reader {
-        return Reader.{ fd: 0, not_send: [0]*u8.{} };
+        return Reader.from_fd(0);
+    }
+
+    pub(pkg) fn from_fd(fd: i32) -> Reader {
+        return Reader.{ fd: fd, not_send: [0]*u8.{} };
+    }
+
+    pub(pkg) fn close(self: Reader) -> bool {
+        return os_close(self.fd);
     }
 
     /// Read into the start of buf. A positive count can be short. Zero

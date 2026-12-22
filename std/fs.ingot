@@ -1,9 +1,111 @@
-// std.fs (spec section 35). A capability type: no public field.
+// Read-only byte paths. Only the runtime constructs a file-system capability.
 
-pub struct Fs {}
+import std.io.ReadErr;
+import std.io.Reader;
+import std.sys.macos.os_open;
+
+pub copy enum OpenErr {
+    invalid_path,
+    too_long,
+    not_found,
+    denied,
+    failed,
+}
+
+pub copy enum CloseErr {
+    failed,
+}
+
+pub struct Fs {
+    root: ?i32,
+}
 
 impl Fs {
     pub(pkg) fn init() -> Fs {
-        return Fs.{};
+        return Fs.{ root: .none };
     }
+
+    pub(pkg) fn rooted(dir: i32) -> Fs {
+        return Fs.{ root: .some(dir) };
+    }
+
+    /// Open for reading without retaining path. Empty paths and embedded
+    /// NULs are invalid. Tests use relative paths inside their temporary
+    /// directory and cannot follow symlinks or traverse parent directories.
+    pub fn open(self: &Fs, path: []u8) -> File ! OpenErr {
+        let fd = try os_open(path, self.root, false);
+        return File.{ input: Reader.from_fd(fd) };
+    }
+}
+
+/// A task-local open file. All reads share the same position.
+pub linear struct File {
+    input: Reader,
+}
+
+impl File {
+    /// Borrow the file's reader until the file is closed.
+    pub fn reader(self: &File) -> &Reader from self {
+        return &self.input;
+    }
+
+    /// Read a prefix, possibly short. Zero denotes EOF or an empty
+    /// buffer. On macOS directories open but nonempty reads fail.
+    pub fn read(self: &File, buf: []mut u8) -> i64 ! ReadErr {
+        return try self.input.read(buf);
+    }
+
+    /// Consume the handle even when the OS reports an error.
+    pub fn close(self: File) -> void ! CloseErr {
+        let File.{ input } = self;
+        if !input.close() {
+            fail .failed;
+        }
+    }
+}
+
+test "fs distinguishes missing, invalid and overlong byte paths" {
+    let fs = @test_env().env.fs;
+    match fs.open("missing") {
+        .err(.not_found) => {}
+        else => { @panic("missing name"); }
+    }
+    match fs.open("") {
+        .err(.invalid_path) => {}
+        else => { @panic("empty name"); }
+    }
+    match fs.open(".\0ignored") {
+        .err(.invalid_path) => {}
+        else => { @panic("embedded NUL"); }
+    }
+    var long: [1024]u8 = @zero;
+    for i in 0..long.len {
+        long[i] = '.';
+    }
+    match fs.open(&long[..]) {
+        .err(.too_long) => {}
+        else => { @panic("overlong path"); }
+    }
+}
+
+test "fs confines tests to relative paths under their temporary directory" {
+    let fs = @test_env().env.fs;
+    let outside = [5][]u8.{ "/", "..", "../sibling", "sub/..", "sub//../x" };
+    for path in outside {
+        match fs.open(path) {
+            .err(.denied) => {}
+            else => { @panic("path outside test root"); }
+        }
+    }
+    let file = try fs.open(".");
+    defer {
+        file.close() catch _ => { @panic("close failed"); };
+    }
+    var bytes = [2]u8.{ 42, 255 };
+    @assert(try file.read(&mut bytes[..0]) == 0);
+    match file.reader().read(&mut bytes[..]) {
+        .err(.failed) => {}
+        else => { @panic("read from directory"); }
+    }
+    @assert(bytes[0] == 42 && bytes[1] == 255);
 }

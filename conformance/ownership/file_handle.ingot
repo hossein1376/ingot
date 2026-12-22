@@ -1,0 +1,43 @@
+//! expect: reject
+//! section: 6.2, 10, 11, 20, 35
+
+import std.fs.File;
+import std.fs.Fs;
+import std.fs.OpenErr;
+import std.io.ReadErr;
+
+fn leak_on_return(fs: &Fs, path: []u8, skip: bool) -> void ! OpenErr {
+    let f = try fs.open(path); //~ E1003
+    if skip {
+        return;
+    }
+    f.close() catch _ => {};
+}
+
+fn leak_on_read_error(f: File, buf: []mut u8) -> i64 ! ReadErr { //~ E1003
+    let n = try f.read(buf);
+    f.close() catch _ => {};
+    return n;
+}
+
+fn sendable[T: Send](v: &T) {}
+fn shareable[T: Sync](v: &T) {}
+
+fn task_local(f: &File) {
+    sendable(f); //~ E0801
+    shareable(f); //~ E0801
+}
+
+fn double_close(f: File) {
+    f.close() catch _ => {};
+    f.close() catch _ => {}; //~ E1001
+}
+
+fn read_after_close(f: File, buf: []mut u8) -> i64 {
+    f.close() catch _ => {};
+    return f.read(buf) catch _ => 0; //~ E1001
+}
+
+fn ignore_close_error(f: File) {
+    _ = f.close(); //~ E0414
+}

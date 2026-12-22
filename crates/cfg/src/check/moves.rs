@@ -268,6 +268,12 @@ struct Leak {
     exits: BTreeSet<(usize, usize)>,
 }
 
+struct ConsumingMethod {
+    name: String,
+    span: Span,
+    fallible: bool,
+}
+
 struct RawDiag {
     code: &'static str,
     message: String,
@@ -1770,12 +1776,16 @@ impl<'a> Cx<'a> {
             return (who, Some(("add the bound `Discard`".to_string(), edit)));
         }
         let candidates = self.consuming_methods(ty);
+        // A fallible method is worth listing, but inserting a call to it
+        // would also require choosing how to handle the error (§10).
+        let mut infallible = candidates.iter().filter(|m| !m.fallible);
         if kind == LocalKind::User
-            && candidates.len() == 1
             && let Some(name) = name
+            && let Some(only) = infallible.next()
+            && infallible.next().is_none()
         {
-            let method = candidates[0].0.clone();
-            let edit = defer_edit(source, span, name, &method);
+            let method = &only.name;
+            let edit = defer_edit(source, span, name, method);
             return (
                 who,
                 Some((format!("insert `defer {{ {name}.{method}(); }}`"), edit)),
@@ -1784,7 +1794,7 @@ impl<'a> Cx<'a> {
         let listed = if candidates.is_empty() {
             "no consuming function".to_string()
         } else {
-            let names: Vec<&str> = candidates.iter().map(|(n, _)| n.as_str()).collect();
+            let names: Vec<&str> = candidates.iter().map(|m| m.name.as_str()).collect();
             format!("consuming functions: {}", names.join(", "))
         };
         (format!("{who}; {listed}"), None)
@@ -1813,11 +1823,10 @@ impl<'a> Cx<'a> {
         })
     }
 
-    /// Inherent methods that take `self` by value, with no other parameter and no
-    /// error type. Sorted by the method name's span, then the name.
-    fn consuming_methods(&mut self, ty: TypeId) -> Vec<(String, Span)> {
+    /// Inherent methods that take only `self` by value, in declaration order.
+    fn consuming_methods(&mut self, ty: TypeId) -> Vec<ConsumingMethod> {
         let matches = self.decls.inherent_impls(ty);
-        let mut raw: Vec<(String, Span, TypeId, ingot_sema::ty::Subst)> = Vec::new();
+        let mut raw = Vec::new();
         for m in &matches {
             let Some(sig) = self.decls.impl_sig(m.impl_def) else {
                 continue;
@@ -1828,18 +1837,23 @@ impl<'a> Cx<'a> {
                 let Some(fn_sig) = self.decls.fn_sig(def) else {
                     continue;
                 };
-                if fn_sig.variadic || fn_sig.error.is_some() || fn_sig.params.len() != 1 {
+                if fn_sig.variadic || fn_sig.params.len() != 1 {
                     continue;
                 }
                 let param = &fn_sig.params[0];
                 if param.name != "self" {
                     continue;
                 }
-                raw.push((name, fn_sig.name_span, param.ty, m.subst.clone()));
+                let method = ConsumingMethod {
+                    name,
+                    span: fn_sig.name_span,
+                    fallible: fn_sig.error.is_some(),
+                };
+                raw.push((method, param.ty, m.subst.clone()));
             }
         }
         let mut out = Vec::new();
-        for (name, span, self_ty, subst) in raw {
+        for (method, self_ty, subst) in raw {
             let self_ty = self.decls.types.subst(self_ty, &subst);
             if self_ty != ty {
                 continue;
@@ -1850,13 +1864,11 @@ impl<'a> Cx<'a> {
             ) {
                 continue;
             }
-            out.push((span.start, span, name));
+            out.push(method);
         }
-        out.sort_by(|a, b| (a.0, a.2.as_str()).cmp(&(b.0, b.2.as_str())));
-        out.dedup_by(|a, b| a.2 == b.2 && a.0 == b.0);
-        out.into_iter()
-            .map(|(_, span, name)| (name, span))
-            .collect()
+        out.sort_by(|a, b| (a.span.start, &a.name).cmp(&(b.span.start, &b.name)));
+        out.dedup_by(|a, b| a.span.start == b.span.start && a.name == b.name);
+        out
     }
 
     fn into_diagnostics(self, source: &Source) -> Vec<Diagnostic> {

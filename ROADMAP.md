@@ -507,6 +507,23 @@ on the M4 Pro, the pipeline took 6–12% longer to encode 32 MiB and 11–12%
 longer to decode. The single worker runs the stages serially. Revisit the
 comparison when the runtime can overlap work.
 
+## `igrep` phase 1. Read-only files
+
+[`std.fs`](docs/std/fs.md) opens a byte path through `env.fs` and returns
+a linear file. The [native client](crates/driver/tests/data/fs_read/main.ingot)
+reads from the file and its borrowed `std.io.Reader` at the same position.
+The [driver tests](crates/driver/tests/test_cmd.rs) check the temporary
+directory boundary, interrupted opens and failed closes.
+
+On M4, `openat` and `fcntl` use the C variadic calling convention. Native
+calls now preserve the fixed parameter types and pass each additional
+[promoted argument](conformance/decls/variadic_scalars.ingot) to LLVM.
+An opened file stays separate from stdin, stdout and stderr even if
+one of those descriptors was closed.
+
+Next, build buffered line reading over `&Reader` so the same fixed-string
+search can later consume files and standard input.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
