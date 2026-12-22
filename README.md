@@ -140,6 +140,8 @@ floats, booleans, byte slices and structured values. They support
 binary, octal and hexadecimal conversions, field widths and alignment
 for integers and byte slices, and zero padding for integers. See [supported formats and
 writer semantics](docs/std/plan.md#standard-output-and-formatting).
+For [buffered output](docs/std/plan.md#buffered-output), `std.io.BufferedWriter`
+uses caller-provided storage and lends an `&Writer` to the same functions.
 
 The M4 back end supports [vector arithmetic and reductions](conformance/simd/arithmetic.ingot),
 [comparisons and masks](conformance/simd/vector_values.ingot), full loads
@@ -148,7 +150,7 @@ can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
 masked dispatch and reductions. Remaining work includes explicit vector stores
 and indexed memory builtins, the full C ABI, file writes, networking, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **829 cases**.
+contains all **832 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.
@@ -374,6 +376,7 @@ target/release/ingot test --opt examples/igrep
 
 The [`hexview` library](packages/hexview/README.md) renders byte offsets,
 hex digits and printable ASCII. One caller-provided row sets the width.
+It accepts [direct or buffered writers](packages/hexview/README.md#buffered-output).
 The [example client](conformance/programs/hexview_client/main.ingot)
 feeds binary data in chunks and writes the result to stderr.
 

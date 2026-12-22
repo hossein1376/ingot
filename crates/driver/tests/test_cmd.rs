@@ -1640,6 +1640,105 @@ pub fn main(env: &Env) -> u8 {
 }
 
 #[test]
+fn buffered_writer_coalesces_formats_and_never_replays_a_partial_flush() {
+    let (std, app) = scripted_io(
+        &[("let n = ", "write")],
+        r#"
+static calls: Atomic[i64] = Atomic[i64].init(0);
+
+fn scripted_write(fd: i32, buf: *u8, len: i64) -> i64 {
+    unsafe("the runtime passes a readable buffer and this thread owns errno") {
+        if fd == 1 {
+            let step = calls.add(1, .relaxed);
+            // Every fragment of the mixed row must arrive in one request.
+            // Interrupt it once, then accept it in two pieces.
+            if step == 0 {
+                @assert(len == 37);
+                let errno = __error() as *mut i32;
+                errno.* = 4;
+                return -1;
+            }
+            if step == 1 {
+                @assert(len == 37);
+                return write(fd, buf, 2);
+            }
+            if step == 2 {
+                @assert(len == 35);
+            } else if step == 3 {
+                // The next buffer fills during zero padding. Only "ab"
+                // reaches the stream before a zero-progress write.
+                @assert(len == 8);
+                return write(fd, buf, 2);
+            } else {
+                @assert(step == 4 && len == 6);
+                return 0;
+            }
+        }
+        return write(fd, buf, len);
+    }
+}
+"#,
+    );
+    write(
+        &app,
+        "main.ingot",
+        r#"
+import std.Env;
+import std.io.BufferedWriter;
+import std.io.WriteErr;
+
+pub fn main(env: &Env) -> void ! WriteErr {
+    var storage: [128]u8 = @zero;
+    let output = BufferedWriter.init(env.stdout, &mut storage[..]);
+    {
+        errdefer { output.discard(); }
+        let writer = output.writer();
+        var raw = [2]u8.{ 'r', 0 };
+        try writer.write_all(&raw[..]);
+        raw[0] = 171;
+        let flags = [2]bool.{ true, false };
+        try @format(output.writer(), "|{:08x}|{:<6X}|{}|{}\n", 31, &raw[..], 1.5, flags);
+        try output.flush();
+        try output.flush();
+    }
+    try output.finish();
+
+    let small = BufferedWriter.init(env.stdout, &mut storage[..8]);
+    let writer = small.writer();
+    match @format(writer, "ab{:08x}END", 31) {
+        .err(.failed) => {}
+        else => { @panic("lost the write error"); }
+    }
+    match small.writer().write_all("x") {
+        .err(.failed) => {}
+        else => { @panic("accepted bytes after failure"); }
+    }
+    match small.flush() {
+        .err(.failed) => {}
+        else => { @panic("lost the flush error"); }
+    }
+    match small.finish() {
+        .err(.failed) => {}
+        else => { @panic("lost the final error"); }
+    }
+    @debug("direct");
+}
+"#,
+    );
+    for args in [&["build", "--fast"][..], &["build"][..]] {
+        let build = command(args, &app).env("INGOT_STD", &std).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let run = Command::new(app.join("target/ingot/prog"))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, b"r\0|0000001f|AB00  |1.5|[true, false]\nab");
+        assert_eq!(run.stderr, b"direct");
+    }
+    fs::remove_dir_all(app.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn formatting_stops_mid_padding_even_at_the_largest_width() {
     let (std, app) = scripted_io(
         &[("let n = ", "write")],

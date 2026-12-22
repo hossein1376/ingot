@@ -1,6 +1,8 @@
 import hexview.View;
 import hexview.ViewErr;
 import std.Env;
+import std.io.BufferedWriter;
+import std.io.Writer;
 import std.text.parse_i64;
 
 // A real write failure can leave part of a row on stdout. Neither operation
@@ -21,17 +23,15 @@ fn failed(view: &mut View, error: ViewErr) -> u8 {
     return 7;
 }
 
-pub fn main(env: &Env) -> u8 {
+fn render(env: &Env, out: &Writer) -> u8 {
     // Cross the eight-digit boundary in a small stream. Read chunks of a
     // different size from the rows and reuse the same input buffer.
     let width = parse_i64(env.args[1]) catch _ => { return 1; };
     var row: [257]u8 = @zero;
     @assert(width > 0 && width <= row.len);
-    var view = View.init_at(
-        env.stdout,
-        &mut row[..width],
-        0xffff_fff0,
-    ) catch _ => { return 2; };
+    var view = View.init_at(out, &mut row[..width], 0xffff_fff0) catch _ => {
+        return 2;
+    };
     var buf: [31]u8 = @zero;
     loop {
         let n = env.stdin.read(&mut buf[..]) catch _ => { return 3; };
@@ -41,5 +41,21 @@ pub fn main(env: &Env) -> u8 {
         view.feed(&buf[..n]) catch e => { return failed(&mut view, e); };
     }
     view.finish() catch e => { return failed(&mut view, e); };
+    return 0;
+}
+
+pub fn main(env: &Env) -> u8 {
+    if env.args.len == 2 {
+        return render(env, env.stdout);
+    }
+    let capacity = parse_i64(env.args[2]) catch _ => { return 1; };
+    var storage: [257]u8 = @zero;
+    let buffer = BufferedWriter.init(env.stdout, &mut storage[..capacity]);
+    let status = render(env, buffer.writer());
+    if status != 0 {
+        buffer.discard();
+        return status;
+    }
+    buffer.finish() catch _ => { return 8; };
     return 0;
 }

@@ -15,10 +15,10 @@ The following modules have implementations.
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex`, `Guard` and [blocking and nonblocking channels](sync.md#6-chant-a) |
 | [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
-| [io](../../std/io.ingot) | Synchronous streams through `Reader.read` and `Writer.write_all`, plus [buffered line reading](#buffered-line-reading) |
+| [io](../../std/io.ingot) | Synchronous streams through `Reader.read` and `Writer.write_all`, [buffered line reading](#buffered-line-reading) and [buffered output](#buffered-output) |
 | [fs](fs.md) | Read-only byte paths, linear files and directories, borrowed readers and entry names, isolated test roots |
 
-Timers, buffered output, file writes and sockets remain open.
+Timers, file writes and sockets remain open.
 
 ### Standard input
 
@@ -88,15 +88,15 @@ close it after releasing the wrapper.
 
 `Env` supplies two distinct handles, `stdout` and `stderr`, each a shared
 borrow of a concrete `std.io.Writer`. The runtime owns both. Safe code outside
-`std` cannot construct a writer or choose a descriptor. Writers are local
-to the task and writes do not retain the input slice.
+`std` can wrap an existing stream but cannot choose a descriptor. Writers
+are local to the task and writes do not retain the input slice.
 
 `writer.write_all(bytes)` takes a `[]u8` and returns `void ! WriteErr`.
-It advances past a positive short write, retries an interrupted call and
-reports `.failed` on zero progress or a system error. Empty input succeeds
-without a system call. There is no hidden buffer or allocation. A failure
-can leave a prefix on the stream, so retrying the whole operation can
-duplicate bytes.
+On a process stream it advances past a positive short write, retries an
+interrupted call and reports `.failed` on zero progress or a system error.
+Empty input succeeds without a system call. There is no hidden buffer or
+allocation. A failure can leave a prefix on the stream, so retrying the
+whole operation can duplicate bytes.
 
 The M4 bootstrap runtime writes synchronously. A blocked write can stall
 the single runtime thread. Parking, deadlines and cancellation belong to
@@ -129,6 +129,60 @@ of structural printing. Pointers, references, function values, `&dyn`,
 closures, `Idx`, vectors and masks also lack native printers. A checked use
 of an unsupported form reports a build error.
 
+### Buffered output
+
+`BufferedWriter.init(out, scratch)` borrows an existing `&Writer` and a
+caller-provided `[]mut u8`. The scratch length sets the capacity. A zero
+capacity forwards each write immediately. No heap allocation is needed.
+
+```ingot
+import std.io.BufferedWriter;
+import std.io.WriteErr;
+import std.io.Writer;
+
+fn report(out: &Writer, bytes: []u8) -> void ! WriteErr {
+    var scratch: [4096]u8 = @zero;
+    let buffer = BufferedWriter.init(out, &mut scratch[..]);
+    {
+        errdefer { buffer.discard(); }
+        let writer = buffer.writer();
+        try writer.write_all("bytes ");
+        try @format(writer, "{:08x}  {:x}\n", bytes.len, bytes);
+    }
+    try buffer.finish();
+}
+```
+
+The inner block limits `errdefer` to operations that leave the buffer
+live on failure. `finish` consumes the buffer even when its flush fails.
+The caller still owns the underlying stream.
+
+All borrows from `buffer.writer()` share the same pending bytes. A full
+buffer forwards its contents to the next writer. When empty it forwards a
+write at least as large as its capacity directly. A successful write
+accepts every input byte, but delivery may be delayed. Newlines do not
+force a flush.
+
+| Operation | Effect |
+|---|---|
+| `buffer.flush()` | Deliver pending bytes through all layers to the stream. Keep the buffer open. |
+| `buffer.finish()` | Flush and consume the buffer. |
+| `buffer.discard()` | Consume the buffer without writing. Bytes already passed to a downstream writer stay there. |
+
+Use `flush` before waiting for input or switching to direct output on the
+same stream. `@debug` always goes directly to stderr. Flushing does not
+guarantee storage durability.
+
+If a downstream write fails, a prefix may already be visible. The buffer
+records the failure. Later calls to `write_all`, `flush` and `finish`
+return `WriteErr.failed` without sending any more bytes. This includes
+empty writes. Consume the buffer once with `finish` or `discard`. A new
+writer cannot determine how much of a failed write reached the destination.
+
+`Writer` can now hold borrows and is a view type. A function returning a
+`Writer` by value needs a `from` clause. Helpers taking `&Writer` work with
+both process streams and buffered streams. See the [`hexview` example](../../packages/hexview/README.md#buffered-output).
+
 ## 1. Modules
 
 **`std.time`.** Designed in `time.md`: `Clock`, `Instant`, `Duration`, `Timestamp` and
@@ -145,8 +199,8 @@ public API above it must not expose those types. It is not designed as one surfa
 up front: each module above it defines the slice it needs, and its items are
 `pub(pkg)`.
 
-**`std.io`.** The synchronous standard streams and line reader are described above.
-Buffered output and task-aware operations remain open. Parking calls need
+**`std.io`.** The synchronous standard streams, line reader and buffered
+writer are described above. Task-aware operations remain open. Parking calls need
 `rt.park`/`rt.wake`, `std.sys`, `std.mem` buffers and `std.time` for deadlines.
 They must report cancellation in a canceled scope.
 

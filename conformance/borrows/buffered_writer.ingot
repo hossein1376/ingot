@@ -1,0 +1,30 @@
+//! expect: reject
+//! section: 10, 12, 13.1, 35
+
+import std.io.BufferedWriter;
+import std.io.Writer;
+
+fn overwrite(out: &Writer) {
+    var scratch: [8]u8 = @zero;
+    let buffer = BufferedWriter.init(out, &mut scratch[..]);
+    scratch[0] = 42; //~ E1101
+    buffer.discard();
+}
+
+fn overlap(out: &Writer) {
+    var scratch: [8]u8 = @zero;
+    let buffer = BufferedWriter.init(out, &mut scratch[..]);
+    buffer.writer().write_all(&scratch[..]) catch _ => {}; //~ E1103
+    buffer.discard();
+}
+
+fn early_finish(buffer: BufferedWriter) {
+    let writer = buffer.writer();
+    buffer.finish() catch _ => {}; //~ E1104
+    writer.write_all("too late") catch _ => {};
+}
+
+fn escape(out: &Writer) -> BufferedWriter from out {
+    var local: [8]u8 = @zero;
+    return BufferedWriter.init(out, &mut local[..]); //~ E1203
+}

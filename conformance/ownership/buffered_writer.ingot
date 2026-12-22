@@ -1,0 +1,27 @@
+//! expect: reject
+//! section: 6.2, 10, 11, 20, 35
+
+import std.io.BufferedWriter;
+import std.io.WriteErr;
+
+fn leak_on_error(buffer: BufferedWriter) -> void ! WriteErr { //~ E1003
+    try buffer.flush();
+    try buffer.finish();
+}
+
+fn retry(buffer: BufferedWriter) {
+    buffer.finish() catch _ => {};
+    buffer.discard(); //~ E1001
+}
+
+fn ignore_error(buffer: BufferedWriter) {
+    _ = buffer.finish(); //~ E0414
+}
+
+fn sendable[T: Send](v: &T) {}
+fn shareable[T: Sync](v: &T) {}
+
+fn task_local(buffer: &BufferedWriter) {
+    sendable(buffer); //~ E0801
+    shareable(buffer); //~ E0801
+}

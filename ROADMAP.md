@@ -590,6 +590,19 @@ keep the scratch row exclusive. [Native tests](crates/driver/tests/cli.rs)
 compare output with a Rust reference across chunk boundaries, check
 delivery before EOF and exercise broken pipes in both `feed` and `finish`.
 
+## `hexview` phase 3. Buffered output
+
+[`std.io.BufferedWriter`](docs/std/plan.md#buffered-output) borrows a
+writer and a caller-supplied buffer. `write_all` and native `@format` share
+the pending bytes through `&Writer`. `flush` and `finish` deliver them
+through any nested buffers. After a write failure the buffer never
+replays a potentially visible prefix.
+
+The [`hexview` client](crates/driver/tests/data/hexview_stream/main.ingot)
+uses the same renderer with direct and buffered output. Tests check
+delivery when the buffer fills, errors delayed until `finish` and
+[short writes during formatting](crates/driver/tests/test_cmd.rs).
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
@@ -645,7 +658,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
 | Runtime (R3–R4) | Add stack configuration, T11, timers, `select` and seeded scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
-| Library (R5) | Add buffered output and the rest of §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
+| Library (R5) | Finish §35 formatting and add file writes. Task-aware file and network I/O also need the runtime's parking support. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 
 ## 0. Design questions to revisit

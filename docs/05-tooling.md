@@ -487,12 +487,21 @@ buffer, zero means EOF. A positive count `n` means the read filled
 makes progress and the caller can read again. A failed read reports
 `ReadErr.failed`. The reader retains no borrow of `buf`.
 
-**Standard output.** `env.stdout` and `env.stderr` are distinct `&std.io.Writer`
-capabilities. `writer.write_all(bytes)` takes a `[]u8` and returns
-`void ! std.io.WriteErr`. It writes the exact bytes, including any zeros.
-An empty write succeeds. A successful return means the whole slice was
-written. On `WriteErr.failed` a prefix may already have been written. The
-writer retains no borrow of the slice.
+**Standard output.** `env.stdout` and `env.stderr` are distinct, unbuffered
+`&std.io.Writer` capabilities. `writer.write_all(bytes)` takes a `[]u8` and
+returns `void ! std.io.WriteErr`. The writer accepts the exact bytes,
+including zeros, and retains no borrow of the input. For a process stream,
+success means the whole slice was written. An empty write succeeds without
+a system call. On `WriteErr.failed` a prefix may already have been written.
+
+**Buffered output.** `std.io.BufferedWriter.init(out, scratch)` borrows
+an `&Writer` and an exclusive `[]mut u8`. Its `writer()` lends an `&Writer`
+for `write_all` and `@format`. Success on that writer can leave bytes pending.
+`flush()` delivers pending bytes through all layers. The linear buffer
+must be consumed by `finish()`, which flushes, or `discard()`, which drops
+only its pending bytes. A failed write or flush makes later writes and
+flushes on that buffer fail without replay. `finish()` consumes the buffer
+even on failure. See [buffered output](std/plan.md#buffered-output).
 
 **Format strings.** `@format(writer, literal, args...)` takes a
 `&std.io.Writer` and returns `void ! std.io.WriteErr`. Evaluate the writer

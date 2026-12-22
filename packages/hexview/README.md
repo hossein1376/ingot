@@ -73,4 +73,36 @@ The caller retains ownership of the writer.
 
 The [external client](../../conformance/programs/hexview_client/main.ingot)
 shows how a pending row survives a move. The [streaming test client](../../crates/driver/tests/data/hexview_stream/main.ingot)
-reads from stdin in chunks independent of the row width.
+reads from stdin in chunks independent of the row width and output capacity.
+
+## Buffered output
+
+Pass `buffer.writer()` to `View.init` to combine small writes. The row
+holds input bytes. The [output buffer](../../docs/std/plan.md#buffered-output)
+holds formatted bytes, so the two need separate storage.
+
+```ingot
+import hexview.View;
+import hexview.ViewErr;
+import std.Env;
+import std.io.BufferedWriter;
+
+pub fn main(env: &Env) -> void ! ViewErr {
+    var output: [4096]u8 = @zero;
+    let buffer = BufferedWriter.init(env.stdout, &mut output[..]);
+    {
+        errdefer { buffer.discard(); }
+        var row: [16]u8 = @zero;
+        var view = try View.init(buffer.writer(), &mut row[..]);
+        try view.feed("Hello, Ingot!\n");
+        try view.finish();
+    }
+    try buffer.finish();
+}
+```
+
+Finish the view first to render any short row. Then finish the writer
+to deliver pending output. A write error can surface at either step.
+Call `buffer.flush()` between feeds if the reader needs to see complete
+rows before supplying more input. Flushing the writer leaves any partial
+input row in the view.

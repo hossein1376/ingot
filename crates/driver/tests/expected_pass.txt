@@ -22,6 +22,7 @@ borrows/borrow_of_slice_temporary.ingot
 borrows/borrow_of_temporary.ingot
 borrows/borrow_outlives_place.ingot
 borrows/borrow_per_iteration.ingot
+borrows/buffered_writer.ingot
 borrows/closure_capture_conflict.ingot
 borrows/closure_last_call_releases.ingot
 borrows/container_keeps_borrow.ingot
@@ -399,6 +400,7 @@ errors/try_void_fallible.ingot
 errors/unhandled_result.fixed.ingot
 errors/unhandled_result.ingot
 errors/unhandled_result_operand.ingot
+format/buffered_writer.ingot
 format/format_bad_spec.ingot
 format/format_count.ingot
 format/format_linear_argument.ingot
@@ -573,6 +575,7 @@ origins/type_parameter_flow_plain.ingot
 origins/type_parameter_flow_view.ingot
 origins/view_of_local.ingot
 ownership/array_element_move.ingot
+ownership/buffered_writer.ingot
 ownership/closure_capture_moves.ingot
 ownership/closure_capture_not_consumed.ingot
 ownership/defer_consumes_after_borrow.ingot

@@ -641,10 +641,17 @@ fn the_standard_library_has_the_properties_the_specification_states() {
     assert_eq!(d.decls.props(vm).copy, Tri::Yes);
     // The streams are task-local. Pass a shareable capability to a task,
     // rather than the whole Env (docs/std/env.md).
-    for name in ["Reader", "Writer"] {
+    for name in ["Reader", "Writer", "BufferedWriter"] {
         let stream = d.adt_of("std.io", name, vec![]);
         let p = d.decls.props(stream);
         assert_eq!((p.send, p.sync), (Tri::No, Tri::No), "{name}");
+        assert_eq!(p.copy, Tri::No, "{name}");
+        if name != "Reader" {
+            assert_eq!(p.view, Tri::Yes, "{name}");
+        }
+        if name == "BufferedWriter" {
+            assert_eq!(p.linear, Tri::Yes);
+        }
     }
     let env = d.adt_of("std", "Env", vec![]);
     let p = d.decls.props(env);

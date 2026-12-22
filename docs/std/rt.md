@@ -127,6 +127,16 @@ lines use standard error. Status 0 means success and 1 means
 any element loop. Later fragments of the same format call receive the
 failure status and skip writing.
 
+The same `?&Writer` calling convention also handles [buffered output](plan.md#buffered-output).
+Each fragment goes through `Writer.write_all`. A buffered writer borrows
+its downstream writer and its scratch slice. A private `Cell[i64]` holds
+the pending length or a negative failure marker. Only the current task
+can use the writer. Submitting bytes runs synchronously without yielding
+or calling user code. Downstream borrows point to previously constructed
+writers, and scratch is never lent back to clients. These constraints
+allow the implementation to mutate the count and the exclusively held
+bytes through a shared `&Writer`.
+
 Generated `Hash` methods use two private runtime entry points.
 `hash_word(state: &mut Hasher, bits: u64, width: i64)` feeds the low
 `width` bytes of a word in little-endian order. The compiler supplies

@@ -108,7 +108,10 @@ fn capability_types_have_no_public_field() {
         ("net.ingot", &["Net"]),
         ("time.ingot", &["Clock"]),
         ("rand.ingot", &["Rand"]),
-        ("io.ingot", &["Reader", "Writer", "LineReader"]),
+        (
+            "io.ingot",
+            &["Reader", "Writer", "LineReader", "BufferedWriter"],
+        ),
         ("gpu.ingot", &["Device"]),
     ] {
         let (_, ast) = module(file);
@@ -210,14 +213,18 @@ fn capability_constructors_are_package_private() {
                     _ => !f.mods.pkg && !f.mods.public,
                 }
             } else if file == "io.ingot" {
-                // A buffered wrapper may be constructed from a borrowed
-                // reader. Only the runtime can create the underlying stream.
+                // Buffered wrappers borrow an existing stream. Only the
+                // runtime can create the underlying reader or writer.
                 match (owner, f.name.as_str()) {
                     (Some("Reader" | "Writer"), "init") | (Some("Reader"), "from_fd" | "close") => {
                         internal
                     }
                     (Some("Reader"), "read")
                     | (Some("Writer"), "write_all")
+                    | (
+                        Some("BufferedWriter"),
+                        "init" | "writer" | "flush" | "finish" | "discard",
+                    )
                     | (Some("LineReader"), "init" | "next" | "deinit") => f.mods.public,
                     _ => !f.mods.pkg && !f.mods.public,
                 }

@@ -148,9 +148,14 @@ row and reuses the input buffer. [Borrow checks](packages/reject_hexview_borrow/
 reject overlapping input and scratch, mutation of a live row, returning
 a view of local storage and use of a moved view.
 
+The [nested output example](format/buffered_writer.ingot) checks flush
+ordering, moves and discard. The [borrow cases](borrows/buffered_writer.ingot)
+protect the scratch slice and live writer aliases. The [ownership cases](ownership/buffered_writer.ingot)
+check task locality and consumption on success and failure.
+
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **829 cases**.
-The determinism check runs `ingot check --json` three times on 786 entries,
+all **832 cases**.
+The determinism check runs `ingot check --json` three times on 789 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -237,7 +242,7 @@ expects `accept`.
 
 ## What is covered
 
-The 829 cases comprise 176 `accept`, 470 `reject`, 117 `run`, 6 `trap` and 60 `cost`.
+The 832 cases comprise 176 `accept`, 472 `reject`, 118 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

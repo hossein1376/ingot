@@ -750,36 +750,58 @@ fn hexview_matches_byte_rows_across_input_boundaries_in_both_pipelines() {
     let bytes: Vec<u8> = (0..=255).cycle().take(1029).collect();
     for fast in [true, false] {
         build_native(&source, &exe, fast);
-        let run = |width: usize, data: &[u8]| {
+        let run = |width: usize, data: &[u8], capacity: Option<usize>| {
             fs::write(&input, data).unwrap();
-            let output = Command::new(&exe)
-                .arg(width.to_string())
-                .stdin(fs::File::open(&input).unwrap())
-                .output()
-                .unwrap();
+            let mut cmd = Command::new(&exe);
+            cmd.arg(width.to_string());
+            if let Some(capacity) = capacity {
+                cmd.arg(capacity.to_string());
+            }
+            let output = cmd.stdin(fs::File::open(&input).unwrap()).output().unwrap();
             expect_filter(output, 0, &reference(data, width), "");
         };
-        run(16, &[]);
+        run(16, &[], None);
+        run(16, &[], Some(64));
         for tail in 0..16 {
-            run(16, &bytes[..32 + tail]);
+            run(16, &bytes[..32 + tail], None);
         }
         for width in [1, 3, 8, 16, 30, 31, 32, 65, 257] {
-            run(width, &bytes);
+            run(width, &bytes, None);
         }
+        // The output buffer can split a field, a line or a multi-row feed.
+        for capacity in [0, 1, 7, 31, 63, 64, 65, 257] {
+            run(16, &bytes, Some(capacity));
+        }
+        run(257, &bytes, Some(17));
         output_before_eof(&exe, &["16"], &bytes[..32], &reference(&bytes[..32], 16));
+        // The first complete line is exactly 63 bytes. Filling the buffer
+        // delivers it without waiting for another write or a final flush.
+        output_before_eof(
+            &exe,
+            &["16", "63"],
+            &bytes[..16],
+            &reference(&bytes[..16], 16),
+        );
 
-        // Fail in finish for a short row and in feed for a complete one.
-        for n in [15, 16] {
+        // Small buffers fail during rendering (7). When the entire row fits
+        // in the buffer, only finishing the writer reports the error (8).
+        for (n, capacity, code) in [
+            (15, None, 7),
+            (16, None, 7),
+            (16, Some("8"), 7),
+            (16, Some("128"), 8),
+        ] {
             fs::write(&input, &bytes[..n]).unwrap();
             let (reader, writer) = std::io::pipe().unwrap();
             drop(reader);
             let output = Command::new(&exe)
                 .arg("16")
+                .args(capacity)
                 .stdin(fs::File::open(&input).unwrap())
                 .stdout(writer)
                 .output()
                 .unwrap();
-            expect_filter(output, 7, b"", "");
+            expect_filter(output, code, b"", "");
         }
     }
     fs::remove_dir_all(dir).unwrap();

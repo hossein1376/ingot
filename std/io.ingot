@@ -6,6 +6,7 @@ import std.mem.Allocator;
 import std.mem.FixedBuf;
 import std.mem.Heap;
 import std.str.Str;
+import std.sync.Cell;
 import std.sys.macos.os_close;
 import std.sys.macos.os_read_bytes;
 import std.sys.macos.os_write_bytes;
@@ -151,20 +152,30 @@ pub copy enum WriteErr {
     failed,
 }
 
-/// A synchronous process stream. The runtime owns the descriptor. As for
-/// std.sync.Guard, a zero-sized marker keeps this capability task-local.
+/// A task-local output stream. The runtime owns the process descriptors.
+/// A BufferedWriter lends the same interface to write_all and @format.
 pub struct Writer {
     fd: i32,
+    buffer: ?Buffer,
     not_send: [0]*u8,
 }
 
 impl Writer {
-    pub(pkg) fn init(fd: i32) -> Writer {
-        return Writer.{ fd: fd, not_send: [0]*u8.{} };
+    pub(pkg) fn init(fd: i32) -> Writer from static {
+        return Writer.{ fd: fd, buffer: .none, not_send: [0]*u8.{} };
     }
 
-    /// Write all bytes, retrying short writes. Does not buffer or allocate.
+    /// Accept all bytes without allocating. Process streams retry short
+    /// writes synchronously. A buffered stream may retain a pending suffix.
     pub fn write_all(self: &Writer, bytes: []u8) -> void ! WriteErr {
+        try self.submit(bytes, false);
+    }
+
+    fn submit(self: &Writer, bytes: []u8, flush: bool) -> void ! WriteErr {
+        if let .some(buf) = &self.buffer {
+            try buf.submit(bytes, flush);
+            return;
+        }
         var at: i64 = 0;
         while at < bytes.len {
             let n = os_write_bytes(self.fd, bytes[at..]);
@@ -172,6 +183,104 @@ impl Writer {
                 fail .failed;
             }
             at += n;
+        }
+    }
+}
+
+/// An opt-in output buffer. Finish explicitly to deliver pending bytes,
+/// or discard to abandon them. There is no implicit final write.
+pub linear struct BufferedWriter {
+    stream: Writer,
+}
+
+impl BufferedWriter {
+    /// Borrow scratch exclusively. A zero-length buffer passes bytes
+    /// through. After any downstream error all operations except discard
+    /// fail without retrying a prefix that may already have been written.
+    pub fn init(
+        out: &Writer,
+        scratch: []mut u8,
+    ) -> BufferedWriter from out, scratch {
+        let buf = Buffer.{
+            out: out,
+            scratch: scratch,
+            used: Cell[i64].init(0),
+        };
+        let stream = Writer.{ fd: -1, buffer: .some(buf), not_send: [0]*u8.{} };
+        return BufferedWriter.{ stream: stream };
+    }
+
+    /// All aliases share one buffer, including calls through @format.
+    pub fn writer(self: &BufferedWriter) -> &Writer from self {
+        return &self.stream;
+    }
+
+    /// Deliver all pending bytes, including any buffered downstream.
+    pub fn flush(self: &BufferedWriter) -> void ! WriteErr {
+        try self.stream.submit("", true);
+    }
+
+    /// Flush and consume the buffer, even on failure.
+    pub fn finish(self: BufferedWriter) -> void ! WriteErr {
+        let BufferedWriter.{ stream } = self;
+        try stream.submit("", true);
+    }
+
+    /// Drop only this layer's pending bytes. Do not touch the downstream.
+    pub fn discard(self: BufferedWriter) {
+        let BufferedWriter.{ stream: _ } = self;
+    }
+}
+
+struct Buffer {
+    out: &Writer,
+    scratch: []mut u8,
+    used: Cell[i64],
+}
+
+impl Buffer {
+    fn submit(self: &Buffer, bytes: []u8, flush: bool) -> void ! WriteErr {
+        // The stream never exposes scratch, calls user code or yields.
+        // Downstream links borrow only older streams, so a write cannot
+        // re-enter this buffer. Only owned bytes and a count are mutated.
+        let (
+            used,
+            buf,
+        ) = unsafe("the task-local writer has exclusive access to its live Cell and scratch bytes for this call") {
+            (
+                @borrow_from_raw(self.used.get()),
+                @slice_from_raw(self.scratch.ptr, self.scratch.len),
+            )
+        };
+        if used.* < 0 {
+            fail .failed;
+        }
+        errdefer { used.* = -1; }
+        var at: i64 = 0;
+        if used.* > 0 {
+            let space = buf.len - used.*;
+            at = if bytes.len < space { bytes.len } else { space };
+            mem.copy(buf[used.*..], bytes[..at]);
+            used.* += at;
+            if used.* == buf.len {
+                try self.out.write_all(buf.shared());
+                used.* = 0;
+            }
+        }
+        // Any remaining input starts with the buffer empty. Forward a
+        // large slice in one call rather than copying it through scratch.
+        if at < bytes.len {
+            let rest = bytes[at..];
+            if rest.len >= buf.len {
+                try self.out.write_all(rest);
+            } else {
+                mem.copy(buf, rest);
+                used.* = rest.len;
+            }
+        }
+        if flush {
+            try self.out.submit(buf.shared()[..used.*], true);
+            used.* = 0;
         }
     }
 }
@@ -304,5 +413,94 @@ test "line reader grows across many refills then reuses capacity" {
         } else {
             @assert(pool.used() == used);
         }
+    }
+}
+
+test "buffered writer aliases share pending bytes with native formatting" {
+    let sink = Writer.init(-1);
+    var storage: [64]u8 = @zero;
+    let buffered = BufferedWriter.init(&sink, &mut storage[1..63]);
+    let a = buffered.writer();
+    let b = buffered.writer();
+    {
+        errdefer { buffered.discard(); }
+        var src = [2]u8.{ 'a', 0 };
+        try a.write_all(&src[..]);
+        src[0] = '!';
+        try @format(b, "{:08x} {:<6X} {}", -10, &src[..], false);
+        try a.write_all("\n");
+    }
+    buffered.discard();
+    let expected = "a\0-000000a 2100   false\n";
+    @assert(mem.eq(&storage[1..1 + expected.len], expected));
+    @assert(storage[0] == 0 && storage[63] == 0);
+}
+
+test "buffered writer forwards full and large writes without flushing downstream" {
+    let sink = Writer.init(-1);
+    var storage: [32]u8 = @zero;
+    let downstream = BufferedWriter.init(&sink, &mut storage[..]);
+    var small: [3]u8 = @zero;
+    let top = BufferedWriter.init(downstream.writer(), &mut small[..]);
+    {
+        errdefer { downstream.discard(); }
+        {
+            errdefer { top.discard(); }
+            let w = top.writer();
+            try w.write_all("ab");
+            try w.write_all("c123456");
+            try w.write_all("!");
+        }
+        top.discard();
+        try downstream.writer().write_all("^");
+    }
+    downstream.discard();
+    @assert(mem.eq(&storage[..10], "abc123456^"));
+}
+
+test "buffered writer flush reaches every layer and write failure is terminal" {
+    let sink = Writer.init(-1);
+    var storage: [16]u8 = @zero;
+    let downstream = BufferedWriter.init(&sink, &mut storage[..]);
+    var small: [4]u8 = @zero;
+    let top = BufferedWriter.init(downstream.writer(), &mut small[..]);
+    {
+        errdefer { downstream.discard(); }
+        errdefer { top.discard(); }
+        try top.flush();
+        try top.writer().write_all("abc");
+    }
+    match top.flush() {
+        .err(.failed) => {}
+        else => { @panic("expected downstream failure"); }
+    }
+    match top.writer().write_all("") {
+        .err(.failed) => {}
+        else => { @panic("accepted data after a write failure"); }
+    }
+    match top.finish() {
+        .err(.failed) => {}
+        else => { @panic("lost a flush error"); }
+    }
+    match downstream.finish() {
+        .err(.failed) => {}
+        else => { @panic("lost the downstream error"); }
+    }
+}
+
+test "buffered writer passes through zero capacity and exact capacity" {
+    let sink = Writer.init(-1);
+    for n in [2]i64.{ 0, 3 } {
+        var scratch: [3]u8 = @zero;
+        let buffered = BufferedWriter.init(&sink, &mut scratch[..n]);
+        match buffered.writer().write_all("abc") {
+            .err(.failed) => {}
+            else => { @panic("full write did not reach the sink"); }
+        }
+        match buffered.flush() {
+            .err(.failed) => {}
+            else => { @panic("lost a write error"); }
+        }
+        buffered.discard();
     }
 }

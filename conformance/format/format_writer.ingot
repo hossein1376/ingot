@@ -9,11 +9,11 @@ fn f(w: &Writer) {
     w.write_all("unhandled"); //~ E0701
 }
 
-fn forge() -> Writer {
+fn forge() -> Writer from static {
     return Writer.init(1); //~ E0306
 }
 
-fn forge_with_value() -> Writer {
+fn forge_with_value() -> Writer from static {
     let make = Writer.init; //~ E0306
     return make(2);
 }

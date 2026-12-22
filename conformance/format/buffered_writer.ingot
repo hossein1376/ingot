@@ -1,0 +1,32 @@
+//! expect: run
+//! stderr: before
+//! stderr: row 0000001f
+//! stderr: flushed
+//! stderr: tail
+//! stderr: finished
+//! section: 10, 11, 12, 13.1, 35
+
+import std.Env;
+import std.io.BufferedWriter;
+import std.io.WriteErr;
+
+pub fn main(env: &Env) -> void ! WriteErr {
+    var a: [64]u8 = @zero;
+    var b: [32]u8 = @zero;
+    let sink = BufferedWriter.init(env.stderr, &mut a[..]);
+    let buffer = BufferedWriter.init(sink.writer(), &mut b[..]);
+    let writer = buffer.writer();
+    writer.write_all("row ") catch _ => { @panic("write"); };
+    @format(writer, "{:08x}\n", 31) catch _ => { @panic("format"); };
+    @debug("before\n");
+    buffer.flush() catch _ => { @panic("flush"); };
+    @debug("flushed\n");
+    writer.write_all("tail\n") catch _ => { @panic("tail"); };
+    let moved = buffer;
+    moved.finish() catch _ => { @panic("finish"); };
+    @debug("finished\n");
+    let other = BufferedWriter.init(sink.writer(), &mut b[..]);
+    other.writer().write_all("discarded") catch _ => { @panic("write"); };
+    other.discard();
+    try sink.finish();
+}

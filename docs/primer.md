@@ -344,6 +344,10 @@ fn split_words(text: []u8, a: &Arena) -> []mut []u8 ! AllocErr from text, a { ..
   that prefix and read again after a positive short read. With a nonempty buffer,
   zero means EOF. `env.stdout.write_all(bytes)` and `@format` return write errors.
   A failed write may already have written part of the output.
+* [`BufferedWriter`](std/plan.md#buffered-output) borrows a writer and mutable
+  scratch space. Pass `buffer.writer()` anywhere an `&Writer` is expected.
+  Use `try buffer.flush()` to deliver pending bytes and keep writing.
+  Consume the buffer with `try buffer.finish()` or `buffer.discard()`.
 
 ## 9. Concurrency
 
