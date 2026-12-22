@@ -1304,7 +1304,7 @@ fn next(n: &mut i64) -> i64 {
 
 pub fn main(env: &Env) -> void ! WriteErr {
     var n: i64 = 0;
-    try @format(writer(env.stderr), ("={{ {} {} {} }}"), n, next(&mut n), next(&mut n));
+    try @format(writer(env.stderr), ("={{ {:02} {:>2} {:<2} }}"), n, next(&mut n), next(&mut n));
     @assert(n == 2);
     let max: u64 = 18446744073709551615;
     let min: i8 = -128;
@@ -1340,7 +1340,7 @@ test "test streams" {
             run.stdout,
             b"{xy -128 18446744073709551615 -9223372036854775808 hi\0}\n"
         );
-        assert_eq!(run.stderr, b"first:1:2={ 0 1 2 }!xz");
+        assert_eq!(run.stderr, b"first:1:2={ 00  1 2  }!xz");
         let ir = fs::read_to_string(dir.join("target/ingot/prog.ll")).unwrap();
         assert!(!ir.contains("std.sys.rt.format_float"));
 
@@ -1453,10 +1453,59 @@ pub fn main(env: &Env) -> void ! f64 {
 }
 
 #[test]
+fn formatting_widths_count_rendered_bytes_and_preserve_complete_values() {
+    let dir = scratch("format-width");
+    write(&dir, "ingot.toml", "name = \"prog\"\n");
+    write(
+        &dir,
+        "main.ingot",
+        r#"
+import std.Env;
+import std.io.WriteErr;
+
+pub fn main(env: &Env) -> void ! WriteErr {
+    let offset: u64 = 31;
+    let data: []u8 = "Hi";
+    try @format(env.stdout, "{:08x}  {:<32x}  |{}|\n", offset, data, data);
+    let min: i64 = -9223372036854775808;
+    let max: u64 = 18446744073709551615;
+    let small: i8 = -128;
+    try @format(env.stdout, "{:067b} {:018X} {:06} {:05o} {:02}\n", min, max, small, -8, 0);
+    var bytes: [65]u8 = @zero;
+    bytes[0] = 171;
+    bytes[64] = 255;
+    try @format(env.stdout, "[{:>133X}]", &mut bytes[..]);
+    try @format(env.stdout, "[{:3x}]\n", &bytes[..2]);
+    try @format(env.stdout, "[{:>4097}][{:<4}]\n", "", "!");
+    @debug("{{{:4}}}[{:>3}][{:2}]\n", "\x00\xff", "é", "long");
+}
+"#,
+    );
+    let expected = format!(
+        "0000001f  {:<32}  |Hi|\n-001{} 00FFFFFFFFFFFFFFFF -00128 -0010 00\n[   AB{}FF][ab00]\n[{}][!   ]\n",
+        "4869",
+        "0".repeat(63),
+        "00".repeat(63),
+        " ".repeat(4097),
+    );
+    for args in [&["build", "--fast"][..], &["build"][..]] {
+        let build = command(args, &dir).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let run = Command::new(dir.join("target/ingot/prog"))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, expected.as_bytes());
+        assert_eq!(run.stderr, b"{\0\xff  }[ \xc3\xa9][long]\n");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn checked_but_unsupported_formats_fail_native_build() {
     let dir = scratch("format-ni");
     write(&dir, "ingot.toml", "name = \"prog\"\n");
-    for args in [r#""{:08x}", 31"#, r#""{:.2}", 1.5"#] {
+    for args in [r#""{:8}", true"#, r#""{:.2}", 1.5"#] {
         write(
             &dir,
             "main.ingot",
@@ -1583,6 +1632,56 @@ pub fn main(env: &Env) -> u8 {
         assert_eq!(run.status.code(), Some(7), "{run:?}");
         assert_eq!(run.stdout, b"abcdexy[tr");
     }
+}
+
+#[test]
+fn formatting_stops_mid_padding_even_at_the_largest_width() {
+    let (std, app) = scripted_io(
+        &[("let n = ", "write")],
+        r#"
+static calls: Atomic[i64] = Atomic[i64].init(0);
+
+fn scripted_write(fd: i32, buf: *u8, len: i64) -> i64 {
+    unsafe("the runtime passes a readable buffer for the requested count") {
+        if fd == 1 {
+            let step = calls.add(1, .relaxed);
+            if step == 0 {
+                @assert(len > 0);
+                return write(fd, buf, 1);
+            }
+            @assert(step == 1);
+            return 0;
+        }
+        return write(fd, buf, len);
+    }
+}
+"#,
+    );
+    write(
+        &app,
+        "main.ingot",
+        r#"
+import std.Env;
+pub fn main(env: &Env) -> u8 {
+    @format(env.stdout, "{:>9223372036854775807X}{:08x}END", "Hi", 31) catch e => {
+        @assert(e == .failed);
+        return 7;
+    };
+    return 0;
+}
+"#,
+    );
+    for args in [&["build", "--fast"][..], &["build"][..]] {
+        let build = command(args, &app).env("INGOT_STD", &std).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let run = Command::new(app.join("target/ingot/prog"))
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(7), "{run:?}");
+        assert_eq!(run.stdout, b" ");
+        assert!(run.stderr.is_empty(), "{run:?}");
+    }
+    fs::remove_dir_all(app.parent().unwrap()).unwrap();
 }
 
 #[test]

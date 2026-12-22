@@ -15,6 +15,7 @@ mod body;
 mod checks;
 pub mod consteval;
 pub mod defs;
+pub mod format;
 pub mod hir;
 mod instance;
 pub mod interp;

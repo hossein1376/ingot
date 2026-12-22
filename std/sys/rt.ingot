@@ -1207,16 +1207,12 @@ fn format_bytes(writer: ?&Writer, bytes: []u8, failed: u8) -> u8 {
 // Sign- or zero-extended integer bits. Negate in unsigned arithmetic so
 // the smallest signed integer also fits. The conversion is zero for
 // decimal, otherwise the ASCII letter from the format string.
-fn format_integer(
-    writer: ?&Writer,
+fn integer_digits(
+    digits: []mut u8,
     bits: u64,
     signed: bool,
     conversion: u8,
-    failed: u8,
-) -> u8 {
-    if failed != 0 {
-        return failed;
-    }
+) -> i64 {
     let negative = signed && @wrap(i64, bits) < 0;
     var magnitude = if negative { 0 -% bits } else { bits };
     let radix: u64 = match conversion {
@@ -1230,8 +1226,6 @@ fn format_integer(
     } else {
         "0123456789abcdef"
     };
-    // A binary i64 minimum needs 64 digits plus a sign.
-    var digits: [65]u8 = @zero;
     var i = digits.len;
     loop {
         i -= 1;
@@ -1245,7 +1239,108 @@ fn format_integer(
         i -= 1;
         digits[i] = '-';
     }
+    return i;
+}
+
+fn format_integer(
+    writer: ?&Writer,
+    bits: u64,
+    signed: bool,
+    conversion: u8,
+    failed: u8,
+) -> u8 {
+    if failed != 0 {
+        return failed;
+    }
+    // A binary i64 minimum needs 64 digits plus a sign.
+    var digits: [65]u8 = @zero;
+    let i = integer_digits(&mut digits[..], bits, signed, conversion);
     return format_bytes(writer, &digits[i..], 0);
+}
+
+// Stream padding in bounded chunks. A very wide field neither allocates
+// its width nor consumes more stack. Stop on the first failed chunk.
+fn format_padding(writer: ?&Writer, count: i64, byte: u8) -> u8 {
+    var buf: [128]u8 = @zero;
+    let n = if count < buf.len { count } else { buf.len };
+    for i in 0..n {
+        buf[i] = byte;
+    }
+    var remaining = count;
+    while remaining > buf.len {
+        if format_bytes(writer, &buf[..], 0) != 0 {
+            return 1;
+        }
+        remaining -= buf.len;
+    }
+    return format_bytes(writer, &buf[..remaining], 0);
+}
+
+fn format_integer_field(
+    writer: ?&Writer,
+    bits: u64,
+    signed: bool,
+    conversion: u8,
+    width: i64,
+    left: bool,
+    zero: bool,
+    failed: u8,
+) -> u8 {
+    if failed != 0 {
+        return failed;
+    }
+    var digits: [65]u8 = @zero;
+    var i = integer_digits(&mut digits[..], bits, signed, conversion);
+    let pad = width - (digits.len - i);
+    if pad <= 0 {
+        return format_bytes(writer, &digits[i..], 0);
+    }
+    if left {
+        if format_bytes(writer, &digits[i..], 0) != 0 {
+            return 1;
+        }
+        return format_padding(writer, pad, ' ');
+    }
+    if zero && digits[i] == '-' {
+        if format_bytes(writer, "-", 0) != 0 {
+            return 1;
+        }
+        i += 1;
+    }
+    let fill: u8 = if zero { '0' } else { ' ' };
+    let status = format_padding(writer, pad, fill);
+    return format_bytes(writer, &digits[i..], status);
+}
+
+fn format_slice_field(
+    writer: ?&Writer,
+    bytes: []u8,
+    conversion: u8,
+    width: i64,
+    left: bool,
+    failed: u8,
+) -> u8 {
+    if failed != 0 {
+        return failed;
+    }
+    // Hex renders twice the length. Subtract twice only if the first
+    // difference is positive, so even a maximal slice cannot overflow.
+    var pad = width - bytes.len;
+    if conversion != 0 && pad > 0 {
+        pad -= bytes.len;
+    }
+    if !left && pad > 0 && format_padding(writer, pad, ' ') != 0 {
+        return 1;
+    }
+    let status = if conversion == 0 {
+        format_bytes(writer, bytes, 0)
+    } else {
+        format_hex(writer, bytes, conversion == 'X', 0)
+    };
+    if left && pad > 0 && status == 0 {
+        return format_padding(writer, pad, ' ');
+    }
+    return status;
 }
 
 // Two hex digits per byte, including leading zeros.

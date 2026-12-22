@@ -1,0 +1,14 @@
+//! expect: run
+//! stderr: 0000001f [4869    ] [  Hi]
+//! stderr: [-0001F] [   -7] [-7   ] [1234]
+//! section: 35
+
+import std.Env;
+import std.io.WriteErr;
+
+pub fn main(env: &Env) -> void ! WriteErr {
+    let offset: u64 = 31;
+    let bytes: []u8 = "Hi";
+    try @format(env.stderr, "{:08x} [{:<8x}] [{:>4}]\n", offset, bytes, bytes);
+    @debug("[{:>06X}] [{:5}] [{:<05}] [{:2}]\n", -31, -7, -7, 1234);
+}

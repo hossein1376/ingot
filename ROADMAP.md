@@ -562,6 +562,21 @@ The [benchmark](packages/igrep/README.md#traversal-benchmark) compares
 recursive search with supplying every file to the same executable. The
 extra work was most visible on trees with many small files.
 
+## `hexview` phase 1. Native field widths
+
+The checker and native back end use one [format-string parser](crates/sema/src/format.rs)
+for `@format` and `@debug`. A row can use `{:08x}` for its byte offset and
+`{:<32x}` for up to 16 bytes of hex digits with spaces after a short row.
+The [runtime](docs/std/rt.md#1-core) emits padding in bounded chunks.
+No allocation depends on the requested width.
+
+The [conformance example](conformance/format/format_width.ingot) checks
+alignment, negative values and minimum widths under both native pipelines.
+[Driver tests](crates/driver/tests/test_cmd.rs) cover the full row, arbitrary
+bytes, integer limits, evaluation order and a failed write during padding.
+The [library plan](docs/std/plan.md#standard-output-and-formatting)
+tracks the remaining native formats.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

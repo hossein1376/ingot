@@ -8,8 +8,10 @@ fn f(x: i64, y: f64, s: []u8) {
     @debug("{:b}", y); //~ E0422
     @debug("{:.2}", x); //~ E0422
     @debug("{:b}", s); //~ E0422
+    @debug("{:08x}", s); //~ E0422
 }
 
 fn g(w: &Writer, y: f64) {
     @format(w, "{:x}", y) catch _ => {}; //~ E0422
+    @format(w, "{:>03}", true) catch _ => {}; //~ E0422
 }

@@ -1,32 +1,10 @@
-//! Format strings of `@debug` and `@format` (spec section 35, E0422).
-//!
-//! The literal is parsed here, once, at compile time: `{}` and `{:spec}` are
-//! placeholders, `{{` and `}}` are literal braces. `spec` is
-//! `[<|>][0][width][.precision][x|X|b|o]`. What a spec part may be used on is the
-//! table of section 35. Every argument is read through a shared borrow, never moved.
+//! Argument counts and type restrictions on @debug and @format (section 35).
 
 use super::Checker;
+use crate::format::{self, Conv, Error, Part, Spec};
 use crate::hir::ExprKind;
 use crate::ty::*;
 use ingot_diag::source::Span;
-
-/// The conversion at the end of a spec.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Conv {
-    HexLower,
-    HexUpper,
-    Binary,
-    Octal,
-}
-
-/// One placeholder of a format string.
-struct Placeholder {
-    /// The span of `{..}` inside the literal.
-    span: Span,
-    zero: bool,
-    precision: bool,
-    conv: Option<Conv>,
-}
 
 impl Checker<'_, '_, '_> {
     /// Check a format string and its arguments. `fmt` is the string literal argument,
@@ -40,7 +18,7 @@ impl Checker<'_, '_, '_> {
     ) -> bool {
         let fmt = self.unparen(fmt);
         let (bytes, span) = match &self.hir.expr(fmt).kind {
-            ExprKind::Str(bytes) => (bytes.clone(), self.span_of(fmt)),
+            ExprKind::Str(bytes) => (bytes.as_slice(), self.span_of(fmt)),
             _ => {
                 let at = self.span_of(fmt);
                 self.err(
@@ -51,10 +29,40 @@ impl Checker<'_, '_, '_> {
                 return false;
             }
         };
-        let placeholders = self.parse_format(&bytes, span, what);
-        let Some(placeholders) = placeholders else {
-            return false;
+        // An escape can make decoded offsets differ from source offsets.
+        // Then point to the whole literal, including its quotes.
+        let text = self.cx.sources.get(self.file).text_of(span);
+        let exact = text.len() == bytes.len() + 2 && &text.as_bytes()[1..text.len() - 1] == bytes;
+        let at = |range: std::ops::Range<usize>| {
+            let base = span.start + 1;
+            if exact {
+                Span::new(base + range.start, base + range.end)
+            } else {
+                span
+            }
         };
+        let mut placeholders = Vec::new();
+        let parts = match format::parse(bytes) {
+            Ok(parts) => parts,
+            Err(e) => {
+                let (range, message) = match e {
+                    Error::Malformed(r) => {
+                        (r, format!("this is not a valid placeholder of `@{what}`"))
+                    }
+                    Error::WidthOverflow(r) => (
+                        r,
+                        format!("the field width of `@{what}` exceeds {}", i64::MAX),
+                    ),
+                };
+                self.err("E0422", message, at(range));
+                return false;
+            }
+        };
+        for part in parts {
+            if let Part::Field { range, spec } = part {
+                placeholders.push((at(range), spec));
+            }
+        }
         if placeholders.len() < args.len() {
             let at = self.span_of(args[placeholders.len()]);
             self.err(
@@ -69,130 +77,27 @@ impl Checker<'_, '_, '_> {
             return false;
         }
         if placeholders.len() > args.len() {
-            for p in &placeholders[args.len()..] {
-                self.err("E0422", "this placeholder has no argument", p.span);
+            for &(span, _) in &placeholders[args.len()..] {
+                self.err("E0422", "this placeholder has no argument", span);
             }
             return false;
         }
         let mut ok = true;
-        for (p, &arg) in placeholders.iter().zip(args) {
+        for ((span, spec), &arg) in placeholders.into_iter().zip(args) {
             let t = self.ty_of(arg);
             // Every argument is read, not consumed (section 35): phase 9 sees a
             // shared borrow, so it is not a move.
             if let Some(info) = self.out.exprs.get_mut(&arg) {
                 info.shared_read = true;
             }
-            if !self.format_spec_ok(p, t, what) {
+            if !self.format_spec_ok(spec, t, span) {
                 ok = false;
             }
         }
         ok
     }
 
-    /// Parse the literal's decoded bytes. `None` after reporting a malformed placeholder.
-    fn parse_format(&mut self, bytes: &[u8], span: Span, what: &str) -> Option<Vec<Placeholder>> {
-        let mut out = Vec::new();
-        let mut i = 0;
-        // The literal's span includes the quotes; the decoded bytes start after the
-        // opening quote. With an escape the decoded offsets are not source offsets, so
-        // a placeholder is then reported at the whole literal.
-        let base = span.start + 1;
-        let text = self.cx.sources.get(self.file).text_of(span);
-        let exact = text.len() == bytes.len() + 2 && &text.as_bytes()[1..text.len() - 1] == bytes;
-        let at = |a: usize, b: usize| if exact { Span::new(a, b) } else { span };
-        while i < bytes.len() {
-            match bytes[i] {
-                b'{' => {
-                    if bytes.get(i + 1) == Some(&b'{') {
-                        i += 2;
-                        continue;
-                    }
-                    let start = i;
-                    i += 1;
-                    if bytes.get(i) == Some(&b'}') {
-                        out.push(Placeholder {
-                            span: at(base + start, base + i + 1),
-                            zero: false,
-                            precision: false,
-                            conv: None,
-                        });
-                        i += 1;
-                        continue;
-                    }
-                    if bytes.get(i) != Some(&b':') {
-                        self.malformed(at(base + start, base + i), what);
-                        return None;
-                    }
-                    i += 1;
-                    if matches!(bytes.get(i), Some(b'<') | Some(b'>')) {
-                        i += 1;
-                    }
-                    let mut zero = false;
-                    if bytes.get(i) == Some(&b'0') {
-                        zero = true;
-                        i += 1;
-                    }
-                    while bytes.get(i).is_some_and(u8::is_ascii_digit) {
-                        i += 1;
-                    }
-                    let mut precision = false;
-                    if bytes.get(i) == Some(&b'.') {
-                        precision = true;
-                        i += 1;
-                        if !bytes.get(i).is_some_and(u8::is_ascii_digit) {
-                            self.malformed(at(base + start, base + i), what);
-                            return None;
-                        }
-                        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
-                            i += 1;
-                        }
-                    }
-                    let conv = match bytes.get(i) {
-                        Some(b'x') => Some(Conv::HexLower),
-                        Some(b'X') => Some(Conv::HexUpper),
-                        Some(b'b') => Some(Conv::Binary),
-                        Some(b'o') => Some(Conv::Octal),
-                        _ => None,
-                    };
-                    if conv.is_some() {
-                        i += 1;
-                    }
-                    if bytes.get(i) != Some(&b'}') {
-                        self.malformed(at(base + start, base + i), what);
-                        return None;
-                    }
-                    out.push(Placeholder {
-                        span: at(base + start, base + i + 1),
-                        zero,
-                        precision,
-                        conv,
-                    });
-                    i += 1;
-                }
-                b'}' => {
-                    if bytes.get(i + 1) == Some(&b'}') {
-                        i += 2;
-                        continue;
-                    }
-                    self.malformed(at(base + i, base + i + 1), what);
-                    return None;
-                }
-                _ => i += 1,
-            }
-        }
-        Some(out)
-    }
-
-    fn malformed(&mut self, at: Span, what: &str) {
-        self.err(
-            "E0422",
-            format!("this is not a valid placeholder of `@{what}`"),
-            at,
-        );
-    }
-
-    /// Whether `p`'s spec parts are allowed on `t` (section 35).
-    fn format_spec_ok(&mut self, p: &Placeholder, t: TypeId, what: &str) -> bool {
+    fn format_spec_ok(&mut self, p: Spec, t: TypeId, span: Span) -> bool {
         if self.is_poison(t) || self.is_never(t) {
             return true;
         }
@@ -226,9 +131,8 @@ impl Checker<'_, '_, '_> {
             self.err(
                 "E0422",
                 format!("`{name}` does not support {part} in a format spec"),
-                p.span,
+                span,
             );
-            let _ = what;
             return false;
         }
         true

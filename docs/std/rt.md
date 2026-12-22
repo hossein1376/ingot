@@ -113,6 +113,14 @@ inside structural values. `format_float` passes the original precision
 and bits to [`std.text`](text.md#decimal-numbers) for finite numbers,
 using a 32-byte stack buffer for the output.
 
+Fields with a positive width use `format_integer_field` or
+`format_slice_field`. Both write padding in chunks of at most 128 bytes
+with constant stack space. The integer helper shares digit conversion
+with `format_integer` and emits a negative sign before any zero padding.
+For hex slices, the slice helper subtracts the input length from the
+width twice, stopping as soon as no padding is needed. This avoids
+overflow from doubling the length of a large input.
+
 The optional writer is present for `@format`. Debug output and error
 lines use standard error. Status 0 means success and 1 means
 `WriteErr.failed`. A failed fragment stops its structural printer, including

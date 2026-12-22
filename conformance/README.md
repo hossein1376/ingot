@@ -44,8 +44,10 @@ The nested payload cases cover
 [overwrites](ownership/linear_overwritten_through_borrow.ingot).
 The `match` cases check [moves and linear cleanup](ownership/match_else.ingot)
 and [borrow conflicts](borrows/match_else.ingot) in `else` arms.
-The [format checks](format/format_specs.ingot) now accept a borrowed
-writer and a handled result. The [negative cases](format/format_writer.ingot)
+The [format checks](format/format_specs.ingot) accept a borrowed
+writer and a handled result. The [field width example](format/format_width.ingot)
+checks the exact bytes emitted by `@format` and `@debug` in both native
+pipelines. The [negative cases](format/format_writer.ingot)
 reject an invalid writer, unhandled write errors and calls to the
 package-private constructor. The [standard input cases](errors/read_stdin.ingot)
 reject direct construction of a reader, an immutable or still-borrowed
@@ -142,8 +144,8 @@ pattern on a fixed allocator while rewriting the candidate buffer.
 pattern and allocator and reject retaining a callback's line slice.
 
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **826 cases**.
-The determinism check runs `ingot check --json` three times on 783 entries,
+all **827 cases**.
+The determinism check runs `ingot check --json` three times on 784 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -230,7 +232,7 @@ expects `accept`.
 
 ## What is covered
 
-The 826 cases comprise 176 `accept`, 469 `reject`, 115 `run`, 6 `trap` and 60 `cost`.
+The 827 cases comprise 176 `accept`, 469 `reject`, 116 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

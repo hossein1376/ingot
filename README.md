@@ -135,8 +135,9 @@ With a nonempty buffer, zero means end of input.
 either source and returns borrowed byte slices with the LF removed.
 `env.stdout.write_all(bytes)` and `@format(env.stdout, "{}\n", n)` both
 return `void ! std.io.WriteErr`. Native `@format` and `@debug` print integers,
-floats, booleans, byte slices and structured values. They also support
-binary, octal and hexadecimal conversions. See [supported formats and
+floats, booleans, byte slices and structured values. They support
+binary, octal and hexadecimal conversions, field widths and alignment
+for integers and byte slices, and zero padding for integers. See [supported formats and
 writer semantics](docs/std/plan.md#standard-output-and-formatting).
 
 The M4 back end supports [vector arithmetic and reductions](conformance/simd/arithmetic.ingot),
@@ -146,7 +147,7 @@ can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
 masked dispatch and reductions. Remaining work includes explicit vector stores
 and indexed memory builtins, the full C ABI, file writes, networking, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **826 cases**.
+contains all **827 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.

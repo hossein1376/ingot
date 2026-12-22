@@ -4,6 +4,7 @@
 
 use super::*;
 use ingot_cfg::{BuiltinArg, PlaceUse};
+use ingot_sema::format::{Alignment, Part, Spec, parse};
 
 impl FnGen<'_, '_> {
     pub(super) fn format_builtin(
@@ -26,48 +27,19 @@ impl FnGen<'_, '_> {
             return Err(BuildError::Internal("missing format literal".into()));
         };
         let mut args = args.iter();
-        let mut literal = Vec::new();
         let mut failed = "0".to_string();
-        let mut bytes = fmt.iter().copied();
-        while let Some(b) = bytes.next() {
-            if !matches!(b, b'{' | b'}') {
-                literal.push(b);
-                continue;
-            }
-            match bytes.next() {
-                Some(next) if next == b => literal.push(b),
-                Some(next) if b == b'{' => {
-                    let conv = match next {
-                        b'}' => 0,
-                        b':' => match bytes.next() {
-                            Some(b'}') => 0,
-                            Some(c @ (b'x' | b'X' | b'b' | b'o')) if bytes.next() == Some(b'}') => {
-                                c
-                            }
-                            _ => {
-                                return self
-                                    .cg
-                                    .ni(format!("alignment, padding or precision in `@{name}`"));
-                            }
-                        },
-                        _ => {
-                            return Err(BuildError::Internal("invalid checked placeholder".into()));
-                        }
-                    };
-                    if !literal.is_empty() {
-                        failed = self.format_literal(&writer, &literal, &failed)?;
-                        literal.clear();
-                    }
+        let parts =
+            parse(fmt).map_err(|_| BuildError::Internal("invalid checked format string".into()))?;
+        for part in parts {
+            failed = match part {
+                Part::Literal(bytes) => self.format_literal(&writer, &bytes, &failed)?,
+                Part::Field { spec, .. } => {
                     let arg = args
                         .next()
                         .ok_or_else(|| BuildError::Internal("missing format argument".into()))?;
-                    failed = self.format_arg(name, &writer, arg, conv, &failed)?;
+                    self.format_arg(name, &writer, arg, spec, &failed)?
                 }
-                _ => return Err(BuildError::Internal("invalid checked format string".into())),
-            }
-        }
-        if !literal.is_empty() {
-            failed = self.format_literal(&writer, &literal, &failed)?;
+            };
         }
         if name == "debug" {
             return Ok(("zeroinitializer".to_string(), "{}".to_string()));
@@ -134,9 +106,14 @@ impl FnGen<'_, '_> {
         name: &str,
         writer: &str,
         arg: &BuiltinArg,
-        conv: u8,
+        spec: Spec,
         failed: &str,
     ) -> Result<String, BuildError> {
+        if spec.precision {
+            return self.cg.ni(format!("precision in `@{name}`"));
+        }
+        let conv = spec.conv.map_or(0, |c| c as u8);
+        let width = spec.width;
         let op = match arg {
             BuiltinArg::Value(op) => op,
             BuiltinArg::Place(p) => &Operand::Place(p.clone(), PlaceUse::Copy),
@@ -145,11 +122,21 @@ impl FnGen<'_, '_> {
         match self.cg.program.decls.types.kind(ty).clone() {
             TyKind::Int(int) => {
                 let value = self.index_i64(op)?;
-                let callee = self.cg.runtime_helper("format_integer")?;
                 let out = self.fresh_tmp();
                 let signed = int.signed();
+                let (helper, field) = if width == 0 {
+                    ("format_integer", String::new())
+                } else {
+                    let left = spec.alignment == Some(Alignment::Left);
+                    let zero = spec.zero && !left;
+                    (
+                        "format_integer_field",
+                        format!(", i64 {width}, i1 {left}, i1 {zero}"),
+                    )
+                };
+                let callee = self.cg.runtime_helper(helper)?;
                 self.emit(format!(
-                    "{out} = call i8 {callee}(ptr {writer}, i64 {value}, i1 {signed}, i8 {conv}, i8 {failed})"
+                    "{out} = call i8 {callee}(ptr {writer}, i64 {value}, i1 {signed}, i8 {conv}{field}, i8 {failed})"
                 ));
                 Ok(out)
             }
@@ -164,6 +151,15 @@ impl FnGen<'_, '_> {
                 let len = self.fresh_tmp();
                 self.emit(format!("{data} = extractvalue {ll} {value}, 0"));
                 self.emit(format!("{len} = extractvalue {ll} {value}, 1"));
+                if width != 0 {
+                    let callee = self.cg.runtime_helper("format_slice_field")?;
+                    let out = self.fresh_tmp();
+                    let left = spec.alignment != Some(Alignment::Right);
+                    self.emit(format!(
+                        "{out} = call i8 {callee}(ptr {writer}, ptr {data}, i64 {len}, i8 {conv}, i64 {width}, i1 {left}, i8 {failed})"
+                    ));
+                    return Ok(out);
+                }
                 if conv == 0 {
                     return self.format_bytes(writer, &data, &len, failed);
                 }
@@ -175,6 +171,10 @@ impl FnGen<'_, '_> {
                 ));
                 Ok(out)
             }
+            _ if spec != Spec::default() => self.cg.ni(format!(
+                "alignment or padding for {} in `@{name}`",
+                self.cg.type_display(ty)
+            )),
             TyKind::Bool
             | TyKind::Float(_)
             | TyKind::Tuple(_)

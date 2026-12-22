@@ -1598,3 +1598,14 @@ fn a_math_builtin_on_a_type_parameter_is_not_implemented() {
     assert_eq!(b.only_codes(), Vec::<String>::new());
     assert!(b.ni().iter().any(|m| m.contains("on a type parameter")));
 }
+
+#[test]
+fn format_width_diagnostics_point_at_the_grouped_literals_field() {
+    for field in ["{:9223372036854775808x}", "{:08x}", "{:<0b}"] {
+        let source = format!("fn f(s: []u8) {{ @debug((\"field {field}\"), s); }}");
+        let b = build(&source);
+        assert_eq!(b.only_codes(), vec!["E0422".to_string()]);
+        let span = b.bodies.diagnostics[0].span;
+        assert_eq!(&source[span.start..span.end], field);
+    }
+}
