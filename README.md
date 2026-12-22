@@ -123,9 +123,11 @@ diagnostics with fixes, cost and API reports, queries and an LSP adapter. See
 editor coverage.
 
 The M4 runtime supports synchronous standard input, output, error and
-[read-only files](docs/std/fs.md). `env.fs.open(path)` takes a byte slice
+[read-only files and directories](docs/std/fs.md). `env.fs.open(path)` takes a byte slice
 and returns a linear `File`. Its borrowed reader shares the file position
 and uses the same interface as standard input.
+`env.fs.open_node(path)` distinguishes regular files, directories and other
+entries. A linear `Dir` lends one entry name at a time.
 `env.stdin.read(&mut buf[..])` returns `i64 ! std.io.ReadErr`. The
 [reader](docs/std/plan.md#standard-input) can fill part of the buffer.
 With a nonempty buffer, zero means end of input.
@@ -144,7 +146,7 @@ can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
 masked dispatch and reductions. Remaining work includes explicit vector stores
 and indexed memory builtins, the full C ABI, file writes, networking, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **823 cases**.
+contains all **826 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.
@@ -350,8 +352,9 @@ target/release/ingot test --opt examples/b64
 ```
 
 The [`igrep` CLI](examples/igrep/main.ingot) searches for a literal byte
-pattern in stdin or named files. Use `-n` for line numbers and `-c` for
-matching line counts. See the [CLI contract](packages/igrep/README.md#command-line-use)
+pattern in stdin or named files. Use `-n` for line numbers, `-c` for matching
+line counts and `-r` to search directory trees. See the [CLI contract](packages/igrep/README.md#command-line-use),
+[traversal benchmark](packages/igrep/README.md#traversal-benchmark)
 and [reusable matcher](packages/igrep/README.md#using-the-library).
 
 ```sh
@@ -360,6 +363,7 @@ printf 'ready\nerror 1\nerror 2' | target/igrep -n error
 # 2:error 1
 # 3:error 2
 target/igrep -c 'pub fn' std/fs.ingot std/io.ingot
+target/igrep -r -n 'open_node' examples/igrep
 target/release/ingot test packages/igrep
 target/release/ingot test --opt packages/igrep
 target/release/ingot test examples/igrep

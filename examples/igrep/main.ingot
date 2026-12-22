@@ -1,13 +1,20 @@
 import igrep.Matcher;
 import igrep.SearchErr;
 import igrep.search;
+import igrep_cli.paths.ListErr;
+import igrep_cli.paths.Paths;
+import igrep_cli.paths.append_children;
+import igrep_cli.paths.needs_slash;
 import std.Env;
 import std.fs.CloseErr;
+import std.fs.Dir;
+import std.fs.File;
 import std.fs.OpenErr;
 import std.io.WriteErr;
 import std.io.Writer;
 import std.mem.Heap;
 import std.mem.eq;
+import std.str.Str;
 
 copy enum Mode {
     lines,
@@ -18,10 +25,12 @@ copy enum Mode {
 copy struct Options {
     mode: Mode,
     pattern: i64,
+    recursive: bool,
 }
 
 fn options(args: [][]u8) -> ?Options {
     var mode: Mode = .lines;
+    var recursive = false;
     var i: i64 = 1;
     while i < args.len {
         let arg = args[i];
@@ -29,7 +38,9 @@ fn options(args: [][]u8) -> ?Options {
             i += 1;
             break;
         }
-        if eq(arg, "-c") {
+        if eq(arg, "-r") {
+            recursive = true;
+        } else if eq(arg, "-c") {
             mode = .count;
         } else if eq(arg, "-n") {
             if mode != .count {
@@ -45,12 +56,13 @@ fn options(args: [][]u8) -> ?Options {
     if i >= args.len {
         return .none;
     }
-    return .some(Options.{ mode: mode, pattern: i });
+    return .some(Options.{ mode: mode, pattern: i, recursive: recursive });
 }
 
 copy enum SourceErr {
     open: from OpenErr,
     close: from CloseErr,
+    list: ListErr,
     search: from SearchErr,
 }
 
@@ -61,6 +73,8 @@ fn diagnostic(e: SourceErr) -> []u8 from static {
         .open(.invalid_path) => { return "invalid path"; }
         .open(.too_long) => { return "path too long"; }
         .open(.failed) => { return "failed to open"; }
+        .list(.read(_)) => { return "failed to read"; }
+        .list(.alloc(_)) => { return "allocation failed"; }
         .close(_) => { return "failed to close"; }
         .search(.line(.read(_))) => { return "failed to read"; }
         .search(.line(.alloc(_))) => { return "allocation failed"; }
@@ -94,8 +108,8 @@ fn scan(
     matcher: &Matcher[Heap],
     mode: Mode,
     name: []u8,
-    stdin: bool,
     multiple: bool,
+    input: ?File,
 ) -> u64 ! SourceErr {
     let out = env.stdout;
     let emit = fn [mode, multiple, out, name](
@@ -111,22 +125,133 @@ fn scan(
         }
     };
     var count: u64 = 0;
-    if stdin {
-        count = try search(matcher, env.stdin, env.heap, emit);
-    } else {
-        let file = try env.fs.open(name);
-        count = search(matcher, file.reader(), env.heap, emit) catch e => {
-            // Keep the first error, especially a fatal write error, even
-            // if closing the file also fails.
-            file.close() catch err => { report(env, name, .close(err)); };
-            fail .search(e);
-        };
-        try file.close();
+    match input {
+        .none => { count = try search(matcher, env.stdin, env.heap, emit); }
+        .some(file) => {
+            count = search(matcher, file.reader(), env.heap, emit) catch e => {
+                // Keep the first error, especially a fatal write error, even
+                // if closing the file also fails.
+                file.close() catch err => { report(env, name, .close(err)); };
+                fail .search(e);
+            };
+            try file.close();
+        }
     }
     if mode == .count {
         try print_count(out, name, multiple, count);
     }
     return count;
+}
+
+// Exit status is sticky on failure, even if a later path matches.
+struct Run {
+    env: &Env,
+    matcher: &Matcher[Heap],
+    mode: Mode,
+    status: u8,
+}
+
+impl Run {
+    fn error(self: &mut Run, name: []u8, e: SourceErr) {
+        report(self.env, name, e);
+        self.status = 2;
+    }
+
+    fn visit(
+        self: &mut Run,
+        name: []u8,
+        multiple: bool,
+        input: ?File,
+    ) -> void ! WriteErr {
+        let count = scan(
+            self.env,
+            self.matcher,
+            self.mode,
+            name,
+            multiple,
+            input,
+        ) catch e => {
+            match e {
+                .search(.write(err)) => { fail err; }
+                else => {
+                    self.error(name, e);
+                    return;
+                }
+            }
+        };
+        if self.status == 1 && count > 0 {
+            self.status = 0;
+        }
+    }
+
+    fn operand(
+        self: &mut Run,
+        path: []u8,
+        multiple: bool,
+        recursive: bool,
+    ) -> void ! WriteErr {
+        if eq(path, "-") {
+            try self.visit("(standard input)", multiple, .none);
+            return;
+        }
+        if !recursive {
+            let file = self.env.fs.open(path) catch e => {
+                self.error(path, .open(e));
+                return;
+            };
+            try self.visit(path, multiple, .some(file));
+            return;
+        }
+        let node = self.env.fs.open_node(path) catch e => {
+            self.error(path, .open(e));
+            return;
+        };
+        match node {
+            .other => {}
+            .file(f) => { try self.visit(path, multiple, .some(f)); }
+            .dir(dir) => { try self.walk(path, dir); }
+        }
+    }
+
+    fn list(self: &mut Run, stack: &mut Paths, name: []u8, dir: &mut Dir) {
+        append_children(self.env.heap, stack, name, dir) catch e => {
+            self.error(name, .list(e));
+        };
+    }
+
+    fn finish(self: &mut Run, name: []u8, dir: Dir) {
+        dir.close() catch e => { self.error(name, .close(e)); };
+    }
+
+    // Keep only the root descriptor open across iterations. Resolve each
+    // pending path beneath that root, refusing symlinks along the way.
+    fn walk(self: &mut Run, path: []u8, owned: Dir) -> void ! WriteErr {
+        var root = owned;
+        defer { self.finish(path, root); }
+        var pending = Paths.init(self.env.heap);
+        defer {
+            pending.deinit_with(fn [](s: Str[Heap]) { s.deinit(); });
+        }
+        let start = path.len + if needs_slash(path) { 1 } else { 0 };
+        self.list(&mut pending, path, &mut root);
+        while let .some(entry) = pending.pop() {
+            defer { entry.deinit(); }
+            let name = entry.bytes();
+            let node = root.open_node(name[start..]) catch e => {
+                self.error(name, .open(e));
+                continue;
+            };
+            match node {
+                .other => {}
+                .file(f) => { try self.visit(name, true, .some(f)); }
+                .dir(child) => {
+                    var dir = child;
+                    self.list(&mut pending, name, &mut dir);
+                    self.finish(name, dir);
+                }
+            }
+        }
+    }
 }
 
 fn fatal(env: &Env, message: []u8) -> u8 {
@@ -136,7 +261,10 @@ fn fatal(env: &Env, message: []u8) -> u8 {
 
 pub fn main(env: &Env) -> u8 {
     let opts = options(env.args) orelse {
-        return fatal(env, "usage: igrep [-n] [-c] [--] PATTERN [FILE ...]\n");
+        return fatal(
+            env,
+            "usage: igrep [-n] [-c] [-r] [--] PATTERN [FILE ...]\n",
+        );
     };
     let pattern = env.args[opts.pattern];
     let matcher = Matcher[Heap].init(pattern, env.heap) catch _ => {
@@ -147,44 +275,25 @@ pub fn main(env: &Env) -> u8 {
     let implicit = [1][]u8.{ "-" };
     let paths = env.args[opts.pattern + 1..];
     let inputs = if paths.len == 0 { &implicit[..] } else { paths };
-    let multiple = inputs.len > 1;
-    var status: u8 = 1;
+    var run = Run.{ env: env, matcher: &matcher, mode: opts.mode, status: 1 };
     for path in inputs {
-        let stdin = eq(path, "-");
-        let name = if stdin { "(standard input)" } else { path };
-        let count = scan(
-            env,
-            &matcher,
-            opts.mode,
-            name,
-            stdin,
-            multiple,
-        ) catch e => {
-            match e {
-                .search(.write(_)) => {
-                    return fatal(env, "igrep: failed to write stdout\n");
-                }
-                else => {
-                    report(env, name, e);
-                    status = 2;
-                    continue;
-                }
-            }
+        run.operand(path, inputs.len > 1, opts.recursive) catch _ => {
+            return fatal(env, "igrep: failed to write stdout\n");
         };
-        if status == 1 && count > 0 {
-            status = 0;
-        }
     }
-    return status;
+    return run.status;
 }
 
 test "option parsing stops at the pattern and count takes precedence" {
-    let a = [6][]u8.{ "igrep", "-n", "-c", "-n", "x", "--" };
+    let a = [8][]u8.{ "igrep", "-n", "-r", "-c", "-n", "-r", "x", "--" };
     let opts = options(&a[..]) orelse @panic("flags");
-    @assert(opts.mode == .count && opts.pattern == 4);
-    let b = [5][]u8.{ "igrep", "-n", "-n", "--", "-c" };
+    @assert(opts.mode == .count && opts.pattern == 6 && opts.recursive);
+    let b = [5][]u8.{ "igrep", "-n", "-n", "--", "-r" };
     let numbered = options(&b[..]) orelse @panic("dash pattern");
-    @assert(numbered.mode == .numbered && numbered.pattern == 4);
+    @assert(
+        numbered.mode == .numbered && numbered.pattern
+            == 4 && !numbered.recursive,
+    );
     let c = [3][]u8.{ "igrep", "-", "-c" };
     let plain = options(&c[..]) orelse @panic("literal dash");
     @assert(plain.mode == .lines && plain.pattern == 1);

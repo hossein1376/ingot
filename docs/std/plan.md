@@ -16,7 +16,7 @@ The following modules have implementations.
 | [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
 | [io](../../std/io.ingot) | Synchronous streams through `Reader.read` and `Writer.write_all`, plus [buffered line reading](#buffered-line-reading) |
-| [fs](fs.md) | Read-only byte paths, linear files, borrowed readers and isolated test directories |
+| [fs](fs.md) | Read-only byte paths, linear files and directories, borrowed readers and entry names, isolated test roots |
 
 Timers, buffered output, file writes and sockets remain open.
 
@@ -151,8 +151,8 @@ and structural value, and the compile-time format string. Needs `std.io` for the
 writer and error, `std.text` for number printing, and the compiler's checked format
 string. The `Format` interface is built in and cannot move.
 
-**`std.fs`.** [Read-only files](fs.md) use the `Fs` capability in `Env`.
-File writes, directory iteration, metadata and memory mapping remain open.
+**`std.fs`.** [Read-only files and directories](fs.md) use the `Fs` capability in `Env`.
+File writes, public metadata queries and memory mapping remain open.
 The portable design keeps paths as `[]u8` and accepts `/` everywhere.
 Windows will convert at the OS boundary with WTF-8.
 

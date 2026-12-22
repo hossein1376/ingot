@@ -380,7 +380,9 @@ The following are the OS layer, declared in `std.sys.rt.os` under `when`:
 
 | Declaration | Used by |
 |---|---|
-| `openat`, `fcntl`, `close` (macOS) | opening read-only files and test roots, keeping descriptors above 2 and closing them |
+| `openat`, `fcntl`, `close` (macOS) | opening read-only files and directories, keeping descriptors above 2 and closing them |
+| `fstatat`, `fstat` (macOS) | checking the kind of a path and the resulting descriptor during traversal |
+| `fdopendir`, `readdir`, `closedir` (macOS) | enumerating directory names and releasing the stream and its descriptor |
 | `read(fd: i32, buf: *mut u8, len: i64) -> i64` | standard input and files |
 | `write(fd: i32, buf: *u8, len: i64) -> i64` | `trap`, `entry` error line, standard output and error |
 | `__error`, `signal` (macOS) | retry interrupted reads and writes and ignore `SIGPIPE` at startup |

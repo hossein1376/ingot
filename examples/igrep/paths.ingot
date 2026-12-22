@@ -1,0 +1,132 @@
+// Sort just the newly discovered siblings for a depth-first LIFO walk.
+
+import std.fs.Dir;
+import std.io.ReadErr;
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.AllocFail;
+import std.mem.Heap;
+import std.str.Str;
+
+pub(pkg) type Paths = List[Str[Heap], Heap];
+
+pub(pkg) copy enum ListErr {
+    read: from ReadErr,
+    alloc: from AllocErr,
+}
+
+pub(pkg) fn needs_slash(path: []u8) -> bool {
+    return path[path.len - 1] != '/';
+}
+
+fn child(heap: Heap, path: []u8, name: []u8) -> Str[Heap] ! AllocErr {
+    var s = Str[Heap].init(heap);
+    errdefer { s.deinit(); }
+    // Each component is bounded by successful filesystem calls.
+    try s.reserve(path.len + name.len + 1);
+    try s.append(path);
+    if needs_slash(path) {
+        try s.push('/');
+    }
+    try s.append(name);
+    return s;
+}
+
+pub(pkg) fn append_children(
+    heap: Heap,
+    stack: &mut Paths,
+    path: []u8,
+    dir: &mut Dir,
+) -> void ! ListErr {
+    let start = stack.len();
+    // Even if listing fails midway, keep the names already read.
+    defer { sort(heap, stack.items_mut()[start..]); }
+    while let .some(name) = try dir.next() {
+        let entry = try child(heap, path, name);
+        stack.push_or_return(entry) catch e => {
+            let AllocFail[Str[Heap]].{ error, value } = e;
+            value.deinit();
+            fail .alloc(error);
+        };
+    }
+}
+
+fn less(a: &Str[Heap], b: &Str[Heap]) -> bool {
+    let x = a.bytes();
+    let y = b.bytes();
+    return x.cmp(&y) == .less;
+}
+
+// Arbitrary indices need not be disjoint. Use a separate empty string
+// for the transfer so that each swap has two independent borrows.
+fn exchange(paths: []mut Str[Heap], a: i64, b: i64, tmp: &mut Str[Heap]) {
+    @swap(tmp, &mut paths[a]);
+    @swap(tmp, &mut paths[b]);
+    @swap(tmp, &mut paths[a]);
+}
+
+// In-place heapsort. A min-heap puts the byte-smallest path at the
+// end of the slice, ready for the next pop.
+fn sift(paths: []mut Str[Heap], start: i64, tmp: &mut Str[Heap]) {
+    var parent = start;
+    while parent < paths.len / 2 {
+        var c = parent * 2 + 1;
+        if c + 1 < paths.len && less(&paths[c + 1], &paths[c]) {
+            c += 1;
+        }
+        if !less(&paths[c], &paths[parent]) {
+            break;
+        }
+        exchange(paths, parent, c, tmp);
+        parent = c;
+    }
+}
+
+fn sort(heap: Heap, paths: []mut Str[Heap]) {
+    var tmp = Str[Heap].init(heap);
+    defer { tmp.deinit(); }
+    var i = paths.len / 2;
+    while i > 0 {
+        i -= 1;
+        sift(paths, i, &mut tmp);
+    }
+    var end = paths.len;
+    while end > 1 {
+        end -= 1;
+        exchange(paths, 0, end, &mut tmp);
+        sift(paths[..end], 0, &mut tmp);
+    }
+}
+
+test "pending paths pop in byte order and keep the previous stack prefix" {
+    let heap = @test_env().env.heap;
+    var paths = Paths.init(heap);
+    defer {
+        paths.deinit_with(fn [](s: Str[Heap]) { s.deinit(); });
+    }
+    let high = [1]u8.{ 255 };
+    let names = [6][]u8.{ "later", "a1", &high[..], ".hidden", "a", "Z" };
+    for name in names {
+        let path = try child(heap, "root/", name);
+        paths.push_or_return(path) catch e => {
+            e.value.deinit();
+            @panic("out of memory");
+        };
+    }
+    sort(heap, paths.items_mut()[1..]);
+    let last = [6]u8.{ 'r', 'o', 'o', 't', '/', 255 };
+    let ordered = [6][]u8.{
+        "root/.hidden",
+        "root/Z",
+        "root/a",
+        "root/a1",
+        &last[..],
+        "root/later",
+    };
+    for expected in ordered {
+        let path = paths.pop() orelse @panic("missing entry");
+        @assert(path.eq(expected));
+        path.deinit();
+    }
+    @assert(paths.is_empty());
+}

@@ -1,0 +1,29 @@
+//! expect: reject
+//! section: 10, 11, 20, 35
+
+import std.fs.Dir;
+import std.fs.Fs;
+import std.fs.OpenErr;
+
+fn forget_directory(fs: &Fs, path: []u8) -> void ! OpenErr {
+    match try fs.open_node(path) {
+        .file(f) => {
+            f.close() catch _ => {};
+        }
+        .dir(d) => { _ = &d; } //~ E1003
+        .other => {}
+    }
+}
+
+fn double_close(dir: Dir) {
+    dir.close() catch _ => {};
+    dir.close() catch _ => {}; //~ E1001
+}
+
+fn sendable[T: Send](v: &T) {}
+fn shareable[T: Sync](v: &T) {}
+
+fn task_local(dir: &Dir) {
+    sendable(dir); //~ E0801
+    shareable(dir); //~ E0801
+}

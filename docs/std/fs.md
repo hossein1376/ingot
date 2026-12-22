@@ -1,4 +1,4 @@
-# Reading files with `std.fs`
+# Reading files and directories with `std.fs`
 
 Pass `&Fs` to code that needs to open paths. Pass `&Reader` to a parser or
 filter that only needs input. Both `env.stdin` and `file.reader()` supply
@@ -56,8 +56,8 @@ follows ordinary symlinks and opens read-only, without creating a file.
 In [tests](env.md), `@test_env().env.fs` resolves relative paths from
 the test's temporary directory, even if the process changes its working
 directory. Pass `"input"` to open a fixture there. Absolute paths, `..`
-components and symlinks anywhere in the path are denied. These rules
-apply to the safe filesystem API. Unsafe foreign calls have direct
+components and symlinks anywhere in the path are denied by `Fs`. These
+rules apply to the safe filesystem API. Unsafe foreign calls have direct
 access to the process.
 
 ## Reading
@@ -77,3 +77,42 @@ for a complete read loop.
 For [buffered line reading](plan.md#buffered-line-reading), pass
 `file.reader()` to `LineReader[A].init`. Register the file's deferred close
 first so the line reader's deferred `deinit` runs before it.
+
+## Directory traversal
+
+`fs.open_node(path)` returns `Node ! OpenErr`. Match all three variants.
+
+| Result | What the caller owns |
+|---|---|
+| `.file(file)` | An open regular file. Read it as above and call `file.close()`. |
+| `.dir(dir)` | A linear, task-local directory with its own cursor. Call `dir.close()` once, even after an enumeration error. |
+| `.other` | No handle. The final component is a symlink or a special file such as a FIFO. |
+
+The process `Fs` resolves intermediate components normally. A trailing
+slash on a regular file produces `.not_found`. A final symlink still yields
+`.other` with a trailing slash. The test `Fs` returns `.denied` for symlinks
+even at the end.
+
+`dir.next()` takes `&mut Dir` and returns `?[]u8 ! ReadErr from self`.
+Each successful step borrows one name in native order, without a path
+prefix or terminating NUL. It skips `.` and `..` and includes hidden
+names. `.none` means EOF. A read failure produces `ReadErr.failed`.
+The [borrow ends at last use](../../conformance/borrows/directory_loop.ingot).
+Copy the bytes to keep the name across calls or to pass it back to the
+same directory. A [live alias](../../conformance/borrows/directory_entry.ingot)
+prevents advancing or closing the cursor.
+
+`dir.open_node(relative)` returns the same variants, resolving from the
+open directory. It denies absolute paths, `..` components and intermediate
+symlinks. A final symlink yields `.other`. A returned handle is independent
+of its parent. [`igrep`](../../examples/igrep/main.ingot) uses this to
+resolve queued paths beneath one open root. A listing is not a snapshot.
+Entries can disappear or change between listing and opening.
+
+On macOS arm64, [`std.sys.macos`](../../std/sys/macos.ingot) checks the
+kind with `fstatat` before opening, uses a nonblocking open that refuses a
+final symlink and checks the descriptor with `fstat`. Parent paths under
+a directory use `O_NOFOLLOW_ANY` and `O_RESOLVE_BENEATH`. `fdopendir`
+takes ownership on success. `readdir` lends its buffer to `next` and
+`closedir` consumes the stream even on error. This code depends on the
+native `stat` and `dirent` layouts. All operations run on the calling worker.

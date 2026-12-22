@@ -772,6 +772,35 @@ test "populated root" {
             .err(.denied) => {}
             else => { @panic("unsafe test path"); }
         }
+        match fs.open_node(path) {
+            .err(.denied) => {}
+            else => { @panic("unsafe test node"); }
+        }
+    }
+    match try fs.open_node(".") {
+        .dir(root) => {
+            defer { root.close() catch _ => { @panic("directory close"); }; }
+            for path in [3][]u8.{ t.dir, "../outside", "via/outside" } {
+                match root.open_node(path) {
+                    .err(.denied) => {}
+                    else => { @panic("escaped directory"); }
+                }
+            }
+            match try root.open_node("leaf") {
+                .other => {}
+                else => { @panic("followed final link"); }
+            }
+            match try root.open_node("sub/input") {
+                .file(child) => {
+                    defer { child.close() catch _ => { @panic("file close"); }; }
+                    var bytes: [8]u8 = @zero;
+                    let size = try child.read(&mut bytes[..]);
+                    @assert(eq(&bytes[..size], "inside"));
+                }
+                else => { @panic("missing child"); }
+            }
+        }
+        else => { @panic("missing test root"); }
     }
     let file = try fs.open("sub/./input");
     defer { file.close() catch _ => { @panic("close"); }; }
@@ -1213,7 +1242,7 @@ fn b64_runs_its_codec_and_cli_tests_in_both_pipelines() {
 
 #[test]
 fn igrep_runs_its_matcher_and_cli_tests_in_both_pipelines() {
-    check_package_tests(&[("packages/igrep", 4), ("examples/igrep", 3)]);
+    check_package_tests(&[("packages/igrep", 4), ("examples/igrep", 4)]);
 }
 
 #[test]
@@ -1762,6 +1791,26 @@ pub fn main(env: &Env) {
     fs::remove_dir_all(app.parent().unwrap()).unwrap();
 }
 
+fn scripted_igrep(std: &Path, dir: &Path, opt: bool) -> Command {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/igrep");
+    let exe = dir.join("igrep");
+    let mut build = command(&["build"], dir);
+    if !opt {
+        build.arg("--fast");
+    }
+    let output = build
+        .arg(source)
+        .arg("-o")
+        .arg(&exe)
+        .env("INGOT_STD", std)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let mut run = Command::new(exe);
+    run.current_dir(dir);
+    run
+}
+
 #[test]
 fn igrep_withholds_counts_on_late_read_and_close_errors_and_continues() {
     let (std, dir) = scripted_io(
@@ -1789,22 +1838,11 @@ unsafe fn scripted_close(fd: i32) -> i32 {
 }
 "#,
     );
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/igrep");
-    let exe = dir.join("igrep");
     write(&dir, "input", "hit\n");
     write(&dir, "first", "hit\n");
     write(&dir, "last", "hit\nhit\n");
-    for args in [&["build", "--fast"][..], &["build"][..]] {
-        let build = command(args, &dir)
-            .arg(&source)
-            .arg("-o")
-            .arg(&exe)
-            .env("INGOT_STD", &std)
-            .output()
-            .unwrap();
-        assert!(build.status.success(), "{build:?}");
-        let run = Command::new(&exe)
-            .current_dir(&dir)
+    for opt in BOTH {
+        let run = scripted_igrep(&std, &dir, opt)
             .args(["-c", "hit", "-", "first", "last"])
             .stdin(fs::File::open(dir.join("input")).unwrap())
             .output()
@@ -1813,6 +1851,60 @@ unsafe fn scripted_close(fd: i32) -> i32 {
         assert_eq!(run.stdout, b"last:2\n", "{run:?}");
         assert_eq!(
             run.stderr, b"igrep: (standard input): failed to read\nigrep: first: failed to close\n",
+            "{run:?}"
+        );
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn igrep_retries_interrupted_directory_reads_and_reports_read_and_close_errors() {
+    let (std, dir) = scripted_io(
+        &[("let entry = ", "readdir"), ("return ", "closedir")],
+        r#"
+static attempts: Atomic[i64] = Atomic[i64].init(0);
+static closes: Atomic[i64] = Atomic[i64].init(0);
+
+unsafe fn scripted_readdir(stream: *mut u8) -> *u8 {
+    let step = attempts.add(1, .relaxed);
+    unsafe("errno is thread-local and the caller owns the directory stream") {
+        let errno = __error() as *mut i32;
+        if step == 0 {
+            errno.* = 4;
+            return @wrap(u64, 0) as *u8;
+        }
+        let entry = readdir(stream);
+        // Replace the first EOF with EIO after the real names are queued.
+        if entry as u64 == 0 && closes.load(.relaxed) == 0 {
+            errno.* = 5;
+        }
+        return entry;
+    }
+}
+
+unsafe fn scripted_closedir(stream: *mut u8) -> i32 {
+    unsafe("release the directory even when reporting a close error") {
+        @assert(closedir(stream) == 0);
+    }
+    return if closes.add(1, .relaxed) == 1 { -1 } else { 0 };
+}
+"#,
+    );
+    for name in ["bad-read/input", "bad-close/input", "good/input"] {
+        write(&dir, name, "hit\n");
+    }
+    for opt in BOTH {
+        let run = scripted_igrep(&std, &dir, opt)
+            .args(["-r", "hit", "bad-read", "bad-close", "good"])
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(2), "{run:?}");
+        assert_eq!(
+            run.stdout, b"bad-read/input:hit\nbad-close/input:hit\ngood/input:hit\n",
+            "{run:?}"
+        );
+        assert_eq!(
+            run.stderr, b"igrep: bad-read: failed to read\nigrep: bad-close: failed to close\n",
             "{run:?}"
         );
     }

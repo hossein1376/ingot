@@ -25,6 +25,8 @@ borrows/borrow_per_iteration.ingot
 borrows/closure_capture_conflict.ingot
 borrows/closure_last_call_releases.ingot
 borrows/container_keeps_borrow.ingot
+borrows/directory_entry.ingot
+borrows/directory_loop.ingot
 borrows/disjoint_fields.ingot
 borrows/disjoint_fields_through_param.ingot
 borrows/file_reader.ingot
@@ -573,6 +575,7 @@ ownership/array_element_move.ingot
 ownership/closure_capture_moves.ingot
 ownership/closure_capture_not_consumed.ingot
 ownership/defer_consumes_after_borrow.ingot
+ownership/directory_handle.ingot
 ownership/discard_result.ingot
 ownership/enum_payload_not_consumed.ingot
 ownership/errdefer_hands_off.ingot

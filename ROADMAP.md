@@ -548,6 +548,20 @@ line pairs with a direct search. [Native CLI tests](crates/driver/tests/cli.rs)
 check output before EOF and across buffer boundaries. [Injected failures](crates/driver/tests/test_cmd.rs)
 check that a late read or close error suppresses the count for that input.
 
+## `igrep` phase 4. Directory traversal
+
+[`Fs.open_node`](docs/std/fs.md#directory-traversal) returns a regular
+file, a linear directory or a marker for a skipped entry. Each name
+borrows the directory cursor. [`igrep -r`](packages/igrep/README.md#recursive-search)
+copies names into a [stack of owned paths](examples/igrep/paths.ingot)
+and visits siblings in byte order, keeping the root open across the walk.
+Tests cover [entry lifetimes](conformance/borrows/directory_entry.ingot),
+symlink cycles, rooted lookups and directory read and close failures.
+
+The [benchmark](packages/igrep/README.md#traversal-benchmark) compares
+recursive search with supplying every file to the same executable. The
+extra work was most visible on trees with many small files.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

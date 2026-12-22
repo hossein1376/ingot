@@ -4,10 +4,16 @@
 // module's package-visible surface. They are the only place the runtime calls the OS.
 
 import std.fs.OpenErr;
+import std.io.ReadErr;
 
 extern "c" {
     fn openat(dir: i32, path: *u8, flags: i32, ...) -> i32;
     fn fcntl(fd: i32, op: i32, ...) -> i32;
+    fn fstatat(dir: i32, path: *u8, dst: *mut u64, flags: i32) -> i32;
+    fn fstat(fd: i32, dst: *mut u64) -> i32;
+    fn fdopendir(fd: i32) -> *mut u8;
+    fn readdir(stream: *mut u8) -> *u8;
+    fn closedir(stream: *mut u8) -> i32;
     fn close(fd: i32) -> i32;
     fn read(fd: i32, buf: *mut u8, len: i64) -> i64;
     fn write(fd: i32, buf: *u8, len: i64) -> i64;
@@ -122,34 +128,32 @@ fn file_descriptor(fd: i32) -> i32 ! OpenErr {
     }
 }
 
-pub(pkg) fn os_open(path: []u8, root: ?i32, directory: bool) -> i32 ! OpenErr {
+// No syscall until the entire path is known to fit and contain no NUL.
+fn path_name(path: []u8, root: ?i32, dst: []mut u8) -> void ! OpenErr {
     if path.len == 0 {
         fail .invalid_path;
     }
-    if path.len >= path_max {
+    if path.len >= dst.len {
         fail .too_long;
     }
-    var name: [path_max]u8 = @zero;
     for i in 0..path.len {
         if path[i] == 0 {
             fail .invalid_path;
         }
-        name[i] = path[i];
+        dst[i] = path[i];
     }
-    var flags = o_cloexec;
-    if directory {
-        flags |= o_directory | o_nofollow;
-    }
+    dst[path.len] = 0;
     if let .some(_) = root {
         if !confined(path) {
             fail .denied;
         }
-        flags |= o_nofollow_any | o_resolve_beneath;
     }
-    let dir = root orelse at_fdcwd;
+}
+
+fn open_fd(dir: i32, name: []u8, flags: i32) -> i32 ! OpenErr {
     unsafe("name is NUL terminated, flags never create a file, and errno belongs to this thread") {
         loop {
-            let fd = openat(dir, &name[0] as *u8, flags);
+            let fd = openat(dir, name.ptr, flags);
             if fd >= 0 {
                 return try file_descriptor(fd);
             }
@@ -157,6 +161,190 @@ pub(pkg) fn os_open(path: []u8, root: ?i32, directory: bool) -> i32 ! OpenErr {
             if err != eintr {
                 fail open_error(err);
             }
+        }
+    }
+}
+
+pub(pkg) fn os_open(path: []u8, root: ?i32, directory: bool) -> i32 ! OpenErr {
+    var name: [path_max]u8 = @zero;
+    try path_name(path, root, &mut name[..]);
+    var flags = o_cloexec;
+    if directory {
+        flags |= o_directory;
+    }
+    if let .some(_) = root {
+        flags |= o_nofollow_any | o_resolve_beneath;
+    } else if directory {
+        // The two NOFOLLOW modes cannot be combined on Darwin.
+        flags |= o_nofollow;
+    }
+    return try open_fd(root orelse at_fdcwd, &name[..], flags);
+}
+
+// macOS arm64 sys/stat.h: struct stat is 144 bytes, alignment 8,
+// st_mode a 16-bit field at offset 4. Read only its S_IFMT bits.
+const regular: u16 = 0x8000;
+const folder: u16 = 0x4000;
+const symlink: u16 = 0xa000;
+const at_symlink_nofollow: i32 = 0x20;
+const o_nonblock: i32 = 4;
+const o_noctty: i32 = 0x20000;
+
+fn kind(fd: i32, name: ?[]u8) -> u16 ! OpenErr {
+    var buf: [18]u64 = @zero;
+    unsafe("buf fits struct stat with the required alignment and any name is NUL terminated") {
+        let dst = &mut buf[0] as *mut u64;
+        loop {
+            var status: i32 = 0;
+            if let .some(path) = name {
+                status = fstatat(fd, path.ptr, dst, at_symlink_nofollow);
+            } else {
+                status = fstat(fd, dst);
+            }
+            if status == 0 {
+                return @wrap(u16, buf[0] >> 32) & 0xf000;
+            }
+            let err = __error().*;
+            if err != eintr {
+                fail open_error(err);
+            }
+        }
+    }
+}
+
+// Filter special files before opening. The entry can still change, so
+// refuse links at open time, never wait on a FIFO, and check the actual
+// descriptor before giving it to the caller. True means a directory.
+fn open_checked(
+    dir: i32,
+    name: []u8,
+    require_dir: bool,
+    deny_links: bool,
+) -> ?(i32, bool) ! OpenErr {
+    let before = try kind(dir, .some(name));
+    if before == symlink && deny_links {
+        fail .denied;
+    }
+    if before != regular && before != folder {
+        return .none;
+    }
+    var flags = o_cloexec | o_nofollow | o_nonblock | o_noctty;
+    if require_dir {
+        flags |= o_directory;
+    }
+    let fd = try open_fd(dir, name, flags);
+    let actual = kind(fd, .none) catch e => {
+        _ = os_close(fd);
+        fail e;
+    };
+    if actual != regular && actual != folder {
+        if !os_close(fd) {
+            fail .failed;
+        }
+        return .none;
+    }
+    return .some((fd, actual == folder));
+}
+
+pub(pkg) fn os_open_node(
+    path: []u8,
+    root: ?i32,
+    deny_links: bool,
+) -> ?(i32, bool) ! OpenErr {
+    var name: [path_max]u8 = @zero;
+    try path_name(path, root, &mut name[..]);
+    // A trailing slash must not force traversal through a final symlink.
+    var end = path.len;
+    while end > 1 && path[end - 1] == '/' {
+        end -= 1;
+    }
+    name[end] = 0;
+    let require_dir = end != path.len;
+    if let .some(fd) = root {
+        // fstatat's NOFOLLOW protects only the last component. Resolve
+        // any parent first, refusing symlinks throughout the rooted path.
+        var at = end;
+        while at > 0 && name[at - 1] != '/' {
+            at -= 1;
+        }
+        if at > 0 {
+            let parent = try os_open(path[..at], root, true);
+            let child = open_checked(
+                parent,
+                &name[at..],
+                require_dir,
+                deny_links,
+            ) catch e => {
+                _ = os_close(parent);
+                fail e;
+            };
+            if !os_close(parent) {
+                if let .some((opened, _)) = child {
+                    _ = os_close(opened);
+                }
+                fail .failed;
+            }
+            return child;
+        }
+        return try open_checked(fd, &name[..], require_dir, deny_links);
+    }
+    return try open_checked(at_fdcwd, &name[..], require_dir, false);
+}
+
+// fdopendir takes ownership only on success. No pointer to the stream
+// leaves this module, and the descriptor remains valid until closedir.
+pub(pkg) struct DirStream {
+    handle: *mut u8,
+}
+
+impl DirStream {
+    pub(pkg) fn init(fd: i32) -> DirStream ! OpenErr {
+        unsafe("fd is an owned open directory and becomes exclusively owned by this stream") {
+            let stream = fdopendir(fd);
+            if stream as u64 == 0 {
+                let err = __error().*;
+                _ = os_close(fd);
+                fail open_error(err);
+            }
+            return DirStream.{ handle: stream };
+        }
+    }
+
+    pub(pkg) fn next(self: &mut DirStream) -> ?[]u8 ! ReadErr from self {
+        unsafe("the exclusive borrow keeps the DIR live and prevents another readdir until the name expires") {
+            loop {
+                // A null return with unchanged errno denotes EOF.
+                let err = __error() as *mut i32;
+                err.* = 0;
+                let entry = readdir(self.handle);
+                if entry as u64 == 0 {
+                    if err.* == 0 {
+                        return .none;
+                    }
+                    if err.* == eintr {
+                        continue;
+                    }
+                    fail .failed;
+                }
+                // Darwin arm64 dirent: d_reclen and d_namlen are u16
+                // fields at offsets 16 and 18. d_name starts at byte 21.
+                let record = (@offset(entry, 16) as *u16).* as i64;
+                let n = (@offset(entry, 18) as *u16).* as i64;
+                if n == 0 || n >= path_max || 21 + n >= record {
+                    fail .failed;
+                }
+                let name: []u8 = @slice_from_raw(@offset(entry, 21), n);
+                if name[0] == '.' && (n == 1 || (n == 2 && name[1] == '.')) {
+                    continue;
+                }
+                return .some(name);
+            }
+        }
+    }
+
+    pub(pkg) fn close(self: DirStream) -> bool {
+        unsafe("this is the unique stream returned by fdopendir and all name borrows have ended") {
+            return closedir(self.handle) == 0;
         }
     }
 }

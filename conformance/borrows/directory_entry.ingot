@@ -1,0 +1,20 @@
+//! expect: reject
+//! section: 10, 12, 13.1, 35
+
+import std.fs.Dir;
+import std.io.ReadErr;
+
+fn advance(dir: &mut Dir) -> i64 ! ReadErr {
+    let name = try dir.next() orelse { return 0; };
+    let alias = name;
+    let other = try dir.next() orelse { return 0; }; //~ E1102
+    return alias.len + other.len;
+}
+
+fn close_while_borrowed(handle: Dir) -> i64 {
+    var dir = handle;
+    let result = dir.next() catch _ => .none;
+    dir.close() catch _ => {}; //~ E1104
+    let name = result orelse { return 0; };
+    return name.len;
+}

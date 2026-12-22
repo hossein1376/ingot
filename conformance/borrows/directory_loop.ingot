@@ -1,0 +1,14 @@
+//! expect: accept
+//! section: 10, 12, 13.1, 35
+
+import std.fs.Dir;
+import std.io.ReadErr;
+
+fn count_bytes(dir: &mut Dir) -> i64 ! ReadErr {
+    var bytes: i64 = 0;
+    while let .some(name) = try dir.next() {
+        let alias = name;
+        bytes += alias.len;
+    }
+    return bytes;
+}

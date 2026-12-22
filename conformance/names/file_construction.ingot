@@ -1,7 +1,12 @@
 //! expect: reject
 //! section: 4.2, 10, 35
 
+import std.fs.Dir;
 import std.fs.File;
+
+fn make_dir() -> Dir {
+    return @zero; //~ E0315
+}
 
 fn make() -> File {
     return @zero; //~ E0315

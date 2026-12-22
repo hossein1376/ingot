@@ -104,7 +104,7 @@ fn capability_types_have_no_public_field() {
     for (file, names) in [
         ("main.ingot", &["Vars"][..]),
         ("mem.ingot", &["Heap", "Vm"]),
-        ("fs.ingot", &["Fs", "File"]),
+        ("fs.ingot", &["Fs", "File", "Dir"]),
         ("net.ingot", &["Net"]),
         ("time.ingot", &["Clock"]),
         ("rand.ingot", &["Rand"]),
@@ -167,7 +167,7 @@ fn capability_constructors_are_package_private() {
     // neither is in this list: their bodies are what the `test` blocks of `std` check.
     // `task.ingot` has real bodies since R2b (`Scope`, `Task.join`), checked the same way.
     // Only std may construct capabilities and wrap or close raw descriptors.
-    // Clients open paths through Fs and close the resulting linear File. `testing.ingot`
+    // Clients open paths through Fs and close the resulting File or Dir. `testing.ingot`
     // (B3) has constructors that take their parts, and a private `unit` that gives the
     // `void` value of `TestEnv`'s private field; nothing else.
     for file in [
@@ -202,9 +202,13 @@ fn capability_constructors_are_package_private() {
         let allowed = |(owner, f): (Option<&str>, &ingot_syntax::ast::FnDecl)| {
             let internal = f.mods.pkg && !f.mods.public;
             if file == "fs.ingot" {
-                (matches!(f.name.as_str(), "init" | "rooted") && internal)
-                    || (matches!(f.name.as_str(), "open" | "read" | "reader" | "close")
-                        && f.mods.public)
+                match (owner, f.name.as_str()) {
+                    (Some("Fs"), "init" | "rooted") => internal,
+                    (Some("Fs"), "open" | "open_node")
+                    | (Some("File"), "read" | "reader" | "close")
+                    | (Some("Dir"), "next" | "open_node" | "close") => f.mods.public,
+                    _ => !f.mods.pkg && !f.mods.public,
+                }
             } else if file == "io.ingot" {
                 // A buffered wrapper may be constructed from a borrowed
                 // reader. Only the runtime can create the underlying stream.

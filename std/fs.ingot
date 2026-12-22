@@ -2,7 +2,9 @@
 
 import std.io.ReadErr;
 import std.io.Reader;
+import std.sys.macos.DirStream;
 import std.sys.macos.os_open;
+import std.sys.macos.os_open_node;
 
 pub copy enum OpenErr {
     invalid_path,
@@ -35,6 +37,54 @@ impl Fs {
     pub fn open(self: &Fs, path: []u8) -> File ! OpenErr {
         let fd = try os_open(path, self.root, false);
         return File.{ input: Reader.from_fd(fd) };
+    }
+
+    /// Open regular files and directories for traversal. Skip final
+    /// symlinks and special files. A test root rejects symlinks instead.
+    pub fn open_node(self: &Fs, path: []u8) -> Node ! OpenErr {
+        return try open_node(path, self.root, true);
+    }
+}
+
+pub enum Node {
+    file: File,
+    dir: Dir,
+    other,
+}
+
+fn open_node(path: []u8, root: ?i32, deny_links: bool) -> Node ! OpenErr {
+    let (fd, directory) = try os_open_node(path, root, deny_links) orelse {
+        return .other;
+    };
+    if directory {
+        return .dir(Dir.{ fd: fd, stream: try DirStream.init(fd) });
+    }
+    return .file(File.{ input: Reader.from_fd(fd) });
+}
+
+/// A task-local directory and its enumeration cursor.
+pub linear struct Dir {
+    fd: i32,
+    stream: DirStream,
+}
+
+impl Dir {
+    /// Return the next name in native order, omitting . and .. only.
+    /// The name borrows the directory until the next mutable use.
+    pub fn next(self: &mut Dir) -> ?[]u8 ! ReadErr from self {
+        return try self.stream.next();
+    }
+
+    /// Resolve a relative path beneath this directory. Parent components
+    /// and intermediate symlinks are denied. Final links yield .other.
+    pub fn open_node(self: &Dir, path: []u8) -> Node ! OpenErr {
+        return try open_node(path, .some(self.fd), false);
+    }
+
+    pub fn close(self: Dir) -> void ! CloseErr {
+        if !self.stream.close() {
+            fail .failed;
+        }
     }
 }
 
@@ -108,4 +158,30 @@ test "fs confines tests to relative paths under their temporary directory" {
         else => { @panic("read from directory"); }
     }
     @assert(bytes[0] == 42 && bytes[1] == 255);
+}
+
+test "directory iteration omits dot entries and stays beneath its descriptor" {
+    let fs = @test_env().env.fs;
+    var dir = match try fs.open_node(".") {
+        .dir(d) => d,
+        else => { @panic("missing root"); }
+    };
+    defer {
+        dir.close() catch _ => { @panic("close failed"); };
+    }
+    if let .some(_) = try dir.next() {
+        @panic("unexpected entry in empty root");
+    }
+    match dir.open_node("../escape") {
+        .err(.denied) => {}
+        else => { @panic("escaped directory"); }
+    }
+    match dir.open_node("/") {
+        .err(.denied) => {}
+        else => { @panic("absolute path"); }
+    }
+    match try dir.open_node("./.") {
+        .dir(child) => { try child.close(); }
+        else => { @panic("missing nested directory"); }
+    }
 }

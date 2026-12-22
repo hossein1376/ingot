@@ -788,12 +788,12 @@ fn igrep_cli_matches_literal_bytes_in_files_and_stdin_in_both_pipelines() {
             b"",
             "igrep: (standard input): failed to read\n",
         );
-        for args in [&[][..], &["-n"], &["--"], &["-x", "abc"]] {
+        for args in [&[][..], &["-n"], &["-r"], &["--"], &["-x", "abc"]] {
             expect_filter(
                 run(args, b"abc\n"),
                 2,
                 b"",
-                "usage: igrep [-n] [-c] [--] PATTERN [FILE ...]\n",
+                "usage: igrep [-n] [-c] [-r] [--] PATTERN [FILE ...]\n",
             );
         }
         // Stop on stdout failure before trying to open the missing operand.
@@ -809,6 +809,89 @@ fn igrep_cli_matches_literal_bytes_in_files_and_stdin_in_both_pipelines() {
                 .unwrap();
             expect_filter(broken, 2, b"", "igrep: failed to write stdout\n");
         }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn igrep_recursive_search_orders_entries_per_directory_and_skips_links() {
+    use std::os::unix::fs::symlink;
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/igrep");
+    let dir = scratch("igrep-recursive");
+    let exe = dir.join("igrep");
+    let root = dir.join("tree");
+    fs::create_dir_all(root.join("a/z")).unwrap();
+    fs::create_dir_all(root.join("empty")).unwrap();
+    // The directory "a" precedes "a-file", even though '-' sorts before '/'.
+    fs::write(root.join("a-file"), b"hit twice hit\n").unwrap();
+    fs::write(root.join("a/z/two words"), b"miss\n\0hit\xff\r\n").unwrap();
+    fs::write(root.join("a/-file"), b"nothing\n").unwrap();
+    fs::write(root.join(".hidden"), b"hit").unwrap();
+    fs::write(dir.join("outside"), b"hit outside\n").unwrap();
+    symlink("..", root.join("a/cycle")).unwrap();
+    symlink("a", root.join("alias")).unwrap();
+    symlink("missing", root.join("broken")).unwrap();
+    symlink("../outside", root.join("escape")).unwrap();
+    symlink("tree", dir.join("link")).unwrap();
+
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        let run = |args: &[&str]| {
+            Command::new(&exe)
+                .current_dir(&dir)
+                .args(args)
+                .stdin(fs::File::open(dir.join("outside")).unwrap())
+                .output()
+                .unwrap()
+        };
+        expect_filter(
+            run(&["-r", "-n", "hit", "tree/"]),
+            0,
+            b"tree/.hidden:1:hit\ntree/a/z/two words:2:\0hit\xff\r\ntree/a-file:1:hit twice hit\n",
+            "",
+        );
+        expect_filter(
+            run(&["-c", "-r", "hit", "tree", "-", "outside"]),
+            0,
+            b"tree/.hidden:1\ntree/a/-file:0\ntree/a/z/two words:1\ntree/a-file:1\n(standard input):1\noutside:1\n",
+            "",
+        );
+        expect_filter(run(&["-r", "hit", "tree/empty"]), 1, b"", "");
+        expect_filter(
+            run(&["-r", "-c", "absent", "tree/a"]),
+            1,
+            b"tree/a/-file:0\ntree/a/z/two words:0\n",
+            "",
+        );
+        expect_filter(
+            run(&["-r", "hit", "outside/"]),
+            2,
+            b"",
+            "igrep: outside/: file not found\n",
+        );
+        expect_filter(run(&["-r", "hit", "link/"]), 1, b"", "");
+        expect_filter(run(&["-r", "hit", "tree/escape"]), 1, b"", "");
+        expect_filter(run(&["-r", "hit", "outside"]), 0, b"hit outside\n", "");
+        expect_filter(run(&["-r", "hit"]), 0, b"hit outside\n", "");
+        expect_filter(run(&["hit", "tree/escape"]), 0, b"hit outside\n", "");
+        expect_filter(
+            run(&["-r", "hit", "missing", "tree/a"]),
+            2,
+            b"tree/a/z/two words:\0hit\xff\r\n",
+            "igrep: missing: file not found\n",
+        );
+
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let broken = Command::new(&exe)
+            .current_dir(&dir)
+            .args(["-r", "hit", "tree", "missing"])
+            .stdout(writer)
+            .output()
+            .unwrap();
+        expect_filter(broken, 2, b"", "igrep: failed to write stdout\n");
     }
     fs::remove_dir_all(dir).unwrap();
 }
