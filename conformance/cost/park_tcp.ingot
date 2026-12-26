@@ -1,6 +1,8 @@
 //! expect: cost
 //! section: 23, 31, 35
 
+import std.net.Ipv4Addr;
+import std.net.Net;
 import std.net.NetErr;
 import std.net.TcpListener;
 import std.net.TcpStream;
@@ -18,4 +20,13 @@ fn serve(listener: &TcpListener, buf: []mut u8) -> void ! NetErr {
         peer.close() catch _ => {};
     }
     try session(&peer, buf); //~ park_point
+}
+
+fn dial(net: &Net, addr: Ipv4Addr) -> TcpStream ! NetErr {
+    return try net.connect(addr); //~ park_point
+}
+
+fn client(net: &Net, addr: Ipv4Addr) -> void ! NetErr {
+    let peer = try dial(net, addr); //~ park_point
+    try peer.close();
 }

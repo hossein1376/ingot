@@ -264,8 +264,8 @@ append. Public metadata queries and memory mapping remain open.
 The portable design keeps paths as `[]u8` and accepts `/` everywhere.
 Windows will convert at the OS boundary with WTF-8.
 
-**`std.net`.** The [first TCP implementation](net.md) accepts IPv4
-connections through `env.net`. Outbound connections, IPv6 and UDP remain open.
+**`std.net`.** The [TCP implementation](net.md) opens and accepts IPv4
+connections through `env.net`. IPv6 and UDP remain open.
 
 **`std.text`.** The [first conversions](text.md) work on byte slices and
 caller-owned strings. The [JSON package](../../packages/json/) uses them

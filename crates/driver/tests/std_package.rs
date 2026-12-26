@@ -219,8 +219,8 @@ fn capability_constructors_are_package_private() {
             } else if file == "net.ingot" {
                 match (owner, f.name.as_str()) {
                     (Some("Net"), "init") => internal,
-                    (Some("Net"), "listen")
-                    | (Some("Ipv4Addr"), "loopback")
+                    (Some("Net"), "listen" | "connect")
+                    | (Some("Ipv4Addr"), "loopback" | "parse")
                     | (Some("TcpListener"), "local_addr" | "try_accept" | "accept" | "close")
                     | (Some("TcpStream"), "try_read" | "try_write" | "read" | "write" | "close") => {
                         f.mods.public

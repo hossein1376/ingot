@@ -2097,6 +2097,139 @@ fn check_concurrent_traps(operation: &str, location: &str, source: &str) {
 }
 
 #[test]
+fn tcp_connect_requires_socket_success_and_closes_on_cancellation() {
+    // Keep the real freshly created fd, but control when the nonblocking
+    // connect completes. No handshake, network timeout or sleep is needed.
+    let (std, dir) = scripted_io(
+        &[
+            ("if ", "connect"),
+            ("if ", "getsockopt"),
+            ("let n = ", "kevent64"),
+            ("return ", "close"),
+        ],
+        r#"
+static attempts: Atomic[i64] = Atomic[i64].init(0);
+static closes: Atomic[i64] = Atomic[i64].init(0);
+static last_fd: Atomic[i32] = Atomic[i32].init(-1);
+static dial_token: Atomic[u64] = Atomic[u64].init(0);
+static checks: Atomic[i64] = Atomic[i64].init(0);
+
+unsafe fn scripted_close(fd: i32) -> i32 {
+    if last_fd.load(.relaxed) == fd {
+        _ = closes.add(1, .relaxed);
+    }
+    unsafe("forward the descriptor exactly once") { return close(fd); }
+}
+
+unsafe fn scripted_connect(fd: i32, addr: *SockAddr, len: u32) -> i32 {
+    last_fd.store(fd, .relaxed);
+    let i = attempts.add(1, .relaxed);
+    if i == 0 { return 0; }
+    unsafe("set errno for this thread") {
+        let errno = __error() as *mut i32;
+        errno.* = if i == 1 { 61 } else if i == 3 { 4 } else { 36 };
+    }
+    return -1;
+}
+
+unsafe fn scripted_getsockopt(fd: i32, level: i32, opt: i32, error: *mut i32, len: *mut u32) -> i32 {
+    @assert(fd == last_fd.load(.relaxed) && level == sol_socket && opt == 0x1007);
+    let i = checks.add(1, .relaxed);
+    unsafe("SO_ERROR returns an int") {
+        @assert(len.* == 4);
+        if i == 1 {
+            let errno = __error() as *mut i32;
+            errno.* = 4; // EINTR on getsockopt only
+            return -1;
+        }
+        error.* = if i == 0 { 61 } else { 0 };
+    }
+    return 0;
+}
+
+unsafe fn scripted_kevent64(
+    q: i32, changes: *Event64, nchanges: i32, events: *mut Event64,
+    nevents: i32, flags: u32, timeout: *i64,
+) -> i32 {
+    unsafe("one change or a single writable event for the pending attempt") {
+        if nchanges == 1 {
+            @assert(changes.*.filter == -2);
+            if changes.*.flags == ev_add_oneshot {
+                dial_token.store(changes.*.udata, .relaxed);
+            } else {
+                dial_token.store(0, .relaxed);
+            }
+            return 0;
+        }
+        if attempts.load(.relaxed) == 5 { return 0; }
+        events.*.udata = dial_token.swap(0, .relaxed);
+        return 1;
+    }
+}
+
+fn canceled_dial(net: &Net, addr: Ipv4Addr) {
+    match net.connect(addr) {
+        .err(.canceled) => {}
+        else => { @panic("expected canceled dial"); }
+    }
+}
+
+test "scripted connect lifecycle" {
+    let net = @test_env().env.net;
+    let addr = Ipv4Addr.loopback(12345);
+    let first = try net.connect(addr);
+    try first.close();
+    for _ in 0..2 {
+        match net.connect(addr) {
+            .err(.refused) => {}
+            else => { @panic("expected refusal"); }
+        }
+    }
+    let later = try net.connect(addr);
+    try later.close();
+    @assert(attempts.load(.relaxed) == 4 && checks.load(.relaxed) == 3);
+    @assert(closes.load(.relaxed) == 4);
+    scope s {
+        let h = spawn canceled_dial(net, addr) in s;
+        for _ in 0..32 {
+            if dial_token.load(.relaxed) != 0 { break; }
+            task.yield();
+        }
+        @assert(dial_token.load(.relaxed) != 0);
+        s.cancel();
+        h.join();
+    }
+    @assert(attempts.load(.relaxed) == 5 && closes.load(.relaxed) == 5);
+    @assert(dial_token.load(.relaxed) == 0 && checks.load(.relaxed) == 3);
+}
+"#,
+    );
+    let os = std.join("sys/macos.ingot");
+    let src = fs::read_to_string(&os).unwrap();
+    fs::write(&os, format!("import std.task;\nimport std.net.Net;\n{src}")).unwrap();
+    for opt in BOTH {
+        let mut cmd = command(
+            &[
+                "test",
+                "--json",
+                "--filter",
+                "scripted connect",
+                "--seed",
+                "39",
+            ],
+            &dir,
+        );
+        if opt {
+            cmd.arg("--opt");
+        }
+        let run = Run::of(&cmd.arg(&os).env("INGOT_STD", &std).output().unwrap(), true);
+        assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+        assert_eq!(int(run.summary(), "passed"), 1, "{}", run.stdout);
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn tcp_poll_rejects_stale_tickets_and_recovers_after_failure() {
     // Inject at the syscall boundary. No real socket is required.
     let (std, dir) = scripted_io(

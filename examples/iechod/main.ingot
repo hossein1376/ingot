@@ -23,33 +23,6 @@ fn decimal(text: []u8) -> ?i64 {
     return .some(n);
 }
 
-fn endpoint(text: []u8) -> ?Ipv4Addr {
-    var addr: Ipv4Addr = @zero;
-    var at: i64 = 0;
-    for i in 0..4 {
-        let start = at;
-        while at < text.len && text[at] >= '0' && text[at] <= '9' {
-            at += 1;
-        }
-        let sep: u8 = if i == 3 { ':' } else { '.' };
-        if at == text.len || text[at] != sep {
-            return .none;
-        }
-        let value = decimal(text[start..at]) orelse { return .none; };
-        if value > 255 {
-            return .none;
-        }
-        addr.ip[i] = @narrow(u8, value);
-        at += 1;
-    }
-    let port = decimal(text[at..]) orelse { return .none; };
-    if port > 65535 {
-        return .none;
-    }
-    addr.port = @narrow(u16, port);
-    return .some(addr);
-}
-
 fn options(args: [][]u8) -> ?Options {
     var opts = Options.{
         address: Ipv4Addr.loopback(9000),
@@ -70,7 +43,7 @@ fn options(args: [][]u8) -> ?Options {
         let value = args[i + 1];
         i += 2;
         if eq(flag, "--listen") {
-            opts.address = endpoint(value) orelse { return .none; };
+            opts.address = Ipv4Addr.parse(value) orelse { return .none; };
         } else if eq(flag, "--mode") {
             if eq(value, "sequential") {
                 opts.config.mode = .sequential;
@@ -239,7 +212,9 @@ test "defaults and explicit connection limits" {
 }
 
 test "IPv4 requires four octets and a decimal port" {
-    let high = endpoint("255.128.0.001:65535") orelse @panic("upper limit");
+    let high = Ipv4Addr.parse("255.128.0.001:65535") orelse @panic(
+        "upper limit",
+    );
     @assert(high.ip[0] == 255 && high.ip[1] == 128);
     @assert(high.ip[2] == 0 && high.ip[3] == 1 && high.port == 65535);
     for bad in [13][]u8.{
@@ -257,7 +232,7 @@ test "IPv4 requires four octets and a decimal port" {
         "127.0.0.1:+1",
         "127.0.0.1:2x",
     } {
-        if let .some(_) = endpoint(bad) {
+        if let .some(_) = Ipv4Addr.parse(bad) {
             @panic("bad endpoint accepted");
         }
     }

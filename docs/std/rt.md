@@ -524,7 +524,7 @@ The following are the OS layer, declared in `std.sys.rt.os` under `when`:
 | Declaration | Used by |
 |---|---|
 | `openat`, `fcntl`, `close` (macOS) | opening files and directories, creating output files, keeping descriptors above 2 and closing them |
-| `socket`, `bind`, `listen`, `getsockname`, `accept`, `setsockopt` (macOS) | [nonblocking IPv4 TCP](net.md), including ephemeral ports |
+| `socket`, `bind`, `listen`, `getsockname`, `accept`, `connect`, `getsockopt`, `setsockopt` (macOS) | [nonblocking IPv4 TCP](net.md), including ephemeral ports |
 | `kqueue`, `kevent64` (macOS) | [readiness and wakeup of socket tasks](sched.md#tcp-readiness) |
 | `fstatat`, `fstat` (macOS) | checking the kind of a path and the resulting descriptor during traversal |
 | `fdopendir`, `readdir`, `closedir` (macOS) | enumerating directory names and releasing the stream and its descriptor |

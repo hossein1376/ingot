@@ -962,6 +962,7 @@ copy struct SockAddr align(4) {
 const af_inet: i32 = 2;
 const sock_stream: i32 = 1;
 const sol_socket: i32 = 0xffff;
+const so_error: i32 = 0x1007;
 const so_nosigpipe: i32 = 0x1022;
 const somaxconn: i32 = 128;
 const f_setfd: i32 = 2;
@@ -969,14 +970,23 @@ const fd_cloexec: i32 = 1;
 const f_getfl: i32 = 3;
 const f_setfl: i32 = 4;
 const would_block: i32 = 35;
+const in_progress: i32 = 36;
 
 extern "c" {
     fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
     fn bind(fd: i32, addr: *SockAddr, len: u32) -> i32;
+    fn connect(fd: i32, addr: *SockAddr, len: u32) -> i32;
     fn listen(fd: i32, backlog: i32) -> i32;
     fn getsockname(fd: i32, addr: *mut SockAddr, len: *mut u32) -> i32;
     fn accept(fd: i32, addr: *mut SockAddr, len: *mut u32) -> i32;
     fn setsockopt(fd: i32, level: i32, opt: i32, value: *i32, len: u32) -> i32;
+    fn getsockopt(
+        fd: i32,
+        level: i32,
+        opt: i32,
+        value: *mut i32,
+        len: *mut u32,
+    ) -> i32;
 }
 
 fn socket_address(addr: Ipv4Addr) -> SockAddr {
@@ -1002,12 +1012,13 @@ fn socket_error(err: i32) -> NetErr {
         1 | 13 => { return .denied; }
         48 => { return .address_in_use; }
         32 | 53 | 54 => { return .reset; }
+        61 => { return .refused; } // ECONNREFUSED
         else => { return .failed; }
     }
 }
 
 // macOS lacks accept4. Set the required flags explicitly for both
-// listeners and accepted sockets, before publishing the handle.
+// listeners and streams, before publishing the handle.
 fn socket_descriptor(raw: i32) -> i32 ! NetErr {
     let fd = file_descriptor(raw) catch _ => { fail .failed; };
     errdefer { _ = os_close(fd); }
@@ -1054,8 +1065,74 @@ pub(pkg) fn os_tcp_listen(addr: Ipv4Addr) -> (i32, Ipv4Addr) ! NetErr {
     }
 }
 
+fn stream_descriptor(raw: i32) -> i32 ! NetErr {
+    let fd = try socket_descriptor(raw);
+    errdefer { _ = os_close(fd); }
+    let on: i32 = 1;
+    unsafe("setsockopt copies the 4-byte option while it is live") {
+        if setsockopt(fd, sol_socket, so_nosigpipe, &on as *i32, 4) != 0 {
+            fail socket_error(__error().*);
+        }
+    }
+    return fd;
+}
+
+// A successful return transfers the descriptor and a pending flag.
+pub(pkg) fn os_tcp_connect(addr: Ipv4Addr) -> (i32, bool) ! NetErr {
+    let address = socket_address(addr);
+    unsafe("connect takes a live 16-byte sockaddr_in and does not retain its address") {
+        let raw = socket(af_inet, sock_stream, 0);
+        if raw < 0 {
+            fail socket_error(__error().*);
+        }
+        let fd = try stream_descriptor(raw);
+        errdefer { _ = os_close(fd); }
+        if connect(fd, &address as *SockAddr, 16) == 0 {
+            return (fd, false);
+        }
+        // EINTR can leave the attempt running asynchronously. Never
+        // repeat connect on this descriptor, even after interruption.
+        let err = __error().*;
+        if err == in_progress || err == eintr {
+            return (fd, true);
+        }
+        fail socket_error(err);
+    }
+}
+
+// Writable after connect can mean success or failure. SO_ERROR reports
+// and clears the pending socket error.
+pub(pkg) fn os_tcp_connect_error(fd: i32) -> void ! NetErr {
+    unsafe("getsockopt can fill one i32 and update its length during the synchronous call") {
+        loop {
+            var err: i32 = 0;
+            var len: u32 = 4;
+            if getsockopt(
+                fd,
+                sol_socket,
+                so_error,
+                &mut err as *mut i32,
+                &mut len as *mut u32,
+            )
+                == 0 {
+                if len != 4 {
+                    fail .failed;
+                }
+                if err != 0 {
+                    fail socket_error(err);
+                }
+                return;
+            }
+            let failure = __error().*;
+            if failure != eintr {
+                fail socket_error(failure);
+            }
+        }
+    }
+}
+
 pub(pkg) fn os_tcp_accept(listener: i32) -> ?i32 ! NetErr {
-    unsafe("the nonblocking listener stays open, no peer address is requested, and setsockopt copies the option") {
+    unsafe("the nonblocking listener stays open and no peer address is requested") {
         loop {
             let raw = accept(
                 listener,
@@ -1063,14 +1140,7 @@ pub(pkg) fn os_tcp_accept(listener: i32) -> ?i32 ! NetErr {
                 @wrap(u64, 0) as *mut u32,
             );
             if raw >= 0 {
-                let fd = try socket_descriptor(raw);
-                errdefer { _ = os_close(fd); }
-                let on: i32 = 1;
-                if setsockopt(fd, sol_socket, so_nosigpipe, &on as *i32, 4)
-                    != 0 {
-                    fail socket_error(__error().*);
-                }
-                return .some(fd);
+                return .some(try stream_descriptor(raw));
             }
             let err = __error().*;
             if err == would_block {

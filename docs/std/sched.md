@@ -167,7 +167,7 @@ checks registration cleanup and result transfer under these assumptions.
 
 A program reaching `std.sys.rt.park_io` uses `start_tasks` even when
 the only task is the root. The [cost report](../../conformance/cost/park_tcp.ingot)
-marks a potential park at `accept`, `read` and `write` and propagates it
+marks a potential park at `connect`, `accept`, `read` and `write` and propagates it
 through callers. The `try_` variants run synchronously without registering.
 
 On macOS the scheduler opens a kqueue on first use. A task unable to

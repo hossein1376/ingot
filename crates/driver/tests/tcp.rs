@@ -246,6 +246,40 @@ fn tcp_service_limits_admission_reuses_slots_and_cancels() {
 }
 
 #[test]
+fn tcp_outbound_root_connects_to_iechod_and_handles_refusal() {
+    for fast in [true, false] {
+        let server_bin = Binary::build("examples/iechod", "accept", fast);
+        let client = Binary::build(
+            "crates/driver/tests/data/tcp_connect.ingot",
+            "connect",
+            fast,
+        );
+        let run = |port, refused| {
+            let mut cmd = Command::new(&client.0);
+            cmd.arg(format!("127.0.0.1:{port}"));
+            if refused {
+                cmd.arg("refused");
+            }
+            let child = cmd
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let out = wait_for_exit(child);
+            assert!(
+                out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),
+                "{out:?}"
+            );
+        };
+        let server = server_bin.start(&["--listen", "127.0.0.1:0", "--connections", "8"]);
+        let port = server.port;
+        run(port, false);
+        server.finish();
+        run(port, true);
+    }
+}
+
+#[test]
 fn iechod_cli_drains_finite_sessions_and_cancels_on_deadline() {
     let data = (0..=255).cycle().take(16387).collect::<Vec<_>>();
     for fast in [true, false] {

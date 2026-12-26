@@ -977,6 +977,15 @@ through preparation even when the selected output is owned. The
 task against a deadline and joins it on either path. It no longer
 needs a completion channel for the deadline.
 
+## `ifetch` phase 2. Outbound TCP
+
+[`Net.connect`](docs/std/net.md#task-aware-operations) yields one linear
+stream on success. A pending connection parks until writable and checks
+the socket error before exposing the stream. [Scripted tests](crates/driver/tests/test_cmd.rs)
+force immediate and delayed outcomes and cancel a parked connect. The
+[Ingot client](crates/driver/tests/data/tcp_connect.ingot) exchanges
+binary data with `iechod` and checks refusal after shutdown.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
@@ -1032,7 +1041,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
 | Runtime (R4) | Worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
-| Library (R5) | Finish §35 formatting, add task-aware file operations and extend [TCP support](docs/std/net.md) to outbound connections. |
+| Library (R5) | Finish §35 formatting, add task-aware file operations and extend [networking](docs/std/net.md) to IPv6 and UDP. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 
 ## 0. Design questions to revisit

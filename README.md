@@ -158,9 +158,10 @@ writer semantics](docs/std/plan.md#standard-output-and-formatting).
 For [buffered output](docs/std/plan.md#buffered-output), `std.io.BufferedWriter`
 uses caller-provided storage and lends an `&Writer` to the same functions.
 
-[`env.net.listen`](docs/std/net.md) opens a linear IPv4 TCP listener.
-On macOS the scheduler parks tasks waiting to accept, read or write
-with [kqueue](docs/std/sched.md#tcp-readiness).
+[`env.net.listen` and `env.net.connect`](docs/std/net.md) open a linear
+IPv4 TCP listener or an outgoing stream. On macOS the scheduler uses
+[kqueue](docs/std/sched.md#tcp-readiness) to park tasks waiting to
+connect, accept, read or write.
 
 The M4 back end supports [vector arithmetic and reductions](conformance/simd/arithmetic.ingot),
 [comparisons and masks](conformance/simd/vector_values.ingot), full loads
@@ -169,7 +170,7 @@ can run on [`exec.seq`, `exec.simd` or `exec.par`](docs/impl/kernels.md),
 including masked dispatch and reductions. Eligible `par for` loops
 over ranges and slices share the [native worker pool](docs/std/rt.md#indexed-worker-batches).
 Remaining work includes explicit vector stores
-and indexed memory builtins, the full C ABI, outbound TCP, additional
+and indexed memory builtins, the full C ABI, IPv6 and UDP, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
 contains all **856 cases**.
 

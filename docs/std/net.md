@@ -1,7 +1,7 @@
-# TCP listeners and streams
+# TCP connections, listeners and streams
 
 The [network capability](../../std/net.ingot) in [`Env`](env.md)
-opens IPv4 TCP listeners. A normal process supplies the address
+opens IPv4 TCP listeners and outgoing streams. A normal process supplies the address
 explicitly. [Test environments](env.md) allow only loopback (127/8),
 including when the process has other interfaces. The public API has
 no platform descriptor types.
@@ -12,6 +12,10 @@ no platform descriptor types.
 port. `Ipv4Addr.loopback(port)` selects 127.0.0.1. Pass port zero to
 ask the OS to choose a port, then use `listener.local_addr()` to find
 the bound address.
+`Ipv4Addr.parse(bytes)` accepts four decimal octets followed by a
+colon and a decimal port in 0 through 65535. Leading zeros are decimal.
+The parser returns `.none` for malformed input, signs, hostnames or
+components outside their ranges.
 
 ```ingot
 let listener = try env.net.listen(Ipv4Addr.loopback(0));
@@ -23,7 +27,8 @@ let port = listener.local_addr().port;
 
 Both `TcpListener` and `TcpStream` are linear. Each successful accept
 creates a separate stream that remains valid independently of its
-listener. Move a handle into one task or transfer it to another owner.
+listener. A successful `env.net.connect(addr)` also returns a linear
+`TcpStream`. Move a handle into one task or transfer it to another owner.
 The checker rejects sharing a handle between tasks. Calling `close`
 consumes the handle even on error. Retrying a failed close could affect
 a different socket after descriptor reuse.
@@ -50,6 +55,15 @@ exercises the low-level operations against a real loopback client.
 
 ## Task-aware operations
 
+`env.net.connect(addr)` starts one nonblocking connection. It can
+finish immediately or park for write readiness. On macOS the runtime
+then checks `SO_ERROR` to distinguish success from a pending error
+such as `.refused`. A pending connection stays private to the call.
+Failure or cancellation closes its descriptor. A caller that needs a
+deadline can select on a child task's [completion](sched.md#selecting-on-task-completion)
+and a timer. After canceling, always join and handle the result,
+including a successful stream if the child already finished.
+
 `listener.accept()` returns one owned stream. `stream.read(buf)` and
 `stream.write(bytes)` return an `i64` count, with the same short-transfer
 and EOF rules as the nonblocking methods. All three return errors through
@@ -62,8 +76,7 @@ attempt and on retry and returns `.canceled` for a canceled scope. Bytes
 transferred by previous calls remain transferred. Close is unconditional
 and consumes the handle even in a canceled scope.
 
-These are ordinary calls. To race I/O against a deadline, put the I/O
-in a child task, then cancel the scope and join the child when the deadline
-wins. [Section 21](../03-concurrency.md#21-shared-state-and-communication) excludes direct I/O
+These are ordinary calls.
+[Section 21](../03-concurrency.md#21-shared-state-and-communication) excludes direct I/O
 arms from `select`. The [cancellation test](../../crates/driver/tests/data/tcp_park.ingot)
 returns a stream from a canceled child and uses it in a fresh scope.

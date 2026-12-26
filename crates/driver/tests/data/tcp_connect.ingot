@@ -1,0 +1,37 @@
+// The only reason this root task can park is a socket call.
+import std.Env;
+import std.net.Ipv4Addr;
+import std.net.NetErr;
+
+pub fn main(env: &Env) -> void ! NetErr {
+    let addr = Ipv4Addr.parse(env.args[1]) orelse @panic("bad endpoint");
+    if env.args.len == 3 {
+        match env.net.connect(addr) {
+            .err(.refused) => { return; }
+            else => { @panic("expected refusal"); }
+        }
+    }
+    for i in 0..8 {
+        let peer = try env.net.connect(addr);
+        defer {
+            peer.close() catch _ => { @panic("failed to close"); };
+        }
+        var bytes: [8193]u8 = @zero;
+        bytes[0] = 255;
+        bytes[8192] = @narrow(u8, i);
+        var sent: i64 = 0;
+        while sent < bytes.len {
+            sent += try peer.write(&bytes[sent..]);
+        }
+        var reply: [8193]u8 = @zero;
+        var n: i64 = 0;
+        while n < reply.len {
+            let got = try peer.read(&mut reply[n..]);
+            @assert(got > 0);
+            n += got;
+        }
+        for j in 0..reply.len {
+            @assert(reply[j] == bytes[j]);
+        }
+    }
+}

@@ -261,6 +261,7 @@ fn park_path(q: &str) -> bool {
         q,
         "std.sys.rt.park"
             | "std.sys.rt.park_io"
+            | "std.net.Net.connect"
             | "std.net.TcpListener.accept"
             | "std.net.TcpStream.read"
             | "std.net.TcpStream.write"
@@ -531,6 +532,8 @@ mod tests {
         assert!(park_path("std.sys.rt.park"));
         assert!(park_path("std.task.Task.join"));
         assert!(park_path("std.sys.rt.park_io"));
+        assert!(park_path("std.net.Net.connect"));
+        assert!(!park_path("std.net.Net.listen"));
         assert!(park_path("std.net.TcpListener.accept"));
         assert!(park_path("std.net.TcpStream.read"));
         assert!(park_path("std.net.TcpStream.write"));
