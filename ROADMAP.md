@@ -836,6 +836,16 @@ connects completed chunk IDs to active lanes and partial slots. The
 [renderer](packages/mandel/main.ingot) uses the same kernel on all
 three CPU executors.
 
+## `mandel` phase 4. Standalone renderer and scaling
+
+The [CLI](examples/mandel/main.ingot) emits binary PGM, supports four
+views and reports render duration separately from shading and output.
+The [benchmark](packages/mandel/README.md#benchmark) checks every image
+against the scalar implementation. At 2048 × 2048 and 256 iterations,
+four workers rendered the full view 3.81× faster than single-thread SIMD
+and 2.98× faster than scalar. Single-thread SIMD trailed scalar in all
+six cases, including the uniform interior.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

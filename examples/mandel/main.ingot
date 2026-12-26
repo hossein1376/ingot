@@ -1,0 +1,299 @@
+import mandel.Image;
+import mandel.Mode;
+import mandel.View;
+import std.Env;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.mem.Arena;
+import std.mem.eq;
+import std.par.set_kernel_workers;
+import std.text.parse_i64;
+import std.time.Instant;
+
+copy struct Options {
+    width: i64,
+    height: i64,
+    iterations: i64,
+    view: View,
+    mode: Mode,
+    workers: ?i64,
+    timing: bool,
+}
+
+fn positive(bytes: []u8) -> ?i64 {
+    if bytes.len == 0 || bytes[0] == '+' {
+        return .none;
+    }
+    let n = parse_i64(bytes) catch _ => { return .none; };
+    if n <= 0 || n > 2147483647 {
+        return .none;
+    }
+    return .some(n);
+}
+
+fn options(args: [][]u8) -> ?Options {
+    var opts = Options.{
+        width: 1024,
+        height: 1024,
+        iterations: 256,
+        mode: .par,
+        view: .full,
+        workers: .none,
+        timing: false,
+    };
+    var i: i64 = 1;
+    while i < args.len {
+        let flag = args[i];
+        i += 1;
+        if eq(flag, "--timing") {
+            opts.timing = true;
+            continue;
+        }
+        if i == args.len {
+            return .none;
+        }
+        let value = args[i];
+        i += 1;
+        if eq(flag, "--executor") {
+            if eq(value, "scalar") {
+                opts.mode = .scalar;
+            } else if eq(value, "seq") {
+                opts.mode = .seq;
+            } else if eq(value, "simd") {
+                opts.mode = .simd;
+            } else if eq(value, "par") {
+                opts.mode = .par;
+            } else {
+                return .none;
+            }
+        } else if eq(flag, "--view") {
+            if eq(value, "full") {
+                opts.view = .full;
+            } else if eq(value, "interior") {
+                opts.view = .interior;
+            } else if eq(value, "exterior") {
+                opts.view = .exterior;
+            } else if eq(value, "boundary") {
+                opts.view = .boundary;
+            } else {
+                return .none;
+            }
+        } else {
+            let n = positive(value) orelse { return .none; };
+            if eq(flag, "--width") {
+                opts.width = n;
+            } else if eq(flag, "--height") {
+                opts.height = n;
+            } else if eq(flag, "--iterations") {
+                opts.iterations = n;
+            } else if eq(flag, "--workers") && n <= 64 {
+                opts.workers = .some(n);
+            } else {
+                return .none;
+            }
+        }
+    }
+    if let .some(_) = opts.workers {
+        if opts.mode != .par {
+            return .none;
+        }
+    }
+    return .some(opts);
+}
+
+fn usage(env: &Env) -> u8 {
+    env.stderr.write_all(
+        "usage: mandel [--width N] [--height N] [--iterations N] [--executor scalar|seq|simd|par] [--workers N] [--view full|interior|exterior|boundary] [--timing]\n",
+    ) catch _ => {};
+    return 4;
+}
+
+fn allocation_failed(env: &Env) -> u8 {
+    env.stderr.write_all("mandel: allocation failed\n") catch _ => {};
+    return 3;
+}
+
+fn write_image(
+    writer: &Writer,
+    opts: Options,
+    image: &Image,
+    counts: []i32,
+) -> void ! WriteErr {
+    try @format(writer, "P5\n{} {}\n255\n", opts.width, opts.height);
+    var bytes: [16384]u8 = @zero;
+    for chunk in counts.chunks(bytes.len) {
+        for i, n in chunk {
+            bytes[i] = image.gray(n);
+        }
+        try writer.write_all(&bytes[..chunk.len]);
+    }
+}
+
+pub fn main(env: &Env) -> u8 {
+    let opts = options(env.args) orelse { return usage(env); };
+    let image = Image.init(
+        opts.width,
+        opts.height,
+        opts.iterations,
+        opts.view,
+    ) catch _ => { return usage(env); };
+    if let .some(n) = opts.workers {
+        if !set_kernel_workers(n) {
+            return usage(env);
+        }
+    }
+    // The validated count fits i32, so this byte size fits i64.
+    let arena = Arena.init(env.vm, image.len() * @sizeof(i32)) catch _ => {
+        return allocation_failed(env);
+    };
+    defer { arena.deinit(); }
+    let counts = arena.alloc_slice(image.len(), @wrap(i32, 0)) catch _ => {
+        return allocation_failed(env);
+    };
+
+    let start: ?Instant = if opts.timing {
+        .some(env.clock.monotonic())
+    } else {
+        .none
+    };
+    image.render(opts.mode, counts) catch _ => {
+        @panic("incorrect render buffer length");
+    };
+    let elapsed = match start {
+        .some(begin) => env.clock.monotonic().duration_since(begin).as_nanos(),
+        .none => 0,
+    };
+    write_image(env.stdout, opts, &image, counts.shared()) catch _ => {
+        env.stderr.write_all("mandel: failed to write stdout\n") catch _ => {};
+        return 5;
+    };
+    if opts.timing {
+        @format(env.stderr, "render_ns={}\n", elapsed) catch _ => {};
+    }
+    return 0;
+}
+
+test "defaults and explicit options choose the expected view and executor" {
+    let args = [16][]u8.{
+        "mandel",
+        "--width",
+        "1",
+        "--height",
+        "004",
+        "--width",
+        "3",
+        "--workers",
+        "64",
+        "--executor",
+        "par",
+        "--timing",
+        "--view",
+        "boundary",
+        "--iterations",
+        "17",
+    };
+    let defaults = options(&args[..1]) orelse @panic("defaults");
+    @assert(defaults.width == 1024 && defaults.height == 1024);
+    @assert(defaults.mode == .par && defaults.view == .full);
+    @assert(defaults.iterations == 256 && !defaults.timing);
+    if let .some(_) = defaults.workers {
+        @panic("unexpected worker override");
+    }
+    let explicit = options(&args[..]) orelse @panic("explicit options");
+    @assert(explicit.width == 3 && explicit.height == 4);
+    @assert(explicit.mode == .par && explicit.view == .boundary);
+    @assert(explicit.timing && explicit.iterations == 17);
+    @assert((explicit.workers orelse 0) == 64);
+    let names = [3][]u8.{ "scalar", "seq", "simd" };
+    let modes = [3]Mode.{ .scalar, .seq, .simd };
+    let views = [3][]u8.{ "full", "exterior", "interior" };
+    let values = [3]View.{ .full, .exterior, .interior };
+    for i in 0..3 {
+        let flags = [7][]u8.{
+            "mandel",
+            "--view",
+            views[i],
+            "--executor",
+            names[i],
+            "--workers",
+            "1",
+        };
+        let parsed = options(&flags[..5]) orelse @panic("mode");
+        @assert(parsed.mode == modes[i] && parsed.view == values[i]);
+        if let .some(_) = options(&flags[..]) {
+            @panic("workers without par");
+        }
+    }
+}
+
+test "reject missing values, unknown flags, signed and oversized numbers" {
+    let invalid = [7][]u8.{
+        "",
+        "+1",
+        "-1",
+        "00",
+        "1x",
+        "2147483648",
+        "99999999999999999999",
+    };
+    for n in invalid {
+        if let .some(_) = positive(n) {
+            @panic("expected a positive decimal i32");
+        }
+    }
+    @assert((positive("2147483647") orelse 0) == 2147483647);
+    let flags = [4][]u8.{ "--workers", "--view", "--executor", "--unknown" };
+    for flag in flags {
+        let args = [3][]u8.{ "mandel", flag, "65" };
+        for n in 2..4 {
+            if let .some(_) = options(&args[..n]) {
+                @panic("invalid option");
+            }
+        }
+    }
+}
+
+test "binary PGM ends immediately after a partial shading buffer" {
+    let fs = @test_env().env.fs;
+    let args = [5][]u8.{ "mandel", "--width", "16385", "--height", "1" };
+    let opts = options(&args[..]) orelse @panic("options");
+    let image = try Image.init(
+        opts.width,
+        opts.height,
+        opts.iterations,
+        opts.view,
+    );
+    let arena = try Arena.init(@test_env().env.vm, image.len() * @sizeof(i32));
+    defer { arena.deinit(); }
+    let counts = try arena.alloc_slice(image.len(), @wrap(i32, 1));
+    counts[16384] = 256;
+    let out = try fs.create("test.pgm");
+    {
+        errdefer {
+            out.close() catch _ => {};
+        }
+        try write_image(out.writer(), opts, &image, counts.shared());
+    }
+    try out.close();
+    let input = try fs.open("test.pgm");
+    defer {
+        input.close() catch _ => { @panic("close"); };
+    }
+    let header = "P5\n16385 1\n255\n";
+    var at: i64 = 0;
+    var bytes: [1024]u8 = @zero;
+    loop {
+        let n = try input.read(&mut bytes[..]);
+        if n == 0 {
+            break;
+        }
+        for b in &bytes[..n] {
+            let expected: u8 = if at < header.len {
+                header[at]
+            } else if at == header.len + 16384 { 0 } else { 255 };
+            @assert(b == expected);
+            at += 1;
+        }
+    }
+    @assert(at == header.len + image.len());
+}

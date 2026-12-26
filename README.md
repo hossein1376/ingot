@@ -27,8 +27,9 @@ The example below shows the language design. It still needs `std.simd` and
 [the stream duplicator](examples/itee/main.ingot),
 [the line sorter](examples/isort/main.ingot),
 [the streaming join](examples/ijoin/main.ingot),
-[the log follower](examples/ifollow/main.ingot) and
-[the JSON Lines validator](examples/jsonlcheck/main.ingot).
+[the log follower](examples/ifollow/main.ingot),
+[the JSON Lines validator](examples/jsonlcheck/main.ingot) and
+[the Mandelbrot renderer](examples/mandel/main.ingot).
 
 ```ingot
 import std.Env;
@@ -488,6 +489,21 @@ target/release/ingot test --seed 42 packages/jsonlcheck
 target/release/ingot test --opt --seed 42 packages/jsonlcheck
 target/release/ingot test examples/jsonlcheck
 target/release/ingot test --opt examples/jsonlcheck
+```
+
+The [`mandel` CLI](examples/mandel/main.ingot) renders a binary PGM image
+with a scalar loop or the sequential, SIMD or parallel kernel executor.
+See the [CLI contract](packages/mandel/README.md#command-line-use),
+[library](packages/mandel/README.md#using-the-library) and
+[scaling results](packages/mandel/README.md#benchmark).
+
+```sh
+target/release/ingot build examples/mandel -o target/mandel
+target/mandel --executor par --workers 4 --timing > target/mandel.pgm
+target/release/ingot test packages/mandel
+target/release/ingot test --opt packages/mandel
+target/release/ingot test examples/mandel
+target/release/ingot test --opt examples/mandel
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

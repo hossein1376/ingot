@@ -1830,6 +1830,78 @@ fn pgm_reference(pixels: &[u8], w: usize, h: usize, max: u8) -> Vec<u8> {
 }
 
 #[test]
+fn mandel_matches_a_reference_pgm_on_every_executor_in_both_pipelines() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/mandel");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("mandel");
+    let exe = dir.join("mandel");
+    // Odd dimensions span many chunks, a partial vector and an output buffer boundary.
+    let args = ["--width", "193", "--height", "129", "--iterations", "128"];
+    let mut expected = b"P5\n193 129\n255\n".to_vec();
+    for row in 0..129 {
+        for col in 0..193 {
+            let x = -2.0 + (col as f32 + 0.5) * (3.0 / 193.0);
+            let y = -1.5 + (row as f32 + 0.5) * (3.0 / 129.0);
+            let (mut a, mut b, mut count) = (0f32, 0f32, 0);
+            while count < 128 && a * a + b * b <= 4.0 {
+                (a, b) = (a * a - b * b + x, 2.0 * a * b + y);
+                count += 1;
+            }
+            expected.push((255 - (count - 1) * 255 / 127) as u8);
+        }
+    }
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        let run = |extra: &[&str]| {
+            let mut cmd = Command::new(&exe);
+            cmd.env_remove("INGOT_KERNEL_WORKERS")
+                .args(args)
+                .args(extra);
+            cmd
+        };
+        for executor in ["scalar", "seq", "simd", "par"] {
+            let output = run(&["--executor", executor]).output().unwrap();
+            expect_filter(output, 0, &expected, "");
+        }
+        let timed = run(&["--workers", "4", "--timing"])
+            .env("INGOT_KERNEL_WORKERS", "bad")
+            .output()
+            .unwrap();
+        assert!(timed.status.success());
+        assert_eq!(timed.stdout, expected);
+        let timing = stderr(&timed);
+        let nanos = timing
+            .strip_prefix("render_ns=")
+            .unwrap()
+            .strip_suffix('\n')
+            .unwrap();
+        assert!(nanos.parse::<u64>().unwrap() > 0);
+
+        let usage = concat!(
+            "usage: mandel [--width N] [--height N] [--iterations N] ",
+            "[--executor scalar|seq|simd|par] [--workers N] ",
+            "[--view full|interior|exterior|boundary] [--timing]\n",
+        );
+        for bad in [
+            &["--workers", "65"][..],
+            &["--executor", "simd", "--workers", "1"],
+            &["--width", "2147483647", "--height", "2"],
+            &["--iterations", "0"],
+            &["--view", "other"],
+            &["--width"],
+        ] {
+            expect_filter(run(bad).output().unwrap(), 4, b"", usage);
+        }
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let pipe = run(&["--workers", "2"]).stdout(writer).output().unwrap();
+        expect_filter(pipe, 5, b"", "mandel: failed to write stdout\n");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn pgmblur_cli_filters_binary_pixels_and_reports_errors_in_both_pipelines() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pgmblur");
     let check = ingot(&["check", "--all-targets"], &source);

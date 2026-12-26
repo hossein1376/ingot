@@ -1,0 +1,4 @@
+name = "mandel_cli"
+
+[deps]
+mandel = { path = "../../packages/mandel" }

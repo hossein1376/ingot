@@ -1546,8 +1546,8 @@ fn check_package_tests(sources: &[(&str, i64)]) {
 }
 
 #[test]
-fn mandel_runs_its_render_tests_in_both_pipelines() {
-    check_package_tests(&[("packages/mandel", 4)]);
+fn mandel_runs_its_render_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/mandel", 4), ("examples/mandel", 3)]);
 }
 
 #[test]
@@ -2057,6 +2057,35 @@ pub fn main(env: &Env) {
                 "workers={workers}"
             );
         }
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn mandel_reports_a_failed_pixel_reservation_before_writing_a_header() {
+    let (std, dir) = scripted_io(
+        &[("p = ", "mmap")],
+        r#"
+static denied: Atomic[i64] = Atomic[i64].init(0);
+unsafe fn scripted_mmap(
+    addr: *mut u8, len: i64, prot: i32, flags: i32, fd: i32, offset: i64,
+) -> *mut u8 {
+    if len == 1024 * 1024 * 4 && denied.swap(1, .relaxed) == 0 {
+        return @wrap(u64, -1) as *mut u8;
+    }
+    unsafe("forward other reservations unchanged") {
+        return mmap(addr, len, prot, flags, fd, offset);
+    }
+}
+"#,
+    );
+    for opt in BOTH {
+        let run = scripted_example("mandel", &std, &dir, opt)
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(3), "{run:?}");
+        assert!(run.stdout.is_empty());
+        assert_eq!(run.stderr, b"mandel: allocation failed\n");
     }
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
