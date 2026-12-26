@@ -1,0 +1,4 @@
+name = "nbody_cli"
+
+[deps]
+nbody = { path = "../../packages/nbody" }

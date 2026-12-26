@@ -1,0 +1,252 @@
+import nbody.Body;
+import nbody.Mode;
+import nbody.initialize;
+import nbody.simulate;
+import std.Env;
+import std.io.BufferedWriter;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.mem.Arena;
+import std.mem.eq;
+import std.par.set_kernel_workers;
+import std.text.parse_i64;
+import std.time.Instant;
+
+copy struct Options {
+    bodies: i64,
+    steps: i64,
+    mode: Mode,
+    workers: ?i64,
+    timing: bool,
+}
+
+fn options(args: [][]u8) -> ?Options {
+    var opts = Options.{
+        bodies: 1024,
+        steps: 10,
+        mode: .par,
+        workers: .none,
+        timing: false,
+    };
+    var i: i64 = 1;
+    while i < args.len {
+        let flag = args[i];
+        i += 1;
+        if eq(flag, "--timing") {
+            opts.timing = true;
+            continue;
+        }
+        if i == args.len {
+            return .none;
+        }
+        let value = args[i];
+        i += 1;
+        if eq(flag, "--mode") {
+            if eq(value, "scalar") {
+                opts.mode = .scalar;
+            } else if eq(value, "par") {
+                opts.mode = .par;
+            } else {
+                return .none;
+            }
+            continue;
+        }
+        if value.len == 0 || value[0] == '+' || value[0] == '-' {
+            return .none;
+        }
+        let n = parse_i64(value) catch _ => { return .none; };
+        if eq(flag, "--bodies") {
+            if n == 0 || n > 9223372036854775807 / (2 * @sizeof(Body)) {
+                return .none;
+            }
+            opts.bodies = n;
+        } else if eq(flag, "--steps") {
+            opts.steps = n;
+        } else if eq(flag, "--workers") && n >= 1 && n <= 64 {
+            opts.workers = .some(n);
+        } else {
+            return .none;
+        }
+    }
+    if let .some(_) = opts.workers {
+        if opts.mode != .par {
+            return .none;
+        }
+    }
+    return .some(opts);
+}
+
+fn usage(env: &Env) -> u8 {
+    env.stderr.write_all(
+        "usage: nbody [--bodies N] [--steps N] [--mode scalar|par] [--workers N] [--timing]\n",
+    ) catch _ => {};
+    return 4;
+}
+
+fn allocation_failed(env: &Env) -> u8 {
+    env.stderr.write_all("nbody: allocation failed\n") catch _ => {};
+    return 3;
+}
+
+fn write_state(writer: &Writer, bodies: []Body) -> void ! WriteErr {
+    var storage: [65536]u8 = @zero;
+    let buffer = BufferedWriter.init(writer, &mut storage[..]);
+    {
+        errdefer { buffer.discard(); }
+        let out = buffer.writer();
+        try out.write_all("x\ty\tvx\tvy\tmass\n");
+        for b in bodies {
+            try @format(
+                out,
+                "{}\t{}\t{}\t{}\t{}\n",
+                b.x,
+                b.y,
+                b.vx,
+                b.vy,
+                b.mass,
+            );
+        }
+    }
+    try buffer.finish();
+}
+
+pub fn main(env: &Env) -> u8 {
+    let opts = options(env.args) orelse { return usage(env); };
+    if let .some(n) = opts.workers {
+        if !set_kernel_workers(n) {
+            return usage(env);
+        }
+    }
+    // The argument check covers the combined size of both frames.
+    let count = 2 * opts.bodies;
+    let arena = Arena.init(env.vm, count * @sizeof(Body)) catch _ => {
+        return allocation_failed(env);
+    };
+    defer { arena.deinit(); }
+    let zero: Body = @zero;
+    let frames = arena.alloc_slice(count, zero) catch _ => {
+        return allocation_failed(env);
+    };
+    let (bodies, scratch) = frames.split_at_mut(opts.bodies);
+    initialize(bodies);
+
+    let start: ?Instant = if opts.timing {
+        .some(env.clock.monotonic())
+    } else {
+        .none
+    };
+    simulate(bodies, scratch, opts.steps, opts.mode) catch _ => {
+        @panic("invalid simulation arguments");
+    };
+    let elapsed = match start {
+        .some(begin) => env.clock.monotonic().duration_since(begin).as_nanos(),
+        .none => 0,
+    };
+    write_state(env.stdout, bodies.shared()) catch _ => {
+        env.stderr.write_all("nbody: failed to write stdout\n") catch _ => {};
+        return 5;
+    };
+    if opts.timing {
+        @format(env.stderr, "simulate_ns={}\n", elapsed) catch _ => {};
+    }
+    return 0;
+}
+
+test "defaults, overrides and worker selection" {
+    let args = [12][]u8.{
+        "nbody",
+        "--bodies",
+        "0007",
+        "--steps",
+        "0",
+        "--mode",
+        "scalar",
+        "--workers",
+        "64",
+        "--mode",
+        "par",
+        "--timing",
+    };
+    let defaults = options(&args[..1]) orelse @panic("defaults");
+    @assert(defaults.bodies == 1024 && defaults.steps == 10);
+    @assert(defaults.mode == .par && !defaults.timing);
+    if let .some(_) = defaults.workers {
+        @panic("unexpected worker override");
+    }
+    let scalar = options(&args[..7]) orelse @panic("scalar");
+    @assert(scalar.mode == .scalar && scalar.bodies == 7 && scalar.steps == 0);
+    if let .some(_) = options(&args[..9]) {
+        @panic("workers without par");
+    }
+    let parallel = options(&args[..]) orelse @panic("parallel");
+    @assert(parallel.mode == .par && parallel.timing);
+    @assert((parallel.workers orelse 0) == 64);
+}
+
+test "invalid flags and both frame and step bounds" {
+    let bad = [10]([]u8, []u8).{
+        ("--bodies", "0"),
+        ("--bodies", "115292150460684698"),
+        ("--steps", "-0"),
+        ("--steps", "+1"),
+        ("--steps", "1ms"),
+        ("--steps", "9223372036854775808"),
+        ("--workers", "0"),
+        ("--workers", "65"),
+        ("--mode", "simd"),
+        ("--unknown", "1"),
+    };
+    for pair in bad {
+        let args = [3][]u8.{ "nbody", pair.0, pair.1 };
+        for n in 2..4 {
+            if let .some(_) = options(&args[..n]) {
+                @panic("invalid arguments");
+            }
+        }
+    }
+    let args = [5][]u8.{
+        "nbody",
+        "--bodies",
+        "115292150460684697",
+        "--steps",
+        "9223372036854775807",
+    };
+    let valid = options(&args[..]) orelse @panic("valid arguments");
+    @assert(
+        valid.bodies == 115292150460684697 && valid.steps
+            == 9223372036854775807,
+    );
+}
+
+test "buffered TSV preserves field order, signed zero and precision" {
+    let fs = @test_env().env.fs;
+    let out = try fs.create("sample.tsv");
+    let data = [1]Body.{
+        Body.{ x: 1.0000000000000002, y: -0.0, vx: 3.25, vy: -0.5, mass: 1.0 },
+    };
+    {
+        errdefer {
+            out.close() catch _ => {};
+        }
+        try write_state(out.writer(), &data[..]);
+    }
+    try out.close();
+    let file = try fs.open("sample.tsv");
+    defer {
+        file.close() catch _ => { @panic("close"); };
+    }
+    let want = "x\ty\tvx\tvy\tmass\n1.0000000000000002\t-0.0\t3.25\t-0.5\t1.0\n";
+    var bytes: [16]u8 = @zero;
+    var at: i64 = 0;
+    loop {
+        let n = try file.read(&mut bytes[..]);
+        if n == 0 {
+            break;
+        }
+        for b in &bytes[..n] {
+            @assert(at < want.len && b == want[at]);
+            at += 1;
+        }
+    }
+    @assert(at == want.len);
+}

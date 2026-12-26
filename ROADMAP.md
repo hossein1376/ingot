@@ -885,6 +885,15 @@ connects chunk completion to disjoint, exhaustive item intervals. The
 [tests](crates/driver/tests/test_cmd.rs) exercise pool reuse across
 ordinary loops and kernels, startup rollback and concurrent bounds traps.
 
+## `nbody` phase 4. Standalone simulation and scaling
+
+The [CLI](examples/nbody/main.ingot) emits the final state as TSV and
+can time simulation separately from initialization and output. The
+[benchmark](packages/nbody/README.md#benchmark) compares complete output
+at every worker count. For 4096 bodies over eight steps the ordinary
+parallel loop ran 3.88× faster than scalar with four workers and 8.49×
+faster with twelve. At 256 bodies, four workers finished fastest.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

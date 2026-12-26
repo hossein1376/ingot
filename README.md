@@ -28,8 +28,9 @@ The example below shows the language design. It still needs `std.simd` and
 [the line sorter](examples/isort/main.ingot),
 [the streaming join](examples/ijoin/main.ingot),
 [the log follower](examples/ifollow/main.ingot),
-[the JSON Lines validator](examples/jsonlcheck/main.ingot) and
-[the Mandelbrot renderer](examples/mandel/main.ingot).
+[the JSON Lines validator](examples/jsonlcheck/main.ingot),
+[the Mandelbrot renderer](examples/mandel/main.ingot) and
+[the N-body simulator](examples/nbody/main.ingot).
 
 ```ingot
 import std.Env;
@@ -506,6 +507,20 @@ target/release/ingot test packages/mandel
 target/release/ingot test --opt packages/mandel
 target/release/ingot test examples/mandel
 target/release/ingot test --opt examples/mandel
+```
+
+The [`nbody` CLI](examples/nbody/main.ingot) simulates a rotating cloud
+with an ordinary scalar loop or `par for`. Each output row contains one
+body's final position, velocity and mass. See the [CLI contract](packages/nbody/README.md#command-line-use),
+[stepping rule](packages/nbody/README.md#stepping-rule) and [benchmark](packages/nbody/README.md#benchmark).
+
+```sh
+target/release/ingot build examples/nbody -o target/nbody
+target/nbody --bodies 4096 --steps 8 --mode par --workers 4 --timing > target/bodies.tsv
+target/release/ingot test packages/nbody
+target/release/ingot test --opt packages/nbody
+target/release/ingot test examples/nbody
+target/release/ingot test --opt examples/nbody
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

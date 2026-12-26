@@ -215,6 +215,18 @@ fn check_batch_memory(body: &str, element: &str, loads: usize) {
 }
 
 #[test]
+fn nbody_step_uses_ordinary_pool_chunks() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/nbody");
+    let ir = ir_at(&source);
+    let step = function_of(&ir, "step");
+    assert!(step.contains(".par_for_pool\"("));
+    assert!(!step.contains(".par_for_range\"("));
+    let update = function_of(&ir, "update");
+    assert!(update.contains("@llvm.sqrt.f64"));
+    assert!(update.contains(".pool_trap\"("));
+}
+
+#[test]
 fn par_for_checks_the_transitive_body_before_selecting_workers() {
     let ir = ir_at(&dir().join("par_for.ingot"));
     // Even a callee emitted before the loop can trap on a pool thread.

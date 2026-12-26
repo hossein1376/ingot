@@ -1829,6 +1829,116 @@ fn pgm_reference(pixels: &[u8], w: usize, h: usize, max: u8) -> Vec<u8> {
     out
 }
 
+// Model the initial cloud and all interactions without the CLI's scratch buffer.
+fn nbody_reference(count: usize, steps: usize) -> Vec<[f64; 5]> {
+    let mut seed = 1u64;
+    let mut sample = || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 32) as f64 / 4294967296.0
+    };
+    let mut bodies: Vec<_> = (0..count)
+        .map(|_| {
+            let x = 2.0 * sample() - 1.0;
+            let y = 2.0 * sample() - 1.0;
+            [x, y, -0.5 * y, 0.5 * x, (0.5 + sample()) / count as f64]
+        })
+        .collect();
+    for _ in 0..steps {
+        let previous = bodies.clone();
+        for [x, y, vx, vy, _] in &mut bodies {
+            for &[px, py, _, _, mass] in &previous {
+                let dx = px - *x;
+                let dy = py - *y;
+                let r2 = dx * dx + dy * dy + 0.01;
+                let factor = 0.001 * mass / (r2 * r2.sqrt());
+                *vx += factor * dx;
+                *vy += factor * dy;
+            }
+            *x += 0.001 * *vx;
+            *y += 0.001 * *vy;
+        }
+    }
+    bodies
+}
+
+#[test]
+fn nbody_matches_a_reference_and_reports_errors_in_both_pipelines() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/nbody");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("nbody");
+    let exe = dir.join("nbody");
+    let expected = nbody_reference(97, 3);
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        let run = |extra: &[&str]| {
+            let mut cmd = Command::new(&exe);
+            cmd.env_remove("INGOT_KERNEL_WORKERS")
+                .args(["--bodies", "97", "--steps", "3"])
+                .args(extra);
+            cmd
+        };
+        let scalar = run(&["--mode", "scalar"]).output().unwrap();
+        assert!(
+            scalar.status.success() && scalar.stderr.is_empty(),
+            "{scalar:?}"
+        );
+        let mut lines = std::str::from_utf8(&scalar.stdout)
+            .unwrap()
+            .strip_suffix('\n')
+            .unwrap()
+            .split('\n');
+        assert_eq!(lines.next(), Some("x\ty\tvx\tvy\tmass"));
+        for want in &expected {
+            let got: Vec<_> = lines
+                .next()
+                .unwrap()
+                .split('\t')
+                .map(|f| f.parse::<f64>().unwrap().to_bits())
+                .collect();
+            assert_eq!(got, want.map(f64::to_bits));
+        }
+        assert!(lines.next().is_none());
+        for workers in ["1", "2", "4"] {
+            let timed = run(&["--workers", workers, "--timing"])
+                .env("INGOT_KERNEL_WORKERS", "bad")
+                .output()
+                .unwrap();
+            assert!(timed.status.success(), "{timed:?}");
+            assert_eq!(timed.stdout, scalar.stdout);
+            let timing = stderr(&timed);
+            let nanos = timing
+                .strip_prefix("simulate_ns=")
+                .unwrap()
+                .strip_suffix('\n')
+                .unwrap();
+            assert!(nanos.parse::<u64>().unwrap() > 0);
+        }
+        let usage = concat!(
+            "usage: nbody [--bodies N] [--steps N] [--mode scalar|par] ",
+            "[--workers N] [--timing]\n",
+        );
+        for bad in [
+            &["--workers", "0"][..],
+            &["--workers", "65"],
+            &["--mode", "scalar", "--workers", "1"],
+            &["--bodies", "115292150460684698"],
+            &["--steps", "-1"],
+            &["--mode", "simd"],
+            &["--steps"],
+        ] {
+            expect_filter(run(bad).output().unwrap(), 4, b"", usage);
+        }
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let pipe = run(&["--timing"]).stdout(writer).output().unwrap();
+        expect_filter(pipe, 5, b"", "nbody: failed to write stdout\n");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn mandel_matches_a_reference_pgm_on_every_executor_in_both_pipelines() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/mandel");

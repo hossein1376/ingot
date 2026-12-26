@@ -1546,8 +1546,8 @@ fn check_package_tests(sources: &[(&str, i64)]) {
 }
 
 #[test]
-fn nbody_runs_its_simulation_tests_in_both_pipelines() {
-    check_package_tests(&[("packages/nbody", 4)]);
+fn nbody_runs_its_simulation_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/nbody", 4), ("examples/nbody", 3)]);
 }
 
 #[test]
@@ -2126,8 +2126,7 @@ pub fn main(env: &Env) {
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
-#[test]
-fn mandel_reports_a_failed_pixel_reservation_before_writing_a_header() {
+fn check_frame_reservation_failure(name: &str, args: &[&str]) {
     let (std, dir) = scripted_io(
         &[("p = ", "mmap")],
         r#"
@@ -2145,14 +2144,29 @@ unsafe fn scripted_mmap(
 "#,
     );
     for opt in BOTH {
-        let run = scripted_example("mandel", &std, &dir, opt)
+        let run = scripted_example(name, &std, &dir, opt)
+            .args(args)
             .output()
             .unwrap();
         assert_eq!(run.status.code(), Some(3), "{run:?}");
         assert!(run.stdout.is_empty());
-        assert_eq!(run.stderr, b"mandel: allocation failed\n");
+        assert_eq!(
+            run.stderr,
+            format!("{name}: allocation failed\n").as_bytes()
+        );
     }
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn mandel_reports_a_failed_pixel_reservation_before_writing_a_header() {
+    check_frame_reservation_failure("mandel", &[]);
+}
+
+#[test]
+fn nbody_reports_a_failed_reservation_before_writing_a_header() {
+    // Two frames of 52,428 bodies at 40 bytes each round up to 4 MiB.
+    check_frame_reservation_failure("nbody", &["--bodies", "52428", "--steps", "0", "--timing"]);
 }
 
 #[test]
