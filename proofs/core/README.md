@@ -42,6 +42,8 @@ The [kernel pool proof](kernel-pool.md) checks unique chunk claims,
 completion and capture lifetime across serialized parallel jobs.
 The [range proof](kernel-pool.md#chunk-and-lane-coverage) checks
 absolute SIMD indices, masked tails and reduction order after the barrier.
+The [masked loop proof](kernel-pool.md#delayed-loop-exits) checks when
+the SIMD emitter can run a common suffix once under the original mask.
 The [list borrowing proof](list-borrowing.md) shows how `get`, `get_mut`,
 `items` and `items_mut` exclude conflicting access and keep their
 projections valid until release.

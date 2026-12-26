@@ -486,6 +486,7 @@ kernels/seq_borrow.ingot
 kernels/seq_reduce.ingot
 kernels/shift_nonconstant.ingot
 kernels/simd_arithmetic.ingot
+kernels/simd_loop_exit.ingot
 kernels/simd_loops.ingot
 kernels/simd_masks.ingot
 kernels/simd_reduce.ingot

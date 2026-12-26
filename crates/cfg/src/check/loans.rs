@@ -1193,10 +1193,20 @@ fn operand_locals(op: &Operand) -> BTreeSet<Local> {
     uses.into_iter().map(|(local, _)| local).collect()
 }
 
-fn use_liveness(cfg: &Cfg) -> Option<Vec<Option<Vec<Live>>>> {
+/// Use-live local names at each block entry. Native masked loops need both
+/// their loop-carried values and values retained for lanes that already exited.
+pub fn live_in_locals(cfg: &Cfg) -> Option<Vec<BTreeSet<Local>>> {
+    Some(
+        entry_liveness(cfg, &reachable(cfg))?
+            .into_iter()
+            .map(|l| l.locals)
+            .collect(),
+    )
+}
+
+fn entry_liveness(cfg: &Cfg, reach: &BTreeSet<usize>) -> Option<Vec<Live>> {
     let n = cfg.blocks.len();
-    let reach = reachable(cfg);
-    let preds = predecessors(cfg, &reach);
+    let preds = predecessors(cfg, reach);
     let mut live_in = vec![Live::default(); n];
     let mut queue: VecDeque<usize> = reach.iter().copied().collect();
     let mut queued: BTreeSet<usize> = reach.clone();
@@ -1227,6 +1237,13 @@ fn use_liveness(cfg: &Cfg) -> Option<Vec<Option<Vec<Live>>>> {
             }
         }
     }
+    Some(live_in)
+}
+
+fn use_liveness(cfg: &Cfg) -> Option<Vec<Option<Vec<Live>>>> {
+    let n = cfg.blocks.len();
+    let reach = reachable(cfg);
+    let live_in = entry_liveness(cfg, &reach)?;
     let mut points = Vec::with_capacity(n);
     for b in 0..n {
         if !reach.contains(&b) {

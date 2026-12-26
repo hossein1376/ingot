@@ -66,6 +66,31 @@ completion order. Only an empty fold returns the supplied identity
 without reading a slot. This fixes grouping without assuming associativity
 or proving floating-point equivalence to a sequential fold.
 
+## Delayed loop exits
+
+[KernelLoop.v](KernelLoop.v) compares two ways to run the code following
+a loop. One runs it for each lane as that lane exits. The other waits
+until no lane takes a back edge, then runs it under the original mask.
+A pass returns both the back-edge decision and the lane state, including
+any updates from evaluating the final guard.
+
+`exit_saved` shows that a lane keeps its exit state through arbitrarily
+many later sweeps. This includes a guard that fails on the first check.
+`delay` proves that the live masks agree after every sweep and that, at
+loop completion, the final states agree. The suffix runs once per
+entering lane. Inactive tail lanes and lanes excluded at a helper call
+never run it.
+
+The prefix must bring every entering lane to the header once, and all
+loop exits must reach the same suffix. Each lane's state includes its
+own observable effects and every local needed later. At a unique
+unconditional back edge, the [emitter](../../crates/codegen/src/kernel/simd.rs)
+may overwrite a local in retired lanes only if the suffix cannot read
+it. Other lanes must neither depend on a lane's effects nor change its
+state. The proof assumes correct masked guard and body evaluation and
+defined inactive computations. It does not check CFG recognition,
+liveness analysis, LLVM emission or termination.
+
 ## Assumptions
 
 The serial shortcut for one participant or one chunk bypasses the pool.

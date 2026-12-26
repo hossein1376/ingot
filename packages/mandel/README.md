@@ -130,12 +130,18 @@ arm64 macOS with 12 logical CPUs.
 
 | View, side, limit | Scalar | Seq | SIMD | Par 1 | Par 2 | Par 4 | Par 8 | Par 12 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| exterior, 4096, 64 | 21.79 | 17.48 | 74.29 | 73.45 | 38.21 | 19.93 | 11.30 | 9.98 |
-| interior, 512, 256 | 125.07 | 125.02 | 147.14 | 147.70 | 76.27 | 39.21 | 20.42 | 18.05 |
-| full, 2048, 256 | 361.96 | 359.74 | 462.70 | 460.89 | 238.79 | 121.41 | 63.08 | 55.88 |
-| boundary, 1024, 256 | 395.29 | 391.84 | 485.00 | 482.45 | 250.51 | 127.35 | 65.80 | 58.10 |
-| full, 4096, 64 | 339.79 | 331.04 | 610.40 | 605.45 | 313.21 | 158.62 | 82.11 | 72.57 |
-| boundary, 512, 1024 | 387.20 | 386.52 | 454.24 | 452.39 | 234.32 | 117.72 | 60.85 | 53.90 |
+| exterior, 4096, 64 | 22.30 | 18.26 | 26.96 | 26.73 | 13.63 | 6.99 | 3.68 | 3.38 |
+| interior, 512, 256 | 125.42 | 124.31 | 64.55 | 65.73 | 32.95 | 16.96 | 8.91 | 6.80 |
+| full, 2048, 256 | 369.08 | 361.34 | 193.28 | 194.69 | 100.80 | 52.09 | 26.98 | 21.05 |
+| boundary, 1024, 256 | 401.27 | 399.65 | 210.80 | 210.16 | 105.34 | 55.00 | 28.90 | 23.57 |
+| full, 4096, 64 | 351.49 | 342.97 | 220.04 | 221.28 | 111.21 | 57.41 | 30.68 | 25.95 |
+| boundary, 512, 1024 | 392.68 | 394.92 | 197.20 | 194.05 | 98.26 | 50.86 | 26.88 | 22.00 |
+
+Single-thread SIMD beat scalar on five of six inputs, including the
+uniform interior. In the exterior view each pixel escapes after one iteration.
+The batch still has to compute coordinates, test which lanes continue
+and perform a masked store. Sequential dispatch was fastest on one
+thread for that view.
 
 ### Scaling on the 2048 × 2048 full view
 
@@ -145,22 +151,42 @@ shutdown. CPU time sums work across threads.
 
 | Executor | MPix/s | vs SIMD | vs scalar | Wall ms | CPU ms | Peak MiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| scalar | 11.59 | 1.28x | 1.00x | 368.05 | 365.99 | 17.38 |
-| seq | 11.66 | 1.29x | 1.01x | 365.46 | 363.28 | 17.38 |
-| simd | 9.06 | 1.00x | 0.78x | 468.21 | 465.74 | 17.38 |
-| par/1 | 9.10 | 1.00x | 0.79x | 466.90 | 464.30 | 17.39 |
-| par/2 | 17.56 | 1.94x | 1.52x | 244.89 | 480.25 | 17.41 |
-| par/4 | 34.55 | 3.81x | 2.98x | 127.15 | 489.36 | 17.47 |
-| par/8 | 66.49 | 7.33x | 5.74x | 69.09 | 507.58 | 17.55 |
-| par/12 | 75.06 | 8.28x | 6.48x | 61.82 | 631.68 | 17.61 |
+| scalar | 11.36 | 0.52x | 1.00x | 374.65 | 373.88 | 17.38 |
+| seq | 11.61 | 0.53x | 1.02x | 367.03 | 366.28 | 17.38 |
+| simd | 21.70 | 1.00x | 1.91x | 199.12 | 198.36 | 17.38 |
+| par/1 | 21.54 | 0.99x | 1.90x | 200.51 | 199.72 | 17.39 |
+| par/2 | 41.61 | 1.92x | 3.66x | 106.82 | 206.74 | 17.41 |
+| par/4 | 80.52 | 3.71x | 7.09x | 57.98 | 213.06 | 17.44 |
+| par/8 | 155.43 | 7.16x | 13.68x | 32.88 | 220.33 | 17.55 |
+| par/12 | 199.24 | 9.18x | 17.53x | 26.84 | 248.43 | 17.61 |
 
-Four workers reduced render time from 462.70 ms on SIMD to 121.41 ms.
-At twelve workers the render took 55.88 ms, while total CPU use rose
-to 631.68 ms. Going from eight to twelve workers saved 7.20 ms of render
-time and cost an additional 124.10 ms of CPU time.
+Four workers reduced render time from 193.28 ms with single-thread SIMD
+to 52.09 ms. Going from eight to twelve workers saved 5.93 ms of render
+time and cost an additional 28.10 ms of CPU time.
 
-The scalar loop beat single-thread SIMD in all six cases. Even on the
-uniform interior, SIMD took 147.14 ms against 125.07 ms scalar. Divergence
-alone cannot explain the difference. For the cheap exterior view,
-sequential dispatch finished in 17.48 ms, ahead of four workers at
-19.93 ms. Executor choice matters when pixels escape quickly.
+### Effect of SIMD loop lowering
+
+The previous compiler swept the entire kernel again while any lane
+continued. On the M4, each sweep executed eight integer divisions for
+four pixels and tested the output mask. The [new lowering](../../docs/impl/kernels.md#single-loop-with-a-common-exit)
+computes coordinates once per batch, sharing four divisions between
+quotients and remainders. The inner loop carries only the active mask,
+the two components of the complex number and the iteration count. It
+contains no memory accesses or divisions. The batch stores counts once
+all active lanes have finished. Floating-point operations retain their
+original rounding.
+
+For a separate comparison, we rotated the old SIMD binary (`f927c8f`),
+the new SIMD binary and the new scalar path on each input. Both builds
+used the same Ingot source and LLVM 22 at `-O2`. Every PGM matched the
+old scalar output byte for byte. These render times are medians of three
+runs after one warm-up and can differ from the executor comparison above.
+
+| View, side, limit | Old SIMD ms | New SIMD ms | Speedup |
+| --- | ---: | ---: | ---: |
+| exterior, 4096, 64 | 78.03 | 26.80 | 2.91× |
+| interior, 512, 256 | 153.09 | 64.16 | 2.39× |
+| full, 2048, 256 | 484.44 | 201.56 | 2.40× |
+| boundary, 1024, 256 | 504.84 | 214.75 | 2.35× |
+| full, 4096, 64 | 628.51 | 222.38 | 2.83× |
+| boundary, 512, 1024 | 464.41 | 195.41 | 2.38× |

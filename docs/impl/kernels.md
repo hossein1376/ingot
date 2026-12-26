@@ -125,6 +125,34 @@ These arguments assume stable descriptors, initialized storage and the
 usual loan guarantees. They explain the arithmetic and masks. Native
 lowering has no machine-checked proof.
 
+### Single loop with a common exit
+
+The emitter can repeat just the loop when every path from entry reaches
+one loop header and all edges leaving the loop target the same block.
+It checks each kernel and helper separately. Multiple loops, a path
+around the header or distinct exit targets keep the whole-body sweep.
+
+1. Run the code before the header once with the incoming mask. In a
+   helper this can be a subset of the batch.
+2. Repeat the guard and body with just the lanes taking back edges.
+   Carry the mask and the locals written in the loop that are live at
+   the header or the exit. A write to an exit value preserves lanes
+   that have already finished, including lanes that failed the first
+   guard. At a single unconditional back edge, the emitter can replace
+   a local dead at exit without merging inactive lanes. Memory accesses
+   still use the current mask.
+3. When no lanes continue, run the code after the loop once with the
+   incoming mask. Each lane owns its output element and reads neighbors
+   only from shared inputs, so other lanes cannot observe this delay.
+
+In [`mandel`](../../packages/mandel/README.md#benchmark), this keeps
+the coordinate divisions and final output store outside the escape
+loop in both `exec.simd` and `exec.par`. The [exit test](../../conformance/kernels/simd_loop_exit.ingot)
+compares stores, a reduction and a conditional helper call against
+`exec.seq`. The [Rocq model](../../proofs/core/kernel-pool.md#delayed-loop-exits)
+checks the change in scheduling assuming correct masks, independent
+lane state and correct liveness information.
+
 ## Parallel dispatch
 
 The M4 compiler lowers `exec.par` using a restricted form of parallel

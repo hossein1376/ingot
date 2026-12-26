@@ -1112,3 +1112,14 @@ Check KernelRange.partial_storage.
 Print Assumptions KernelRange.partial_storage.
 Check KernelRange.ordered.
 Print Assumptions KernelRange.ordered.
+
+(* The common suffix of a divergent SIMD loop. *)
+Require KernelLoop.
+Check KernelLoop.frozen.
+Print Assumptions KernelLoop.frozen.
+Check KernelLoop.exit_saved.
+Print Assumptions KernelLoop.exit_saved.
+Check KernelLoop.inactive.
+Print Assumptions KernelLoop.inactive.
+Check KernelLoop.delay.
+Print Assumptions KernelLoop.delay.

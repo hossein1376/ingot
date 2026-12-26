@@ -1,0 +1,91 @@
+//! expect: run
+//! section: 27.1, 27.2
+
+import std.Env;
+import std.exec;
+
+// Some lanes never enter. The final store and reduction both need
+// each lane's own exit state, even if the other lanes keep running.
+kernel fn mix(i: Idx, steps: []i32, values: []mut i32) -> i32 reduce(+) {
+    let n = steps[i];
+    var x = values[i] +% i.pos();
+    var k: i32 = 0;
+    while k < n && (x & 31) != 9 {
+        let next = x *% 17 +% k;
+        x = next +% 3;
+        k = k +% 1;
+    }
+    values[i] = x ^ k;
+    return x +% k;
+}
+
+// The helper inherits its caller's branch mask. Only the exit reads
+// saved. The last guard check writes it even when n is zero.
+kernel fn advance(n: i32, seed: i32) -> i32 {
+    var a = seed;
+    var j: i32 = 0;
+    var saved: i32 = 0;
+    loop {
+        saved = a ^ j;
+        if j >= n {
+            break;
+        }
+        let add: i32 = if (a & 1) == 0 { 3 } else { -5 };
+        a = a +% add;
+        j = j +% 1;
+    }
+    return saved;
+}
+
+kernel fn selected(i: Idx, steps: []i32, values: []mut i32) {
+    if (i.pos() & 2) == 0 {
+        values[i] = advance(steps[i], values[i]);
+    }
+}
+
+pub fn main(env: &Env) {
+    let lengths = [8]i32.{ 0, 1, 21, 2, 5, 0, 3, 19 };
+    var steps: [521]i32 = @zero;
+    var want: [521]i32 = @zero;
+    var got: [521]i32 = @zero;
+    var par_out: [521]i32 = @zero;
+    for j in 0..steps.len {
+        steps[j] = lengths[j % lengths.len];
+        want[j] = @narrow(i32, j) * 11;
+    }
+    got = want;
+    par_out = want;
+    for lo in 0..4 {
+        for tail in 0..4 {
+            let hi = steps.len - tail;
+            let a = dispatch mix(
+                &steps[..],
+                &mut want[..],
+            ) over lo..hi on exec.seq;
+            let b = dispatch mix(
+                &steps[..],
+                &mut got[..],
+            ) over lo..hi on exec.simd;
+            let c = dispatch mix(
+                &steps[..],
+                &mut par_out[..],
+            ) over lo..hi on exec.par;
+            @assert(a == b && a == c);
+            dispatch selected(
+                &steps[..],
+                &mut want[..],
+            ) over lo..hi on exec.seq;
+            dispatch selected(
+                &steps[..],
+                &mut got[..],
+            ) over lo..hi on exec.simd;
+            dispatch selected(
+                &steps[..],
+                &mut par_out[..],
+            ) over lo..hi on exec.par;
+            for j in 0..steps.len {
+                @assert(got[j] == want[j] && par_out[j] == want[j]);
+            }
+        }
+    }
+}

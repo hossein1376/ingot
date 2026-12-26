@@ -19,7 +19,7 @@ implements B4 vector arithmetic, masks and loads, B5 sequential and SIMD kernel
 dispatch and reductions, [parallel SIMD kernels](docs/impl/kernels.md#parallel-dispatch),
 `std.par.Split` and deterministic `map_reduce`. The M4
 [scheduler](docs/std/sched.md) parks tasks on one worker. The
-[conformance passing list](conformance/README.md) contains all 847 cases.
+[conformance passing list](conformance/README.md) contains all 848 cases.
 The M4 runtime supports [standard input](docs/std/plan.md#standard-input),
 [standard output and formatting](docs/std/plan.md#standard-output-and-formatting),
 [files and directories](docs/std/fs.md), text conversions and hashing.
@@ -456,9 +456,10 @@ absent from a program that never reaches it, and the entry calls `rt.start` or
   scalar operations, including helper calls. Guarded full batches of
   straight-line kernels use direct vector loads and stores, including
   contiguous neighbor loads. Masks handle branches, edges, tails and
-  general neighbor gathers. Each lane accumulates its own
-  reduction. Integer results and floating results outside `reduce` must
-  agree across executors, with contraction off.
+  general neighbor gathers. For a [single loop with a common exit](docs/impl/kernels.md#single-loop-with-a-common-exit),
+  only the loop repeats as lanes finish at different times. Each lane
+  accumulates its own reduction. Integer results and floating results
+  outside `reduce` must agree across executors, with contraction off.
 - `exec.par` runs SIMD chunks on a synchronous native worker pool. The
   caller combines partial reductions in chunk order. The GPU emitters can use
   structured expressions, branches, loops and returns from phase 7.

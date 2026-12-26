@@ -386,8 +386,8 @@ impl Batch<'_, '_, '_> {
 
     /// Run a reverse-postorder sweep, passing each outgoing edge's lanes to
     /// its successor. At a join those sets are disjoint and we union them.
-    /// In a cyclic CFG only edges to blocks already visited are pending at
-    /// the end. Repeat with just those lanes until every lane has returned.
+    /// For a single loop with a common exit, repeat only the loop region.
+    /// Otherwise sweep the whole CFG until no lanes take a back edge.
     fn run(
         &mut self,
         bodies: &BTreeMap<DefId, Cfg>,
@@ -408,11 +408,19 @@ impl Batch<'_, '_, '_> {
         }
         frame.masks[cfg.entry as usize] = Some(active.into());
         let (order, back) = schedule(cfg)?;
+        let region = single_loop(cfg, &order, &back);
+        if let Some(r) = &region {
+            self.blocks(bodies, &mut frame, r.prefix, None)?;
+        }
         let mut phis = Vec::new();
         let mut loop_info = None;
         if !back.is_empty() {
             let entry = self.f.blocks[self.f.cur].label.clone();
-            let label = self.f.fresh_label("simd.sweep");
+            let label = self.f.fresh_label(if region.is_some() {
+                "simd.loop"
+            } else {
+                "simd.sweep"
+            });
             self.f.emit(format!("br label %{label}"));
             let header = self.f.new_block(label.clone());
             let body_label = self.f.fresh_label("simd.step");
@@ -421,7 +429,11 @@ impl Batch<'_, '_, '_> {
             loop_info = Some((entry, label, header, body_label));
             // Reserve SSA names for values that can survive a sweep.
             // Initialized zeros outside the live lanes are never observed.
-            for b in back.into_iter().chain([cfg.entry]).collect::<BTreeSet<_>>() {
+            let mut targets = back;
+            if region.is_none() {
+                targets.insert(cfg.entry);
+            }
+            for b in targets {
                 let slot = &mut frame.masks[b as usize];
                 let name = self.f.fresh_tmp();
                 phis.push((
@@ -432,7 +444,11 @@ impl Batch<'_, '_, '_> {
                 ));
             }
             for (l, local) in cfg.locals.iter().enumerate() {
-                if matches!(self.kind(local.ty), TyKind::Slice(..) | TyKind::Void) {
+                if region
+                    .as_ref()
+                    .is_some_and(|r| !r.carried.contains(&(l as u32)))
+                    || matches!(self.kind(local.ty), TyKind::Slice(..) | TyKind::Void)
+                {
                     continue;
                 }
                 let name = self.f.fresh_tmp();
@@ -443,76 +459,21 @@ impl Batch<'_, '_, '_> {
                     frame.locals[l].replace(name),
                 ));
             }
-            if !matches!(self.kind(cfg.ret), TyKind::Void) {
+            if region.is_none() && !matches!(self.kind(cfg.ret), TyKind::Void) {
                 let name = self.f.fresh_tmp();
                 phis.push((Slot::Return, name.clone(), self.wide(cfg.ret)?, None));
                 frame.result = Some(name);
             }
         }
 
-        for b in order {
-            let block = cfg.block(b);
-            let mask = frame.masks[b as usize].take().unwrap();
-            for stmt in &block.stmts {
-                match &stmt.kind {
-                    StmtKind::StorageStart(_) | StmtKind::StorageEnd(_) | StmtKind::Use(_) => {}
-                    // Kernel shifts have a statically checked in-range count.
-                    StmtKind::Check(ck) if ck.kind == CheckKind::Shift => {}
-                    StmtKind::Assign { place, value } => {
-                        let ty = self.place_type(cfg, place)?;
-                        // A void helper has already executed at its call
-                        // terminator. Its unit result has no lanes to copy.
-                        if matches!(self.kind(ty), TyKind::Void) {
-                            continue;
-                        }
-                        let v = self.rvalue(&frame, value, ty, &mask)?;
-                        self.assign(&mut frame, place, v, &mask)?;
-                    }
-                    _ => return Err(unsupported(format!("statement in {}", cfg.name))),
-                }
-            }
-            match &block.term {
-                Terminator::Goto(to) => self.edge(&mut frame, *to, mask),
-                Terminator::Branch {
-                    cond,
-                    then_block,
-                    else_block,
-                } => {
-                    let test = self.operand(&frame, cond, &mask)?;
-                    let yes = self.inst(format!("and <{n} x i1> {mask}, {test}"));
-                    let no = self.inst(format!("xor <{n} x i1> {mask}, {yes}"));
-                    self.edge(&mut frame, *then_block, yes);
-                    self.edge(&mut frame, *else_block, no);
-                }
-                Terminator::Call {
-                    target: CallTarget::Fn { fn_ref, .. },
-                    args,
-                    dest,
-                    next,
-                } => {
-                    let params = args
-                        .iter()
-                        .map(|arg| self.operand(&frame, arg, &mask))
-                        .collect::<Result<_>>()?;
-                    let v = self.run(bodies, fn_ref.def, params, &mask)?;
-                    if let (Some(p), Some(v)) = (dest, v) {
-                        self.assign(&mut frame, p, v, &mask)?;
-                    }
-                    self.edge(&mut frame, *next, mask);
-                }
-                Terminator::Return { value, .. } => {
-                    if let Some(op) = value
-                        && !matches!(self.kind(cfg.ret), TyKind::Void)
-                    {
-                        let v = self.operand(&frame, op, &mask)?;
-                        self.merge(&mut frame.result, cfg.ret, v, &mask)?;
-                    }
-                }
-                Terminator::Unreachable => {}
-                _ => return Err(unsupported(format!("control flow in {}", cfg.name))),
-            }
+        if let Some(r) = &region {
+            self.blocks(bodies, &mut frame, &r.body, Some(r))?;
+            // Exiting lanes need no further work until every lane has exited.
+            // Only backedges contribute to the next iteration's mask.
+            frame.masks[r.exit() as usize] = None;
+        } else {
+            self.blocks(bodies, &mut frame, &order, None)?;
         }
-
         if let Some((entry, label, header, body_label)) = loop_info {
             let back = self.f.blocks[self.f.cur].label.clone();
             let mut pending = "zeroinitializer".to_string();
@@ -544,7 +505,88 @@ impl Batch<'_, '_, '_> {
             self.f.emit(format!("br label %{body_label}"));
             self.f.cur = self.f.new_block(exit);
         }
+        if let Some(r) = &region {
+            // All and only lanes entering the loop reach its unique exit.
+            frame.masks[r.exit() as usize] = Some(active.into());
+            self.blocks(bodies, &mut frame, &r.suffix, None)?;
+        }
         Ok(frame.result)
+    }
+
+    fn blocks(
+        &mut self,
+        bodies: &BTreeMap<DefId, Cfg>,
+        frame: &mut Frame<'_>,
+        order: &[Block],
+        region: Option<&SingleLoop<'_>>,
+    ) -> Result<()> {
+        let cfg = frame.cfg;
+        let n = self.n;
+        for &b in order {
+            let latch = region.filter(|r| r.latch == Some(b));
+            let block = cfg.block(b);
+            let mask = frame.masks[b as usize].take().unwrap();
+            for stmt in &block.stmts {
+                match &stmt.kind {
+                    StmtKind::StorageStart(_) | StmtKind::StorageEnd(_) | StmtKind::Use(_) => {}
+                    // Kernel shifts have a statically checked in-range count.
+                    StmtKind::Check(ck) if ck.kind == CheckKind::Shift => {}
+                    StmtKind::Assign { place, value } => {
+                        let ty = self.place_type(cfg, place)?;
+                        // A void helper has already executed at its call
+                        // terminator. Its unit result has no lanes to copy.
+                        if matches!(self.kind(ty), TyKind::Void) {
+                            continue;
+                        }
+                        let v = self.rvalue(frame, value, ty, &mask)?;
+                        self.assign(frame, place, v, &mask, latch)?;
+                    }
+                    _ => return Err(unsupported(format!("statement in {}", cfg.name))),
+                }
+            }
+            match &block.term {
+                Terminator::Goto(to) => self.edge(frame, *to, mask),
+                Terminator::Branch {
+                    cond,
+                    then_block,
+                    else_block,
+                } => {
+                    let test = self.operand(frame, cond, &mask)?;
+                    let yes = self.inst(format!("and <{n} x i1> {mask}, {test}"));
+                    let no = self.inst(format!("xor <{n} x i1> {mask}, {yes}"));
+                    self.edge(frame, *then_block, yes);
+                    self.edge(frame, *else_block, no);
+                }
+                Terminator::Call {
+                    target: CallTarget::Fn { fn_ref, .. },
+                    args,
+                    dest,
+                    next,
+                } => {
+                    let params = args
+                        .iter()
+                        .map(|arg| self.operand(frame, arg, &mask))
+                        .collect::<Result<_>>()?;
+                    let v = self.run(bodies, fn_ref.def, params, &mask)?;
+                    if let (Some(p), Some(v)) = (dest, v) {
+                        self.assign(frame, p, v, &mask, latch)?;
+                    }
+                    self.edge(frame, *next, mask);
+                }
+                Terminator::Return { value, .. } => {
+                    if let Some(op) = value
+                        && !matches!(self.kind(cfg.ret), TyKind::Void)
+                    {
+                        let v = self.operand(frame, op, &mask)?;
+                        self.merge(&mut frame.result, cfg.ret, v, &mask)?;
+                    }
+                }
+                Terminator::Unreachable => {}
+                _ => return Err(unsupported(format!("control flow in {}", cfg.name))),
+            }
+        }
+
+        Ok(())
     }
 
     fn edge(&mut self, frame: &mut Frame<'_>, b: Block, mask: String) {
@@ -620,10 +662,24 @@ impl Batch<'_, '_, '_> {
         }
     }
 
-    fn assign(&mut self, frame: &mut Frame<'_>, p: &Place, v: String, mask: &str) -> Result<()> {
+    fn assign(
+        &mut self,
+        frame: &mut Frame<'_>,
+        p: &Place,
+        v: String,
+        mask: &str,
+        latch: Option<&SingleLoop<'_>>,
+    ) -> Result<()> {
         let id = root(p)?;
         let ty = self.place_type(frame.cfg, p)?;
         if p.proj.is_empty() {
+            // At the unique unconditional latch the next iteration runs
+            // exactly these lanes. Dead-on-exit locals need not preserve any
+            // other lane's value. Memory writes always retain their mask.
+            if latch.is_some_and(|r| !r.live_out.contains(&id)) {
+                frame.locals[id as usize] = Some(v);
+                return Ok(());
+            }
             self.merge(&mut frame.locals[id as usize], ty, v, mask)
         } else {
             let desc = self.f.cg.llvm_ty(frame.cfg.local(id).ty)?;
@@ -1093,6 +1149,107 @@ enum Slot {
 
 fn root(p: &Place) -> Result<u32> {
     p.root().ok_or_else(|| unsupported("non-local place"))
+}
+
+/// A single-entry loop whose prefix always reaches its header and whose
+/// exits all target the same block. Delaying that block is valid because
+/// each lane owns its output element and inputs are read-only.
+struct SingleLoop<'a> {
+    prefix: &'a [Block],
+    body: Vec<Block>,
+    suffix: Vec<Block>,
+    carried: BTreeSet<u32>,
+    live_out: BTreeSet<u32>,
+    latch: Option<Block>,
+}
+
+impl SingleLoop<'_> {
+    fn exit(&self) -> Block {
+        self.suffix[0]
+    }
+}
+
+fn single_loop<'a>(
+    cfg: &Cfg,
+    order: &'a [Block],
+    back: &BTreeSet<Block>,
+) -> Option<SingleLoop<'a>> {
+    if back.len() != 1 {
+        return None;
+    }
+    let head = *back.first()?;
+    let (prefix, rest) = order.split_at(order.iter().position(|&b| b == head)?);
+    let edges = |b| match cfg.block(b).term {
+        Terminator::Goto(to) | Terminator::Call { next: to, .. } => Some([to, to]),
+        Terminator::Branch {
+            then_block,
+            else_block,
+            ..
+        } => Some([then_block, else_block]),
+        _ => None,
+    };
+
+    // Reverse postorder is topological except for edges to head. Before
+    // head, every path must reach it. From head onwards, a block belongs to
+    // the loop iff some path from it reaches head again.
+    let mut reaches = vec![false; cfg.blocks.len()];
+    reaches[head as usize] = true;
+    for &b in prefix.iter().rev() {
+        if !edges(b)?.iter().all(|&to| reaches[to as usize]) {
+            return None;
+        }
+        reaches[b as usize] = true;
+    }
+    for &b in rest[1..].iter().rev() {
+        reaches[b as usize] =
+            edges(b).is_some_and(|targets| targets.iter().any(|&to| reaches[to as usize]));
+    }
+    let (body, suffix): (Vec<_>, Vec<_>) = rest.iter().copied().partition(|&b| reaches[b as usize]);
+    let exit = *suffix.first()?;
+    let mut latches = Vec::new();
+    let mut writes = BTreeSet::new();
+    for &b in &body {
+        let targets = edges(b)?;
+        if targets
+            .iter()
+            .any(|&to| to != exit && !reaches[to as usize])
+        {
+            return None;
+        }
+        if targets.contains(&head) {
+            latches.push(b);
+        }
+        let block = cfg.block(b);
+        for stmt in &block.stmts {
+            if let StmtKind::Assign { place, .. } = &stmt.kind
+                && place.proj.is_empty()
+            {
+                writes.insert(place.root()?);
+            }
+        }
+        if let Terminator::Call { dest: Some(p), .. } = &block.term
+            && p.proj.is_empty()
+        {
+            writes.insert(p.root()?);
+        }
+    }
+    let latch = match latches.as_slice() {
+        [b] if edges(*b)? == [head, head] => Some(*b),
+        _ => None,
+    };
+    // A local not live on either boundary gets a fresh definition on
+    // every path before use. Its intra-sweep joins still merge by mask.
+    let mut live = ingot_cfg::check::live_in_locals(cfg)?;
+    let live_out = std::mem::take(&mut live[exit as usize]);
+    writes.retain(|id| live[head as usize].contains(id) || live_out.contains(id));
+    Some(SingleLoop {
+        prefix,
+        body,
+        suffix,
+        carried: writes,
+        live_out,
+        latch,
+    })
 }
 
 fn schedule(cfg: &Cfg) -> Result<(Vec<Block>, BTreeSet<Block>)> {

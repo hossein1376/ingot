@@ -246,6 +246,54 @@ fn simd_dispatch_emits_vector_arithmetic_and_both_memory_paths() {
 }
 
 #[test]
+fn simd_loop_helpers_use_their_own_exit_structure() {
+    let kernels = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kernels");
+    let common = ir_at(&kernels.join("simd_loop_exit.ingot"));
+    for callback in ["mix.par_chunk", "selected.par_chunk"] {
+        let body = function_of(&common, callback);
+        assert!(body.contains("\nsimd.loop"));
+        assert!(!body.contains("\nsimd.sweep"));
+    }
+
+    // The kernel and its helper both have early returns inside their loops.
+    let multiple = ir_at(&kernels.join("simd_loops.ingot"));
+    let main = function_of(&multiple, "main");
+    assert!(main.contains("\nsimd.sweep"));
+    assert!(!main.contains("\nsimd.loop"));
+}
+
+fn dispatch_instance<'a>(ir: &'a str, wrapper: &str, executor: &str) -> &'a str {
+    ir.split("\n}\n")
+        .find(|body| {
+            body.lines().any(|line| {
+                line.starts_with("define ") && line.contains(wrapper) && line.contains(executor)
+            })
+        })
+        .unwrap_or_else(|| panic!("missing {wrapper} for {executor}"))
+}
+
+#[test]
+fn mandel_simd_loops_only_repeat_the_escape_recurrence() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/mandel");
+    let ir = ir_at(&source);
+    let simd = dispatch_instance(&ir, "mandel.dispatch_escape", "std.exec.Simd");
+    for body in [simd, function_of(&ir, "escape.par_chunk")] {
+        let (setup, rest) = body.split_once("\nsimd.loop").expect("isolated loop");
+        let (hot, finish) = rest.split_once("\nsimd.done").expect("common exit");
+        assert!(setup.contains("sdiv <4 x i32>"));
+        assert!(setup.contains("srem <4 x i32>"));
+        // Only the mask, real and imaginary components and count need phis.
+        assert!(hot.matches(" = phi ").count() <= 4, "{hot}");
+        assert!(hot.contains("fmul <4 x float>"));
+        assert!(hot.contains("@llvm.vector.reduce.or.v4i1"));
+        for op in ["sdiv", "srem", "store", "sitofp"] {
+            assert!(!hot.contains(op), "repeated {op} in {hot}");
+        }
+        assert!(finish.contains("@llvm.masked.store.v4i32"));
+    }
+}
+
+#[test]
 fn simd_contiguous_neighbors_only_gather_at_the_edges() {
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kernels/simd_masks.ingot");
@@ -265,17 +313,7 @@ fn pgmblur_dispatch_specializes_each_pass_for_both_executors() {
         ("vertical", "lshr <4 x i32>"),
     ] {
         let wrapper = format!("pgmblur.dispatch_{kernel}");
-        let instance = |executor: &str| {
-            ir.split("\n}\n")
-                .find(|body| {
-                    body.lines().any(|line| {
-                        line.starts_with("define ")
-                            && line.contains(&wrapper)
-                            && line.contains(executor)
-                    })
-                })
-                .unwrap_or_else(|| panic!("missing {wrapper} for {executor}"))
-        };
+        let instance = |executor: &str| dispatch_instance(&ir, &wrapper, executor);
         let scalar_call = format!("pgmblur.{kernel}\"(");
         let seq = instance("std.exec.Seq");
         assert!(

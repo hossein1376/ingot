@@ -841,10 +841,22 @@ three CPU executors.
 The [CLI](examples/mandel/main.ingot) emits binary PGM, supports four
 views and reports render duration separately from shading and output.
 The [benchmark](packages/mandel/README.md#benchmark) checks every image
-against the scalar implementation. At 2048 × 2048 and 256 iterations,
-four workers rendered the full view 3.81× faster than single-thread SIMD
-and 2.98× faster than scalar. Single-thread SIMD trailed scalar in all
-six cases, including the uniform interior.
+against the scalar implementation. In the initial benchmark at
+2048 × 2048 and 256 iterations, four workers rendered the full view
+3.81× faster than single-thread SIMD and 2.98× faster than scalar.
+Single-thread SIMD trailed scalar in all six cases, including the
+uniform interior.
+
+## SIMD loop lowering
+
+For [loops with a common exit](docs/impl/kernels.md#single-loop-with-a-common-exit),
+`exec.simd` and `exec.par` run setup and final stores once per batch.
+The [Rocq model](proofs/core/kernel-pool.md#delayed-loop-exits) checks
+that delaying the exit preserves each lane's observable state. The
+[paired benchmark](packages/mandel/README.md#effect-of-simd-loop-lowering)
+measured a 2.35–2.91× SIMD speedup over the initial compiler. SIMD now
+beats scalar on five of six inputs. The one-iteration exterior remains
+faster on scalar.
 
 ## Core checkpoint
 

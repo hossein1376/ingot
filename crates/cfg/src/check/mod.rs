@@ -10,6 +10,7 @@ mod moves;
 mod origins;
 mod tasks;
 
+pub use loans::live_in_locals;
 pub use origins::FromFix;
 
 use crate::model::Cfgs;
