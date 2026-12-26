@@ -902,6 +902,15 @@ word spanning any number of partitions counts once. The [tests](packages/iwc/tes
 compare a scalar scan, explicit `par for` partitions and a reduction
 over `chunks`, including empty blocks, short tails and counter overflow.
 
+## `iwc` phase 2. Reduction worker eligibility
+
+The [compiler](docs/impl/pipeline.md#worker-eligibility-for-map_reduce)
+classifies individual calls to `std.par.map_reduce` over read-only
+chunks. It checks the mapper, combiner and direct helpers before
+marking a call eligible. The [IR tests](crates/driver/tests/ir/map_reduce.ingot)
+keep indirect and task-dependent calls inline even when the function
+types match. This phase leaves the execution order unchanged.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

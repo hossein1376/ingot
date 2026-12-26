@@ -901,7 +901,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         self.cg
             .emit_synthetic(chunk.clone(), cfg, |g| g.generate_chunk(&plan))?;
 
-        if self.cg.pool_bodies.contains(&item_cfg.key) {
+        if self.cg.pool.bodies.contains(&item_cfg.key) {
             self.emit("; par_for: pool-eligible");
             let pool = self.cg.runtime_helper("par_for_pool")?;
             self.emit(format!(

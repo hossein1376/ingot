@@ -566,6 +566,25 @@ The [test cases](../../crates/driver/tests/ir/par_for.ingot) include a
 large local array in a callee and a call that reaches `task.yield`
 through two helpers. Both must stay inline.
 
+### Worker eligibility for `map_reduce`
+
+The compiler classifies each direct call to `std.par.map_reduce`
+separately after type and borrow checking. A generic instantiation
+can be shared by calls with very different effects. For example, a
+mapper that calls `task.yield` can have the same function type as
+one that reads a byte.
+
+The initial subset takes the standard `Chunks[T]` over shared data
+and a numeric or aggregate `Copy` accumulator of 1–32 bytes with
+alignment at most eight. The compiler follows only whole compiler
+temporaries in the call's basic block to identify both free functions.
+It checks their bodies and direct callees under the same restrictions
+as `par for`. The decision belongs to a block in a particular caller.
+The [IR tests](../../crates/driver/tests/ir/map_reduce.ingot) check
+the `map_reduce: pool-eligible` and `map_reduce: inline` comments
+for calls with the same types, closures, recursion, large results
+and a user-defined `Split`.
+
 ## 8. The runtime boundary
 
 The runtime is ordinary Ingot code in `std`, built with the program. The compiler

@@ -215,6 +215,28 @@ fn check_batch_memory(body: &str, element: &str, loads: usize) {
 }
 
 #[test]
+fn map_reduce_checks_both_callbacks_at_each_call_site() {
+    let ir = ir_of("map_reduce.ingot");
+    let mixed = function_of(&ir, "mixed");
+    let choices: Vec<_> = mixed
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("; map_reduce: "))
+        .collect();
+    assert_eq!(
+        choices,
+        ["pool-eligible", "inline", "inline", "inline"],
+        "{mixed}"
+    );
+    for name in ["custom", "captured", "oversized", "recursive"] {
+        let body = function_of(&ir, name);
+        assert!(body.contains("; map_reduce: inline"), "{body}");
+        assert!(!body.contains("; map_reduce: pool-eligible"), "{body}");
+    }
+    assert!(function_of(&ir, "read").contains(".pool_trap\"("));
+    assert!(function_of(&ir, "add").contains(".pool_trap\"("));
+}
+
+#[test]
 fn nbody_step_uses_ordinary_pool_chunks() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/nbody");
     let ir = ir_at(&source);

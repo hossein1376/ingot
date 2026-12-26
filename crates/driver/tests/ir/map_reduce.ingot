@@ -1,0 +1,102 @@
+import std.Env;
+import std.par.Split;
+import std.par.map_reduce;
+import std.task;
+
+fn read(xs: []u8) -> i64 {
+    return xs[0] as i64;
+}
+
+fn add(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+
+fn pause() {
+    task.yield();
+}
+
+fn suspending(xs: []u8) -> i64 {
+    pause();
+    return read(xs);
+}
+
+fn bad_join(a: i64, b: i64) -> i64 {
+    pause();
+    return a + b;
+}
+
+// All four calls share a single instantiation of std.par.map_reduce.
+// Neither callback's function type establishes its worker eligibility.
+fn mixed(xs: []u8, f: fn([]u8) -> i64) {
+    _ = map_reduce(xs.chunks(1), 0, read, add);
+    _ = map_reduce(xs.chunks(1), 0, suspending, add);
+    _ = map_reduce(xs.chunks(1), 0, read, bad_join);
+    _ = map_reduce(xs.chunks(1), 0, f, add);
+}
+
+fn captured(xs: []u8, offset: i64) {
+    let f = fn [offset](part: []u8) -> i64 { return offset + read(part); };
+    _ = map_reduce(xs.chunks(1), 0, f, add);
+}
+
+fn rec(xs: []u8) -> i64 {
+    if xs.len == 0 {
+        return 0;
+    }
+    return rec(xs[1..]) + 1;
+}
+
+fn recursive(xs: []u8) {
+    _ = map_reduce(xs.chunks(1), 0, rec, add);
+}
+
+copy struct Big {
+    words: [5]i64,
+}
+
+fn expand(xs: []u8) -> Big {
+    var result: Big = @zero;
+    result.words[0] = read(xs);
+    return result;
+}
+
+fn left(a: Big, b: Big) -> Big {
+    return a;
+}
+
+fn oversized(xs: []u8) {
+    let zero: Big = @zero;
+    _ = map_reduce(xs.chunks(1), zero, expand, left);
+}
+
+struct Empty {}
+
+impl Iter for Empty {
+    type Item = []u8;
+
+    fn next(self: &mut Empty) -> ?[]u8 from self.* {
+        return .none;
+    }
+}
+
+impl Split for Empty {
+    fn len(self: &Empty) -> i64 {
+        return 0;
+    }
+
+    fn split_at(self: Empty, mid: i64) -> (Empty, Empty) {
+        return (self, Empty.{});
+    }
+}
+
+fn custom() {
+    _ = map_reduce(Empty.{}, 0, read, add);
+}
+
+pub fn main(env: &Env) {
+    mixed("abc", read);
+    captured("abc", 1);
+    recursive("abc");
+    oversized("abc");
+    custom();
+}
