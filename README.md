@@ -32,8 +32,9 @@ The example below shows the language design. It still needs `std.simd` and
 [the Mandelbrot renderer](examples/mandel/main.ingot),
 [the N-body simulator](examples/nbody/main.ingot),
 [the streaming word counter](examples/iwc/main.ingot),
-[the TCP echo server](examples/iechod/main.ingot) and
-[the HTTP download client](examples/ifetch/main.ingot).
+[the TCP echo server](examples/iechod/main.ingot),
+[the HTTP download client](examples/ifetch/main.ingot) and
+[the HTTP file server](examples/iserve/main.ingot).
 
 ```ingot
 import std.Env;
@@ -577,6 +578,21 @@ target/release/ingot test --opt packages/ifetch
 target/release/ingot test examples/ifetch
 target/release/ingot test --opt examples/ifetch
 target/ifetch --timeout-ms 3000 127.0.0.1:8080 /data.json
+```
+
+The [`iserve` CLI](packages/iserve/README.md) serves one file at `/file`.
+Start the server in one terminal and fetch it from another. The server
+prints its port and stops after the single connection. The
+[benchmark](packages/iserve/README.md#benchmark) compares sequential,
+concurrent synchronous and pooled reads.
+
+```sh
+target/release/ingot build examples/iserve -o target/iserve
+target/iserve --file README.md --bind 127.0.0.1:8080 --connections 1
+
+# Second terminal
+target/release/ingot build examples/ifetch -o target/ifetch
+target/ifetch 127.0.0.1:8080 /file
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

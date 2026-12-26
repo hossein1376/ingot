@@ -1,0 +1,306 @@
+import iserve.Config;
+import iserve.ServeErr;
+import iserve.serve;
+import std.Env;
+import std.fs.ReadAtFile;
+import std.mem.Heap;
+import std.mem.eq;
+import std.net.Ipv4Addr;
+import std.net.TcpListener;
+import std.text.parse_i64;
+import std.time.Clock;
+import std.time.Duration;
+
+copy struct Options {
+    file: []u8,
+    address: Ipv4Addr,
+    config: Config,
+    duration_ms: ?i64,
+}
+
+fn decimal(text: []u8) -> ?i64 {
+    if text.len == 0 || text[0] == '+' || text[0] == '-' {
+        return .none;
+    }
+    let n = parse_i64(text) catch _ => { return .none; };
+    return .some(n);
+}
+
+fn options(args: [][]u8) -> ?Options from args {
+    var opts = Options.{
+        file: "",
+        address: Ipv4Addr.loopback(0),
+        config: Config.{
+            mode: .pooled,
+            max_clients: 256,
+            timeout_ms: 30000,
+            connections: .none,
+        },
+        duration_ms: .none,
+    };
+    var i: i64 = 1;
+    while i < args.len {
+        if args.len - i < 2 {
+            return .none;
+        }
+        let flag = args[i];
+        let value = args[i + 1];
+        i += 2;
+        if eq(flag, "--file") {
+            if value.len == 0 {
+                return .none;
+            }
+            opts.file = value;
+        } else if eq(flag, "--bind") {
+            opts.address = Ipv4Addr.parse(value) orelse { return .none; };
+        } else if eq(flag, "--mode") {
+            if eq(value, "sequential") {
+                opts.config.mode = .sequential;
+            } else if eq(value, "sync") {
+                opts.config.mode = .sync;
+            } else if eq(value, "pooled") {
+                opts.config.mode = .pooled;
+            } else {
+                return .none;
+            }
+        } else {
+            let n = decimal(value) orelse { return .none; };
+            if n == 0 {
+                return .none;
+            }
+            if eq(flag, "--max-clients") {
+                opts.config.max_clients = n;
+            } else if eq(flag, "--connections") {
+                opts.config.connections = .some(n);
+            } else if eq(flag, "--timeout-ms") || eq(flag, "--duration-ms") {
+                if let .none = Duration.from_millis(n) {
+                    return .none;
+                }
+                if eq(flag, "--timeout-ms") {
+                    opts.config.timeout_ms = n;
+                } else {
+                    opts.duration_ms = .some(n);
+                }
+            } else {
+                return .none;
+            }
+        }
+    }
+    if opts.file.len == 0 {
+        return .none;
+    }
+    if let .some(_) = opts.duration_ms {
+        if let .some(_) = opts.config.connections {
+            return .none;
+        }
+    }
+    return .some(opts);
+}
+
+// An exclusive borrow can go to one child. The caller keeps ownership
+// of the listener and closes it after the scope has ended.
+fn service(
+    listener: &mut TcpListener,
+    file: &ReadAtFile,
+    clock: &Clock,
+    heap: Heap,
+    config: Config,
+) -> void ! ServeErr {
+    try serve(&listener.*, file, clock, heap, config);
+}
+
+fn run(
+    env: &Env,
+    listener: &mut TcpListener,
+    file: &ReadAtFile,
+    opts: Options,
+) -> void ! ServeErr {
+    let ms = opts.duration_ms orelse {
+        try service(listener, file, env.clock, env.heap, opts.config);
+        return;
+    };
+    scope s {
+        let child = spawn service(
+            listener,
+            file,
+            env.clock,
+            env.heap,
+            opts.config,
+        ) in s;
+        var expired = false;
+        select {
+            _ = child.wait() => {}
+            timer = env.clock.after_ms(ms) => {
+                expired = match timer {
+                    .ok(_) => true,
+                    .err(_) => false,
+                };
+                s.cancel();
+            }
+        }
+        child.join() catch e => {
+            match e {
+                .canceled => {
+                    if expired {
+                        return;
+                    }
+                }
+                else => {}
+            }
+            fail e;
+        };
+    }
+}
+
+fn usage(env: &Env) -> u8 {
+    env.stderr.write_all(
+        "usage: iserve --file PATH [--bind IPv4:PORT] [--mode sequential|sync|pooled] [--max-clients N] [--timeout-ms N] [--connections N | --duration-ms N]\n",
+    ) catch _ => {};
+    return 4;
+}
+
+fn error(env: &Env, code: u8, message: []u8) -> u8 {
+    @format(env.stderr, "iserve: {}\n", message) catch _ => {};
+    return code;
+}
+
+fn report(env: &Env, e: ServeErr) -> u8 {
+    match e {
+        .invalid => { return usage(env); }
+        .size => { return error(env, 2, "failed to get file size"); }
+        .alloc => { return error(env, 3, "allocation failed"); }
+        .accept(_) => { return error(env, 6, "failed to accept"); }
+        .canceled => { return error(env, 6, "canceled"); }
+        .close => { return error(env, 7, "failed to close connection"); }
+    }
+}
+
+fn listen(env: &Env, file: &ReadAtFile, opts: Options) -> u8 {
+    var listener = env.net.listen(opts.address) catch e => {
+        match e {
+            .address_in_use => {
+                return error(env, 6, "address already in use");
+            }
+            .denied => { return error(env, 6, "permission denied"); }
+            else => { return error(env, 6, "failed to listen"); }
+        }
+    };
+    var status: u8 = 0;
+    @format(env.stdout, "{}\n", listener.local_addr().port) catch _ => {
+        status = error(env, 5, "failed to write stdout");
+    };
+    if status == 0 {
+        run(env, &mut listener, file, opts) catch e => {
+            status = report(env, e);
+        };
+    }
+    listener.close() catch _ => {
+        let code = error(env, 7, "failed to close listener");
+        if status == 0 {
+            return code;
+        }
+    };
+    return status;
+}
+
+pub fn main(env: &Env) -> u8 {
+    let opts = options(env.args) orelse { return usage(env); };
+    let file = env.fs.open_read_at(opts.file) catch _ => {
+        return error(env, 2, "failed to open file");
+    };
+    let status = listen(env, &file, opts);
+    file.close() catch _ => {
+        let code = error(env, 7, "failed to close file");
+        if status == 0 {
+            return code;
+        }
+    };
+    return status;
+}
+
+test "file is required and defaults bind loopback on a free port" {
+    let args = [3][]u8.{ "iserve", "--file", "data" };
+    for n in 1..3 {
+        if let .some(_) = options(&args[..n]) {
+            @panic("missing file");
+        }
+    }
+    let opts = options(&args[..]) orelse @panic("file alone");
+    @assert(eq(opts.file, "data"));
+    @assert(opts.address.ip[0] == 127 && opts.address.ip[3] == 1);
+    @assert(opts.address.port == 0 && opts.config.mode == .pooled);
+    @assert(opts.config.max_clients == 256 && opts.config.timeout_ms == 30000);
+    @assert((opts.config.connections orelse -1) == -1);
+    @assert((opts.duration_ms orelse -1) == -1);
+}
+
+test "server modes, repeated options and explicit limits" {
+    let args = [19][]u8.{
+        "iserve",
+        "--bind",
+        "127.0.0.1:8080",
+        "--mode",
+        "sequential",
+        "--max-clients",
+        "4",
+        "--connections",
+        "002",
+        "--timeout-ms",
+        "1",
+        "--file",
+        "first",
+        "--mode",
+        "sync",
+        "--file",
+        "second",
+        "--mode",
+        "pooled",
+    };
+    let first = options(&args[..13]) orelse @panic("configuration");
+    @assert(first.address.port == 8080 && first.config.mode == .sequential);
+    @assert(first.config.max_clients == 4 && first.config.timeout_ms == 1);
+    @assert((first.config.connections orelse 0) == 2);
+    let second = options(&args[..17]) orelse @panic("sync");
+    @assert(second.config.mode == .sync && eq(second.file, "second"));
+    let last = options(&args[..]) orelse @panic("pooled");
+    @assert(last.config.mode == .pooled);
+}
+
+test "deadline and invalid options" {
+    let args = [7][]u8.{
+        "iserve",
+        "--file",
+        "data",
+        "--duration-ms",
+        "9223372036854",
+        "--connections",
+        "1",
+    };
+    let opts = options(&args[..5]) orelse @panic("maximum timer");
+    @assert((opts.duration_ms orelse 0) == 9223372036854);
+    if let .some(_) = options(&args[..]) {
+        @panic("conflicting termination conditions");
+    }
+    for pair in [13]([]u8, []u8).{
+        ("--file", ""),
+        ("--duration-ms", "9223372036855"),
+        ("--duration-ms", "0"),
+        ("--connections", "0"),
+        ("--max-clients", "-1"),
+        ("--max-clients", "0"),
+        ("--max-clients", "9223372036854775808"),
+        ("--timeout-ms", "0"),
+        ("--timeout-ms", "9223372036855"),
+        ("--mode", "concurrent"),
+        ("--bind", "localhost:0"),
+        ("--bind", "127.0.0.1:65536"),
+        ("--unknown", "1"),
+    } {
+        let bad = [5][]u8.{ "iserve", "--file", "data", pair.0, pair.1 };
+        for n in 4..6 {
+            if let .some(_) = options(&bad[..n]) {
+                @panic("invalid option accepted");
+            }
+        }
+    }
+}

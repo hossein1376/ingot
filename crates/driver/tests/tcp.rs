@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 #[path = "tcp/ifetch.rs"]
@@ -17,9 +18,14 @@ struct Binary(PathBuf);
 
 impl Binary {
     fn build(source: &str, label: &str, fast: bool) -> Self {
+        // A label may be used by several fixtures built in parallel.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let dir =
-            std::env::temp_dir().join(format!("ingot-tcp-{}-{label}-{fast}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "ingot-tcp-{}-{}-{label}-{fast}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::create_dir(&dir).unwrap();
         let exe = dir.join("server");
         let mut build = Command::new(env!("CARGO_BIN_EXE_ingot"));

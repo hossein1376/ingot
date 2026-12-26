@@ -129,3 +129,124 @@ fn library_bounds_the_response_and_reclaims_slots_after_timeout() {
         server.finish();
     }
 }
+
+#[test]
+fn cli_serves_each_mode_and_drains_after_disconnects() {
+    let data = vec![0xa5; (1 << 20) + 1];
+    for fast in [true, false] {
+        let bin = Binary::build("examples/iserve", "serve", fast);
+        let path = bin.0.parent().unwrap().join("data");
+        fs::write(&path, &data).unwrap();
+        for mode in ["sequential", "sync", "pooled"] {
+            let server = bin.start(&[
+                "--bind",
+                "127.0.0.1:0",
+                "--file",
+                path.to_str().unwrap(),
+                "--mode",
+                mode,
+                "--max-clients",
+                "3",
+                "--connections",
+                "6",
+            ]);
+            // Four abandoned peers should never exhaust the three admission slots.
+            for _ in 0..4 {
+                let mut client = send(&server, GET);
+                let mut prefix = [0; 8];
+                client.read_exact(&mut prefix).unwrap();
+                assert_eq!(&prefix, b"HTTP/1.1");
+            }
+            response(send(&server, HEAD), 200, data.len(), &[]);
+            response(send(&server, GET), 200, data.len(), &data);
+            server.finish();
+        }
+        fs::write(&path, []).unwrap();
+        let server = bin.start(&[
+            "--file",
+            path.to_str().unwrap(),
+            "--bind",
+            "127.0.0.1:0",
+            "--connections",
+            "1",
+        ]);
+        response(send(&server, GET), 200, 0, &[]);
+        server.finish();
+    }
+}
+
+#[test]
+fn cli_cancels_partial_requests_at_shutdown_and_reports_startup_errors() {
+    for fast in [true, false] {
+        let bin = Binary::build("examples/iserve", "shutdown", fast);
+        let dir = bin.0.parent().unwrap();
+        let path = dir.join("file");
+        let file = path.to_str().unwrap();
+        fs::write(&path, b"hi").unwrap();
+        let server = bin.start(&[
+            "--bind",
+            "127.0.0.1:0",
+            "--file",
+            file,
+            "--max-clients",
+            "2",
+            "--duration-ms",
+            "400",
+        ]);
+        let mut slow = send(&server, b"GE");
+        response(send(&server, GET), 200, 2, b"hi");
+        let mut next = send(&server, b"HEAD /");
+        assert_eq!(slow.read(&mut [0]).unwrap(), 0);
+        assert_eq!(next.read(&mut [0]).unwrap(), 0);
+        server.finish();
+
+        for args in [
+            &[][..],
+            &["--file", file, "--max-clients", "0"],
+            &["--file", file, "--mode", "bad"],
+        ] {
+            let out = Command::new(&bin.0).args(args).output().unwrap();
+            assert_eq!(out.status.code(), Some(4), "{out:?}");
+            assert!(out.stdout.is_empty() && out.stderr.starts_with(b"usage: iserve "));
+        }
+        let missing = Command::new(&bin.0)
+            .current_dir(dir)
+            .args(["--file", "missing"])
+            .output()
+            .unwrap();
+        assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+        assert!(missing.stdout.is_empty());
+        assert_eq!(missing.stderr, b"iserve: failed to open file\n");
+        let occupied = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let failed_bind = Command::new(&bin.0)
+            .args([
+                "--file",
+                file,
+                "--bind",
+                &occupied.local_addr().unwrap().to_string(),
+                "--duration-ms",
+                "50",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(failed_bind.status.code(), Some(6), "{failed_bind:?}");
+        assert!(failed_bind.stdout.is_empty());
+        assert_eq!(failed_bind.stderr, b"iserve: address already in use\n");
+        let stdout = Command::new(&bin.0)
+            .args([
+                "--file",
+                file,
+                "--bind",
+                "127.0.0.1:0",
+                "--connections",
+                "1",
+            ])
+            .stdout(fs::File::open("/dev/null").unwrap())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let failed = wait_for_exit(stdout);
+        assert_eq!(failed.status.code(), Some(5), "{failed:?}");
+        assert_eq!(failed.stderr, b"iserve: failed to write stdout\n");
+    }
+}

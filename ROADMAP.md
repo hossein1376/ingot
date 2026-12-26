@@ -1034,6 +1034,16 @@ request time. [Native tests](crates/driver/tests/tcp/iserve.rs) send
 fragmented requests alongside a download, change file length between
 requests and verify a multi-megabyte transfer with `ifetch`.
 
+## `iserve` phase 4. Standalone HTTP server and benchmark
+
+The [CLI](examples/iserve/main.ingot) serves one file on IPv4. It can
+drain a fixed number of connections or cancel all sessions on a timer.
+The [benchmark](packages/iserve/README.md#benchmark) compares sequential,
+concurrent synchronous and pooled reads. With a controlled 80 ms read
+stall, an unrelated HEAD took 83.04 ms in concurrent synchronous mode
+and 0.41 ms with the pool. On cached bulk downloads the pool reduced
+throughput by 5.4% compared with concurrent synchronous reads.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

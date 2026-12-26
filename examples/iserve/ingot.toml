@@ -1,0 +1,4 @@
+name = "iserve_cli"
+
+[deps]
+iserve = { path = "../../packages/iserve" }
