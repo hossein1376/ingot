@@ -786,6 +786,14 @@ stream for `select`. [Replay checks](crates/driver/tests/test_cmd.rs)
 cover both native modes. The [Rocq model](proofs/core/scheduler.md)
 accounts for records through wake, requeue, completion and reuse.
 
+## `jsonlcheck` phase 3. Bounded JSON Lines validation
+
+The [library](packages/jsonlcheck/README.md) runs scoped file tasks in
+bounded batches. Workers release the tree for each line and send indexed
+reports through a bounded channel. The caller delivers reports in input
+order, including partial counts on file errors. [Tests](packages/jsonlcheck/tests.ingot)
+exercise depth limits, scheduling, cancellation and early callback exit.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

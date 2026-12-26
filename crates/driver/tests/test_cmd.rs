@@ -1586,6 +1586,11 @@ fn ifollow_runs_its_follower_and_cli_tests_in_both_pipelines() {
 }
 
 #[test]
+fn jsonlcheck_runs_its_validation_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/jsonlcheck", 7)]);
+}
+
+#[test]
 fn igrep_runs_its_matcher_and_cli_tests_in_both_pipelines() {
     check_package_tests(&[("packages/igrep", 4), ("examples/igrep", 4)]);
 }

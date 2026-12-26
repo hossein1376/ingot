@@ -1,0 +1,4 @@
+name = "jsonlcheck"
+
+[deps]
+json = { path = "../json" }

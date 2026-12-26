@@ -1,0 +1,190 @@
+import json;
+import std.fs.Fs;
+import std.fs.OpenErr;
+import std.io.LineReader;
+import std.io.Reader;
+import std.list.List;
+import std.mem.Heap;
+import std.sync.Chan;
+import std.task;
+
+pub copy enum Kind {
+    syntax,
+    range,
+}
+
+/// Lines start at one. Byte offsets start at zero within the line.
+pub copy struct Issue {
+    pub line: u64,
+    pub byte: i64,
+    pub kind: Kind,
+}
+
+pub copy enum FileErr {
+    open: OpenErr,
+    not_regular,
+    read,
+    close,
+    alloc,
+    overflow,
+}
+
+/// Counts include all classified lines, even on a later file error.
+/// The first issue is independent of any failure to finish the file.
+pub copy struct Report {
+    pub total: u64,
+    pub invalid: u64,
+    pub first: ?Issue,
+    pub error: ?FileErr,
+}
+
+pub copy enum CheckErr {
+    invalid_jobs,
+    alloc,
+    canceled,
+    callback,
+}
+
+type Results = Chan[(i64, Report), Heap];
+
+fn empty() -> Report {
+    return Report.{ total: 0, invalid: 0, first: .none, error: .none };
+}
+
+fn scan(input: &Reader, heap: Heap, result: &mut Report) -> void ! FileErr {
+    var lines = LineReader[Heap].init(input, heap);
+    defer { lines.deinit(); }
+    loop {
+        let next = lines.next() catch e => {
+            match e {
+                .read(_) => { fail .read; }
+                .alloc(_) => { fail .alloc; }
+            }
+        };
+        let row = next orelse { return; };
+        if result.total == 0xffff_ffff_ffff_ffff {
+            fail .overflow;
+        }
+        let n = result.total + 1;
+        match json.parse_value(row, heap) {
+            .ok(value) => { value.deinit(); }
+            .err(error) => {
+                let (kind, byte) = match error {
+                    .syntax(at) => (Kind.syntax, at),
+                    .range(at) => (Kind.range, at),
+                    .alloc(_) => { fail .alloc; }
+                };
+                result.invalid += 1;
+                if let .none = result.first {
+                    result.first = .some(Issue.{
+                        line: n,
+                        byte: byte,
+                        kind: kind,
+                    });
+                }
+            }
+        }
+        result.total = n;
+        if n % 64 == 0 {
+            task.yield();
+            if task.canceled() {
+                return;
+            }
+        }
+    }
+}
+
+fn inspect(fs: &Fs, heap: Heap, path: []u8) -> Report {
+    var result = empty();
+    let node = fs.open_node(path) catch e => {
+        result.error = .some(.open(e));
+        return result;
+    };
+    match node {
+        .file(file) => {
+            scan(file.reader(), heap, &mut result) catch e => {
+                result.error = .some(e);
+            };
+            file.close() catch _ => {
+                if let .none = result.error {
+                    result.error = .some(.close);
+                }
+            };
+        }
+        .dir(dir) => {
+            result.error = .some(.not_regular);
+            dir.close() catch _ => { result.error = .some(.close); };
+        }
+        .other => { result.error = .some(.not_regular); }
+    }
+    return result;
+}
+
+fn worker(fs: &Fs, heap: Heap, path: []u8, slot: i64, results: &Results) {
+    if !task.canceled() {
+        let result = inspect(fs, heap, path);
+        // Only cancellation can prevent delivery. The parent then
+        // leaves its receive loop and waits for all workers to exit.
+        results.send((slot, result)) catch _ => {};
+    }
+}
+
+/// Validate one JSON value per LF-delimited line of each regular file.
+/// Use at most jobs tasks at once. On the calling task, deliver reports
+/// in path order with zero-based indices. A file error does not stop
+/// subsequent files. Returning false from report stops with .callback.
+pub fn check[F: FnMut(i64, Report) -> bool](
+    fs: &Fs,
+    heap: Heap,
+    paths: [][]u8,
+    jobs: i64,
+    report: F,
+) -> void ! CheckErr {
+    if jobs <= 0 {
+        fail .invalid_jobs;
+    }
+    if paths.len == 0 {
+        return;
+    }
+    let width = if jobs < paths.len { jobs } else { paths.len };
+    // No worker has to keep its stack while waiting for a free result
+    // slot. Every task sends at most once before this queue is drained.
+    let results = Results.init(heap, width) catch _ => { fail .alloc; };
+    defer { results.deinit(); }
+    var slots = List[Report, Heap].with_capacity(heap, width) catch _ => {
+        fail .alloc;
+    };
+    defer { slots.deinit(); }
+    for _ in 0..width {
+        slots.push(empty()) catch _ => { fail .alloc; };
+    }
+
+    // Each batch reuses the same slots. A slow first path bounds how
+    // far later ones can run ahead, even on very large input lists.
+    var start: i64 = 0;
+    while start < paths.len {
+        let left = paths.len - start;
+        let count = if left < width { left } else { width };
+        scope s {
+            for i in 0..count {
+                if task.canceled() {
+                    fail .canceled;
+                }
+                spawn worker(fs, heap, paths[start + i], i, &results) in s;
+            }
+            for _ in 0..count {
+                let (i, result) = results.recv() catch _ => { fail .canceled; };
+                slots.get_mut(i).* = result;
+            }
+        }
+        for i in 0..count {
+            if task.canceled() {
+                fail .canceled;
+            }
+            if !report(start + i, slots.get(i).*) {
+                fail .callback;
+            }
+        }
+        start += count;
+    }
+}
