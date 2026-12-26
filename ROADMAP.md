@@ -1044,6 +1044,16 @@ stall, an unrelated HEAD took 83.04 ms in concurrent synchronous mode
 and 0.41 ms with the pool. On cached bulk downloads the pool reduced
 throughput by 5.4% compared with concurrent synchronous reads.
 
+## `ipack` phase 1. Scalar block compression
+
+The [IPK1 codec](packages/ipack/README.md#ipk1-format) compresses
+independent 256 KiB blocks. Literal runs and overlapping matches share
+one token stream. A block that would expand uses raw storage. A separate
+[Python decoder](scripts/bench_ipack.py) checks the encoded bytes. The
+[scalar baseline](packages/ipack/README.md#scalar-baseline) shows why a
+pipeline must handle out-of-order results. Compression of pseudorandom
+input took nearly five times as long as repeated text.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

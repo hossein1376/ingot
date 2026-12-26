@@ -1,0 +1,188 @@
+import ipack.PackErr;
+import ipack.block_size;
+import ipack.compress;
+import ipack.decode;
+import ipack.decompress;
+import ipack.encode;
+import ipack.table_size;
+import std.Env;
+import std.fs.Fs;
+import std.mem.Arena;
+import std.mem.eq;
+
+test "raw ties, overlapping matches and reuse of dirty scratch" {
+    let arena = try Arena.init(@test_env().env.vm, table_size * @sizeof(u32));
+    defer { arena.deinit(); }
+    let dirty: u32 = 0xffff_ffff;
+    let table = try arena.alloc_slice(table_size, dirty);
+    var packed: [64]u8 = @zero;
+    var raw: [64]u8 = @zero;
+    for pair in [5]([]u8, []u8).{
+        ("\x00\xff", "\x00\xff"),
+        ("aaaaa", "aaaaa"),
+        ("aaaaaa", "\x00a\x81\x01\0"),
+        ("abababab!", "\x01ab\x82\x02\0\0!"),
+        ("aaaaaa", "\x00a\x81\x01\0"),
+    } {
+        let n = try encode(pair.0, &mut packed[..pair.0.len], table);
+        @assert(eq(pair.1, &packed[..n]));
+        try decode(&packed[..n], &mut raw[..pair.0.len]);
+        @assert(eq(pair.0, &raw[..pair.0.len]));
+    }
+    match encode("aa", &mut packed[..1], table) {
+        .err(.no_space) => {}
+        else => { @panic("undersized destination"); }
+    }
+    match encode("abc", &mut packed[..], table[..table_size - 1]) {
+        .err(.no_space) => {}
+        else => { @panic("undersized match table"); }
+    }
+    match encode("", &mut packed[..], table) {
+        .err(.invalid) => {}
+        else => { @panic("empty blocks are reserved"); }
+    }
+}
+
+test "maximum match distance and length" {
+    // 4 literals + 500 matches of length 131 + one of length 31.
+    var packed: [1511]u8 = @zero;
+    packed[0] = 3;
+    packed[1] = 'a';
+    packed[2] = 'b';
+    packed[3] = 'c';
+    packed[4] = 'd';
+    for i in 0..501 {
+        packed[5 + i * 3] = if i < 500 { 255 } else { 155 };
+        packed[6 + i * 3] = 4;
+    }
+    packed[1508] = 255;
+    packed[1509] = 255;
+    packed[1510] = 255;
+    let arena = try Arena.init(@test_env().env.vm, 65535 + 131);
+    defer { arena.deinit(); }
+    let zero: u8 = 0;
+    let raw = try arena.alloc_slice(65535 + 131, zero);
+    try decode(&packed[..], raw);
+    for i in 0..65535 {
+        @assert(raw[i] == "abcd"[i % 4]);
+    }
+    @assert(eq(raw.shared()[65535..], raw.shared()[..131]));
+}
+
+test "invalid tokens fail without touching guard bytes" {
+    var raw: [10]u8 = @zero;
+    raw[0] = 19;
+    raw[9] = 23;
+    for bad in [10][]u8.{
+        "",
+        "\x03abc",
+        "\x7f",
+        "\x80\x01\0",
+        "\0a\x80",
+        "\0a\x80\x01",
+        "\0a\x80\0\0",
+        "\0a\x80\x02\0",
+        "\0a\x80\x01\0",
+        "\0a\xff\x01\0",
+    } {
+        match decode(bad, &mut raw[1..9]) {
+            .err(.invalid) => {}
+            else => { @panic("malformed payload"); }
+        }
+        @assert(raw[0] == 19 && raw[9] == 23);
+    }
+}
+
+fn save(fs: &Fs, data: []u8) {
+    let file = fs.create("source") catch _ => @panic("create");
+    file.writer().write_all(data) catch _ => @panic("write");
+    file.close() catch _ => @panic("close");
+}
+
+fn transform(env: &Env, packing: bool) -> void ! PackErr {
+    let fs = env.fs;
+    let arena = Arena.init(env.vm, 3 * block_size) catch _ => @panic("arena");
+    defer { arena.deinit(); }
+    let zero: u8 = 0;
+    let raw = arena.alloc_slice(block_size, zero) catch _ => @panic("raw");
+    let stored = arena.alloc_slice(block_size, zero) catch _ => @panic(
+        "stored",
+    );
+    let src = fs.open("source") catch _ => @panic("input");
+    defer { src.close() catch _ => @panic("close"); }
+    let dst = fs.create("result") catch _ => @panic("output");
+    defer { dst.close() catch _ => @panic("close"); }
+    if packing {
+        let blank: u32 = 0;
+        let table = arena.alloc_slice(table_size, blank) catch _ => @panic(
+            "table",
+        );
+        try compress(src.reader(), dst.writer(), raw, stored, table);
+    } else {
+        try decompress(src.reader(), dst.writer(), raw, stored);
+    }
+}
+
+fn expect(fs: &Fs, data: []u8) {
+    let source = fs.open("result") catch _ => @panic("open");
+    defer { source.close() catch _ => @panic("close"); }
+    var buf: [256]u8 = @zero;
+    var i: i64 = 0;
+    loop {
+        let n = source.read(&mut buf[..]) catch _ => @panic("read");
+        if n == 0 {
+            break;
+        }
+        @assert(i + n <= data.len && eq(data[i..i + n], &buf[..n]));
+        i += n;
+    }
+    @assert(i == data.len);
+}
+
+test "stream version, little-endian sizes, payload and end marker" {
+    let env = @test_env().env;
+    let fs = env.fs;
+    for pair in [3]([]u8, []u8).{
+        ("", "IPK1\0\0\0\0\0\0\0\0"),
+        ("xy", "IPK1\x02\0\0\0\x02\0\0\0xy\0\0\0\0\0\0\0\0"),
+        ("aaaaaa", "IPK1\x06\0\0\0\x05\0\0\0\0a\x81\x01\0\0\0\0\0\0\0\0\0"),
+    } {
+        save(fs, pair.0);
+        try transform(env, true);
+        expect(fs, pair.1);
+        save(fs, pair.1);
+        try transform(env, false);
+        expect(fs, pair.0);
+    }
+}
+
+test "incomplete streams, invalid sizes, malformed blocks and trailing input" {
+    let env = @test_env().env;
+    let fs = env.fs;
+    for bad in [11][]u8.{
+        "",
+        "IPK2\0\0\0\0\0\0\0\0",
+        "IPK1",
+        "IPK1\0\0\0\0\0\0\0",
+        "IPK1\0\0\0\0\0\0\0\0!",
+        "IPK1\x01\0\0\0\0\0\0\0",
+        "IPK1\0\0\0\0\x01\0\0\0",
+        "IPK1\x02\0\0\0\x03\0\0\0abc",
+        "IPK1\x01\0\x04\0\xff\xff\xff\xff",
+        "IPK1\x02\0\0\0\x02\0\0\0a",
+        "IPK1\x06\0\0\0\x05\0\0\0\0a\x81\0\0",
+    } {
+        save(fs, bad);
+        match transform(env, false) {
+            .err(.invalid) => {}
+            else => { @panic("accepted invalid stream"); }
+        }
+        expect(fs, "");
+    }
+    save(fs, "IPK1\x02\0\0\0\x02\0\0\0xy");
+    match transform(env, false) {
+        .err(.invalid) => {}
+        else => { @panic("missing end marker"); }
+    }
+    expect(fs, "xy");
+}

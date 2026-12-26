@@ -1,0 +1,261 @@
+import std.io.ReadErr;
+import std.io.Reader;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.mem.eq;
+
+pub const block_size: i64 = 262144;
+pub const table_size: i64 = 65536;
+
+pub copy enum PackErr {
+    no_space,
+    invalid,
+    read: from ReadErr,
+    write: from WriteErr,
+    same_file,
+}
+
+fn word(bytes: []u8, i: i64) -> u32 {
+    return (bytes[i] as u32)
+        | ((bytes[i + 1] as u32) << 8)
+        | ((bytes[i + 2] as u32) << 16)
+        | ((bytes[i + 3] as u32) << 24);
+}
+
+// Literal runs have a one-byte tag and 1..128 literal bytes. Return
+// the new output cursor, or -1 when a raw block is already as small.
+fn literals(src: []u8, start: i64, end: i64, dst: []mut u8, at: i64) -> i64 {
+    var i = start;
+    var j = at;
+    while i < end {
+        let n = if end - i > 128 { 128 } else { end - i };
+        if j + n + 1 >= src.len {
+            return -1;
+        }
+        dst[j] = @narrow(u8, n - 1);
+        j += 1;
+        for _ in 0..n {
+            dst[j] = src[i];
+            j += 1;
+            i += 1;
+        }
+    }
+    return j;
+}
+
+// Positions plus one allow a zero-initialized table. Try the most
+// recent position per bucket, comparing bytes even on a hash hit.
+// Skip over each greedy match. A zero return requests raw storage.
+fn packed(src: []u8, dst: []mut u8, table: []mut u32) -> i64 {
+    for k in 0..table_size {
+        table[k] = 0;
+    }
+    var start: i64 = 0;
+    var i: i64 = 0;
+    var j: i64 = 0;
+    while i + 4 <= src.len {
+        let key = word(src, i);
+        let slot = ((key *% 0x9e37_79b1) >> 16) as i64;
+        let prev = (table[slot] as i64) - 1;
+        table[slot] = @narrow(u32, i + 1);
+        let dist = i - prev;
+        if prev < 0 || dist > 65535 || word(src, prev) != key {
+            i += 1;
+            continue;
+        }
+        j = literals(src, start, i, dst, j);
+        if j < 0 || j + 3 >= src.len {
+            return 0;
+        }
+        var n: i64 = 4;
+        while n < 131 && i + n < src.len && src[prev + n] == src[i + n] {
+            n += 1;
+        }
+        dst[j] = @narrow(u8, 128 + n - 4);
+        dst[j + 1] = @wrap(u8, dist);
+        dst[j + 2] = @wrap(u8, dist >> 8);
+        j += 3;
+        i += n;
+        start = i;
+    }
+    if start == 0 {
+        return 0;
+    }
+    let end = literals(src, start, src.len, dst, j);
+    return if end < 0 { 0 } else { end };
+}
+
+/// Encode one nonempty independent block. Supply at least src.len
+/// destination bytes and table_size u32 scratch entries. A result equal
+/// to src.len means the bytes were stored verbatim.
+pub fn encode(src: []u8, dst: []mut u8, table: []mut u32) -> i64 ! PackErr {
+    if src.len == 0 || src.len > block_size {
+        fail .invalid;
+    }
+    if dst.len < src.len || table.len < table_size {
+        fail .no_space;
+    }
+    let n = packed(src, dst, table);
+    if n > 0 {
+        return n;
+    }
+    for i in 0..src.len {
+        dst[i] = src[i];
+    }
+    return src.len;
+}
+
+fn unpack(src: []u8, dst: []mut u8) -> bool {
+    var i: i64 = 0;
+    var j: i64 = 0;
+    while i < src.len {
+        let tag = src[i] as i64;
+        i += 1;
+        if tag < 128 {
+            let n = tag + 1;
+            if i + n > src.len || j + n > dst.len {
+                return false;
+            }
+            for _ in 0..n {
+                dst[j] = src[i];
+                j += 1;
+                i += 1;
+            }
+        } else {
+            let n = tag - 128 + 4;
+            if i + 2 > src.len || j + n > dst.len {
+                return false;
+            }
+            let dist = (src[i] as i64) | ((src[i + 1] as i64) << 8);
+            if dist == 0 || dist > j {
+                return false;
+            }
+            i += 2;
+            // Forward copying lets a match repeat its own prefix.
+            for _ in 0..n {
+                dst[j] = dst[j - dist];
+                j += 1;
+            }
+        }
+    }
+    return j == dst.len;
+}
+
+fn valid(raw: i64, stored: i64) -> bool {
+    return stored > 0 && stored <= raw && raw <= block_size;
+}
+
+/// Decode a complete block. dst.len is the exact expected raw length.
+/// Invalid payloads may leave a decoded prefix in dst.
+pub fn decode(src: []u8, dst: []mut u8) -> void ! PackErr {
+    if !valid(dst.len, src.len) {
+        fail .invalid;
+    }
+    if src.len == dst.len {
+        for i in 0..src.len {
+            dst[i] = src[i];
+        }
+    } else if !unpack(src, dst) {
+        fail .invalid;
+    }
+}
+
+const magic: []u8 = "IPK1";
+
+fn header(output: &Writer, raw: i64, stored: i64) -> void ! PackErr {
+    var buf: [8]u8 = @zero;
+    for i in 0..4 {
+        buf[i] = @wrap(u8, raw >> (8 * i));
+        buf[4 + i] = @wrap(u8, stored >> (8 * i));
+    }
+    try output.write_all(&buf[..]);
+}
+
+fn fill(input: &Reader, buf: []mut u8) -> i64 ! PackErr {
+    var used: i64 = 0;
+    while used < buf.len {
+        let n = try input.read(buf[used..]);
+        if n == 0 {
+            break;
+        }
+        used += n;
+    }
+    return used;
+}
+
+fn check_stream(
+    input: &Reader,
+    output: &Writer,
+    raw: i64,
+    stored: i64,
+) -> void ! PackErr {
+    if raw < block_size || stored < block_size {
+        fail .no_space;
+    }
+    if try output.same_file(try input.regular_file()) {
+        fail .same_file;
+    }
+}
+
+/// Compress through EOF. Both byte buffers hold at least block_size
+/// bytes. Each payload is preceded by two little-endian u32 sizes
+/// (raw, stored). Two zero sizes terminate the stream.
+pub fn compress(
+    input: &Reader,
+    output: &Writer,
+    raw: []mut u8,
+    stored: []mut u8,
+    table: []mut u32,
+) -> void ! PackErr {
+    if table.len < table_size {
+        fail .no_space;
+    }
+    try check_stream(input, output, raw.len, stored.len);
+    try output.write_all(magic);
+    loop {
+        let n = try fill(input, raw[..block_size]);
+        if n == 0 {
+            break;
+        }
+        let m = try encode(raw.shared()[..n], stored, table);
+        try header(output, n, m);
+        try output.write_all(stored.shared()[..m]);
+        if n < block_size {
+            break;
+        }
+    }
+    try header(output, 0, 0);
+}
+
+/// Decode through end marker and EOF. Each buffer must hold at least
+/// block_size bytes. Validate each block before writing any of it.
+pub fn decompress(
+    input: &Reader,
+    output: &Writer,
+    raw: []mut u8,
+    stored: []mut u8,
+) -> void ! PackErr {
+    try check_stream(input, output, raw.len, stored.len);
+    var buf: [8]u8 = @zero;
+    if try fill(input, &mut buf[..4]) != 4 || !eq(&buf[..4], magic) {
+        fail .invalid;
+    }
+    loop {
+        if try fill(input, &mut buf[..]) != 8 {
+            fail .invalid;
+        }
+        let n = word(&buf[..], 0) as i64;
+        let m = word(&buf[..], 4) as i64;
+        if n == 0 && m == 0 {
+            if try input.read(&mut buf[..1]) != 0 {
+                fail .invalid;
+            }
+            return;
+        }
+        if !valid(n, m) || try fill(input, stored[..m]) != m {
+            fail .invalid;
+        }
+        try decode(stored.shared()[..m], raw[..n]);
+        try output.write_all(raw.shared()[..n]);
+    }
+}
