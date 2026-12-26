@@ -1,0 +1,37 @@
+//! expect: run
+//! stderr: <dynamic> = 8
+//! section: 5.6, 13.3
+
+import std.Env;
+
+fn apply[F: Fn(i64) -> i64](f: F, n: i64) -> i64 {
+    return f(n);
+}
+
+fn twice[F: FnMut(i64) -> i64](f: F) -> i64 {
+    return f(2) + f(3);
+}
+
+fn double(n: i64) -> i64 {
+    return n * 2;
+}
+
+pub fn main(env: &Env) {
+    let k = 7;
+    let add = fn [k](n: i64) -> i64 { return n + k; };
+    let shared: &dyn Fn(i64) -> i64 = &add;
+    @debug("{} = {}\n", shared, apply(shared, 1));
+    @assert(apply(&shared, 2) == 9);
+    let ptr: fn(i64) -> i64 = double;
+    let erased: &dyn Fn(i64) -> i64 = &ptr;
+    @assert(apply(ptr, 3) == 6 && apply(erased, 4) == 8);
+    var total: i64 = 0;
+    var add_to_total = fn [&mut total](n: i64) -> i64 {
+        total.* += n;
+        return total.*;
+    };
+    var exclusive: &mut dyn FnMut(i64) -> i64 = &mut add_to_total;
+    @assert(twice(&mut exclusive) == 7);
+    @assert(twice(exclusive) == 17);
+    @assert(total == 10);
+}

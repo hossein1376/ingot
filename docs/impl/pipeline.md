@@ -454,7 +454,11 @@ temporary. A size that depends on a type parameter is skipped in the generic bod
 * **An instance** is a body and its arguments after substitution: a function or method
   with type and constant arguments; a closure or `par for` body with its owner's
   arguments; a method table for each `(type, interface)` pair that is converted to
-  `&dyn`; a `spawn` thunk. A call through a bound is resolved to the impl's method here.
+  `&dyn`; a `spawn` thunk. Resolve calls through interface bounds to their methods.
+  For a callable bound, inspect the concrete type after substitution. A closure
+  contributes a direct call edge with the capture record passed as its body
+  expects. Function pointers and dynamic callables contribute an indirect call
+  for each dispatch kind at the source site and one possible park point.
 * **Calls through the standard library.** Follow reachable library bodies when
   resolving a call back into the application. For example, `List.deinit` can
   reach the application allocator's `free`, and `std.mem.eq` can reach a

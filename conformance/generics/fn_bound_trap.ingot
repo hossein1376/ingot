@@ -1,0 +1,17 @@
+//! expect: trap
+//! section: 5.5, 5.6, 13.3
+
+import std.Env;
+
+fn apply[F: Fn(i64) -> i64](f: F, n: i64) -> i64 {
+    return f(n);
+}
+
+pub fn main(env: &Env) {
+    let xs = [2]i64.{ 4, 5 };
+    let read = fn [&xs](i: i64) -> i64 {
+        return xs[i]; //~ T01
+    };
+    let f: &dyn Fn(i64) -> i64 = &read;
+    _ = apply(f, 2);
+}

@@ -1,0 +1,27 @@
+//! expect: reject
+//! section: 5.1, 5.5, 12, 15
+
+fn replace(xs: &mut []mut u8, other: []mut u8 into xs) -> i64 {
+    xs.* = other;
+    return 0;
+}
+
+fn checked(a: []mut u8, b: []mut u8) {
+    var s = a;
+    let child = s[replace(&mut s, b)..]; //~ E1102
+    child[0] = 99;
+}
+
+fn overwrite(x: &mut u8) -> i64 {
+    x.* = 9;
+    return 1;
+}
+
+fn unchecked() -> u8 {
+    var a = [2]u8.{ 1, 2 };
+    let s = &a[..];
+    unsafe("the first byte is in bounds") {
+        let child = @unchecked_slice(s, 0, overwrite(&mut a[0])); //~ E1102
+        return child[0];
+    }
+}

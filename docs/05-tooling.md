@@ -288,10 +288,15 @@ zstd = { git = "https://example.com/zstd-ingot", rev = "4f1c...", hash = "sha256
   When a command runs at the workspace root, the files of its members are shown
   relative to the workspace root, however they are reached, and a diagnostic two
   members share is reported once.
-* **`[link]` is the union** over every package in the build, without duplicates, in
-  package order; the build summary lists the result. **`[runtime]` is the root's**: in a
-  dependency it has no effect. `[link.<target>] asm`, a list of assembly sources, is
-  allowed in `std`'s manifest only (E1701 elsewhere); `ingot audit` lists the files.
+* **`[link]` is the union** over every package in the build, without duplicates,
+  in package order. The build summary lists the result. Native builds and tests
+  link the selected target's `libs` and `frameworks`. Use system names such as
+  `libs = ["z"]` and `frameworks = ["Accelerate"]`. Empty names, paths, flags
+  and response files are E1701. The linker checks availability, so `check` and
+  `cost` can succeed when a named library is missing. Only `std` can declare
+  assembly sources in `[link.<target>] asm` (E1701 elsewhere). `ingot audit`
+  lists the files.
+* **`[runtime]` is the root's** and has no effect in a dependency.
 * **Targets.** Building or checking for a target needs every package in the graph to
   list it (E1709 at the `[deps]` entry otherwise; for the root itself, at its `targets`
   key). `--all-targets` uses the root's list.

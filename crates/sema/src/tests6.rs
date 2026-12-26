@@ -2570,3 +2570,18 @@ fn the_associated_type_of_iter_is_projected_and_other_builtins_declare_none() {
     let x = d.field("W", "x");
     assert_eq!(d.display(x), "?I.Item");
 }
+
+#[test]
+fn dynamic_callables_require_the_correct_borrow_even_in_signatures() {
+    let d = app("fn a(p: &dyn FnOnce() -> i64) {}\n\
+         fn b(p: &mut dyn FnOnce() -> i64) {}\n\
+         fn c(p: &dyn FnMut() -> i64) {}\n\
+         fn d(p: &mut dyn Fn() -> i64) {}\n\
+         fn e(p: &dyn Fn() -> i64, q: &mut dyn FnMut() -> i64) {}\n");
+    assert_eq!(
+        d.codes(),
+        (1..=4)
+            .map(|line| ("E0510".to_string(), line))
+            .collect::<Vec<_>>()
+    );
+}

@@ -94,8 +94,8 @@ pub struct Instances {
     pub instances: Vec<Instance>,
     /// Call edges between instances: `(caller, callee, span in the caller)`.
     pub call_edges: Vec<(InstanceKey, InstanceKey, Span)>,
-    /// Formatting calls that dispatch through a method table after substitution.
-    pub(crate) dyn_format_calls: Vec<(InstanceKey, Span)>,
+    /// Indirect calls revealed by substitution or implicit formatting.
+    pub(crate) indirect_calls: Vec<(InstanceKey, Span, &'static str)>,
     /// Right-aligned fields whose pending prefix may outgrow inline storage.
     pub(crate) format_scratch: Vec<(InstanceKey, Span)>,
     pub diagnostics: Vec<Diagnostic>,
@@ -146,7 +146,7 @@ pub fn discover(
         extra_cfgs: BTreeMap::new(),
         table_spans: BTreeMap::new(),
         call_edges: Vec::new(),
-        dyn_format_calls: Vec::new(),
+        indirect_calls: Vec::new(),
         format_scratch: Vec::new(),
         not_implemented: Vec::new(),
     };
@@ -186,7 +186,7 @@ struct Discovery<'a> {
     table_spans: BTreeMap<InstanceKey, Span>,
     /// Explicit and implicit calls, excluding function values and coercions.
     call_edges: Vec<(InstanceKey, InstanceKey, Span)>,
-    dyn_format_calls: Vec<(InstanceKey, Span)>,
+    indirect_calls: Vec<(InstanceKey, Span, &'static str)>,
     format_scratch: Vec<(InstanceKey, Span)>,
     not_implemented: Vec<String>,
 }
@@ -412,7 +412,7 @@ impl<'a> Discovery<'a> {
         Instances {
             instances,
             call_edges,
-            dyn_format_calls: self.dyn_format_calls,
+            indirect_calls: self.indirect_calls,
             format_scratch: self.format_scratch,
             diagnostics,
             not_implemented: self.not_implemented,
@@ -764,7 +764,7 @@ impl<'a> Discovery<'a> {
                     if Some(interface) == self.decls.builtins.format
                         && matches!(self.decls.types.kind(ty), TyKind::Dyn(..))
                     {
-                        self.dyn_format_calls.push((key.clone(), span));
+                        self.indirect_calls.push((key.clone(), span, "dyn"));
                     }
                     for key in structural_element_keys(self.decls, self.sema, interface, ty) {
                         out.push((key, span));
@@ -784,11 +784,23 @@ impl<'a> Discovery<'a> {
                         },
                         span,
                     ));
-                } else if let Some(ty) = self.operand_type(cfg, callee) {
-                    // A call through `F: Fn`: the actual value is a closure type.
-                    let ty = self.decls.instantiate(ty, caller);
-                    if let Some(child) = self.closure_instance(ty) {
-                        out.push((child, span));
+                } else if matches!(kind, ValueKind::Bound)
+                    && let Some(ty) = self.operand_type(cfg, callee)
+                {
+                    // Lowering materializes a borrow or an owned snapshot.
+                    // The actual callable behind F is known only here.
+                    let mut ty = self.decls.instantiate(ty, caller);
+                    while let TyKind::Ref(_, inner) = self.decls.types.kind(ty) {
+                        ty = *inner;
+                    }
+                    match self.decls.types.kind(ty) {
+                        TyKind::FnPtr(_) => self.indirect_calls.push((key.clone(), span, "fn")),
+                        TyKind::DynFn(..) => self.indirect_calls.push((key.clone(), span, "dyn")),
+                        _ => {
+                            if let Some(child) = self.closure_instance(ty) {
+                                out.push((child, span));
+                            }
+                        }
                     }
                 }
             }

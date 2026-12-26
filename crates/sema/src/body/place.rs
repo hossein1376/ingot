@@ -150,15 +150,16 @@ impl Checker<'_, '_, '_> {
         PlaceInfo { access, root: None }
     }
 
-    /// The place a method receiver denotes after looking through `derefs` borrows.
-    /// A mutable place used exclusively (an `FnMut` call): mark a `var` as mutated so
-    /// E0312 does not say it never was. An immutable place is left to phase 9.
-    pub(crate) fn mark_exclusive_use(&mut self, e: ExprId, derefs: u32) {
-        if let Some(info) = self.receiver_place(e, derefs)
-            && matches!(info.access, Access::Mutable)
-            && let Some(root) = info.root
+    /// An FnMut call may use a let or parameter (§5.6), but the path
+    /// to the callable still may not pass through a shared borrow.
+    pub(crate) fn mark_exclusive_use(&mut self, e: ExprId) {
+        if let Some(info) = self.place(e)
+            && matches!(
+                info.access,
+                Access::Mutable | Access::Immutable(Why::ThroughShared)
+            )
         {
-            self.mutated.insert(root);
+            self.require_mutable(e, Some(info), Use::BorrowMut);
         }
     }
 

@@ -2011,6 +2011,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     return self.lower_index_read(e);
                 }
                 match self.res(e) {
+                    ExprRes::Slice { .. } => self.lower_slice(e),
                     ExprRes::Gather => self.lower_load(&name, &args, ty, span),
                     ExprRes::Scatter => self.lower_store(&name, &args, ty, span),
                     ExprRes::IdxMethod(m) => self.lower_idx_method(e, &args, m, ty, span),
@@ -2359,17 +2360,18 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     }
 
     fn lower_slice(&mut self, e: ExprId) -> Option<Operand> {
-        let res = self.res(e);
-        let (base, lo, hi, derefs, of_array) = match &self.pkg.expr(e).kind {
-            ExprKind::Slice { base, lo, hi, .. } => match res {
-                ExprRes::Slice {
-                    derefs, of_array, ..
-                } => (*base, *lo, *hi, derefs, of_array),
-                _ => {
-                    self.fail("a slice with no slice information");
-                    return None;
-                }
-            },
+        let ExprRes::Slice {
+            derefs, of_array, ..
+        } = self.res(e)
+        else {
+            self.fail("a slice with no slice information");
+            return None;
+        };
+        let (base, lo, hi, checked) = match &self.pkg.expr(e).kind {
+            ExprKind::Slice { base, lo, hi, .. } => (*base, *lo, *hi, true),
+            ExprKind::Builtin { name, args, .. } if name == "unchecked_slice" => {
+                (args[0], Some(args[1]), Some(args[2]), false)
+            }
             _ => {
                 self.fail("a slice that is not a slice");
                 return None;
@@ -2381,29 +2383,45 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         let mut place = self.place_base(base, &mut base_checks)?;
         self.emit_checks(base_checks);
         place = Self::apply_derefs(place, derefs);
-        let mut checks = Vec::new();
+        // A slice expression evaluates its descriptor before either
+        // bound (§5.1). Keep simple ranges visible to bounds analysis.
+        // A mutable descriptor cannot be copied: freeze the place only
+        // while evaluating the bounds, then take the usual reborrow.
+        let mut hold = None;
+        if !of_array && lo.into_iter().chain(hi).any(|x| !self.simple_index(x)) {
+            let at = self.span(base);
+            if self.is_copy(ty) {
+                let saved = self.snapshot(Operand::Place(place, PlaceUse::Copy), ty, at);
+                place = self.place_of_operand(saved, ty, at);
+            } else {
+                let shared = self.ref_ty(Mutability::Shared, ty);
+                hold = Some(self.materialize(
+                    Rvalue::Borrow {
+                        place: place.clone(),
+                        mutability: Mutability::Shared,
+                        two_phase: false,
+                    },
+                    shared,
+                    at,
+                ));
+            }
+        }
         let i64_ = self.i64_ty();
-        let lo_op = match lo {
-            Some(lo) => {
-                let t = self.ty(lo);
-                let op = self.lower_expr(lo)?;
-                self.snapshot(op, t, self.span(lo))
-            }
-            None => Operand::Const(Const::Int { ty: i64_, value: 0 }),
-        };
+        let lo_op = self.lower_index_arg(lo, i64_)?;
         let hi_op = match hi {
-            Some(hi) => {
-                let t = self.ty(hi);
-                let op = self.lower_expr(hi)?;
-                self.snapshot(op, t, self.span(hi))
-            }
+            Some(_) => self.lower_index_arg(hi, i64_)?,
             None => {
                 let len = self.materialize(Rvalue::SliceLen(place.clone()), i64_, span);
                 self.snapshot(len, i64_, span)
             }
         };
-        checks.push(self.bounds_slice(place.clone(), lo_op.clone(), hi_op.clone(), span));
-        self.emit_checks(checks);
+        if let Some(saved) = hold {
+            self.emit(StmtKind::Use(saved));
+        }
+        if checked {
+            let check = self.bounds_slice(place.clone(), lo_op.clone(), hi_op.clone(), span);
+            self.emit_check(check);
+        }
         let borrow = if of_array {
             let m = match self.kind(ty) {
                 TyKind::Slice(m, _) => m,
@@ -5422,30 +5440,6 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             }
             "load" | "load_tail" | "unchecked_load" => self.lower_load(name, args, ty, span),
             "store" | "store_tail" | "unchecked_store" => self.lower_store(name, args, ty, span),
-            "unchecked_slice" => {
-                let base_expr = args.first().copied()?;
-                let Some(base) = self.value_place(base_expr) else {
-                    self.fail("a `@unchecked_slice` without a slice");
-                    return None;
-                };
-                let i64_ = self.i64_ty();
-                let lo = self.lower_index_arg(args.get(1).copied(), i64_)?;
-                let hi = self.lower_index_arg(args.get(2).copied(), i64_)?;
-                Some(self.materialize(
-                    Rvalue::Builtin {
-                        name: "unchecked_slice".to_string(),
-                        type_arg: Some(ty),
-                        type_arg_name: Some(self.ty_name(ty)),
-                        args: vec![
-                            BuiltinArg::Place(base),
-                            BuiltinArg::Value(lo),
-                            BuiltinArg::Value(hi),
-                        ],
-                    },
-                    ty,
-                    span,
-                ))
-            }
             "replace" => {
                 let slot = self.builtin_slot(*args.first()?)?;
                 let v = args.get(1).copied()?;
@@ -5572,6 +5566,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     fn simple_index(&self, index: ExprId) -> bool {
         match &self.pkg.expr(self.unparen(index)).kind {
             ExprKind::Int { .. } | ExprKind::Path(_) => true,
+            ExprKind::Field { base, .. } | ExprKind::TupleField { base, .. } => {
+                self.simple_index(*base)
+            }
             ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => self.simple_index(*expr),
             ExprKind::Binary { lhs, rhs, .. } => self.simple_index(*lhs) && self.simple_index(*rhs),
             ExprKind::Builtin { name, .. } => {

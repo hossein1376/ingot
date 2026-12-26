@@ -1,15 +1,5 @@
 # Roadmap
 
-## Next up — R5d. Agreement between checking and native compilation
-
-- Audit programs accepted by `ingot check` that still reach unsupported
-  lowering in fast builds, optimized builds or `ingot cost`. Start with
-  [formatting](conformance/format/) and [driver tests](crates/driver/tests/).
-- Replace expected build failures with regression tests as each gap closes.
-  Compare output, diagnostics and traps in both modes.
-- Test that the native linker receives libraries and frameworks declared
-  in the manifest.
-
 ## Compiler and runtime priorities
 
 Work through these in order. Use [existing applications](README.md#examples)

@@ -1,0 +1,7 @@
+//! expect: reject
+//! section: 5.6
+
+fn shared_exclusive(f: &dyn FnMut() -> i64) {} //~ E0510
+fn shared_once(f: &dyn FnOnce() -> i64) {} //~ E0510
+fn exclusive_once(f: &mut dyn FnOnce() -> i64) {} //~ E0510
+fn exclusive_shared(f: &mut dyn Fn() -> i64) {} //~ E0510

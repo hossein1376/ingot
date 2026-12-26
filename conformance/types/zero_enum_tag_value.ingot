@@ -1,5 +1,6 @@
 //! expect: run
-//! section: 7
+//! stderr: M.a 5 M.b 0 Signed.small -7
+//! section: 5.4, 7, 35
 
 import std.Env;
 
@@ -8,8 +9,25 @@ copy enum M: u8 {
     b = 0,
 }
 
+copy enum Signed: i32 {
+    small = -7,
+    large = 10,
+}
+
+const five: M = M.a;
+const small: Signed = Signed.small;
+
 pub fn main(env: &Env) -> u8 {
     let n: u8 = @zero(M) as u8;
     @assert(n == 0);
+    @debug(
+        "{} {} {} {} {} {}\n",
+        five,
+        five as u8,
+        @zero(M),
+        n,
+        small,
+        small as i32,
+    );
     return 0;
 }

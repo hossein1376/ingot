@@ -672,6 +672,7 @@ impl Checker<'_, '_, '_> {
     /// `&dyn Fn`, or a type parameter with an `Fn` bound.
     pub(crate) fn fn_sig_of(&mut self, ty: TypeId) -> Option<FnPtrSig> {
         match self.kind(ty) {
+            TyKind::Ref(_, inner) => self.fn_sig_of(inner),
             TyKind::Closure(_, idx, _) => {
                 self.out.closures.get(&ExprId(idx)).map(|c| c.sig.clone())
             }
@@ -705,9 +706,29 @@ impl Checker<'_, '_, '_> {
                     Some(c.sig.clone())
                 }
                 TyKind::FnPtr(s) if !s.ext => Some(s),
-                TyKind::DynFn(_, k, s) if fn_kind_meets(k, *kind) => Some(s),
-                TyKind::Ref(_, inner) => return self.satisfies_ext(inner, b),
-                _ => None,
+                TyKind::DynFn(_, k, s) => {
+                    if !fn_kind_meets(k, *kind) {
+                        return Tri::No;
+                    }
+                    Some(s)
+                }
+                TyKind::Ref(m, inner) => {
+                    // A borrowed callable never owns the captures. Even if the
+                    // caller consumes the reference (FnOnce), the referent
+                    // must support a shared or exclusive call (§5.6).
+                    let required = if m == Mutability::Shared || *kind == FnKind::Fn {
+                        FnKind::Fn
+                    } else {
+                        FnKind::FnMut
+                    };
+                    return self.satisfies_ext(inner, &Bound::Fn(required, sig.clone()));
+                }
+                TyKind::Param(p) => {
+                    return Tri::from_bool(self.cx.d.param_bounds.get(&p).into_iter().flatten()
+                        .any(|b| matches!(b, Bound::Fn(k, s) if fn_kind_meets(*k, *kind) && s == sig)));
+                }
+                TyKind::Poison | TyKind::Projection(..) => None,
+                _ => return Tri::No,
             };
             if let Some(f) = found {
                 return Tri::from_bool(
@@ -775,6 +796,17 @@ impl Checker<'_, '_, '_> {
             self.blind_args(args);
             return (self.poison(), ExprRes::None);
         };
+        if ct != t
+            && !matches!(kind, ValueCall::FnPtr)
+            && self.satisfies_ext(ct, &Bound::Fn(FnKind::FnOnce, sig.clone())) != Tri::Yes
+        {
+            let name = self.name(ct);
+            self.err(
+                "E0411",
+                format!("a value of type `{name}` cannot be called through this borrow"),
+                self.span_of(callee),
+            );
+        }
         if args.len() != sig.params.len() {
             self.err(
                 "E0410",
@@ -817,7 +849,7 @@ impl Checker<'_, '_, '_> {
         // Calling an `FnMut` value borrows it exclusively, which makes a `var` one
         // mutated (E0312); phase 9 checks the exclusive use itself.
         if mode == Some(CallMode::Exclusive) {
-            self.mark_exclusive_use(callee, 0);
+            self.mark_exclusive_use(callee);
         }
         (
             ty,

@@ -1541,7 +1541,22 @@ impl<'a, 'i> Cx<'a, 'i> {
                 match &interface.fn_sig {
                     Some(sig) => {
                         let sig = self.lower_fn_bound_sig(sig);
-                        self.d.types.intern(TyKind::DynFn(m, kind, sig))
+                        // §5.6 defines exactly these two dynamic forms. A
+                        // borrowed table entry cannot consume its captures.
+                        let why = match (kind, m) {
+                            (FnKind::Fn, Mutability::Shared) | (FnKind::FnMut, Mutability::Mut) => {
+                                return self.d.types.intern(TyKind::DynFn(m, kind, sig));
+                            }
+                            (FnKind::FnOnce, _) => {
+                                "`FnOnce` consumes its callable and cannot be used through `dyn`"
+                            }
+                            (FnKind::FnMut, _) => {
+                                "`dyn FnMut` requires an exclusive borrow (`&mut dyn FnMut`)"
+                            }
+                            (FnKind::Fn, _) => "`dyn Fn` requires a shared borrow (`&dyn Fn`)",
+                        };
+                        self.err("E0510", why, span);
+                        poison
                     }
                     None => {
                         self.fn_without_signature(interface, kind);

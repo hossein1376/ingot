@@ -1,5 +1,11 @@
-//! expect: accept
+//! expect: run
 //! section: 13.3
+
+import std.Env;
+
+linear struct Token {
+    n: i64,
+}
 
 fn pick[R, A: FnOnce() -> R](a: A) -> R {
     return a();
@@ -22,4 +28,14 @@ fn f() -> i64 {
         return n.*;
     };
     return pick(c1) + call(c2) + call_mut(c3);
+}
+
+pub fn main(env: &Env) {
+    @assert(f() == 8);
+    let token = Token.{ n: 27 };
+    let take = fn [token]() -> Token { return token; };
+    let Token.{ n: value } = pick(take);
+    @assert(value == 27);
+    let read = fn [value]() -> i64 { return value; };
+    @assert(pick(&read) == 27 && pick(read) == 27);
 }

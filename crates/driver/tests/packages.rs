@@ -1,5 +1,4 @@
-//! P4a: `ingot deps`, fetch and update against a local repository, workspaces and
-//! `check --all-targets`.
+//! Package resolution, workspaces, target selection and native linking.
 
 use ingot_driver::sha256;
 use std::fs;
@@ -99,6 +98,118 @@ fn repository(dir: &Path, name: &str) -> String {
         .output()
         .unwrap();
     String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn link_uses_the_selected_target_across_packages_for_builds_and_tests() {
+    let dir = scratch("link");
+    package(
+        &dir.join("lib"),
+        "lib",
+        r#"[link.aarch64-macos-m4]
+libs = ["z"]
+"#,
+        r#"extern "c" {
+    fn adler32(initial: u64, data: *u8, n: u32) -> u64;
+}
+
+pub fn checksum() -> u64 {
+    return unsafe("the literal contains one readable byte") {
+        adler32(1, c"a", 1)
+    };
+}
+"#,
+    );
+    package(
+        &dir,
+        "app",
+        r#"[deps]
+lib = { path = "lib" }
+[link.aarch64-macos-m4]
+frameworks = ["Accelerate", "Accelerate"]
+[link.x86_64-linux-znver4]
+libs = ["missing_platform_lib"]
+"#,
+        r#"import std.Env;
+import lib;
+
+extern "c" {
+    fn cblas_sdot(n: i32, a: *f32, sa: i32, b: *f32, sb: i32) -> f32;
+}
+
+fn linked() {
+    @assert(lib.checksum() == 0x0062_0062);
+    let x: f32 = 3.0;
+    let y: f32 = 4.0;
+    let dot = unsafe("both inputs point to one live float") {
+        cblas_sdot(1, &x as *f32, 1, &y as *f32, 1)
+    };
+    @assert(dot == 12.0);
+}
+
+pub fn main(env: &Env) {
+    linked();
+}
+
+test "linked" { linked(); }
+"#,
+    );
+    let check = ingot(&["check", "--json"], &dir, None);
+    assert!(check.status.success(), "{}", stdout(&check));
+    for fast in [true, false] {
+        let mut build = vec!["build", "--json"];
+        let mut test = vec!["test", "--json"];
+        if fast {
+            build.push("--fast");
+        } else {
+            test.push("--opt");
+        }
+        let built = ingot(&build, &dir, None);
+        assert!(built.status.success(), "{}", stdout(&built));
+        let summary = stdout(&built);
+        assert!(
+            summary.contains(r#""frameworks":["Accelerate"],"libs":["z"]"#),
+            "{summary}"
+        );
+        assert!(
+            Command::new(dir.join("target/ingot/app"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        let tested = ingot(&test, &dir, None);
+        assert!(tested.status.success(), "{}", stdout(&tested));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn link_reports_missing_system_names_only_when_linking() {
+    let dir = scratch("link-missing");
+    for key in ["libs", "frameworks"] {
+        let name = "IngotAbsentLinkInput7841";
+        package(
+            &dir,
+            "app",
+            &format!("[link.aarch64-macos-m4]\n{key} = [\"{name}\"]\n"),
+            "import std.Env;\npub fn main(env: &Env) {}\n",
+        );
+        for command in ["check", "cost"] {
+            let result = ingot(&[command, "--json"], &dir, None);
+            assert!(result.status.success(), "{}", stdout(&result));
+        }
+        let output = ingot(&["build", "--json"], &dir, None);
+        assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+        let rows = json_lines(&output);
+        assert_eq!(string(&rows[0], "type"), "error");
+        let message = string(&rows[0], "message");
+        assert!(
+            message.contains("linking failed") && message.contains(name),
+            "{message}"
+        );
+        assert!(!dir.join("target/ingot/app").exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

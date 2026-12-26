@@ -310,13 +310,13 @@ pub fn instance_call_costs(
             items.push(item(id, cfg, CostKind::Alloc, *span));
         }
     }
-    // An implicit printer or a generic bound can hide a call through
-    // &dyn Format. There is no indirect call terminator at the source site.
-    for (caller, span) in &instances.dyn_format_calls {
+    // A generic bound or implicit printer can hide a dynamic call or
+    // function pointer until the call site is instantiated.
+    for (caller, span, through) in &instances.indirect_calls {
         direct.insert(caller.clone());
         if let Some((id, cfg)) = cfg_for_key(cfgs, caller) {
             let mut call = item(id, cfg, CostKind::IndirectCall, *span);
-            call.through = Some("dyn");
+            call.through = Some(through);
             items.push(call);
             items.push(item(id, cfg, CostKind::ParkPoint, *span));
         }
@@ -357,7 +357,7 @@ pub fn instance_call_costs(
         items.push(item(id, cfg, CostKind::ParkPoint, *span));
     }
     let mut seen = BTreeSet::new();
-    items.retain(|i| seen.insert((i.fn_name.clone(), i.file, i.span.start, i.kind)));
+    items.retain(|i| seen.insert((i.fn_name.clone(), i.file, i.span.start, i.kind, i.through)));
     items
 }
 

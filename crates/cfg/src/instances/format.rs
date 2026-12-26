@@ -138,7 +138,7 @@ impl Discovery<'_> {
                 match custom_format_key(self.sema, self.decls, ty) {
                     Ok(Some(child)) => {
                         if matches!(self.decls.types.kind(ty), TyKind::Dyn(..)) {
-                            self.dyn_format_calls.push((key.clone(), span));
+                            self.indirect_calls.push((key.clone(), span, "dyn"));
                         }
                         self.call_edges.push((key.clone(), child.clone(), span));
                         edges.push((child, span));

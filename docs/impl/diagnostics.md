@@ -143,7 +143,7 @@ A file with any E01xx or E02xx error is not analyzed further. Other files still 
 | E0408 | `bad_bits` | `@bits(T, x)` with different sizes (E1503 instead when either type is a vector or a mask), padding in the source, a borrow in either type, or a `T` with invalid bit patterns | the builtin call | — |
 | E0409 | `bad_zero` | `@zero` for a type that does not allow it (§7) | the `@zero` | — |
 | E0410 | `wrong_argument_count` | a call, variant constructor or builtin with the wrong number of arguments, including a variant with a payload named without one (`T.variant` as a value) | the argument list (`callee`) | — |
-| E0411 | `not_callable` | a call on something that is not a function, closure, variant constructor or `fn` value | the callee expression | — |
+| E0411 | `not_callable` | a call on a non-callable value, including a callable reached through a borrow that cannot supply the required access | the callee expression | — |
 | E0412 | `missing_return` | a path through a function whose result type is not `void` reaches the end of the body; this includes `-> never`, whose body must end in a call or expression of type `never` on every path | the closing brace | — |
 | E0413 | `unused_result` | a call statement whose value is not `void` (and not a result, which is E0701) | the call | insert `_ = ` before it if the type is `Discard` |
 | E0414 | `discard_not_allowed` | `_ = expr` or a `_` pattern discards a linear value, `@select` would discard a choice without `Discard`, or `par for` over a `Split` would discard a linear item or exhausted iterator | the `_`, the builtin call or the iterated expression | — |
@@ -170,7 +170,7 @@ A file with any E01xx or E02xx error is not analyzed further. Other files still 
 | E0507 | `duplicate_impl` | `I` is implemented for one type twice, including an `impl` of a built-in interface for a type the language already implements it for (§4.4) | the second (`previous`), or the `impl` | — |
 | E0508 | `impl_for_type_parameter` | `impl I for T` or `impl T` where `T` is a bare type parameter | the type | — |
 | E0509 | `impl_mismatch` | an implementation lacks a required function, adds a function or a constant the interface does not declare, or declares a signature that differs from the interface's, including a `from` or `into` clause the interface does not have | the function name, or the `impl` for a missing one (`signature`) | for a missing function, insert its signature with a body of `@panic("todo")` |
-| E0510 | `not_dyn_capable` | `dyn I` where `I` declares an associated type, or a function of `I` has no `self`, takes `self` by value, has generic parameters, or mentions `Self` outside the receiver | the `dyn I` (`declared`: the function or associated type) | — |
+| E0510 | `not_dyn_capable` | `dyn I` where `I` declares an associated type, or a function of `I` has no `self`, takes `self` by value, has generic parameters, or mentions `Self` outside the receiver. Also covers a dynamic callable other than `&dyn Fn` or `&mut dyn FnMut` | the dynamic type (`declared` for the offending function or associated type) | — |
 | E0511 | `static_not_sync` | the type of a `static` is not `Sync` | the type | — |
 | E0512 | `initializer_not_constant` | **retired**: a non-constant initializer is E0807 | — | — |
 | E0513 | `static_borrows_non_static` | **retired**: at item level the only borrowable places are statics and literals; a borrow of a `const` is E0607 | — | — |
@@ -338,7 +338,7 @@ Their `file` is `ingot.toml` or the file concerned.
 
 | Code | Name | Reported when | Primary span | Fix |
 |---|---|---|---|---|
-| E1701 | `bad_manifest` | `ingot.toml` is missing, is not valid TOML, or has an unknown or ill-typed key | the key, or 1:1 | — |
+| E1701 | `bad_manifest` | `ingot.toml` is missing, is not valid TOML, has an unknown or ill-typed key, or contains an invalid system library or framework name | the key, invalid name or 1:1 | — |
 | E1702 | `unknown_target` | a target name that is not one of the three | the name | — |
 | E1703 | `dependency_hash_mismatch` | a dependency's content does not match its pinned hash | the hash | — |
 | E1704 | `no_entry_point` | `build` or `run` of a package with no `main.ingot` or no `main` in it | 1:1 of `main.ingot`, or of `ingot.toml` | — |

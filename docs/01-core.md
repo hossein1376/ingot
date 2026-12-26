@@ -461,7 +461,9 @@ else is a builtin that names what happens to values that do not fit:
   `0 <= lo <= hi <= s.len`. Either bound may be left out: `s[lo..]` ends at `s.len`,
   `s[..hi]` starts at 0, and `s[..]` is the whole slice, with the same check. Taking a
   slice of an array is a borrow and is written as one: `&a[lo..hi]` gives `[]T`,
-  `&mut a[lo..hi]` gives `[]mut T`.
+  `&mut a[lo..hi]` gives `[]mut T`. The slice operand is evaluated before
+  either bound. A mutable slice reached through a shared borrow cannot
+  be resliced mutably (E0610). These rules also apply to `@unchecked_slice`.
 * `&p` and `&mut p` borrow a place (section 12). `&mut` needs a `var` or a place reached
   through `&mut`. `&e` of a value that is not a place (`&f(x)`, `&(a + b)`, `&"ada"`)
   borrows a temporary that lives to the end of the statement (02-memory section 11);
@@ -488,7 +490,9 @@ else is a builtin that names what happens to values that do not fit:
   body the name has the captured type and is an immutable binding. Nothing is captured
   that is not listed. Each closure has its own anonymous type, so it is passed to a
   generic parameter bounded by `Fn(A) -> R` (callable through `&`), `FnMut(A) -> R`
-  (through `&mut`) or `FnOnce(A) -> R` (consumed by the call), and the call is direct.
+  (through `&mut`) or `FnOnce(A) -> R` (consumed by the call). A generic
+  call to a concrete closure is direct. A `fn` pointer or dynamic callable
+  passed through the same bound retains its indirect dispatch.
   Because a closure's type has no name, a closure is stored in a field or returned only
   through a type parameter or as `&dyn`. A closure never converts to a `fn` type (E0401):
   a named function is the spelling for that.
@@ -499,9 +503,12 @@ else is a builtin that names what happens to values that do not fit:
 * `f(args)` uses `f` by shared borrow when its type is `Fn`, by exclusive borrow when it
   is only `FnMut`, and moves it when it is only `FnOnce`. The exclusive use is allowed on
   a `let` or a parameter: a closure never changes its own bytes, only what its `&mut`
-  captures point at. A `&F` is callable when `F: Fn` and a `&mut F` when `F: FnMut`. The
-  dynamic forms are `&dyn Fn(A) -> R` and `&mut dyn FnMut(A) -> R`, and they convert as
-  `&dyn I` does (section 4.4): a `&T` becomes a `&dyn Fn(A) -> R` when `T: Fn(A) -> R`,
+  captures point at. A `&F` is callable when `F: Fn` and a `&mut F` when `F: FnMut`.
+  These requirements hold even for an argument passed to a `FnOnce` bound.
+  A closure that consumes its captures must be passed by value. Only
+  `&dyn Fn(A) -> R` and `&mut dyn FnMut(A) -> R` are valid dynamic callable
+  types (E0510 for other combinations). The conversions follow section 4.4.
+  A `&T` becomes a `&dyn Fn(A) -> R` when `T: Fn(A) -> R`,
   and a `&mut T` becomes a `&mut dyn FnMut(A) -> R` when `T: FnMut(A) -> R`, wherever the
   expected type reaches and is one. `T` may be a closure type, a function or a `fn`
   pointer type.

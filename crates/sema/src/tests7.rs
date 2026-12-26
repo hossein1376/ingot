@@ -1649,3 +1649,80 @@ fn f(out: {ty}) {{ @format(out, "x"); }}"#
         assert!(build(&source).only_codes().contains(&"E0401".to_string()));
     }
 }
+
+#[test]
+fn borrowed_callables_never_consume_captures_or_upgrade_a_shared_borrow() {
+    let src = r#"
+struct Token { n: i64 }
+fn once[F: FnOnce() -> Token](f: F) -> Token { return f(); }
+fn exclusive[F: FnMut() -> i64](f: F) -> i64 { return f(); }
+fn a(token: Token) -> Token {
+    let take = fn [token]() -> Token { return token; };
+    return once(&take);
+}
+fn b(f: &mut dyn FnMut() -> i64) -> i64 { return exclusive(&f); }
+fn c(f: & &mut dyn FnMut() -> i64) -> i64 { return f(); }
+fn d[F: FnOnce() -> Token](f: &mut F) -> Token { return f(); }
+struct Holder[F] { cb: F }
+fn e[F: FnMut() -> i64](h: &Holder[F]) -> i64 { return (h.cb)(); }
+extern "c" { fn getpid() -> i64; }
+fn foreign() -> i64 { return exclusive(getpid); }
+"#;
+    assert_eq!(
+        build(src).only_codes(),
+        ["E0411", "E0411", "E0610", "E0801", "E0801", "E0801"]
+    );
+    let good = r#"
+fn once[R, F: FnOnce() -> R](f: F) -> R { return f(); }
+fn apply[F: FnMut() -> i64](f: &mut F) -> i64 { return once(f); }
+fn shared[F: Fn() -> i64](f: &F) -> i64 { return once(f); }
+"#;
+    let b = build(good);
+    assert_eq!(b.only_codes(), Vec::<String>::new());
+    assert_eq!(b.ni(), Vec::<String>::new());
+}
+
+#[test]
+fn reslicing_keeps_shared_receiver_restrictions_even_without_bounds_checks() {
+    let src = r#"
+struct Holder { data: []mut u8 }
+fn a(xs: &[]mut u8) { let p = xs[0..1]; p[0] = 5; }
+fn b(xs: &Holder) { let p = xs.data[0..1]; p[0] = 5; }
+fn c(xs: &[]mut u8) {
+    unsafe("first element is in bounds") { let p = @unchecked_slice(xs, 0, 1); p[0] = 5; }
+}
+fn d(xs: &Holder) {
+    unsafe("first element is in bounds") { let p = @unchecked_slice(xs.data, 0, 1); p[0] = 5; }
+}
+fn e(xs: &mut []mut u8) {
+    unsafe("first element is in bounds") { let p = @unchecked_slice(xs, 0, 1); p[0] = 5; }
+}
+"#;
+    assert_eq!(
+        build(src).only_codes(),
+        ["E0610", "E0610", "E0610", "E0610"]
+    );
+}
+
+#[test]
+fn erasing_a_callable_cannot_erase_ownership_or_exclusivity() {
+    let b = build(
+        r#"
+linear struct Token { id: i64 }
+fn check(t: Token) {
+    let take = fn [t]() -> Token { return t; };
+    let one: &dyn FnOnce() -> Token = &take;
+    var n: i64 = 0;
+    var inc = fn [&mut n]() -> i64 { n.* += 1; return n.*; };
+    let two: &dyn FnMut() -> i64 = &inc;
+    let valid: &mut dyn FnMut() -> i64 = &mut inc;
+    let read = fn []() -> i64 { return 4; };
+    let shared: &dyn Fn() -> i64 = &read;
+    _ = one;
+    _ = two;
+    _ = shared() + valid();
+}
+"#,
+    );
+    assert_eq!(b.only_codes(), ["E0510", "E0510"]);
+}

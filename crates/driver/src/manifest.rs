@@ -549,6 +549,30 @@ impl Checker<'_> {
         ok.then_some(out)
     }
 
+    fn link_names(&mut self, key: &str, key_span: Span, v: &Spanned) -> Vec<String> {
+        let Some(entries) = self.strings(key, key_span, v) else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        for (name, span) in entries {
+            // The native driver takes names here, never options, paths or response files.
+            if name.trim().is_empty()
+                || name.starts_with(['-', '@'])
+                || name.contains(['/', '\\'])
+                || name.contains(char::is_control)
+            {
+                self.error(
+                    "E1701",
+                    format!("`{key}` requires a system library or framework name"),
+                    span,
+                );
+            } else {
+                names.push(name);
+            }
+        }
+        names
+    }
+
     fn table<'v>(&mut self, key: &str, key_span: Span, v: &'v Spanned) -> Option<&'v Table> {
         match &v.value {
             Value::Table(t) => Some(t),
@@ -905,16 +929,8 @@ pub fn parse_with(source: &Source, is_std: bool) -> (Manifest, Vec<Diagnostic>) 
                     let mut link = Link::default();
                     for (lkey, lspan, lvalue) in &fields.entries {
                         match lkey.as_str() {
-                            "frameworks" => {
-                                if let Some(v) = c.strings(lkey, *lspan, lvalue) {
-                                    link.frameworks = v.into_iter().map(|(s, _)| s).collect();
-                                }
-                            }
-                            "libs" => {
-                                if let Some(v) = c.strings(lkey, *lspan, lvalue) {
-                                    link.libs = v.into_iter().map(|(s, _)| s).collect();
-                                }
-                            }
+                            "frameworks" => link.frameworks = c.link_names(lkey, *lspan, lvalue),
+                            "libs" => link.libs = c.link_names(lkey, *lspan, lvalue),
                             "asm" => {
                                 if !is_std {
                                     c.error(
@@ -1152,6 +1168,19 @@ mod tests {
         assert_eq!(codes, vec![]);
         assert_eq!(m.overrides.len(), 1);
         assert_eq!(m.overrides[0].name, "zlib");
+    }
+
+    #[test]
+    fn link_entries_are_system_names() {
+        for key in ["libs", "frameworks"] {
+            for name in ["", "-", "@file", "-option", "../dir/name", "a\\nb"] {
+                let text = format!(
+                    "name = \"app\"\n[link.aarch64-macos-m4]\n{key} = [\n  \"{name}\"\n]\n"
+                );
+                let (_, codes) = check(&text);
+                assert_eq!(codes, vec![("E1701".to_string(), 4)], "{text}");
+            }
+        }
     }
 
     #[test]

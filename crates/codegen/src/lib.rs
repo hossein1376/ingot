@@ -118,6 +118,9 @@ pub struct BuildOptions {
     pub output: PathBuf,
     /// Target-specific assembly paths resolved against std's manifest.
     pub std_asm: Vec<PathBuf>,
+    /// System libraries and frameworks in the target's merged manifest order.
+    pub libs: Vec<String>,
+    pub frameworks: Vec<String>,
     /// Validated usable stack bytes per spawned task, excluding the guard.
     pub task_stack: Option<u64>,
 }
@@ -164,8 +167,8 @@ fn lower(
 /// Emit, write the IR next to the artifact, and link it with the pinned `clang`.
 pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, BuildError> {
     let cg = lower(program, options.task_stack, false)?;
-    // Programs without a reachable stack switch need only their IR. Use
-    // the actual extern declarations, including those from runtime helpers.
+    // Only stack-switch assembly depends on reachability. Manifest libraries
+    // and frameworks apply even when no scheduler code is linked.
     let asm = if cg.externs.contains_key("ingot_switch") {
         options.std_asm.as_slice()
     } else {
@@ -181,7 +184,11 @@ pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, B
         &options.output,
         options.fast,
         &options.target,
-        asm,
+        llvm::LinkInputs {
+            objects: asm,
+            libs: &options.libs,
+            frameworks: &options.frameworks,
+        },
         true,
     )?;
     Ok(Artifact {
@@ -5245,25 +5252,10 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 Ok((out, tll))
             }
             CastKind::EnumToTag => {
-                let (tag, tag_ll) = match operand {
-                    Operand::Place(p, _) => self.discriminant(p)?,
-                    Operand::Const(Const::Zero { ty, .. }) => {
-                        let (t, ll) = self.discriminant_const(*ty)?;
-                        (t, ll)
-                    }
-                    _ => return self.cg.ni("this enum conversion (B2)"),
-                };
-                let out = if tag_ll == tll {
-                    tag
-                } else {
-                    let o = self.fresh_tmp();
-                    if int_bits(&tag_ll) < int_bits(&tll) {
-                        self.emit(format!("{o} = zext {tag_ll} {tag} to {tll}"));
-                    } else {
-                        self.emit(format!("{o} = trunc {tag_ll} {tag} to {tll}"));
-                    }
-                    o
-                };
+                // §5.4 permits exactly the tag type of a payload-free
+                // enum. Field zero has that type for literals, constants
+                // and runtime values alike.
+                self.emit(format!("{out} = extractvalue {sll} {v}, 0"));
                 Ok((out, tll))
             }
             CastKind::RefToPtr | CastKind::PtrToPtr => Ok((v, tll)),
@@ -5275,19 +5267,6 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 self.emit(format!("{out} = inttoptr {sll} {v} to {tll}"));
                 Ok((out, tll))
             }
-        }
-    }
-
-    fn discriminant_const(&mut self, ty: TypeId) -> Result<(String, String), BuildError> {
-        self.cg.type_info(ty)?;
-        match &self.cg.types[&ty].shape {
-            // A niche `?&T` has no declared tag; its discriminant is the i8 the
-            // run-time path produces.
-            Shape::Enum { niche: true, .. } => Ok(("0".to_string(), "i8".to_string())),
-            Shape::Enum { tag, .. } => Ok(("0".to_string(), tag.clone())),
-            _ => Err(BuildError::Internal(
-                "a discriminant of a non-enum".to_string(),
-            )),
         }
     }
 }
@@ -7131,28 +7110,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         next: Block,
     ) -> Result<(), BuildError> {
         let cty = self.operand_ty(callee)?;
-        let (v, _) = self.value(callee)?;
-        let mut ty = cty;
-        let mut record = v;
-        loop {
-            if let TyKind::Closure(..) = self.cg.program.decls.types.kind(ty) {
-                break;
-            }
-            let TyKind::Ref(_, inner) = self.cg.program.decls.types.kind(ty).clone() else {
-                return self
-                    .cg
-                    .ni("a call of a value that is not a closure or `fn` (B2)");
-            };
-            if let TyKind::Closure(..) = self.cg.program.decls.types.kind(inner) {
-                ty = inner;
-                break;
-            }
-            let out = self.fresh_tmp();
-            self.emit(format!("{out} = load ptr, ptr {record}"));
-            record = out;
-            ty = inner;
-        }
-        let key = closure_instance_key(self.cg.program.sema, self.cg.program.decls, ty)
+        let key = closure_instance_key(self.cg.program.sema, self.cg.program.decls, cty)
             .ok_or_else(|| BuildError::Internal("a closure with no instance".to_string()))?;
         let symbol = self.cg.symbols.get(&key).cloned().ok_or_else(|| {
             BuildError::Internal("the closure instance was not discovered".to_string())
@@ -7179,8 +7137,27 @@ impl<'a, 'p> FnGen<'a, 'p> {
             .first()
             .copied()
             .ok_or_else(|| BuildError::Internal("a closure with no record".to_string()))?;
-        let record_ll = self.cg.llvm_ty(first)?;
-        self.abi_arg(record, record_ll, first, &mut abi_types, &mut values)?;
+        // The bound determines how the caller evaluates the operand,
+        // but the concrete closure determines the capture-record ABI.
+        // FnOnce may be instantiated with Fn or FnMut: in that case the
+        // owned snapshot is the record the closure body borrows.
+        if matches!(self.cg.program.decls.types.kind(first), TyKind::Ref(..)) {
+            let Operand::Place(place, _) = callee else {
+                return Err(BuildError::Internal("closure without storage".into()));
+            };
+            let mut address = self.place_addr(place)?;
+            let mut ty = cty;
+            while let TyKind::Ref(_, inner) = self.cg.program.decls.types.kind(ty).clone() {
+                let next = self.fresh_tmp();
+                self.emit(format!("{next} = load ptr, ptr {address}"));
+                address = next;
+                ty = inner;
+            }
+            abi_types.push("ptr".to_string());
+            values.push(address);
+        } else {
+            self.abi_operand(callee, first, &mut abi_types, &mut values)?;
+        }
         for (i, pty) in params.iter().enumerate().skip(1) {
             let op = args.get(i - 1).ok_or_else(|| {
                 BuildError::Internal("a closure call with too few arguments".to_string())
@@ -7406,6 +7383,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     match self.cg.program.decls.types.kind(ty) {
                         TyKind::Closure(..) => self.closure_call(callee, args, dest, next),
                         TyKind::FnPtr(_) => self.fn_ptr_call(callee, args, dest, next),
+                        TyKind::DynFn(..) => self.dyn_fn_call(callee, args, dest, next),
                         _ => self.cg.ni("a call through a bound that is not `Fn` (B2)"),
                     }
                 }

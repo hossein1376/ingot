@@ -475,6 +475,61 @@ fn cost_prints_diagnostics_and_filters_to_one_file() {
 }
 
 #[test]
+fn cost_covers_callable_instances_and_unchecked_slices_in_both_modes() {
+    use ingot_diag::json::{self, Json};
+    let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
+    let report = |case: &str, fast: bool| {
+        let mut args = vec!["cost", "--json"];
+        if fast {
+            args.push("--fast");
+        }
+        let output = ingot(&args, &cases.join(case));
+        assert!(output.status.success(), "{case}: {output:?}");
+        let mut rows: Vec<_> = stdout(&output)
+            .lines()
+            .map(|s| json::parse(s).unwrap())
+            .collect();
+        let summary = rows.pop().unwrap();
+        assert_eq!(summary.get("not_implemented"), Some(&Json::Array(vec![])));
+        rows
+    };
+    for fast in [true, false] {
+        let rows = report("generics/fn_bound_dynamic.ingot", fast);
+        for (name, expected) in [
+            ("fn_bound_dynamic.apply", &["dyn", "fn"][..]),
+            ("fn_bound_dynamic.twice", &["dyn"][..]),
+        ] {
+            let sites = |kind: &'static str| {
+                rows.iter().filter(move |row| {
+                    row.get("fn").and_then(Json::as_str) == Some(name)
+                        && row.get("kind").and_then(Json::as_str) == Some(kind)
+                })
+            };
+            let mut through: Vec<_> = sites("indirect_call")
+                .map(|row| row.get("through").unwrap().as_str().unwrap())
+                .collect();
+            through.sort();
+            assert_eq!(through, expected);
+            assert_eq!(sites("park_point").count(), 1);
+        }
+        let slices = report("unsafe/unchecked_slice.ingot", fast);
+        assert!(
+            !slices.iter().any(|row| row.get("fn").and_then(Json::as_str)
+                == Some("unchecked_slice.window")
+                && row.get("kind").and_then(Json::as_str) == Some("bounds_check"))
+        );
+        let direct = report("generics/fn_bound_mentions_signature.ingot", fast);
+        assert!(!direct.iter().any(|row| matches!(
+            row.get("kind").and_then(Json::as_str),
+            Some("indirect_call" | "park_point")
+        )));
+        report("types/zero_enum_tag_value.ingot", fast);
+        // This library deliberately contains uninitialized data. Compile only.
+        report("unsafe/unchecked_builtins.ingot", fast);
+    }
+}
+
+#[test]
 fn optimized_cost_matches_the_built_program_and_preserves_semantic_rows() {
     use ingot_diag::json::{self, Json};
     let source = include_str!("ir/optimization.ingot");

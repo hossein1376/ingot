@@ -65,6 +65,7 @@ borrows/reservation_mutate.ingot
 borrows/select_origins.ingot
 borrows/shared_keeps_borrowed.ingot
 borrows/slice_borrow_outlives_temporary.ingot
+borrows/slice_bound_conflict.ingot
 borrows/split_at_mut.ingot
 borrows/temporary_lives_too_long.ingot
 borrows/two_exclusive.ingot
@@ -437,8 +438,11 @@ generics/bound_not_satisfied_by_impl.ingot
 generics/cannot_infer_type_argument.ingot
 generics/const_parameter_uppercase.ingot
 generics/const_parameter_values.ingot
+generics/fn_bound_borrow.ingot
 generics/fn_bound_capture_escapes.ingot
+generics/fn_bound_dynamic.ingot
 generics/fn_bound_mentions_signature.ingot
+generics/fn_bound_trap.ingot
 generics/instance_align.ingot
 generics/instance_lane.ingot
 generics/instance_length.ingot
@@ -803,6 +807,7 @@ types/interface_call_cannot_infer.ingot
 types/interface_call_without_self.ingot
 types/interface_method_direct_call.ingot
 types/interface_method_names.ingot
+types/invalid_dyn_callables.ingot
 types/iter_for.ingot
 types/invalid_operand.fixed.ingot
 types/invalid_operand.ingot
@@ -874,6 +879,7 @@ unsafe/slice_ptr_is_safe.ingot
 unsafe/unchecked_arithmetic.ingot
 unsafe/unchecked_builtins.ingot
 unsafe/unchecked_index_place.ingot
+unsafe/unchecked_slice.ingot
 unsafe/unchecked_types.ingot
 unsafe/unneeded.ingot
 unsafe/unneeded_outer.ingot

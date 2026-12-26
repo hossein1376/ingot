@@ -154,15 +154,26 @@ fn run(cmd: &mut Command, tool: &str) -> Result<String, LinkError> {
     )))
 }
 
+#[derive(Default)]
+pub(super) struct LinkInputs<'a> {
+    pub objects: &'a [PathBuf],
+    pub libs: &'a [String],
+    pub frameworks: &'a [String],
+}
+
 /// Link an existing IR file, e.g. against a separately compiled C object.
 pub fn link(
     ir: &Path,
     output: &Path,
     fast: bool,
     target: &str,
-    asm: &[PathBuf],
+    objects: &[PathBuf],
 ) -> Result<(), LinkError> {
-    link_module(&std::fs::read(ir)?, output, fast, target, asm, false)
+    let inputs = LinkInputs {
+        objects,
+        ..LinkInputs::default()
+    };
+    link_module(&std::fs::read(ir)?, output, fast, target, inputs, false)
 }
 
 pub(super) fn link_module(
@@ -170,7 +181,7 @@ pub(super) fn link_module(
     output: &Path,
     fast: bool,
     target: &str,
-    asm: &[PathBuf],
+    inputs: LinkInputs<'_>,
     save_ir: bool,
 ) -> Result<(), LinkError> {
     use std::fs;
@@ -200,8 +211,14 @@ pub(super) fn link_module(
         .arg("-o")
         .arg(&result)
         .arg("module.o");
-    for path in asm {
+    for path in inputs.objects {
         link.arg(std::path::absolute(path)?);
+    }
+    for lib in inputs.libs {
+        link.arg(format!("-l{lib}"));
+    }
+    for framework in inputs.frameworks {
+        link.arg("-framework").arg(framework);
     }
     run(&mut link, "clang")?;
     run(

@@ -68,7 +68,7 @@ impl Checker<'_, '_, '_> {
                     let meets = match kind {
                         FnKind::Fn => c.kind == FnKind::Fn,
                         FnKind::FnMut => c.kind != FnKind::FnOnce,
-                        FnKind::FnOnce => true,
+                        FnKind::FnOnce => false,
                     };
                     if !meets || c.sig != sig {
                         return None;
@@ -1147,6 +1147,7 @@ impl Checker<'_, '_, '_> {
         let at = Span::new(bracket.start, bracket.start + 1);
         match self.kind(t) {
             TyKind::Slice(m, el) => {
+                self.check_reborrow_at(base, derefs, t);
                 let ty = self.mk(TyKind::Slice(m, el));
                 (
                     ty,

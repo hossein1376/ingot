@@ -41,14 +41,25 @@ impl Checker<'_, '_, '_> {
     ) -> (TypeId, ExprRes) {
         let targ = type_arg.map(|t| self.lower(t));
         let (ty, res_arg) = self.builtin_inner(e, name, targ, args, hint);
-        // `@unchecked_index` is a place (section 15): the typed result says which
-        // borrows the base was looked through.
-        if name == "unchecked_index"
+        // Use the same base dereferences as checked indexing and slicing.
+        if matches!(name, "unchecked_index" | "unchecked_slice")
             && !self.is_poison(ty)
             && let Some(base) = args.first()
         {
             let bt = self.ty_of(*base);
-            let (_, derefs) = self.strip_refs(bt);
+            let (target, derefs) = self.strip_refs(bt);
+            if name == "unchecked_slice" {
+                self.check_reborrow_at(*base, derefs, target);
+                return (
+                    ty,
+                    ExprRes::Slice {
+                        derefs,
+                        of_array: false,
+                        implicit_lo: false,
+                        implicit_hi: false,
+                    },
+                );
+            }
             return (ty, ExprRes::Index { derefs });
         }
         if !self.is_poison(ty) {

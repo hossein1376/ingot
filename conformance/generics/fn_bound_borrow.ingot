@@ -1,0 +1,19 @@
+//! expect: reject
+//! section: 5.6, 13.3
+
+linear struct Token {
+    n: i64,
+}
+
+fn take[F: FnOnce() -> Token](f: F) -> Token {
+    return f();
+}
+
+fn duplicate(x: Token) {
+    var f = fn [x]() -> Token { return x; };
+    let a = take(&f); //~ E0801
+    let b = take(&mut f); //~ E0801
+    let Token.{ n: _ } = a;
+    let Token.{ n: _ } = b;
+    let Token.{ n: _ } = f();
+}

@@ -885,22 +885,6 @@ impl<'a> Cx<'a> {
             "forget" | "bits" | "slice_from_raw" | "borrow_from_raw" | "test_env" | "offset" => {
                 OriginSet::new()
             }
-            "unchecked_slice" => {
-                let Some(BuiltinArg::Place(base)) = args.first() else {
-                    return OriginSet::new();
-                };
-                let borrow = dest_ty.and_then(|t| match self.kind(t) {
-                    TyKind::Slice(m, _) => Some(m),
-                    _ => None,
-                });
-                let base_ty = self.place_ty(base);
-                let of_array = base_ty.is_some_and(|t| matches!(self.kind(t), TyKind::Array(..)));
-                if of_array {
-                    self.eval_slice(flow, base, borrow.or(Some(Mutability::Shared)), false)
-                } else {
-                    self.eval_slice(flow, base, None, false)
-                }
-            }
             "unchecked_index" => {
                 let Some(BuiltinArg::Place(base)) = args.first() else {
                     return OriginSet::new();
