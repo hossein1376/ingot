@@ -1260,6 +1260,11 @@ fn hexview_runs_its_renderer_and_cli_tests_in_both_pipelines() {
 }
 
 #[test]
+fn itee_runs_its_transfer_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/itee", 6), ("examples/itee", 2)]);
+}
+
+#[test]
 fn igrep_runs_its_matcher_and_cli_tests_in_both_pipelines() {
     check_package_tests(&[("packages/igrep", 4), ("examples/igrep", 4)]);
 }
@@ -2113,6 +2118,94 @@ fn scripted_example(name: &str, std: &Path, dir: &Path, opt: bool) -> Command {
     let mut run = Command::new(exe);
     run.current_dir(dir);
     run
+}
+
+#[test]
+fn itee_retires_failed_outputs_once_and_still_closes_every_file() {
+    let (std, dir) = scripted_io(
+        &[
+            ("let n = ", "read"),
+            ("let n = ", "write"),
+            ("return ", "close"),
+        ],
+        r#"
+static reads: Atomic[i64] = Atomic[i64].init(0);
+static writes: Atomic[i64] = Atomic[i64].init(0);
+static closes: Atomic[i64] = Atomic[i64].init(0);
+
+fn scripted_read(fd: i32, buf: *mut u8, len: i64) -> i64 {
+    unsafe("read at most four bytes, or simulate a late input error") {
+        @assert(len >= 4);
+        if reads.add(1, .relaxed) == 2 {
+            let errno = __error() as *mut i32;
+            errno.* = 5;
+            return -1;
+        }
+        return read(fd, buf, 4);
+    }
+}
+
+fn scripted_write(fd: i32, buf: *u8, len: i64) -> i64 {
+    unsafe("the caller supplies a readable buffer and this thread owns errno") {
+        if fd > 2 {
+            let step = writes.add(1, .relaxed);
+            // First file accepts two bytes and fails on retry. The
+            // second fails immediately. Both shift the remaining files.
+            if step == 0 {
+                @assert(len >= 2);
+                return write(fd, buf, 2);
+            }
+            if step <= 2 {
+                let errno = __error() as *mut i32;
+                errno.* = 5;
+                return -1;
+            }
+        }
+        return write(fd, buf, len);
+    }
+}
+
+unsafe fn scripted_close(fd: i32) -> i32 {
+    unsafe("close the descriptor before failing the first and last close") {
+        @assert(close(fd) == 0);
+        let step = closes.add(1, .relaxed);
+        @assert(step < 4);
+        return if step == 0 || step == 3 { -1 } else { 0 };
+    }
+}
+"#,
+    );
+    let diagnostics = concat!(
+        "itee: a: failed to write\n",
+        "itee: a: failed to close\n",
+        "itee: b: failed to write\n",
+        "itee: d: failed to close\n",
+    );
+    for opt in BOTH {
+        let mut cmd = scripted_example("itee", &std, &dir, opt);
+        cmd.args(["a", "b", "c", "d"]);
+        for (data, status, extra) in [
+            ("abcd", 5, ""),
+            ("abcdefgh", 6, "itee: failed to read stdin\n"),
+        ] {
+            write(&dir, "input", data);
+            let run = cmd
+                .stdin(fs::File::open(dir.join("input")).unwrap())
+                .output()
+                .unwrap();
+            assert_eq!(run.status.code(), Some(status), "{run:?}");
+            assert_eq!(run.stderr, format!("{diagnostics}{extra}").as_bytes());
+            assert_eq!(run.stdout, data.as_bytes());
+            for (name, expected) in [("a", "ab"), ("b", ""), ("c", data), ("d", data)] {
+                assert_eq!(
+                    fs::read(dir.join(name)).unwrap(),
+                    expected.as_bytes(),
+                    "{name}"
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
 #[test]

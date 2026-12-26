@@ -641,6 +641,17 @@ Failed outputs close once and retain their original path index in diagnostics.
 [File identity checks](docs/std/fs.md#checking-for-the-same-file) protect
 regular input from truncation or self-append, including through hard links.
 
+## `itee` phase 4. Standalone CLI and benchmark
+
+The [CLI](examples/itee/main.ingot) duplicates stdin to stdout and named
+files with truncating, append and exclusive modes. [Driver tests](crates/driver/tests/cli.rs)
+cover binary streams, hard links and broken pipes. [Injected failures](crates/driver/tests/test_cmd.rs)
+exercise partial writes, adjacent removals, late input errors and cleanup.
+
+The [benchmark](packages/itee/README.md#benchmark) compares the system
+`tee` with three Ingot block sizes. The 256 KiB block led across all
+four output counts on cached regular files and is the CLI default.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

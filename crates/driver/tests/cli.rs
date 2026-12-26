@@ -897,6 +897,93 @@ fn hexview_cli_streams_identical_rows_and_reports_failures_in_both_pipelines() {
 }
 
 #[test]
+fn itee_duplicates_binary_input_and_isolates_failed_destinations() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/itee");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("itee-cli");
+    let exe = dir.join("itee");
+    let input = dir.join("input");
+    let bytes: Vec<u8> = (0..=255).cycle().take(2 * 262144 + 13).collect();
+    fs::write(&input, &bytes).unwrap();
+    fs::hard_link(&input, dir.join("alias")).unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(&exe);
+        cmd.current_dir(&dir)
+            .args(args)
+            .stdin(fs::File::open(&input).unwrap());
+        cmd
+    };
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        expect_filter(pipe_through(&exe, b""), 0, b"", "");
+        expect_filter(run(&[]).output().unwrap(), 0, &bytes, "");
+        let streamed = dir.join("live");
+        output_before_eof(
+            &exe,
+            &[streamed.to_str().unwrap()],
+            &bytes[..4001],
+            &bytes[..4001],
+        );
+        assert_eq!(fs::read(&streamed).unwrap(), &bytes[..4001]);
+
+        fs::write(dir.join("a b"), vec![0; bytes.len() + 32]).unwrap();
+        let out = run(&["a b", "missing/file", "last"]).output().unwrap();
+        expect_filter(out, 5, &bytes, "itee: missing/file: file not found\n");
+        for name in ["a b", "last"] {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), bytes);
+        }
+        let fresh = if fast { "fresh-fast" } else { "fresh-opt" };
+        fs::write(dir.join("last"), b"keep").unwrap();
+        let out = run(&["-n", "last", fresh]).output().unwrap();
+        expect_filter(out, 5, &bytes, "itee: last: file exists\n");
+        assert_eq!(fs::read(dir.join(fresh)).unwrap(), bytes);
+        assert_eq!(fs::read(dir.join("last")).unwrap(), b"keep");
+        expect_filter(run(&["-a", "last"]).output().unwrap(), 0, &bytes, "");
+        assert_eq!(
+            fs::read(dir.join("last")).unwrap(),
+            [b"keep".as_slice(), &bytes].concat()
+        );
+        expect_filter(run(&["--", "-a", "-"]).output().unwrap(), 0, &bytes, "");
+        for name in ["-a", "-"] {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), bytes);
+        }
+        for args in [&["-x"][..], &["-a", "-n", "never"]] {
+            expect_filter(
+                run(args).output().unwrap(),
+                4,
+                b"",
+                "usage: itee [-a|-n] [--] [FILE ...]\n",
+            );
+            assert!(!dir.join("never").exists());
+        }
+
+        // Compare open files, even with distinct names or redirected stdout.
+        let out = run(&["alias", "copy"]).output().unwrap();
+        expect_filter(out, 5, &bytes, "itee: alias: same file as input\n");
+        assert_eq!(fs::read(dir.join("copy")).unwrap(), bytes);
+        let out = run(&[])
+            .stdout(fs::OpenOptions::new().write(true).open(&input).unwrap())
+            .output()
+            .unwrap();
+        expect_filter(out, 5, b"", "itee: stdout: same file as input\n");
+        assert_eq!(fs::read(&input).unwrap(), bytes);
+
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = run(&["survives"]).stdout(writer).output().unwrap();
+        expect_filter(out, 5, b"", "itee: stdout: failed to write\n");
+        assert_eq!(fs::read(dir.join("survives")).unwrap(), bytes);
+        let out = run(&[])
+            .stdin(fs::File::create(dir.join("write-only")).unwrap())
+            .output()
+            .unwrap();
+        expect_filter(out, 6, b"", "itee: failed to read stdin\n");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn igrep_cli_matches_literal_bytes_in_files_and_stdin_in_both_pipelines() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/igrep");
     let check = ingot(&["check", "--all-targets"], &source);

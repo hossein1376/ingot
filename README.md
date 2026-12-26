@@ -22,8 +22,9 @@ The example below shows the language design. It still needs `std.simd` and
 [the grayscale blur filter](examples/pgmblur/main.ingot),
 [the byte histogram CLI](examples/bytehist/main.ingot),
 [the Base64 codec](examples/b64/main.ingot),
-[fixed-string search](examples/igrep/main.ingot) and
-[the hex dump CLI](examples/hexview/main.ingot).
+[fixed-string search](examples/igrep/main.ingot),
+[the hex dump CLI](examples/hexview/main.ingot) and
+[the stream duplicator](examples/itee/main.ingot).
 
 ```ingot
 import std.Env;
@@ -392,6 +393,22 @@ target/release/ingot test packages/hexview
 target/release/ingot test --opt packages/hexview
 target/release/ingot test examples/hexview
 target/release/ingot test --opt examples/hexview
+```
+
+The [`itee` CLI](examples/itee/main.ingot) copies stdin to stdout and
+multiple files. It keeps writing to healthy destinations after an error.
+Use `-n` to create exclusively or `-a` to append. The default truncates
+existing regular files. See the [CLI contract](packages/itee/README.md#command-line-use),
+[reusable library](packages/itee/README.md#using-the-library) and
+[comparison with system `tee`](packages/itee/README.md#benchmark).
+
+```sh
+target/release/ingot build examples/itee -o target/itee
+printf 'Ingot!\0' | target/itee -n target/sample.bin | target/hexview -w 4
+target/release/ingot test packages/itee
+target/release/ingot test --opt packages/itee
+target/release/ingot test examples/itee
+target/release/ingot test --opt examples/itee
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

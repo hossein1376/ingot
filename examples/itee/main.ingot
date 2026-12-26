@@ -1,0 +1,128 @@
+import itee.Mode;
+import itee.OutputErr;
+import itee.TeeErr;
+import itee.tee;
+import std.Env;
+import std.mem.eq;
+
+const block: i64 = 262144;
+
+fn options(args: [][]u8) -> ?(Mode, i64) {
+    var mode: Mode = .truncate;
+    var i: i64 = 1;
+    while i < args.len {
+        let arg = args[i];
+        if eq(arg, "--") {
+            i += 1;
+            break;
+        }
+        if arg.len <= 1 || arg[0] != '-' {
+            break;
+        }
+        if eq(arg, "-a") && mode != .exclusive {
+            mode = .append;
+        } else if eq(arg, "-n") && mode != .append {
+            mode = .exclusive;
+        } else {
+            return .none;
+        }
+        i += 1;
+    }
+    return .some((mode, i));
+}
+
+fn output_message(e: OutputErr) -> []u8 from static {
+    match e {
+        .open(.invalid_path) => { return "invalid path"; }
+        .open(.too_long) => { return "path too long"; }
+        .open(.not_found) => { return "file not found"; }
+        .open(.denied) => { return "permission denied"; }
+        .open(.exists) => { return "file exists"; }
+        .open(.is_dir) => { return "is a directory"; }
+        .open(.failed) => { return "failed to open"; }
+        .same_file => { return "same file as input"; }
+        .write(_) => { return "failed to write"; }
+        .close(_) => { return "failed to close"; }
+    }
+}
+
+fn diagnostic(e: TeeErr) -> (u8, []u8) from static {
+    match e {
+        .overflow => { return (2, "itee: byte count overflow\n"); }
+        .alloc(_) => { return (3, "itee: allocation failed\n"); }
+        .output => { return (5, ""); }
+        .read(_) => { return (6, "itee: failed to read stdin\n"); }
+        .empty_scratch => { @panic("empty copy buffer"); }
+        .no_output => { @panic("missing stdout"); }
+    }
+}
+
+pub fn main(env: &Env) -> u8 {
+    let (mode, start) = options(env.args) orelse {
+        env.stderr.write_all(
+            "usage: itee [-a|-n] [--] [FILE ...]\n",
+        ) catch _ => {};
+        return 4;
+    };
+    let paths = env.args[start..];
+    let stderr = env.stderr;
+    let report = fn [paths, stderr](index: ?i64, error: OutputErr) {
+        let name = match index {
+            .some(i) => paths[i],
+            .none => "stdout",
+        };
+        @format(
+            stderr,
+            "itee: {}: {}\n",
+            name,
+            output_message(error),
+        ) catch _ => {};
+    };
+    var scratch: [block]u8 = @zero;
+    _ = tee(
+        env.stdin,
+        .some(env.stdout),
+        env.fs,
+        paths,
+        mode,
+        &mut scratch[..],
+        env.heap,
+        report,
+    ) catch e => {
+        let (status, message) = diagnostic(e);
+        // Output errors have already been reported individually.
+        if message.len != 0 {
+            stderr.write_all(message) catch _ => {};
+        }
+        return status;
+    };
+    return 0;
+}
+
+test "modes accept repeats, stop at the first path and honor the separator" {
+    let args = [5][]u8.{ "itee", "-a", "-a", "-", "-n" };
+    let (initial, first) = options(&args[..1]) orelse @panic("defaults");
+    @assert(initial == .truncate && first == 1);
+    let (appending, paths) = options(&args[..]) orelse @panic("append");
+    @assert(appending == .append && paths == 3);
+    let b = [5][]u8.{ "itee", "-n", "-n", "--", "-a" };
+    let (creating, start) = options(&b[..]) orelse @panic("exclusive");
+    @assert(creating == .exclusive && start == 4);
+    for bad in [3][]u8.{ "-a", "-an", "-x" } {
+        let invalid = [3][]u8.{ "itee", "-n", bad };
+        if let .some(_) = options(&invalid[..]) {
+            @panic("incompatible options");
+        }
+    }
+}
+
+test "setup, byte count and output diagnostics are distinct" {
+    let (oom, allocation) = diagnostic(.alloc(.out_of_memory));
+    @assert(oom == 3 && eq(allocation, "itee: allocation failed\n"));
+    let (overflow, count) = diagnostic(.overflow);
+    @assert(overflow == 2 && eq(count, "itee: byte count overflow\n"));
+    let (output, empty) = diagnostic(.output);
+    @assert(output == 5 && empty.len == 0);
+    @assert(eq(output_message(.open(.exists)), "file exists"));
+    @assert(eq(output_message(.same_file), "same file as input"));
+}

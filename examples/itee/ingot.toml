@@ -1,0 +1,4 @@
+name = "itee_cli"
+
+[deps]
+itee = { path = "../../packages/itee" }
