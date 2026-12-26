@@ -119,6 +119,34 @@ map to valid range values or distinct logical slice elements, and each
 callback visits exactly its own interval. It does not verify address
 arithmetic, captures or callback effects.
 
+## Mutable chunks
+
+[ChunksMut.v](ChunksMut.v) uses [ParReduce](ParReduce.v)'s cuts on the
+remaining slice of length `n` and positive width `w`. The count is zero
+exactly at exhaustion and otherwise `1 + (n − 1) / w`. At the final cut
+use `n` directly. Even when the last chunk is short, `bounds` keeps every
+evaluated product and count within signed 64 bits for `n ≤ i64::MAX`.
+`item` gives the worker a start `j*w` and length `min(w, n − j*w)`.
+Every chunk is nonempty and only the last can be short.
+
+`split` uses [SliceSplit](SliceSplit.v) at the computed boundary. The
+children have exactly the requested count and its complement, including
+at either endpoint. `next` takes the first chunk and reduces the count
+by one. A finite tree of these operations keeps every yield live beside
+every residual iterator. `ordered` and `exclusive` prove that flattening
+them in slice order recovers the original elements and ordinals once
+each. These are logical indices even for zero-sized elements.
+
+Eligible workers operate on the remaining subslice after any prefix.
+`offset` translates local ordinals and indices back to the original slice.
+`workers` joins `exact_item` with the indexed loop and pool proofs.
+At most one issued job owns any particular element for writing. At
+the barrier every element belongs to one completed job, issued once.
+This proves exclusive permission, leaving the actual number of writes
+to the callback. The proof uses the same valid exclusive slice, consuming
+splits, callback restrictions and worker protocol as above. It does
+not verify raw addresses, compiler lowering or the callback body.
+
 ## Deterministic map_reduce
 
 [ParReduce.v](ParReduce.v) numbers the remaining items of a

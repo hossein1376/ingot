@@ -63,6 +63,8 @@ The [kernel pool proof](kernel-pool.md) checks unique chunk claims,
 completion and capture lifetime across serialized parallel jobs.
 The [indexed loop proof](kernel-pool.md#indexed-par-for-jobs) checks
 grain limits and disjoint range and slice partitions for `par for`.
+The [mutable chunks proof](kernel-pool.md#mutable-chunks) checks that
+successive yields, splits and worker jobs own disjoint slice elements.
 The [map_reduce proof](kernel-pool.md#deterministic-map_reduce) checks
 item coverage and the exact midpoint tree across parallel jobs.
 The [range proof](kernel-pool.md#chunk-and-lane-coverage) checks

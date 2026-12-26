@@ -411,7 +411,8 @@ fn scale(xs: []mut f32, k: f32) {
 * `par for` accepts ranges, slices and iterators implementing `std.par.Split`.
   `par for i, part in xs.chunks(1024)` gives each iteration a read-only, nonempty
   slice of up to 1024 elements. Only the final chunk can be short. The first chunk
-  has index zero. Use `xs.shared().chunks(1024)` for a shared view of a mutable slice.
+  has index zero. On a mutable slice, use `xs.chunks_mut(1024)` for disjoint
+  writes or `xs.shared().chunks(1024)` for shared reads.
 * A `par for` item must be `Send`, and outer values read by the body must be `Sync`.
   `Send` allows a value to move to another task, and `Sync` allows a shared borrow
   to be used by several tasks. The body may not assign to, move or exclusively

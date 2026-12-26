@@ -1426,3 +1426,27 @@ Check ProjectionOrigins.projected_handle.
 Print Assumptions ProjectionOrigins.projected_handle.
 Check ProjectionOrigins.identity_escape.
 Print Assumptions ProjectionOrigins.identity_escape.
+
+Require ChunksMut.
+Check ChunksMut.count.
+Print Assumptions ChunksMut.count.
+Check ChunksMut.bounds.
+Print Assumptions ChunksMut.bounds.
+Check ChunksMut.interval.
+Print Assumptions ChunksMut.interval.
+Check ChunksMut.split.
+Print Assumptions ChunksMut.split.
+Check ChunksMut.next.
+Print Assumptions ChunksMut.next.
+Check ChunksMut.item.
+Print Assumptions ChunksMut.item.
+Check ChunksMut.exact_item.
+Print Assumptions ChunksMut.exact_item.
+Check ChunksMut.offset.
+Print Assumptions ChunksMut.offset.
+Check ChunksMut.ordered.
+Print Assumptions ChunksMut.ordered.
+Check ChunksMut.exclusive.
+Print Assumptions ChunksMut.exclusive.
+Check ChunksMut.workers.
+Print Assumptions ChunksMut.workers.

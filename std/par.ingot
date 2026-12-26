@@ -66,6 +66,60 @@ impl[T] Split for Chunks[T] {
     }
 }
 
+/// Consecutive disjoint mutable views. Only the final chunk can be short.
+pub struct ChunksMut[T] {
+    // Always present between calls. Temporarily take the slice to split
+    // its exclusive borrow, leaving only the suffix for later calls.
+    rest: ?[]mut T,
+    width: i64,
+}
+
+impl[T] []mut T {
+    /// Borrow disjoint chunks of at most width elements. Width must be positive.
+    pub fn chunks_mut(self: []mut T, width: i64) -> ChunksMut[T] from self {
+        @assert(width > 0);
+        return ChunksMut[T].{ rest: .some(self), width: width };
+    }
+}
+
+impl[T] Iter for ChunksMut[T] {
+    type Item = []mut T;
+
+    fn next(self: &mut ChunksMut[T]) -> ?[]mut T from self.* {
+        let xs = self.rest.take() orelse @panic("missing remainder");
+        if xs.len == 0 {
+            self.rest = .some(xs);
+            return .none;
+        }
+        let n = if xs.len < self.width { xs.len } else { self.width };
+        let (part, tail) = xs.split_at_mut(n);
+        self.rest = .some(tail);
+        return .some(part);
+    }
+}
+
+impl[T] Split for ChunksMut[T] {
+    fn len(self: &ChunksMut[T]) -> i64 {
+        let n = match &self.rest {
+            .some(xs) => xs.len,
+            .none => @panic("missing remainder"),
+        };
+        return if n == 0 { 0 } else { 1 + (n - 1) / self.width };
+    }
+
+    fn split_at(
+        self: ChunksMut[T],
+        mid: i64,
+    ) -> (ChunksMut[T], ChunksMut[T]) from self {
+        let n = self.len();
+        @assert(mid >= 0 && mid <= n);
+        let xs = self.rest orelse @panic("missing remainder");
+        let at = if mid == n { xs.len } else { mid * self.width };
+        let (left, right) = xs.split_at_mut(at);
+        return (left.chunks_mut(self.width), right.chunks_mut(self.width));
+    }
+}
+
 /// Consume the remaining items, calling the shared callback once for
 /// each. As with `par for`, callers must not rely on visitation order.
 pub fn for_each[S: Split + Send + Discard, S.Item: Send, F: Sync + Fn(S.Item)](
@@ -136,6 +190,58 @@ pub(pkg) fn reduce_chunks[T: Sync, A: Owned + Send + Copy](
     let end = if hi == xs.len() { xs.rest.len } else { hi * xs.width };
     let part = xs.rest[start..end].chunks(xs.width);
     return reduce_part(part, hi - lo, map, combine);
+}
+
+test "chunks_mut covers every split boundary including empty and huge widths" {
+    let huge: i64 = 9223372036854775807;
+    for width in [5]i64.{ 1, 2, 3, 7, huge } {
+        for n in 0..=7 {
+            let count = n / width + if n % width > 0 { 1 } else { 0 };
+            for mid in 0..=count {
+                var data: [7]i64 = @zero;
+                let xs = &mut data[..n];
+                let (left, right) = xs.chunks_mut(width).split_at(mid);
+                @assert(left.len() == mid && right.len() == count - mid);
+                for i, chunk in left {
+                    for j in 0..chunk.len {
+                        chunk[j] += i + 1;
+                    }
+                }
+                for i, chunk in right {
+                    for j in 0..chunk.len {
+                        chunk[j] += mid + i + 1;
+                    }
+                }
+                for i in 0..n {
+                    @assert(xs[i] == i / width + 1);
+                }
+            }
+        }
+    }
+}
+
+test "chunks_mut splits the remaining slice and stays exhausted" {
+    var data: [5]i64 = @zero;
+    var xs = (&mut data[..]).chunks_mut(2);
+    let first = xs.next() orelse @panic("missing first chunk");
+    @assert(xs.len() == 2 && first.len == 2);
+    let (middle, last) = xs.split_at(1);
+    var rest = last;
+    let tail = rest.next() orelse @panic("missing tail");
+    @assert(rest.len() == 0 && tail.len == 1);
+    for _ in 0..2 {
+        if let .some(_) = rest.next() {
+            @panic("repeated chunk");
+        }
+    }
+    let (a, b) = rest.split_at(0);
+    @assert(a.len() == 0 && b.len() == 0);
+    for part in middle {
+        part[0] = 2;
+    }
+    first[0] = 1;
+    tail[0] = 3;
+    @assert(data[0] == 1 && data[2] == 2 && data[4] == 3);
 }
 
 test "for_each skips empty and exhausted iterators" {

@@ -119,6 +119,14 @@ Use the halves independently, and resume using the original slice after
 the last use of both halves and their aliases. Either half may be empty.
 An out-of-range split traps as a slice check on `xs[..mid]` (T02).
 
+[`xs.chunks_mut(width)`](03-concurrency.md#19-par-for) borrows the slice
+exclusively. Each successful `next()` transfers the first chunk and leaves
+the iterator with only the disjoint suffix. The chunk borrows the original
+storage through [`from self.*`](#131-from-where-a-returned-borrow-comes-from),
+so earlier chunks can stay live while the iterator advances or splits.
+Access to `xs` resumes after the last use of the remaining iterators, all
+yielded chunks and their aliases.
+
 `xs.swap(i, j)` checks both indices against the original length, in
 argument order (T01), then exchanges the elements. Equal valid indices
 leave the slice unchanged. The operation requires no `Copy` or `Discard`

@@ -1,0 +1,91 @@
+//! expect: run
+//! section: 7.1, 13.1, 19
+
+import std.Env;
+import std.par.ChunksMut;
+import std.par.for_each;
+import std.sync.Cell;
+
+// Send alone suffices for these linear elements containing a Cell.
+linear struct Ticket {
+    number: i64,
+    state: Cell[i64],
+}
+
+fn increment(chunk: []mut Ticket) {
+    for i in 0..chunk.len {
+        chunk[i].number += 1;
+    }
+}
+
+fn visit(xs: []mut Ticket) {
+    var chunks = xs.chunks_mut(2);
+    let head = chunks.next() orelse @panic("missing first chunk");
+    for_each(chunks, increment);
+    increment(head);
+    par for chunk in xs.chunks_mut(2) {
+        increment(chunk);
+    }
+}
+
+fn reorder(parts: ChunksMut[i64]) {
+    var rest = parts;
+    let a = rest.next() orelse @panic("missing first chunk");
+    let b = rest.next() orelse @panic("missing second chunk");
+    let (left, right) = rest.split_at(1);
+    var tail = right;
+    let d = tail.next() orelse @panic("missing last chunk");
+    @assert(tail.len() == 0 && d.len == 1);
+    var middle = left;
+    let c = middle.next() orelse @panic("missing middle chunk");
+    d[0] = 4;
+    c[1] = 3;
+    b[0] = 2;
+    a[1] = 1;
+}
+
+struct Empty {}
+
+fn logical_slots() {
+    // Zero-sized elements still have separate logical positions.
+    var slots: [5]Empty = @zero;
+    var pieces = (&mut slots[..]).chunks_mut(2);
+    let first = pieces.next() orelse @panic("missing first chunk");
+    let (left, right) = pieces.split_at(1);
+    var last = right;
+    let tail = last.next() orelse @panic("missing last chunk");
+    @assert(first.len == 2 && left.len() == 1 && tail.len == 1);
+
+    // Moving a stored exclusive reference between slots preserves its loan.
+    var a: i64 = 1;
+    var b: i64 = 2;
+    var c: i64 = 3;
+    var refs = [3]&mut i64.{ &mut a, &mut b, &mut c };
+    var parts = (&mut refs[..]).chunks_mut(2);
+    let head = parts.next() orelse @panic("missing references");
+    let end = parts.next() orelse @panic("missing last reference");
+    end[0].* += 30;
+    head.swap(0, 1);
+    head[0].* += 20;
+    head[1].* += 10;
+    @assert(a == 11 && b == 22 && c == 33);
+}
+
+pub fn main(env: &Env) {
+    logical_slots();
+    var data: [7]i64 = @zero;
+    let xs = &mut data[..];
+    reorder(xs.chunks_mut(2));
+    @assert(xs[1] == 1 && xs[2] == 2 && xs[5] == 3 && xs[6] == 4);
+
+    var tickets = [3]Ticket.{
+        Ticket.{ number: 10, state: Cell[i64].init(12) },
+        Ticket.{ number: 20, state: Cell[i64].init(22) },
+        Ticket.{ number: 30, state: Cell[i64].init(32) },
+    };
+    visit(&mut tickets[..]);
+    for ticket in tickets {
+        let Ticket.{ number, state } = ticket;
+        @assert(number == state.into_inner());
+    }
+}

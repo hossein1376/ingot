@@ -129,11 +129,20 @@ fn histogram(data: []u8, bins: &[256]Atomic[i64]) {
   the rest as two iterators in the original order. Both can borrow from
   the original source. See the [runtime contract](std/rt.md#4-par-for).
 
-  On a shared slice `xs: []T`, `xs.chunks(width)` yields consecutive,
-  nonoverlapping `[]T` views. Only the last can be short. Empty input
-  yields no chunks. A nonpositive width or an out-of-range split index
-  traps T08. Width counts elements. The loop index and grain count chunks.
-  `T: Sync` suffices for parallel iteration, including over non-`Copy` elements.
+  Both slice iterators yield consecutive, nonoverlapping views. Parallel
+  iteration has the following requirements on the element type.
+
+  | Source | Iterator | Item | Bound |
+  |---|---|---|---|
+  | `[]T.chunks(width)` | `Chunks[T]` | `[]T` | `T: Sync` |
+  | `[]mut T.chunks_mut(width)` | `ChunksMut[T]` | `[]mut T` | `T: Send` |
+
+  Width counts elements. The loop index and grain count chunks. Only
+  the last chunk can be short. Empty input yields no chunks. A nonpositive
+  width or an out-of-range split index traps T08. Splitting after a call
+  to `next` partitions only the remaining chunks. Each mutable chunk
+  [keeps exclusive access](02-memory.md#12-borrows) to its own elements.
+  Neither iterator requires the elements to be `Copy` or `Discard`.
 
   A `Split` used in `par for` must be `Send` so a part can move to a task,
   and `Discard` because the final `next` leaves an exhausted iterator.

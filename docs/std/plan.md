@@ -18,7 +18,7 @@ for the compiler's entry points and [the scheduler](sched.md) for blocking behav
 | [map](map.md) | Scalar open addressing, linear keys and values, fallible insertion and borrowed lookup |
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex`, `Guard`, [channels](sync.md#6-chant-a) and [selectable receives](sched.md#selecting-on-channels) |
 | [task](../../std/task.ingot) | `Scope`, cancellation, [`Task.wait`](sched.md#selecting-on-task-completion) and `Task.join` on the dispatcher, optional [CPU helpers](sched.md#spawn-workers) |
-| [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)`, [`for_each`](../03-concurrency.md#192-visiting-each-item) and deterministic `map_reduce` |
+| [par](../../std/par.ingot) | `Split`, [`chunks` and `chunks_mut`](../03-concurrency.md#19-par-for), [`for_each`](../03-concurrency.md#192-visiting-each-item) and deterministic `map_reduce` |
 | [simd](../../std/simd.ingot) and [exec](../../std/exec.ingot) | Native-width aliases and [CPU kernel executors](../impl/kernels.md) |
 | [fmt](../../std/fmt.ingot) | [Checked format strings](#standard-output-and-formatting), structural output and user-defined printers |
 | [io](../../std/io.ingot) | [Task-aware streams](sched.md#file-and-stream-io), [copying](#stream-copy), [buffered line reading](#buffered-line-reading) and [buffered output](#buffered-output) |
@@ -295,13 +295,14 @@ Loops over a [`Split`](rt.md#4-par-for), including `for_each(xs, f)`, run inline
 For a generic `par for`, write
 [`S: Split + Send + Discard, S.Item: Send`](../01-core.md#8-generics).
 For `Chunks[T]`, `T: Sync` makes both the iterator and its shared slices
-safe to send.
+safe to send. For [`ChunksMut[T]`](../../proofs/core/kernel-pool.md#mutable-chunks),
+`T: Send` suffices because successive items have disjoint exclusive access.
 [`map_reduce`](../03-concurrency.md#191-deterministic-reductions) works
 with a generic `S` because each leaf consumes its own item. It splits by
 remaining length alone. [Eligible reductions](rt.md#deterministic-reduction-batches)
 over `Chunks[T]` distribute subtrees among workers and keep the same grouping.
 
-Remaining work includes `chunks_mut`, `zip`, `enumerate`, `sum`, `try_each`,
+Remaining work includes `zip`, `enumerate`, `sum`, `try_each`,
 `sort` and `Arenas`. `try_each` and `first_of` share the cancellation rule in task.md D2.
 
 **`std.simd`.** The [native-width aliases](../../std/simd.ingot) cover all

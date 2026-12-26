@@ -717,6 +717,24 @@ test "zero width on empty input" { _ = "".chunks(0); }
 test "negative width" { _ = "a".chunks(-1); }
 test "negative split" { _ = "a".chunks(1).split_at(-1); }
 test "split past last chunk" { _ = "abc".chunks(2).split_at(3); }
+test "zero mutable width on empty input" {
+    var data: [1]i64 = @zero;
+    _ = (&mut data[..0]).chunks_mut(0);
+}
+test "negative mutable width" {
+    var data: [1]i64 = @zero;
+    _ = (&mut data[..]).chunks_mut(-1);
+}
+test "negative mutable split" {
+    var data: [1]i64 = @zero;
+    _ = (&mut data[..]).chunks_mut(1).split_at(-1);
+}
+test "split past remaining mutable chunks" {
+    var data: [3]i64 = @zero;
+    var chunks = (&mut data[..]).chunks_mut(2);
+    _ = chunks.next();
+    _ = chunks.split_at(2);
+}
 test "negative length" { run(-1, 0); }
 test "invalid halves" { run(2, 0); }
 test "early end" { run(1, 0); }
@@ -731,7 +749,7 @@ test "extra leaf" { reduce(1, 2); }
     for opt in BOTH {
         let run = ingot_test(&dir, &[], opt);
         assert_eq!(run.code, 1, "opt={opt}: {}{}", run.stdout, run.stderr);
-        assert_eq!(run.tests().len(), 13, "{}", run.stdout);
+        assert_eq!(run.tests().len(), 17, "{}", run.stdout);
         for case in run.tests() {
             assert_eq!(text(case, "status"), "trapped", "{case:?}");
             let trap = case.get("trap").expect("trap details");

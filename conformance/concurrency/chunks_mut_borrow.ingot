@@ -1,0 +1,61 @@
+//! expect: reject
+//! section: 12, 13.1, 19
+
+import std.par.ChunksMut;
+
+fn keep(xs: []mut i64) -> i64 {
+    var chunks = xs.chunks_mut(2);
+    let first = chunks.next() orelse @panic("empty");
+    _ = chunks.split_at(0);
+    xs[0] = 9; //~ E1101
+    return first[0];
+}
+
+fn nested(xs: []mut i64) {
+    let (left, right) = xs.chunks_mut(2).split_at(1);
+    _ = left;
+    xs.swap(0, 1); //~ E1102
+    for chunk in right {
+        chunk[0] = 4;
+    }
+}
+
+fn again(xs: []mut i64) {
+    var chunks = xs.chunks_mut(2);
+    let part = chunks.next() orelse @panic("empty");
+    let inner = part.chunks_mut(1);
+    part[0] = 3; //~ E1101
+    _ = inner.len();
+}
+
+fn escape() -> ?[]mut i64 from static {
+    var data: [2]i64 = @zero;
+    var chunks = (&mut data[..]).chunks_mut(1);
+    return chunks.next(); //~ E1203
+}
+
+fn escape_iter() -> ChunksMut[i64] from static {
+    var data: [2]i64 = @zero;
+    return (&mut data[..]).chunks_mut(1); //~ E1203
+}
+
+fn read_original(xs: []mut i64) {
+    var parts = xs.chunks_mut(1);
+    let first = parts.next() orelse @panic("empty");
+    _ = parts.next();
+    let value = xs[0]; //~ E1103
+    first[0] = value;
+}
+
+fn store_local(xs: []mut &i64) {
+    var parts = xs.chunks_mut(1);
+    let first = parts.next() orelse @panic("empty");
+    let local: i64 = 7;
+    first[0] = &local; //~ E1205
+}
+
+fn no_send(ptrs: []mut *mut u8) {
+    par for chunk in ptrs.chunks_mut(1) { //~ E1401
+        _ = chunk;
+    }
+}

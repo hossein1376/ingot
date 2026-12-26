@@ -102,6 +102,8 @@ concurrency/channel_transfer.ingot
 concurrency/channel_waiters.ingot
 concurrency/chunks.ingot
 concurrency/chunks_borrow.ingot
+concurrency/chunks_mut.ingot
+concurrency/chunks_mut_borrow.ingot
 concurrency/constant_par_for.ingot
 concurrency/constant_spawn.ingot
 concurrency/for_each.ingot
