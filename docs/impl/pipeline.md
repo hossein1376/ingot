@@ -476,7 +476,11 @@ temporary. A size that depends on a type parameter is skipped in the generic bod
   per-instance checks and scheduler selection include implicit calls.
   Keep each source location for cost reporting. A call through
   `&dyn Format` counts as an indirect call and a possible park point,
-  including when a generic bound hides the dispatch.
+  including when a generic bound hides the dispatch. After substitution,
+  report possible [temporary field storage](../std/rt.md#1-core) once per
+  call site. The estimate is conservative for composites and custom
+  printers. Each native printer is specific to the concrete type and the
+  calling module. Emitting a printer can discover further runtime helpers.
 * **Order and depth.** A worklist from the roots, in canonical order (section 2). The
   depth of a root is 0, and of any other instance one more than the smallest depth of
   an instance that uses it, so depth does not depend on the order of discovery. A depth
@@ -694,7 +698,7 @@ to the runtime's design document (`docs/std/rt.md`). The compiler needs:
 |---|---|
 | process entry: the compiler generates `entry: fn(&Env) -> i32` for the root package (for `ingot test`, a wrapper that passes the tests to `rt.test_start`, which runs the one the harness names; tools.md §3) and emits the target's process entry symbol, which calls `rt.start`, or `rt.start_tasks` when any scheduler entry is reachable, with it. `start` builds `Env`, calls `entry` and exits with its status | every executable |
 | `trap(site: &TrapSite, a: i64, b: i64, c: i64) -> never`, with the code, position and fixed text in the static `TrapSite` (§7) | every check |
-| [Formatting helpers](../std/rt.md#1-core), including `format_integer_field`, `format_float_field` and `format_slice_field` for width and precision | `@format`, `@debug` |
+| [Formatting helpers](../std/rt.md#1-core), including `format_integer_field`, `format_float_field`, `format_slice_field` and `format_field` for width and precision | `@format`, `@debug` |
 | `hash_word` and `hash_bytes` for [key encoding](../std/hash.md#built-in-encodings) | generated `Hash.hash` methods |
 | scope enter, spawn (function pointer plus an argument record), handle join, scope wait, scope cancel | `scope`, `spawn` |
 | split-and-run over a range with a body function and a captures record | `par for`, `exec.par` |
@@ -737,6 +741,7 @@ importing them.
 | `std.sync.Mutex.lock`, `try_lock`, `std.sync.RwLock.read`, `write`, `try_read`, `try_write` | the `lock` cost item (§31) |
 | `std.mem.AllocErr`, `std.mem.AllocFail` | the `alloc` cost item: a call whose error type is `AllocErr` or `AllocFail[T]` (§31) |
 | `std.mem.Allocator` | the `allocator` of an `alloc` cost item: the static type of the callee's one generic argument bound by `Allocator` |
+| `std.io.format_inline` | the capacity for a right-aligned prefix before an `alloc` cost is possible |
 
 ## 9. Tools
 
@@ -803,9 +808,3 @@ so that earlier work does not rule it out.
   written. It is also to say what `@abs`, `@min`, `@max` and the other §26.2 math
   builtins do on integers, scalar and vector, and whether `@div_or`, `@rem_or`, `@shl` and `@shr` are
   lane-wise on integer vectors.
-* **Formatting coverage.** [§35](../05-tooling.md) defines the writer and result
-  types. Native printers are generated per concrete type and calling module.
-  The back end discovers runtime helpers while emitting the printers and
-  collects their transitive callees before finishing the module. The
-  [library plan](../std/plan.md#standard-output-and-formatting) lists the
-  remaining unsupported formats.

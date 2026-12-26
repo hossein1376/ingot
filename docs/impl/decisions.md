@@ -544,10 +544,12 @@ code alone.
   places. Keep the original sign even when rounding to zero. Use the same
   limit for width and precision so padding and trailing zeros can both be
   streamed through the writer. See [§35](../05-tooling.md#35-standard-library-outline).
-* **The `alloc` cost item is a call whose error type is `AllocErr` or `AllocFail[T]`**
-  (found reviewing P3, 2026-11-16; 05 §31). The old words, "`AllocErr` or converts to
-  it by `from`", matched nothing beyond `AllocErr` (it has no `from` variants), so every
-  `_or_return` allocation was invisible to `ingot cost`.
+* **Right alignment can require temporary storage.** A stream cannot
+  insert spaces before bytes already sent. Keep only the prefix that
+  could still need padding and release it as soon as the field reaches
+  its width. The explicit `>` request can incur a temporary VM allocation
+  for a wide field. [Cost reports](../05-tooling.md#31-cost-reports-and-guaranteed-check-removal)
+  flag this possibility alongside calls returning `AllocErr` or `AllocFail[T]`.
 * **`Handle[T]` is 8 bytes** (*user*, review 2, S5-14): handles are stored everywhere in
   graph code; a slot whose generation is used up is retired.
 * **Zero-size allocation requests are valid** (review 2, S5-15), so containers need no

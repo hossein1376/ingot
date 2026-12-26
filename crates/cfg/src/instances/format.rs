@@ -2,8 +2,11 @@
 //! Reach the typed runtime adapter (and hence its concrete method) before
 //! per-instance checks and scheduler selection, just like an explicit call.
 use super::*;
-use crate::model::{BuiltinArg, Rvalue, StmtKind};
+use crate::model::{BuiltinArg, Const, Rvalue, StmtKind};
+use ingot_sema::consteval::ConstState;
+use ingot_sema::format::{self, Alignment, Part, Spec};
 use ingot_sema::sigs::Tri;
+use ingot_sema::ty::IntTy;
 
 /// The same decision is used when emitting the printer. A failed bound
 /// leaves the ordinary structural form, and no impl is inferred for &T.
@@ -76,7 +79,7 @@ impl Discovery<'_> {
             && self.sema.packages[package].root == Some(from)
             && let Some(err) = cfg.error
         {
-            work.push((err, owner.span));
+            work.push((err, owner.span, None));
         }
         for block in &cfg.blocks {
             if test
@@ -87,7 +90,7 @@ impl Discovery<'_> {
                 } = &block.term
                 && let Some(ty) = crate::cost::operand_type(self.decls, cfg, op)
             {
-                work.push((ty, block.term_span));
+                work.push((ty, block.term_span, None));
             }
             for stmt in &block.stmts {
                 let StmtKind::Assign {
@@ -102,20 +105,28 @@ impl Discovery<'_> {
                     "debug" => 1,
                     _ => continue,
                 };
+                let mut fields = field_specs(args.get(skip - 1));
                 for arg in args.iter().skip(skip) {
+                    let spec = fields.next();
                     let ty = match arg {
                         BuiltinArg::Place(p) => crate::cost::place_type(self.decls, cfg, p),
                         BuiltinArg::Value(op) => crate::cost::operand_type(self.decls, cfg, op),
                     };
                     if let Some(ty) = ty {
-                        work.push((ty, stmt.span));
+                        work.push((ty, stmt.span, spec));
                     }
                 }
             }
         }
         let mut seen = BTreeSet::new();
-        for (ty, span) in work {
+        for (ty, span, spec) in work {
             let ty = self.decls.instantiate(ty, &key.subst);
+            if let Some(spec) = spec
+                && spec.alignment == Some(Alignment::Right)
+                && may_need_scratch(self.sema, self.decls, ty, spec.width)
+            {
+                self.format_scratch.push((key.clone(), span));
+            }
             let mut pending = vec![(ty, 0)];
             let mut ancestors = Vec::new();
             while let Some((ty, depth)) = pending.pop() {
@@ -158,6 +169,10 @@ impl Discovery<'_> {
                 let mut add = |t| pending.push((t, ancestors.len()));
                 match self.decls.types.kind(ty).clone() {
                     TyKind::Optional(t) | TyKind::Array(t, _) | TyKind::Slice(_, t) => add(t),
+                    TyKind::Result(ok, err) => {
+                        add(ok);
+                        add(err);
+                    }
                     TyKind::Tuple(ts) => ts.into_iter().for_each(add),
                     TyKind::Adt(def, args) => {
                         let subst = self.decls.subst_for(def, &args);
@@ -182,5 +197,52 @@ impl Discovery<'_> {
                 }
             }
         }
+    }
+}
+
+// Only explicit right alignment needs a size check. Keep fields in order
+// even for untyped CFG operands like a literal before a padded value.
+fn field_specs(literal: Option<&BuiltinArg>) -> impl Iterator<Item = Spec> {
+    let parts = match literal {
+        Some(BuiltinArg::Value(Operand::Const(Const::Str(bytes)))) if bytes.contains(&b'>') => {
+            format::parse(bytes).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
+    parts.into_iter().filter_map(|part| match part {
+        Part::Literal(_) => None,
+        Part::Field { spec, .. } => Some(spec),
+    })
+}
+
+fn may_need_scratch(sema: &Sema, decls: &Declarations, ty: TypeId, width: i64) -> bool {
+    // Numbers and byte slices know their size before writing. The
+    // remaining fixed markers and booleans always fit inline.
+    match decls.types.kind(ty) {
+        TyKind::Int(_)
+        | TyKind::Float(_)
+        | TyKind::Bool
+        | TyKind::Void
+        | TyKind::Never
+        | TyKind::RawPtr(..)
+        | TyKind::FnPtr(_)
+        | TyKind::Closure(..)
+        | TyKind::DynFn(..) => return false,
+        TyKind::Slice(_, elem) if matches!(decls.types.kind(*elem), TyKind::Int(IntTy::U8)) => {
+            return false;
+        }
+        TyKind::Dyn(_, iface, _) if Some(*iface) != decls.builtins.format => return false,
+        _ => {}
+    }
+    // The byte that reaches width goes straight downstream. At most
+    // width - 1 bytes can be pending. Read the actual runtime limit.
+    let inline = sema
+        .module_paths
+        .get("std.io")
+        .and_then(|m| sema.module(*m).values.get("format_inline"))
+        .and_then(|d| decls.consts.get(d));
+    match inline {
+        Some(ConstState::Done(Ok(ConstValue::Int { value, .. }))) => i128::from(width) - 1 > *value,
+        _ => width > 1,
     }
 }

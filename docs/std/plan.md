@@ -172,10 +172,14 @@ output even in the middle of a nested value.
 | `{:08.2}` on floats | Pad with zeros after any minus sign. For example, `-1.5` prints as `-0001.50`. Nonfinite values ignore precision and use spaces. |
 | `{}` on byte slices | Exact bytes at the top level, a quoted and escaped literal inside a structural value |
 | `{}` on a value with an explicit `Format` implementation or an `&dyn Format` | Whatever its `format` method writes, including when nested in a structural value |
-| `{}` on structs, enums, tuples, arrays, other slices and optionals | Structural form for supported fields, with `..` for fields hidden from the caller |
+| `{}` on structs, enums, tuples, arrays, other slices, optionals and results | Structural form with `..` for fields hidden from the caller. Only the active variant prints. |
+| `{}` on vectors and masks | Type name and lanes in index order, for example `i64x2.{ -1, 2 }` and `boolx2.{ true, false }` |
+| `{}` on pointers, ordinary borrows, functions, closures and other dynamic borrows | Opaque [markers](../05-tooling.md#35-standard-library-outline) that keep addresses and captures private |
+| `{}` on `void` | `()` |
+| `{}` on `Idx` | `Idx(n)` using the signed position. [Kernel restrictions](../04-hardware.md#27-kernels) still apply. |
 | `{:b}`, `{:o}`, `{:x}`, `{:X}` on integers | Magnitude in the requested base, with a leading minus for negative values |
 | `{:x}`, `{:X}` on byte slices | Two lowercase or uppercase hex digits per byte |
-| `{:8}`, `{:<8}`, `{:>8}` on numbers and byte slices | Minimum width in output bytes, with default, left or right alignment. Numbers default to right and byte slices to left. |
+| `{:8}`, `{:<8}`, `{:>8}` on any value | Minimum width of the complete field in output bytes. Integers and floats default to right alignment. Other types default to left alignment. |
 | `{:08x}` on integers | Pad with zeros after any sign. Also works in decimal, binary, octal and uppercase hex. |
 | `{:<32x}` on byte slices | Print hex digits, then spaces up to 32 bytes. A longer slice prints in full. |
 
@@ -185,10 +189,10 @@ checked fields. Both return `void` and leave error reporting to the
 outer call. A generic printer can use `value.format(out)` with a
 `T: Format` bound. A shared borrow can have its own explicit implementation.
 
-Field widths on types other than numbers and byte slices remain open.
-Pointers, ordinary references, function values, other `&dyn` interfaces,
-closures, `Idx`, vectors and masks lack native default printers.
-A checked use of an unsupported form reports a build error.
+Padding never calls a printer twice. When right-aligning a structural
+or custom field, the [runtime](rt.md#1-core) may hold a prefix until
+it can decide how many spaces to write. Widths through 257 always fit
+inline. For wider fields, `ingot cost` flags possible temporary VM storage.
 
 ### Buffered output
 

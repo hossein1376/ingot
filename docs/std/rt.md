@@ -146,6 +146,29 @@ before returning to the method. Only `std.fmt` needs to know how these
 fields are stored. A new call on the original writer starts with a fresh
 status. A failed buffered writer still rejects the write.
 
+`format_field` passes a borrowed value and its matching generated
+printer to [`Writer.render_field`](../../std/io.ingot). The printer
+runs once with a task-local writer that lives until the call returns.
+Left alignment forwards each fragment and subtracts its length from
+the remaining width, stopping at zero. On return the writer sends any
+trailing spaces.
+
+Right alignment holds a prefix while its length is strictly below
+the width. If a fragment reaches the width, the writer drains the
+prefix and forwards that fragment and all later bytes. Otherwise it
+writes the leading spaces before draining the prefix at the end.
+Comparing each fragment with the remaining width first keeps the
+addition safe even at the maximum field width.
+
+The first 256 pending bytes fit inline. Beyond that, the writer maps
+private pages for at least 16 KiB and grows by doubling or to the
+required length, whichever is larger. Capacity stops at the 2⁶²-byte
+slice limit. Exceeding it or failing to acquire storage reports
+`WriteErr.failed`. Replacement copies only initialized bytes. A drain
+or error releases the mapping even when a write transferred only a
+prefix. The [Rocq model](../../proofs/core/writer-prefix.md) checks
+the bounds and lifetime of this scratch space.
+
 The same `?&Writer` calling convention also handles [buffered output](plan.md#buffered-output).
 Each fragment goes through `Writer.write_all`. A buffered writer borrows
 its downstream writer and its scratch slice. A private `Cell[i64]` holds

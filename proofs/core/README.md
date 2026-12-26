@@ -32,6 +32,8 @@ The [removal and destruction proof](list-removal.md) checks `pop`,
 `remove`, `swap_remove` and the ordered callbacks of `deinit_with`.
 The [map proof](map.md) checks scalar probing, rehashing, borrowed
 queries and ownership across reserve, insert, remove and replace.
+The [writer proof](writer-prefix.md) checks bounded prefix growth,
+mapping lifetime and error cleanup for right-aligned fields.
 The [channel proof](channel.md) checks ownership and FIFO order across
 sends, retries, cancellation, receives, close and final cleanup.
 The [selection proof](channel.md#selecting-receives-and-timers) checks

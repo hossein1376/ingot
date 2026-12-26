@@ -8,10 +8,13 @@ import std.mem.Heap;
 import std.str.Str;
 import std.sync.Cell;
 import std.sys.macos.os_close;
+import std.sys.macos.os_map;
 import std.sys.macos.os_read_bytes;
 import std.sys.macos.os_regular_file;
 import std.sys.macos.os_truncate_regular;
+import std.sys.macos.os_unmap;
 import std.sys.macos.os_write_bytes;
+import std.sys.rt.format_padding;
 
 pub copy enum ReadErr {
     failed,
@@ -173,13 +176,25 @@ pub copy enum WriteErr {
 /// A BufferedWriter lends the same interface to write_all and @format.
 pub struct Writer {
     fd: i32,
-    buffer: ?Buffer,
+    destination: Destination,
     not_send: [0]*u8,
+}
+
+enum Destination {
+    direct,
+    buffered: Buffer,
+    field: FieldSink,
+}
+
+struct FieldSink {
+    out: &Writer,
+    state: &Cell[Field],
+    submit: fn(&Writer, &Cell[Field], []u8) -> void ! WriteErr,
 }
 
 impl Writer {
     pub(pkg) fn init(fd: i32) -> Writer from static {
-        return Writer.{ fd: fd, buffer: .none, not_send: [0]*u8.{} };
+        return Writer.{ fd: fd, destination: .direct, not_send: [0]*u8.{} };
     }
 
     /// Only for the owned descriptor in a WriteFile.
@@ -193,8 +208,10 @@ impl Writer {
 
     /// Check the underlying stream without flushing any buffered bytes.
     pub fn is_regular_file(self: &Writer) -> bool ! WriteErr {
-        if let .some(buf) = &self.buffer {
-            return try buf.out.is_regular_file();
+        match &self.destination {
+            .buffered(buf) => { return try buf.out.is_regular_file(); }
+            .field(sink) => { return try sink.out.is_regular_file(); }
+            .direct => {}
         }
         let id = os_regular_file(self.fd) catch _ => { fail .failed; };
         if let .some(_) = id {
@@ -206,8 +223,10 @@ impl Writer {
     /// True when both streams refer to the same regular file. Look
     /// through buffered writers without flushing the pending bytes.
     pub fn same_file(self: &Writer, source: ?FileId) -> bool ! WriteErr {
-        if let .some(buf) = &self.buffer {
-            return try buf.out.same_file(source);
+        match &self.destination {
+            .buffered(buf) => { return try buf.out.same_file(source); }
+            .field(sink) => { return try sink.out.same_file(source); }
+            .direct => {}
         }
         let src = source orelse { return false; };
         let id = os_regular_file(self.fd) catch _ => { fail .failed; };
@@ -215,16 +234,53 @@ impl Writer {
         return src.device == device && src.inode == inode;
     }
 
-    /// Accept all bytes without allocating. Process streams retry short
-    /// writes synchronously. A buffered stream may retain a pending suffix.
+    /// Accept all bytes. Process streams retry short writes synchronously.
+    /// A buffered stream may retain a pending suffix.
     pub fn write_all(self: &Writer, bytes: []u8) -> void ! WriteErr {
         try self.submit(bytes, false);
     }
 
+    // Lend the writer for one synchronous printer invocation. Keep the
+    // field-specific implementation out of ordinary Writer call graphs.
+    pub(pkg) fn render_field(
+        self: &Writer,
+        value: *u8,
+        print: fn(?&Writer, *u8, u8) -> u8,
+        width: i64,
+        left: bool,
+    ) -> u8 {
+        let state = Cell[Field].init(Field.init(width, left));
+        let sink = FieldSink.{ out: self, state: &state, submit: submit_field };
+        let stream = Writer.{
+            fd: -1,
+            destination: .field(sink),
+            not_send: [0]*u8.{},
+        };
+        let status = print(.some(&stream), value, 0);
+        var field = state.into_inner();
+        defer { field.release(); }
+        if status != 0 || field.failed {
+            return 1;
+        }
+        if field.remaining > 0
+            && format_padding(.some(self), field.remaining, ' ') != 0 {
+            return 1;
+        }
+        field.drain(self) catch _ => { return 1; };
+        return 0;
+    }
+
     fn submit(self: &Writer, bytes: []u8, flush: bool) -> void ! WriteErr {
-        if let .some(buf) = &self.buffer {
-            try buf.submit(bytes, flush);
-            return;
+        match &self.destination {
+            .buffered(buf) => {
+                try buf.submit(bytes, flush);
+                return;
+            }
+            .field(sink) => {
+                try (sink.submit)(sink.out, sink.state, bytes);
+                return;
+            }
+            .direct => {}
         }
         var at: i64 = 0;
         while at < bytes.len {
@@ -256,7 +312,11 @@ impl BufferedWriter {
             scratch: scratch,
             used: Cell[i64].init(0),
         };
-        let stream = Writer.{ fd: -1, buffer: .some(buf), not_send: [0]*u8.{} };
+        let stream = Writer.{
+            fd: -1,
+            destination: .buffered(buf),
+            not_send: [0]*u8.{},
+        };
         return BufferedWriter.{ stream: stream };
     }
 
@@ -332,6 +392,164 @@ impl Buffer {
             try self.out.submit(buf.shared()[..used.*], true);
             used.* = 0;
         }
+    }
+}
+
+// Structural and custom fields have no known rendered length. Left
+// alignment streams immediately. Right alignment stages only the prefix
+// still shorter than the requested width, then streams the rest directly.
+const format_inline: i64 = 256;
+
+struct Field {
+    remaining: i64,
+    left: bool,
+    failed: bool,
+    used: i64,
+    small: [format_inline]u8,
+    mapping: ?*mut u8,
+    capacity: i64,
+}
+
+impl Field {
+    fn init(width: i64, left: bool) -> Field {
+        return Field.{
+            remaining: width,
+            left: left,
+            failed: false,
+            used: 0,
+            small: @zero,
+            mapping: .none,
+            capacity: format_inline,
+        };
+    }
+
+    // Only this object owns the mapping. A view cannot survive a mutable
+    // operation on the Field, including replacement or release.
+    fn bytes(self: &mut Field) -> []mut u8 from self {
+        if let .some(ptr) = self.mapping {
+            unsafe("the private mapping holds capacity initialized bytes and only this borrow accesses it") {
+                return @slice_from_raw(ptr, self.capacity);
+            }
+        }
+        return &mut self.small[..];
+    }
+
+    fn release(self: &mut Field) {
+        if let .some(ptr) = self.mapping {
+            unsafe("the last view has ended and these are the original mapping and length") {
+                os_unmap(ptr, self.capacity);
+            }
+            self.mapping = .none;
+            self.capacity = format_inline;
+        }
+        self.used = 0;
+    }
+
+    fn grow(self: &mut Field, need: i64) -> void ! WriteErr {
+        // Size by actual pending bytes only. Keep every raw slice within
+        // the section 15 limit, even when width is i64::MAX.
+        let limit: i64 = 1 << 62;
+        if need > limit {
+            fail .failed;
+        }
+        var cap = if self.capacity >= limit / 2 {
+            limit
+        } else {
+            self.capacity * 2
+        };
+        if cap < 16384 {
+            cap = 16384;
+        }
+        if cap < need {
+            cap = need;
+        }
+        let fresh = os_map(cap);
+        if fresh as u64 == 18446744073709551615 {
+            fail .failed;
+        }
+        if fresh as u64 == 0 {
+            unsafe("the fresh mapping at zero cannot back an Ingot slice and has no users") {
+                os_unmap(fresh, cap);
+            }
+            fail .failed;
+        }
+        let used = self.used;
+        unsafe("the new private mapping is disjoint from the old storage and covers the entire initialized prefix") {
+            mem.copy(
+                @slice_from_raw(fresh, used),
+                self.bytes().shared()[..used],
+            );
+        }
+        self.release();
+        self.mapping = .some(fresh);
+        self.capacity = cap;
+        self.used = used;
+    }
+
+    fn drain(self: &mut Field, out: &Writer) -> void ! WriteErr {
+        let used = self.used;
+        if used > 0 {
+            try out.write_all(self.bytes().shared()[..used]);
+            self.release();
+        }
+    }
+
+    fn submit(self: &mut Field, out: &Writer, bytes: []u8) -> void ! WriteErr {
+        if self.failed {
+            fail .failed;
+        }
+        errdefer { self.failed = true; }
+        if bytes.len >= self.remaining {
+            self.remaining = 0;
+            try self.drain(out);
+        } else {
+            self.remaining -= bytes.len;
+            if !self.left {
+                // used + bytes.len < the original width.
+                let used = self.used;
+                let next = used + bytes.len;
+                if next > self.capacity {
+                    try self.grow(next);
+                }
+                mem.copy(self.bytes()[used..], bytes);
+                self.used = next;
+                return;
+            }
+        }
+        try out.write_all(bytes);
+    }
+}
+
+fn submit_field(
+    out: &Writer,
+    state: &Cell[Field],
+    bytes: []u8,
+) -> void ! WriteErr {
+    // No call into a user printer while this borrow is live. The only
+    // downstream calls are to older, distinct, task-local writers.
+    let field = unsafe("this cell is exclusively accessed during one synchronous write") {
+        @borrow_from_raw(state.get())
+    };
+    try field.submit(out, bytes);
+}
+
+test "field streams on reaching width and latches a failed drain" {
+    let sink = Writer.init(-1);
+    var field = Field.init(format_inline + 1, false);
+    defer { field.release(); }
+    let bytes: [format_inline]u8 = @zero;
+    try field.submit(&sink, &bytes[..]);
+    @assert(field.capacity == format_inline && field.remaining == 1);
+    match field.submit(&sink, "!") {
+        .ok(_) => { @panic("invalid writer"); }
+        .err(.failed) => {}
+    }
+    @assert(field.failed);
+    // Even an empty write, which normally succeeds on this sink, fails
+    // after the pending prefix was submitted unsuccessfully.
+    match field.submit(&sink, "") {
+        .ok(_) => { @panic("expected sticky failure"); }
+        .err(.failed) => {}
     }
 }
 

@@ -84,3 +84,30 @@ test "a failed custom printer suppresses later printers" {
     }
     @assert(count.load(.relaxed) == 1);
 }
+
+test "structural padding invokes nested printers once per field" {
+    let count = Atomic[i64].init(0);
+    let mark = Mark[i64].{ value: 7, calls: &count };
+    let sink = Writer.init(-1);
+    var scratch: [64]u8 = @zero;
+    {
+        let buffered = BufferedWriter.init(&sink, &mut scratch[..]);
+        defer { buffered.discard(); }
+        let nested: ?Mark[i64] = .some(Mark[i64].{ value: 7, calls: &count });
+        try @format(
+            buffered.writer(),
+            "[{:>15}][{:<8}][{:6}]",
+            nested,
+            mark,
+            true,
+        );
+        @assert(count.load(.relaxed) == 2);
+    }
+    let expected = "[  .some(<7:03>)][<7:03>  ][true  ]";
+    @assert(mem.eq(&scratch[..expected.len], expected));
+    match @format(&sink, "{:>30}{}", mark, mark) {
+        .ok(_) => { @panic("invalid writer"); }
+        .err(_) => {}
+    }
+    @assert(count.load(.relaxed) == 3);
+}

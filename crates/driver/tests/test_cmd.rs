@@ -1503,20 +1503,33 @@ fn a_file_whose_package_has_errors_elsewhere_prints_them_and_runs_nothing() {
 }
 
 #[test]
-fn a_construct_the_back_end_lacks_is_a_compiler_failure_exit_2() {
+fn formatting_bool_width_and_a_mask_in_a_test_error() {
     let dir = scratch("bool-width");
     write(&dir, "ingot.toml", "name = \"prog\"\n");
     write(
         &dir,
         "main.ingot",
-        "test \"bool width\" { @debug(\"{:8}\", true); }\n",
+        r#"
+fn fail_mask() -> void ! boolx4 {
+    let x = @bits(i32x4, [4]i32.{ -1, 0, 1, 2 });
+    fail x > @splat(i32x4, 0);
+}
+
+test "bool width" {
+    @debug("[{:8}]\n", true);
+    try fail_mask();
+}
+"#,
     );
-    let run = ingot_test(&dir, &[], false);
-    assert_eq!(run.code, 2, "{}{}", run.stdout, run.stderr);
-    assert!(run.tests().is_empty());
-    assert_eq!(ty(&run.lines[0]), "error");
-    assert!(text(&run.lines[0], "message").contains("not implemented"));
-    assert_eq!(run.summary().get("ok"), Some(&Json::Bool(false)));
+    for opt in BOTH {
+        let run = ingot_test(&dir, &[], opt);
+        assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+        assert_eq!(
+            text(by_name(&run, "bool width"), "error"),
+            "boolx4.{ false, false, true, true }"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -2019,25 +2032,6 @@ pub fn main(env: &Env) -> void ! WriteErr {
     }
     let cost = command(&["cost", "--json"], &dir).output().unwrap();
     assert!(cost.status.success(), "{cost:?}");
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn checked_but_unsupported_formats_fail_native_build() {
-    let dir = scratch("format-ni");
-    write(&dir, "ingot.toml", "name = \"prog\"\n");
-    write(
-        &dir,
-        "main.ingot",
-        "import std.Env;\npub fn main(env: &Env) { @debug(\"{:8}\", true); }\n",
-    );
-    let out = command(&["build", "--fast"], &dir).output().unwrap();
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("not implemented") && stderr.contains("@debug"),
-        "{out:?}"
-    );
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -3171,8 +3165,12 @@ pub fn main(env: &Env) -> u8 {
         @format(env.stdout, "{:09223372036854775807.2}END", -1.25)
     } else if env.args.len == 3 {
         @format(env.stdout, "{:09223372036854775807.9223372036854775807}END", -1.25)
-    } else {
+    } else if env.args.len == 4 {
         @format(env.stdout, "{:.9223372036854775807}END", -0.0)
+    } else if env.args.len == 5 {
+        @format(env.stdout, "{:>9223372036854775807}END", (true, 1))
+    } else {
+        @format(env.stdout, "{:<9223372036854775807}END", (true, 1))
     };
     match result {
         .err(.failed) => { return 7; }
@@ -3194,6 +3192,11 @@ pub fn main(env: &Env) -> u8 {
             (
                 &["precision", "only", "zero"][..],
                 format!("-0.{}", "0".repeat(77)),
+            ),
+            (&["structural"; 4][..], " ".repeat(80)),
+            (
+                &["structural"; 5][..],
+                format!("(true, 1){}", " ".repeat(71)),
             ),
         ] {
             let run = Command::new(app.join("target/ingot/prog"))

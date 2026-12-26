@@ -1,0 +1,34 @@
+//! expect: run
+//! stderr: [true    ][   false][true]
+//! stderr: [   .some(([1, 2], "a\n"))][.none ]
+//! stderr: [  .ok(())][.err(Failure.empty) ]
+//! section: 6.3, 35
+
+import std.Env;
+import std.io.WriteErr;
+
+enum Failure {
+    empty,
+}
+
+fn attempt(ok: bool) -> void ! Failure {
+    if !ok {
+        fail .empty;
+    }
+}
+
+pub fn main(env: &Env) -> void ! WriteErr {
+    @debug("[{:8}][{:>8}][{:<1}]\n", true, false, true);
+    let data = [2]i64.{ 1, 2 };
+    let present: ?([]i64, []u8) = .some((&data[..], "a\n"));
+    let absent: ?[]u8 = .none;
+    try @format(env.stderr, "[{:>25}][{:<6}]\n", present, absent);
+    let success = attempt(true);
+    let failure = attempt(false);
+    @debug("[{:>9}][{:20}]\n", success, failure);
+    _ = success catch _ => { @panic("expected success"); };
+    match failure {
+        .ok(_) => { @panic("expected failure"); }
+        .err(.empty) => {}
+    }
+}

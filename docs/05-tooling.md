@@ -45,7 +45,7 @@ that is visible in its source. One object per item:
 |---|---|
 | `bounds_check`, `overflow_check`, `div_check`, `shift_check` | a check that survived, with the expression's span. A division has one check with two outcomes (T04, T05) and one `div_check`. The range checks of `@gather` and `@scatter` and the coverage check of `dispatch` are `bounds_check`s that are never removed |
 | `scatter_check` | the check that the indices of a `@scatter` are distinct (T15): cheap with AVX-512CD, a compare network on NEON |
-| `alloc` | a call whose error type is `std.mem.AllocErr` or `std.mem.AllocFail[T]`: the ordinary and the `_or_return` form of section 35's convention. `allocator` is the static type of the callee's one generic argument bound by `Allocator`, absent if there is none or more than one |
+| `alloc` | a call whose error type is `std.mem.AllocErr` or `std.mem.AllocFail[T]`, or a format call that may need [temporary storage](#35-standard-library-outline). `allocator` is the static type of the callee's one generic argument bound by `Allocator`, absent if there is none or more than one |
 | `indirect_call` | a call whose callee is a `fn` value, a `&dyn` method or an `extern fn` pointer |
 | `copy` | a copy or move of a value larger than 64 bytes, arguments and results included. A size that depends on a type parameter is not reported in the generic body |
 | `not_inlined` | a call to a small function that was not inlined, and why |
@@ -543,8 +543,13 @@ and each hex-encoded byte as two. Raw byte slices
 use their byte length even when the bytes form multibyte characters.
 
 `<` aligns left, adding spaces after the value. `>` aligns right, adding
-spaces before it. Integers and floats default to right alignment and byte
-slices to left alignment. For a right-aligned finite number, `0` inserts
+spaces before it. Integers and floats default to right alignment. All
+other values default to left alignment. Width applies once to the whole
+field, including delimiters, escapes and any bytes written by a custom
+printer. For example, `[{:8}]` prints `[true    ]` for `true` and
+`[{:>8}]` prints `[  (1, 2)]` for `(1, 2)`.
+
+For a right-aligned finite number, `0` inserts
 zeros after any minus sign. Explicit `<` takes precedence over `0`.
 For example, `{:06x}` prints `-31` as `-0001f`, while `{:<05}` prints
 `-31` followed by two spaces.
@@ -566,12 +571,11 @@ and always use spaces for padding.
 | `{:08.2}` | `-0.001` | `-0000.00` |
 
 A malformed placeholder, a spec the argument's type does not support, or a count
-mismatch is E0422. The [library plan](std/plan.md) records which formats the
-bootstrap compiler can emit.
+mismatch is E0422.
 
-**Custom formatting.** For each occurrence reached by `{}`, the compiler
-calls the applicable [`Format` implementation](01-core.md#44-interfaces-and-implementations)
-once with a shared borrow of the value. This also applies to elements,
+**Custom formatting.** When a value has a [`Format` implementation](01-core.md#44-interfaces-and-implementations),
+the compiler calls it once per occurrence reached, with a shared borrow
+of the value. This also applies to elements,
 visible fields, active payloads and errors returned by `main` or a test.
 The implementation chooses what to expose. For example, this prints
 `#0007` for `Ticket.{ id: 7 }` and `.some(#0007)` for an optional holding it.
@@ -599,17 +603,36 @@ further automatic calls to nested printers. It does not interrupt the
 current method or skip evaluation of later expressions in its body.
 The outer `@format` on a writer returns the error. `@debug` discards it.
 
+Right alignment of a structural or custom value can delay the first
+write until the field ends or has enough bytes to fill the width.
+This lets the printer run once even when the size depends on its output.
+The M4 runtime holds up to 256 pending bytes inline. Requesting `>` with
+a width of 258 or more can require temporary VM storage. The runtime
+acquires it only as the pending output grows and releases it on success
+or failure. A storage failure yields `WriteErr.failed`. [Section 31](#31-cost-reports-and-guaranteed-check-removal)
+describes how to locate these calls. Numbers, byte slices and left-aligned
+fields need no such storage for their own padding.
+
 **The structural form** is what `{}` prints for a type with no applicable
 `Format` implementation. The compiler generates it per printed instance
 (phase 11). It does not satisfy a `Format` bound or appear in `ingot api`.
 It writes the value as the language writes it: `ParseErr.bad_digit(120)`,
 `Point.{ x: 1, y: 2 }`, `(1, 2)`, `[1, 2]`, `.none`. A type is named as declared, with
 its generic arguments and without its module path (`Pair[i64, bool].{ a: 1, b: true }`).
-A `[]u8` is a string literal with escapes (`"a\n"`); other slices and arrays are
-`[a, b]`. Outside the type's module it prints only the fields visible there, and `..`
-for the rest. The `main` error line (section
-33.1) and a failed test (section 32) print as the module that declares `main`, or the
-test, sees the value.
+A nested byte slice is a string literal with escapes (`"a\n"`). Other
+slices and arrays print as `[a, b]`. A result prints its active payload as
+`.ok(value)` or `.err(error)`. The value of `void` prints as `()`, as in
+`.ok(())`. Vectors and masks print their type and lanes in increasing
+index order, for example `i64x2.{ -1, 2 }` and `boolx2.{ true, false }`.
+
+Raw pointers print as `<pointer>`, ordinary borrows as `<reference>`,
+function pointers as `<function>` and closures as `<closure>`. Dynamic
+borrows print as `<dynamic>` except for `&dyn Format`, which calls the
+selected method. These markers reveal no address, referent or capture.
+
+The structural form prints only fields visible to the caller and `..`
+for the rest. The `main` error line (section 33.1) and a failed test
+(section 32) use the visibility of the module declaring `main` or the test.
 
 Library conventions that every module follows:
 

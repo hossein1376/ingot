@@ -1,0 +1,33 @@
+//! expect: run
+//! stderr: [   i32x4.{ -7, 0, 5, -1 }][boolx4.{ true, false, false, true }   ]
+//! stderr: .some((i32x4.{ -7, 0, 5, -1 }, boolx4.{ true, false, false, true }))
+//! stderr: [f32x4.{ 0.1, -0.0, inf, NaN }] [boolx4.{ true, false, false, true }]
+//! section: 4.4, 26, 35
+
+import std.Env;
+import std.fmt.Formatter;
+import std.io.WriteErr;
+
+struct Field[T] {
+    value: T,
+}
+
+impl[T: Format] Format for Field[T] {
+    fn format(self: &Field[T], out: &mut Formatter) {
+        out.write("[");
+        self.value.format(out);
+        out.write("]");
+    }
+}
+
+pub fn main(env: &Env) -> void ! WriteErr {
+    let xs = @bits(i32x4, [4]i32.{ -7, 0, 5, -1 });
+    let negative = xs < @splat(i32x4, 0);
+    try @format(env.stderr, "[{:>25}][{:38}]\n", xs, negative);
+    let pair: ?(i32x4, boolx4) = .some((xs, negative));
+    @debug("{:>3}\n", pair);
+    let bits = [4]u32.{ 0x3dcc_cccd, 0x8000_0000, 0x7f80_0000, 0x7fc0_0000 };
+    let values = Field[f32x4].{ value: @bits(f32x4, bits) };
+    let mask = Field[&dyn Format].{ value: &negative };
+    @debug("{} {}\n", values, mask);
+}

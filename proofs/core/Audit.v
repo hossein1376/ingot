@@ -1322,3 +1322,19 @@ Check ParReduce.empty.
 Print Assumptions ParReduce.empty.
 Check ParReduce.deterministic.
 Print Assumptions ParReduce.deterministic.
+
+Require WriterPrefix.
+Check WriterPrefix.growth.
+Print Assumptions WriterPrefix.growth.
+Check WriterPrefix.append_bounds.
+Print Assumptions WriterPrefix.append_bounds.
+Check WriterPrefix.inline_bound.
+Print Assumptions WriterPrefix.inline_bound.
+Check WriterPrefix.crossing.
+Print Assumptions WriterPrefix.crossing.
+Check WriterPrefix.storage.
+Print Assumptions WriterPrefix.storage.
+Check WriterPrefix.balanced.
+Print Assumptions WriterPrefix.balanced.
+Check WriterPrefix.no_retry.
+Print Assumptions WriterPrefix.no_retry.

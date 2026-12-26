@@ -283,7 +283,7 @@ inside the package, with `"pub(pkg)"` in `modifiers`:
 | `kind` | Extra fields |
 |---|---|
 | `bounds_check`, `overflow_check`, `div_check`, `shift_check` | none |
-| `alloc` | `allocator` (its static type), absent when the callee has no generic argument bound by `Allocator`, or more than one |
+| `alloc` | `allocator` (its static type), absent for [temporary format storage](../std/rt.md#1-core) or when the callee has zero or multiple generic arguments bound by `Allocator` |
 | `indirect_call` | `through`: `fn`, `dyn` or `extern` |
 | `copy` | `bytes` |
 | `not_inlined` | `callee`, `reason` |

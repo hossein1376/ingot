@@ -96,6 +96,8 @@ pub struct Instances {
     pub call_edges: Vec<(InstanceKey, InstanceKey, Span)>,
     /// Formatting calls that dispatch through a method table after substitution.
     pub(crate) dyn_format_calls: Vec<(InstanceKey, Span)>,
+    /// Right-aligned fields whose pending prefix may outgrow inline storage.
+    pub(crate) format_scratch: Vec<(InstanceKey, Span)>,
     pub diagnostics: Vec<Diagnostic>,
     pub not_implemented: Vec<String>,
 }
@@ -145,6 +147,7 @@ pub fn discover(
         table_spans: BTreeMap::new(),
         call_edges: Vec::new(),
         dyn_format_calls: Vec::new(),
+        format_scratch: Vec::new(),
         not_implemented: Vec::new(),
     };
     d.add_roots(roots);
@@ -184,6 +187,7 @@ struct Discovery<'a> {
     /// Explicit and implicit calls, excluding function values and coercions.
     call_edges: Vec<(InstanceKey, InstanceKey, Span)>,
     dyn_format_calls: Vec<(InstanceKey, Span)>,
+    format_scratch: Vec<(InstanceKey, Span)>,
     not_implemented: Vec<String>,
 }
 
@@ -409,6 +413,7 @@ impl<'a> Discovery<'a> {
             instances,
             call_edges,
             dyn_format_calls: self.dyn_format_calls,
+            format_scratch: self.format_scratch,
             diagnostics,
             not_implemented: self.not_implemented,
         }

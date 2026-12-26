@@ -1,7 +1,8 @@
 //! expect: run
 //! stderr: <07> .some(<07>) .none
 //! stderr: Pair.{ items: [<07>, <19>] } ([<07>, <19>], Event.item(<19>))
-//! stderr: [<19>] [42]
+//! stderr: [  <19>] [    42]
+//! stderr: |    [  <07>]|[.some(<19>)]|
 //! section: 4.4, 35
 
 import std.Env;
@@ -38,7 +39,7 @@ struct Wrap[T] {
 
 impl[T] Format for Wrap[T] {
     fn format(self: &Wrap[T], out: &mut Formatter) {
-        @format(out, "[{}]", self.value);
+        @format(out, "[{:>6}]", self.value);
     }
 }
 
@@ -55,4 +56,12 @@ pub fn main(env: &Env) -> void ! WriteErr {
     @assert(calls.load(.relaxed) == 7);
     @debug("{} {}\n", Wrap[Tag].{ value: b }, Wrap[i64].{ value: 42 });
     @assert(calls.load(.relaxed) == 8);
+    let wrapped = Wrap[?Tag].{ value: .some(b) };
+    try @format(
+        env.stderr,
+        "|{:>12}|{:<4}|\n",
+        Wrap[Tag].{ value: a },
+        wrapped,
+    );
+    @assert(calls.load(.relaxed) == 10);
 }

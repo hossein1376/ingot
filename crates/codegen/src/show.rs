@@ -195,32 +195,11 @@ impl<'p> Codegen<'p> {
                 );
                 Ok(())
             }
-            TyKind::Ref(..)
-            | TyKind::Dyn(..)
-            | TyKind::Adt(..)
-            | TyKind::Tuple(_)
-            | TyKind::Array(..)
-            | TyKind::Slice(..)
-            | TyKind::Optional(_) => {
+            _ => {
                 self.type_info(ty)?;
                 let symbol = global_ref(&self.show_symbol(ty, fb.from));
                 fb.fragment(&symbol, &format!("ptr {ptr}"));
                 Ok(())
-            }
-            TyKind::RawPtr(..) => {
-                self.ni("the structural form of a pointer or reference (R5, std.fmt)")
-            }
-            TyKind::DynFn(..) => self.ni("the structural form of a `&dyn` (R5, std.fmt)"),
-            TyKind::FnPtr(_) | TyKind::Closure(..) => {
-                self.ni("the structural form of a function value or closure (R5, std.fmt)")
-            }
-            TyKind::Void | TyKind::Never => self.ni("the structural form of `void` (R5, std.fmt)"),
-            TyKind::Result(..) => self.ni("the structural form of a `T ! E` value (R5, std.fmt)"),
-            TyKind::Vector(..) | TyKind::Mask(_) => {
-                self.ni("the structural form of a vector (R5, std.fmt)")
-            }
-            TyKind::Param(_) | TyKind::Projection(..) | TyKind::Poison => {
-                self.ni("the structural form of a type with no concrete form (R5, std.fmt)")
             }
         }
     }
@@ -291,12 +270,19 @@ impl<'p> Codegen<'p> {
         }
         match self.program.decls.types.kind(ty).clone() {
             TyKind::Bool | TyKind::Float(_) => self.show_value(fb, "%v", ty),
-            TyKind::Ref(..) => {
-                self.ni("the structural form of a pointer or reference (R5, std.fmt)")
-            }
-            TyKind::Dyn(..) => self.ni("the structural form of a `&dyn` (R5, std.fmt)"),
+            // No addresses, captures or pointee contents. Explicit reference
+            // implementations and &dyn Format have already dispatched above.
+            TyKind::Ref(..) => self.show_text(fb, "<reference>"),
+            TyKind::Dyn(..) | TyKind::DynFn(..) => self.show_text(fb, "<dynamic>"),
+            TyKind::RawPtr(..) => self.show_text(fb, "<pointer>"),
+            TyKind::Closure(..) => self.show_text(fb, "<closure>"),
+            TyKind::FnPtr(_) => self.show_text(fb, "<function>"),
+            TyKind::Void | TyKind::Never => self.show_text(fb, "()"),
             TyKind::Adt(def, _) if Some(def) == self.program.decls.builtins.idx => {
-                self.ni("the structural form of `Idx` (R5, std.fmt)")
+                self.show_text(fb, "Idx(")?;
+                let index = self.program.decls.types.int(IntTy::I32);
+                self.show_value(fb, "%v", index)?;
+                self.show_text(fb, ")")
             }
             TyKind::Adt(def, args) => match self.program.decls.item(def).cloned() {
                 Some(ItemSig::Struct(sig)) => self.show_struct(fb, ty, def, &args, &sig),
@@ -307,6 +293,9 @@ impl<'p> Codegen<'p> {
                 }
                 _ => self.ni("the structural form of a built-in type with no declaration"),
             },
+            TyKind::Result(..) => {
+                self.show_enum(fb, ty, ".", &["ok".to_string(), "err".to_string()])
+            }
             TyKind::Optional(_) => {
                 self.show_enum(fb, ty, ".", &["none".to_string(), "some".to_string()])
             }
@@ -325,16 +314,33 @@ impl<'p> Codegen<'p> {
                 }
                 self.show_text(fb, ")")
             }
+            TyKind::Vector(_, len) | TyKind::Mask(len) => {
+                // Memory order is lane order, including byte-backed masks.
+                let elem = if let TyKind::Vector(lane, _) = *self.program.decls.types.kind(ty) {
+                    self.lane_ty(lane)
+                } else {
+                    self.program.decls.types.bool_
+                };
+                let name = self.type_display(ty);
+                self.show_elements(
+                    fb,
+                    elem,
+                    &len.to_string(),
+                    "%v",
+                    &format!("{name}.{{ "),
+                    " }",
+                )
+            }
             TyKind::Array(elem, _) => {
                 self.type_info(ty)?;
                 let Shape::Array { len, .. } = self.types[&ty].shape.clone() else {
                     return Err(BuildError::Internal("an array with no shape".to_string()));
                 };
-                self.show_elements(fb, elem, &format!("{len}"), "%v")
+                self.show_elements(fb, elem, &format!("{len}"), "%v", "[", "]")
             }
             TyKind::Slice(_, elem) => {
                 let (data, len) = self.show_slice_parts(fb, "%v");
-                self.show_elements(fb, elem, &len, &data)
+                self.show_elements(fb, elem, &len, &data, "[", "]")
             }
             _ => Err(BuildError::Internal(
                 "a printer requested for a scalar".to_string(),
@@ -349,9 +355,11 @@ impl<'p> Codegen<'p> {
         elem: TypeId,
         len: &str,
         data: &str,
+        open: &str,
+        close: &str,
     ) -> Result<(), BuildError> {
         let stride = self.layout(elem)?.size;
-        self.show_text(fb, "[")?;
+        self.show_text(fb, open)?;
         let pre = fb.label("pre");
         let advance = fb.label("advance");
         fb.line(format!("br label %{pre}"));
@@ -389,7 +397,7 @@ impl<'p> Codegen<'p> {
         fb.line(format!("{next} = add i64 {index}, 1"));
         fb.line(format!("br label %{head}"));
         fb.start(&end);
-        self.show_text(fb, "]")
+        self.show_text(fb, close)
     }
 
     /// `Name.{ a: 1, b: 2 }`: the fields visible from `from`, then `..` when some

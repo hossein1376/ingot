@@ -37,7 +37,7 @@ import std.fmt.Formatter;
 pub struct Hidden[T] { value: T, pub secret: i64 }
 impl[T] Format for Hidden[T] {
     fn format(self: &Hidden[T], out: &mut Formatter) {
-        @format(out, "id({})", self.value);
+        @format(out, "id({:>3})", self.value);
     }
 }
 struct Trap {}
@@ -77,7 +77,7 @@ import lib;
 
 pub fn main(env: &Env) -> void ! lib.Failure {
     let row = lib.row();
-    @format(env.stdout, "{}\n", row) catch _ => { @panic("stdout"); };
+    @format(env.stdout, "{}|{:>40}\n", row, row) catch _ => { @panic("stdout"); };
     try lib.miss();
 }
 test "custom failure" { try lib.miss(); }
@@ -88,7 +88,8 @@ test "custom failure" { try lib.miss(); }
     for opt in BOTH {
         let run = build(&dir, opt, None).output().unwrap();
         assert_eq!(run.status.code(), Some(1), "{run:?}");
-        assert_eq!(run.stdout, b"Row.{ visible: .some(id(7)), .. }\n");
+        let row = "Row.{ visible: .some(id(  7)), .. }";
+        assert_eq!(run.stdout, format!("{row}|{row:>40}\n").as_bytes());
         assert_eq!(run.stderr, b"error: E009\n");
         let test = ingot_test(&dir, &[], opt);
         assert_eq!(test.code, 1, "{}{}", test.stdout, test.stderr);
@@ -146,7 +147,7 @@ pub fn main(env: &Env) -> void ! WriteErr {
     {
         errdefer { buf.discard(); }
         try @format(buf.writer(), "{}|{}|{}|{}|{}", v, r, maybe, a, b);
-        try @format(buf.writer(), "|{}", both);
+        try @format(buf.writer(), "|{}|{:>9}|{:<9}|{:>7}", both, a, b, both[1]);
     }
     try buf.finish();
 }
@@ -157,7 +158,7 @@ pub fn main(env: &Env) -> void ! WriteErr {
         assert!(run.status.success(), "{run:?}");
         assert_eq!(
             run.stdout,
-            b"Entry.{ id: 7 }|n07|.some(n07)|n07\0\xff42|42\0\xffn07|[42, n07]"
+            b"Entry.{ id: 7 }|n07|.some(n07)|n07\0\xff42|42\0\xffn07|[42, n07]|  n07\0\xff42|42\0\xffn07  |    n07"
         );
         assert!(run.stderr.is_empty());
     }
@@ -253,6 +254,99 @@ pub fn main(env: &Env) -> u8 ! Never {
             assert_eq!(run.stderr, stderr.as_bytes());
             exe.arg("next");
         }
+    }
+    fs::remove_dir_all(app.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn right_alignment_releases_its_prefix_on_growth_and_write_failures() {
+    // The first large field fails while replacing live scratch. The next
+    // reaches its width mid-printer, writes three bytes, then fails. Fresh
+    // operations must still work with no mappings or error left over.
+    let (std, app) = scripted_io(
+        &[
+            ("return ", "mmap"),
+            ("_ = ", "munmap"),
+            ("let n = ", "write"),
+        ],
+        r#"
+static live: Atomic[i64] = Atomic[i64].init(0);
+static denied: Atomic[bool] = Atomic[bool].init(false);
+static calls: Atomic[i64] = Atomic[i64].init(0);
+
+unsafe fn scripted_mmap(
+    addr: *mut u8, len: i64, prot: i32, flags: i32, fd: i32, offset: i64,
+) -> *mut u8 {
+    // Ignore startup's small argument table.
+    if len >= 16384 {
+        if live.load(.relaxed) > 0 && !denied.swap(true, .relaxed) {
+            return @wrap(u64, -1) as *mut u8;
+        }
+        _ = live.add(len, .relaxed);
+    }
+    return unsafe("forward the original mapping request") {
+        mmap(addr, len, prot, flags, fd, offset)
+    };
+}
+unsafe fn scripted_munmap(addr: *mut u8, len: i64) -> i32 {
+    _ = live.add(-len, .relaxed);
+    return unsafe("release the same range") { munmap(addr, len) };
+}
+unsafe fn scripted_write(fd: i32, buf: *u8, len: i64) -> i64 {
+    var count = len;
+    if fd == 1 {
+        let step = calls.add(1, .relaxed);
+        if step == 0 { count = 3; @assert(len >= 3); }
+        if step == 1 { return 0; }
+    }
+    return unsafe("write at most the readable count") { write(fd, buf, count) };
+}
+pub fn pending() -> i64 { return live.load(.relaxed); }
+"#,
+    );
+    write(
+        &app,
+        "main.ingot",
+        r#"
+import std.Env;
+import std.fmt.Formatter;
+import std.io.WriteErr;
+import std.sync.Atomic;
+import std.sys.macos.pending;
+
+static visits: Atomic[i64] = Atomic[i64].init(0);
+struct Chunks {}
+impl Format for Chunks {
+    fn format(self: &Chunks, out: &mut Formatter) {
+        _ = visits.add(1, .relaxed);
+        for _ in 0..1200 { out.write("abcdefghijklmnop"); }
+    }
+}
+
+pub fn main(env: &Env) -> void ! WriteErr {
+    let x = Chunks.{};
+    match @format(env.stdout, "{:>20000}{}", x, x) {
+        .ok(_) => { @panic("expected mapping failure"); }
+        .err(.failed) => {}
+    }
+    @assert(pending() == 0 && visits.load(.relaxed) == 1);
+    match @format(env.stdout, "{:>4097}{}", x, x) {
+        .ok(_) => { @panic("expected write failure"); }
+        .err(.failed) => {}
+    }
+    @assert(pending() == 0 && visits.load(.relaxed) == 2);
+    try @format(env.stdout, "|{:>20000}|{:>4097}|", x, x);
+    @assert(pending() == 0 && visits.load(.relaxed) == 4);
+}
+"#,
+    );
+    let chunked = "abcdefghijklmnop".repeat(1200);
+    let expected = format!("abc|{chunked:>20000}|{chunked}|");
+    for opt in BOTH {
+        let run = build(&app, opt, Some(&std)).output().unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, expected.as_bytes());
+        assert!(run.stderr.is_empty());
     }
     fs::remove_dir_all(app.parent().unwrap()).unwrap();
 }

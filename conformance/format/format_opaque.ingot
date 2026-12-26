@@ -1,0 +1,22 @@
+//! expect: run
+//! stderr: [  <pointer>][<reference> ][<function>]
+//! stderr: <closure> (<dynamic>, <dynamic>) .some(<reference>)
+//! section: 5.6, 35
+
+import std.Env;
+
+fn identity(n: i64) -> i64 {
+    return n;
+}
+
+pub fn main(env: &Env) {
+    let n: i64 = 42;
+    let ptr = &n as *i64;
+    let f: fn(i64) -> i64 = identity;
+    let closure = fn [n]() -> i64 { return n; };
+    let callable: &dyn Fn() -> i64 = &closure;
+    let hash: &dyn Hash = &n;
+    let maybe: ?&i64 = .some(&n);
+    @debug("[{:>11}][{:<12}][{:1}]\n", ptr, &n, f);
+    @debug("{} {} {}\n", closure, (callable, hash), maybe);
+}

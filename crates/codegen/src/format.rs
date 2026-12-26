@@ -1,6 +1,6 @@
 //! Native formatting (section 35). The front end has checked the literal
-//! and types. Here we expand the supported subset to straight-line calls
-//! to std.sys.rt. No runtime parser, dynamic dispatch or heap storage.
+//! and types. We emit straight-line calls to std.sys.rt. Right alignment
+//! of unmeasured output may use temporary VM storage for a pending prefix.
 
 use super::*;
 use ingot_cfg::{BuiltinArg, PlaceUse};
@@ -50,7 +50,7 @@ impl FnGen<'_, '_> {
                     let arg = args
                         .next()
                         .ok_or_else(|| BuildError::Internal("missing format argument".into()))?;
-                    self.format_arg(name, &writer, arg, spec, &failed)?
+                    self.format_arg(&writer, arg, spec, &failed)?
                 }
             };
         }
@@ -120,7 +120,6 @@ impl FnGen<'_, '_> {
 
     fn format_arg(
         &mut self,
-        name: &str,
         writer: &str,
         arg: &BuiltinArg,
         spec: Spec,
@@ -208,32 +207,26 @@ impl FnGen<'_, '_> {
                 ));
                 Ok(out)
             }
-            _ if spec != Spec::default() => self.cg.ni(format!(
-                "alignment or padding for {} in `@{name}`",
-                self.cg.type_display(ty)
-            )),
-            TyKind::Bool
-            | TyKind::Float(_)
-            | TyKind::Ref(..)
-            | TyKind::Dyn(..)
-            | TyKind::Tuple(_)
-            | TyKind::Optional(_)
-            | TyKind::Array(..)
-            | TyKind::Slice(..)
-            | TyKind::Adt(..) => {
+            _ => {
                 let ptr = self.print_operand_addr(op, ty)?;
                 let from = self.cg.program.sema.def(self.body.cfg.key.owner).module;
                 let print = global_ref(&self.cg.show_symbol(ty, from));
                 let status = self.fresh_tmp();
-                self.emit(format!(
-                    "{status} = call i8 {print}(ptr {writer}, ptr {ptr}, i8 {failed})"
-                ));
+                if width == 0 {
+                    self.emit(format!(
+                        "{status} = call i8 {print}(ptr {writer}, ptr {ptr}, i8 {failed})"
+                    ));
+                } else {
+                    // Hand the same printer to a one-shot field writer. Only
+                    // this call can observe the borrowed operand address.
+                    let field = self.cg.runtime_helper("format_field")?;
+                    let left = spec.alignment != Some(Alignment::Right);
+                    self.emit(format!(
+                        "{status} = call i8 {field}(ptr {writer}, ptr {ptr}, ptr {print}, i64 {width}, i1 {left}, i8 {failed})"
+                    ));
+                }
                 Ok(status)
             }
-            _ => self.cg.ni(format!(
-                "formatting `{}` in `@{name}`",
-                self.cg.type_display(ty)
-            )),
         }
     }
 }

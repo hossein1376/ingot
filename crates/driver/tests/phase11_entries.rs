@@ -439,6 +439,32 @@ fn show(value: &dyn Format, out: &mut Formatter) {
 }
 
 #[test]
+fn only_wide_right_aligned_structural_formatting_reports_scratch() {
+    use ingot_cfg::removal::CostKind;
+    let source = r#"
+import std.io.Writer;
+
+fn display[T](x: &T) { @debug("{:>400}", x.*); }
+fn show(w: &Writer, data: []i64, bytes: []u8) {
+    display(&7);
+    display(&bytes);
+    @debug("{:>400} {:>400x} {:>400} {:>400}", 7, bytes, 3.0, true);
+    @debug("{:400} {:<400} {:>257}", data, data, data);
+    @format(w, "{}{:>258}{:>300}", "items", data, data) catch _ => {};
+}
+"#;
+    let a = analyze("scratch-format", source);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    let sites: Vec<_> = a
+        .cost
+        .iter()
+        .filter(|c| c.kind == CostKind::Alloc)
+        .map(|c| c.span.start)
+        .collect();
+    assert_eq!(sites, [source.find("@format(").unwrap()]);
+}
+
+#[test]
 fn monomorphic_generic_recursion_is_not_e0809() {
     let analysis = analyze(
         "monomorphic",

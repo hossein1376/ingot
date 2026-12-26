@@ -867,10 +867,6 @@ impl Declarations {
     /// Whether the language itself implements the built-in interface `iface` for `ty`
     /// (specification section 4.4), with no `impl` written. `No` for a user-declared
     /// interface, and for a built-in one the section does not list `ty` under.
-    ///
-    /// `Unknown`: the section says "every scalar, vector and slice of `u8` implements
-    /// `Format`" and does not say whether a mask `boolxN` is a vector for this, nor
-    /// whether `[]mut u8` is a slice of `u8`.
     pub fn builtin_implements(&mut self, ty: TypeId, iface: DefId) -> Tri {
         let b = self.builtins;
         let is = |d: Option<DefId>| d == Some(iface);

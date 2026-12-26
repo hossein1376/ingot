@@ -294,8 +294,8 @@ fn item_in_module(sema: &Sema, module: &str, name: &str) -> Option<DefId> {
     sema.module(*m).types.get(name).copied()
 }
 
-/// Report indirect calls discovered after substitution and propagate
-/// possible parking through the phase 11a call graph.
+/// Report scratch allocations and indirect calls after substitution.
+/// Propagate possible parking through the phase 11a call graph.
 pub fn instance_call_costs(
     decls: &mut Declarations,
     sema: &Sema,
@@ -305,6 +305,11 @@ pub fn instance_call_costs(
     use std::collections::{BTreeSet, VecDeque};
     let mut direct = BTreeSet::new();
     let mut items = Vec::new();
+    for (caller, span) in &instances.format_scratch {
+        if let Some((id, cfg)) = cfg_for_key(cfgs, caller) {
+            items.push(item(id, cfg, CostKind::Alloc, *span));
+        }
+    }
     // An implicit printer or a generic bound can hide a call through
     // &dyn Format. There is no indirect call terminator at the source site.
     for (caller, span) in &instances.dyn_format_calls {
