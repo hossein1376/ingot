@@ -4,6 +4,45 @@ An independent-block compressor and decompressor in Ingot. The IPK1
 format uses literals and backward references within each block. The
 decoder needs no dictionary from an earlier block.
 
+## Command line
+
+```sh
+target/release/ingot build examples/ipack -o target/ipack
+target/ipack compress --mode pipeline --workers 4 --stats README.md > target/readme.ipk
+target/ipack decompress target/readme.ipk > target/readme.out
+cmp README.md target/readme.out
+printf 'abcabcabcabc' | target/ipack compress - | target/ipack decompress -
+```
+
+```text
+ipack compress|decompress [--mode scalar|pipeline] [--workers N] [--jobs N] [--stats] [--] FILE
+```
+
+The [CLI](../../examples/ipack/main.ingot) writes binary data to
+stdout. Put options before the file, each at most once. Use `--`
+before a path beginning with a dash. Scalar mode is the default and
+accepts `-` for stdin. Pipeline mode requires a stable regular file
+and accepts these additional options.
+
+| Option | Behavior |
+| --- | --- |
+| `--workers N` | Use 1 for cooperative computation or 2–16 to request that many [CPU helpers](../../docs/std/sched.md#spawn-workers). The default follows `INGOT_TASK_WORKERS`, normally 1. |
+| `--jobs N` | Limit the window to N records, from 1 to 64. The default is 16. The I/O and CPU services each have 16 slots shared by all tasks. |
+| `--stats` | Write `blocks`, `peak_live` and `peak_reorder` to stderr after successful processing and input close. |
+
+Use a separate destination. Both paths check for an alias between the
+open source and stdout. Shell redirection can truncate a file before
+the program starts. Check the exit status before keeping any output.
+
+| Exit | Meaning |
+| ---: | --- |
+| 0 | Success |
+| 2 | Invalid IPK1 stream |
+| 3 | Allocation failure |
+| 4 | Invalid command or options |
+| 5 | Output alias, stdout error or failed statistics write |
+| 6 | Input open, read or close error, or cancellation |
+
 ## IPK1 format
 
 All multibyte integers are unsigned little-endian. A stream starts
@@ -76,7 +115,7 @@ below `jobs` even if the very first read stalls.
 
 ## Scalar baseline
 
-The [fixture](../../crates/driver/tests/data/ipack_scalar/main.ingot)
+The [CLI](../../examples/ipack/main.ingot)
 and [independent decoder](../../scripts/bench_ipack.py) check the
 stream format. The [native vectors](../../crates/driver/tests/test_cmd/ipack.rs)
 exercise overlapping matches, the maximum distance, truncated input,
@@ -96,9 +135,77 @@ and end marker.
 | Pseudorandom | 100.003% | 165.58 | 2283.81 |
 | Mixed blocks | 65.247% | 260.01 | 1464.59 |
 
+## Benchmark
+
+The [benchmark](../../scripts/bench_ipack.py) builds the optimized CLI
+and checks that both transforms qualify for worker execution. It uses
+deterministic inputs. Mixed files alternate pseudorandom blocks with
+text, JSON Lines or binary records. Each encoder must reproduce the
+same scalar bytes. Every decoder reads that same independently verified
+stream and must reproduce the original input. Verification is untimed.
+
+On a 12-core Apple M4 Pro each 32 MiB file had 128 blocks. The tables
+show median wall time in milliseconds over five rounds after a warm-up,
+rotating run order. Times include startup, cached file reads, stdout to
+a temporary file and process exit. The pipeline also emits statistics
+to a separate file. It used 16 jobs and four positional I/O helpers.
+The column marked 1 runs computation cooperatively. Columns 2–12 request
+that many CPU helpers in addition to the dispatcher.
+
+### Compression
+
+| Input | Stored | Scalar | 1 | 2 | 4 | 8 | 12 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Text | 2.319% | 27.91 | 31.04 | 18.42 | 13.75 | 13.30 | 13.10 |
+| JSON Lines | 26.535% | 38.60 | 44.90 | 24.21 | 15.81 | 15.59 | 15.42 |
+| Binary | 63.409% | 51.04 | 56.55 | 29.51 | 18.57 | 17.36 | 17.06 |
+| Pseudorandom | 100.003% | 207.80 | 211.91 | 107.75 | 58.59 | 36.11 | 33.96 |
+| Mixed | 65.346% | 124.26 | 128.47 | 65.69 | 37.32 | 24.84 | 24.50 |
+
+### Decompression
+
+| Input | Scalar | 1 | 2 | 4 | 8 | 12 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Text | 27.42 | 31.54 | 17.36 | 18.83 | 16.49 | 17.17 |
+| JSON Lines | 28.59 | 33.43 | 17.89 | 15.87 | 15.53 | 15.74 |
+| Binary | 32.98 | 37.88 | 19.31 | 15.37 | 15.74 | 15.59 |
+| Pseudorandom | 8.17 | 13.38 | 14.21 | 14.06 | 14.02 | 14.26 |
+| Mixed | 18.68 | 23.73 | 14.71 | 14.78 | 14.95 | 14.87 |
+
+The encoder scans random data for matches even when the whole block
+ends up stored verbatim. The decoder can just copy it. Scalar decoding
+was fastest for these records. More than four helpers gave little
+benefit on the other decoding workloads. On a separate 1 MiB mixed
+input, 12 helpers saved 0.98 ms encoding and cost 1.24 ms decoding.
+The default stays scalar. For large mixed inputs, try four helpers
+first and increase the count for compression.
+
+### CPU and memory
+
+For 32 MiB mixed compression, `wait4` measured the following per-process
+costs. CPU includes user and system time on all threads. Cores is the
+median CPU-to-wall ratio per run. RSS and held records are maxima.
+
+| Mode | Wall ms | CPU ms | Cores | MiB/s | Peak RSS MiB | Held records |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scalar | 124.26 | 122.27 | 0.98 | 257.52 | 2.19 | — |
+| Pipeline 1 | 128.47 | 128.08 | 1.00 | 249.08 | 14.20 | 3 |
+| Pipeline 2 | 65.69 | 128.12 | 1.95 | 487.16 | 14.20 | 2 |
+| Pipeline 4 | 37.32 | 129.66 | 3.48 | 857.40 | 14.25 | 4 |
+| Pipeline 8 | 24.84 | 136.29 | 5.43 | 1288.18 | 14.33 | 12 |
+| Pipeline 12 | 24.50 | 142.05 | 5.77 | 1306.38 | 14.41 | 11 |
+
+With 12 helpers, reducing the window from 16 to four jobs cut peak
+RSS to 4.98 MiB and raised the median to 59.77 ms. Keeping 16 jobs
+and increasing the input to 128 MiB produced the same 14.41 MiB peak
+RSS. Up to 13 completed records waited behind an earlier one. Over
+three rounds, compression took 80.94 ms versus 485.31 ms scalar.
+Decompression took 38.88 ms versus 64.00 ms scalar.
+
 ```sh
-target/release/ingot test packages/ipack
-target/release/ingot test --opt packages/ipack
 cargo test --release --locked -p ingot-driver --test test_cmd -- ipack
-scripts/bench_ipack.py --rounds 3 --mib 8
+scripts/bench_ipack.py
+scripts/bench_ipack.py --case mixed --mib 1 --workers 4 12
+scripts/bench_ipack.py --case mixed --jobs 4 --workers 4 12
+scripts/bench_ipack.py --case mixed --mib 128 --rounds 3 --workers 4 12
 ```

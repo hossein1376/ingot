@@ -1,0 +1,4 @@
+name = "ipack_cli"
+
+[deps]
+ipack = { path = "../../packages/ipack" }

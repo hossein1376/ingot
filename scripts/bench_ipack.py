@@ -87,53 +87,98 @@ def inputs(size):
     )
 
 
-def measure(cmd, output):
-    with output.open("wb") as sink:
+def measure(cmd, output, jobs, blocks):
+    # wait4 gives per-child CPU time and max RSS. Darwin reports bytes.
+    with output.open("wb") as sink, tempfile.TemporaryFile() as log:
         start = time.perf_counter()
-        with subprocess.Popen(cmd, stdout=sink, stdin=subprocess.DEVNULL) as child:
+        with subprocess.Popen(cmd, stdout=sink, stderr=log, stdin=subprocess.DEVNULL) as child:
             _, status, usage = os.wait4(child.pid, 0)
             elapsed = time.perf_counter() - start
             child.returncode = os.waitstatus_to_exitcode(status)
-            if child.returncode:
-                raise RuntimeError(f"exit {child.returncode} running {cmd}")
-    return elapsed * 1000, (usage.ru_utime + usage.ru_stime) * 1000, usage.ru_maxrss / MIB
+        log.seek(0)
+        message = log.read().decode()
+    if child.returncode:
+        raise RuntimeError(f"exit {child.returncode} running {cmd}\n{message}")
+    live = reorder = 0
+    if jobs:
+        fields = dict(field.split("=") for field in message.split())
+        live, reorder = int(fields["peak_live"]), int(fields["peak_reorder"])
+        if not (int(fields["blocks"]) == blocks and live == min(jobs, blocks)
+                and 0 <= reorder < live):
+            raise ValueError(f"bad window counters {message!r}")
+    elif message:
+        raise ValueError(f"unexpected diagnostic {message!r}")
+    cpu = usage.ru_utime + usage.ru_stime
+    return elapsed * 1000, cpu * 1000, usage.ru_maxrss / MIB, live, reorder
+
+
+def benchmark(exe, work, args, name, data):
+    source, packed, dest = (work / file for file in ["source", "packed", "out"])
+    source.write_bytes(data)
+    blocks = len(data) // BLOCK
+    # Always decode the same independently checked stream. Every encoder
+    # must match it exactly, including the raw-record fallback.
+    measure([exe, "compress", source], packed, 0, blocks)
+    wire = packed.read_bytes()
+    verify(wire, data)
+    print(f"\n{name}  {len(wire)} stored bytes  {100 * len(wire) / len(data):.3f}%")
+    print("operation   workers   wall ms     MiB/s   CPU ms   cores  peak MiB  live  held  speedup")
+    configs = [0, *dict.fromkeys(args.workers)]
+    for action, path, want in [("compress", source, wire), ("decompress", packed, data)]:
+        results = {n: [] for n in configs}
+        for i in range(args.rounds + 1):
+            # Rotate the first timed configuration to limit order bias.
+            start = i % len(configs)
+            for n in configs[start:] + configs[:start]:
+                cmd = [exe, action]
+                if n:
+                    cmd += ["--mode", "pipeline", "--workers", str(n),
+                            "--jobs", str(args.jobs), "--stats"]
+                row = measure([*cmd, path], dest, args.jobs if n else 0, blocks)
+                if dest.read_bytes() != want:
+                    raise ValueError(f"wrong output for {name} {action} workers={n}")
+                if i:
+                    results[n].append(row)
+        baseline = median(row[0] for row in results[0])
+        for n, rows in results.items():
+            wall, cpu, rss, live, held = zip(*rows)
+            cores = median(c / t for t, c in zip(wall, cpu))
+            ms = median(wall)
+            print(f"{action:10} {n or 'scalar':>8} {ms:9.2f} {args.mib * 1000 / ms:9.2f}"
+                  f" {median(cpu):8.2f} {cores:7.2f} {max(rss):9.2f} {max(live):5}"
+                  f" {max(held):5} {baseline / ms:7.2f}x", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mib", type=int, default=8)
-    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--mib", type=int, default=32)
+    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--jobs", type=int, default=16)
+    parser.add_argument("--workers", type=int, nargs="+",
+                        default=[1, 2, 4, 8, min(16, os.cpu_count() or 1)])
+    parser.add_argument("--case", choices=["text", "jsonl", "binary", "random", "mixed"])
     args = parser.parse_args()
     if args.rounds < 1 or args.mib < 1 or not INGOT.is_file():
         parser.error("build target/release/ingot first and choose positive sizes and rounds")
+    if not 1 <= args.jobs <= 64 or not all(1 <= n <= 16 for n in args.workers):
+        parser.error("choose 1..64 jobs and 1..16 workers")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp).resolve()
-        exe = work / "scalar"
-        subprocess.run([INGOT, "build", ROOT / "crates/driver/tests/data/ipack_scalar", "-o", exe],
+        exe = work / "ipack"
+        subprocess.run([INGOT, "build", ROOT / "examples/ipack", "-o", exe],
                        check=True, env={**os.environ, "INGOT_STD": str(ROOT / "std")})
-        src, dest, restored = (work / file for file in ["source", "packed", "restored"])
-        print(f"Medians of {args.rounds} rounds after one warm-up per case, {args.mib} MiB each")
-        print("case       stored %   operation    wall ms     MiB/s    CPU ms  peak MiB")
+        ir = exe.with_suffix(".ll").read_text()
+        if ir.count("; spawn: pool-eligible") != 2:
+            raise ValueError("expected both block transforms to qualify for CPU workers")
+        os.environ["INGOT_IO_WORKERS"] = "4"
+        print(f"{args.rounds} rounds after one warm-up, {args.mib} MiB each, "
+              f"{args.jobs} jobs, 4 I/O helpers. Workers=1 is cooperative.")
+        print("Medians for wall time, CPU and cores. Maxima for RSS and window counters.")
         for name, data in inputs(args.mib * MIB):
-            src.write_bytes(data)
-            reference = None
-            stats = {"compress": [], "decompress": []}
-            for i in range(args.rounds + 1):
-                enc = measure([exe, "c", src], dest)
-                dec = measure([exe, "d", dest], restored)
-                packed = dest.read_bytes()
-                if reference is None:
-                    verify(packed, data)
-                    reference = packed
-                if packed != reference or restored.read_bytes() != data:
-                    raise ValueError(f"incorrect round trip for {name}")
-                if i:
-                    stats["compress"].append(enc)
-                    stats["decompress"].append(dec)
-            for action, rows in stats.items():
-                wall, cpu, rss = map(median, zip(*rows))
-                print(f"{name:10} {100 * len(reference) / len(data):8.3f}   {action:10} "
-                      f"{wall:9.2f} {args.mib * 1000 / wall:9.2f} {cpu:9.2f} {rss:9.2f}", flush=True)
+            if not args.case or args.case == name:
+                benchmark(exe, work, args, name, data)
+                if args.case:
+                    break
 
 
 if __name__ == "__main__":

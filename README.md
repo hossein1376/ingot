@@ -116,7 +116,7 @@ interfaces, constants and ownership for all currently recognized targets. Its
 LLVM 22 back end builds native M4 programs with closures, `&dyn`, error returns,
 atomics and scoped tasks. The [roadmap](ROADMAP.md) tracks outstanding work.
 
-The [task scheduler](docs/std/sched.md) runs on one thread. Tasks can park on
+The [task scheduler](docs/std/sched.md) uses one dispatcher. Tasks can park on
 channels, contended mutexes, joins, timers, scope exit, TCP operations and
 [positional file reads](docs/std/sched.md#positional-file-reads). `select` can
 wait for channel receives, task completion and timers. `par for` supports ranges, slices
@@ -595,6 +595,21 @@ target/iserve --file README.md --bind 127.0.0.1:8080 --connections 1
 # Second terminal
 target/release/ingot build examples/ifetch -o target/ifetch
 target/ifetch 127.0.0.1:8080 /file
+```
+
+The [`ipack` CLI](packages/ipack/README.md#command-line) compresses and
+decompresses independent 256 KiB blocks. The default scalar mode accepts
+files or stdin. The [ordered pipeline](packages/ipack/README.md#ordered-pipeline)
+uses positional reads and optional CPU workers for regular files.
+See the [benchmark](packages/ipack/README.md#benchmark) for worker scaling.
+
+```sh
+target/release/ingot build examples/ipack -o target/ipack
+target/ipack compress --mode pipeline --workers 4 --stats README.md > target/readme.ipk
+target/ipack decompress target/readme.ipk > target/readme.out
+cmp README.md target/readme.out
+target/release/ingot test packages/ipack
+target/release/ingot test examples/ipack
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

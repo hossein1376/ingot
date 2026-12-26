@@ -1,4 +1,0 @@
-name = "ipack_scalar"
-
-[deps]
-ipack = { path = "../../../../../packages/ipack" }

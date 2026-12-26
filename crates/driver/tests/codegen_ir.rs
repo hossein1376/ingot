@@ -156,11 +156,11 @@ fn only_small_transitively_nonparking_direct_spawns_reach_the_service() {
     assert!(!ordinary.contains(".task_spawn_pool\"("));
 
     // A realistic multi-helper codec keeps I/O on the dispatcher.
-    let pipeline = ir_at(&driver.join("tests/data/ipack_pipeline"));
-    let transform = function_of(&pipeline, "transform");
+    let pipeline = ir_at(&driver.join("../../examples/ipack"));
+    let transform = function_of(&pipeline, "pipeline.transform");
     assert_eq!(transform.matches(".task_spawn_pool\"(").count(), 2);
     assert_eq!(
-        function_of(&pipeline, "run")
+        function_of(&pipeline, "pipeline.run")
             .matches(".task_spawn\"(")
             .count(),
         1

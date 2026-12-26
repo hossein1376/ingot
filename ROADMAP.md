@@ -1076,6 +1076,16 @@ cover overlap, queue saturation, cancellation, stack limits, seeded
 replay, startup rollback and concurrent traps. The next scheduler step
 is parallelism for tasks that can park.
 
+## `ipack` phase 4. Standalone CLI and worker scaling
+
+The [CLI](packages/ipack/README.md#command-line) accepts files and
+scalar stdin. Its [benchmark](packages/ipack/README.md#benchmark)
+checks canonical bytes and round trips outside the timer. With 12
+CPU helpers, 32 MiB mixed compression took 24.50 ms versus 124.26 ms
+scalar. Peak RSS remained 14.41 MiB at 128 MiB with the same 16-job
+window. Scalar mode stays the default. Decoding 32 MiB of verbatim
+pseudorandom blocks took 8.17 ms scalar and 14.26 ms with 12 helpers.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
@@ -1130,7 +1140,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 | Area | What remains |
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
-| Runtime (R4) | Worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
+| Runtime (R4) | Parallel scheduling of tasks that can park and work stealing. See the [scheduler stages](docs/std/sched.md). |
 | Library (R5) | Finish §35 formatting, extend task-aware file operations beyond positional reads and extend [networking](docs/std/net.md) to IPv6 and UDP. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 
@@ -1173,11 +1183,11 @@ implemented.
 6. **B4–B5 in progress.** Native vector loads, masks, arithmetic and
    reductions work. Kernels run on `exec.seq`, `exec.simd` and `exec.par`. Explicit
    vector writes and indexed memory builtins remain open.
-7. **R3 in progress.** The [scheduler](docs/std/sched.md) runs tasks on separate
-   stacks on one worker. Channels, timers, `select` and cancellation can wake
-   parked tasks. Parallel kernels and eligible range and slice loops use
-   native workers. TCP operations use kqueue on macOS. General task
-   workers and task-aware file operations remain open.
+7. **R4 in progress.** The [scheduler](docs/std/sched.md) parks tasks on
+   one dispatcher. Channels, timers, `select` and cancellation can wake
+   parked tasks. Parallel kernels, eligible loops and reductions share
+   synchronous workers. Positional file reads and eligible compute tasks
+   have separate asynchronous pools. TCP operations use kqueue on macOS.
 8. **Tools.** Packages, workspaces, dependencies, `check`, `fix`, `fmt`, reports,
    cost analysis, queries and the language server work. The server implements a
    subset of the [tool protocol](docs/impl/tools.md). Open work includes line

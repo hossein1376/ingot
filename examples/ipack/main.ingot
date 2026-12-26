@@ -1,0 +1,340 @@
+import ipack.PackErr;
+import ipack.block_size;
+import ipack.compress;
+import ipack.decompress;
+import ipack.pipeline;
+import ipack.pipeline.Mode;
+import ipack.pipeline.PipelineErr;
+import ipack.table_size;
+import std.Env;
+import std.io.Reader;
+import std.mem.AllocErr;
+import std.mem.Arena;
+import std.mem.eq;
+import std.task;
+import std.text.parse_i64;
+
+copy struct Options {
+    operation: Mode,
+    path: []u8,
+    pipelined: bool,
+    jobs: i64,
+    workers: ?i64,
+    stats: bool,
+}
+
+fn positive(text: []u8, max: i64) -> ?i64 {
+    if text.len == 0 || text[0] == '+' || text[0] == '-' {
+        return .none;
+    }
+    let n = parse_i64(text) catch _ => { return .none; };
+    return if n > 0 && n <= max { .some(n) } else { .none };
+}
+
+fn options(args: [][]u8) -> ?Options from args {
+    if args.len < 3 {
+        return .none;
+    }
+    let operation = if eq(args[1], "compress") {
+        Mode.compress
+    } else if eq(args[1], "decompress") {
+        Mode.decompress
+    } else {
+        return .none;
+    };
+    var pipelined = false;
+    var seen_mode = false;
+    var stats = false;
+    var workers: ?i64 = .none;
+    var jobs: ?i64 = .none;
+    var i: i64 = 2;
+    while i < args.len {
+        let arg = args[i];
+        if arg.len <= 1 || arg[0] != '-' {
+            break;
+        }
+        i += 1;
+        if eq(arg, "--") {
+            break;
+        }
+        if eq(arg, "--stats") && !stats {
+            stats = true;
+            continue;
+        }
+        if i == args.len {
+            return .none;
+        }
+        let value = args[i];
+        i += 1;
+        if eq(arg, "--mode") && !seen_mode {
+            seen_mode = true;
+            pipelined = eq(value, "pipeline");
+            if !pipelined && !eq(value, "scalar") {
+                return .none;
+            }
+        } else if eq(arg, "--workers") && (workers orelse 0) == 0 {
+            workers = .some(positive(value, 16) orelse { return .none; });
+        } else if eq(arg, "--jobs") && (jobs orelse 0) == 0 {
+            jobs = .some(positive(value, 64) orelse { return .none; });
+        } else {
+            return .none;
+        }
+    }
+    if args.len - i != 1 || args[i].len == 0 {
+        return .none;
+    }
+    let path = args[i];
+    if pipelined && eq(path, "-") {
+        return .none;
+    }
+    if !pipelined
+        && (stats || (workers orelse 0) != 0 || (jobs orelse 0) != 0) {
+        return .none;
+    }
+    return .some(Options.{
+        operation: operation,
+        path: path,
+        pipelined: pipelined,
+        jobs: jobs orelse 16,
+        workers: workers,
+        stats: stats,
+    });
+}
+
+copy enum Failure {
+    open,
+    close,
+    stats,
+    alloc: from AllocErr,
+    scalar: from PackErr,
+    pipeline: from PipelineErr,
+}
+
+fn scalar(env: &Env, input: &Reader, operation: Mode) -> void ! Failure {
+    let entries = if operation == .compress { table_size } else { 0 };
+    let arena = try Arena.init(env.vm, 2 * block_size + entries * @sizeof(u32));
+    defer { arena.deinit(); }
+    let zero: u8 = 0;
+    let raw = try arena.alloc_slice(block_size, zero);
+    let stored = try arena.alloc_slice(block_size, zero);
+    if operation == .compress {
+        let empty: u32 = 0;
+        let table = try arena.alloc_slice(entries, empty);
+        try compress(input, env.stdout, raw, stored, table);
+    } else {
+        try decompress(input, env.stdout, raw, stored);
+    }
+}
+
+fn run(env: &Env, opts: Options) -> void ! Failure {
+    if opts.pipelined {
+        if let .some(n) = opts.workers {
+            if !task.set_workers(n) {
+                fail .pipeline(.invalid_jobs);
+            }
+        }
+        let file = env.fs.open_read_at(opts.path) catch _ => { fail .open; };
+        let result = pipeline.run(
+            &file,
+            env.stdout,
+            env.heap,
+            opts.operation,
+            opts.jobs,
+        );
+        var closed = true;
+        file.close() catch _ => { closed = false; };
+        let stats = try result;
+        if !closed {
+            fail .close;
+        }
+        if opts.stats {
+            @format(
+                env.stderr,
+                "blocks={} peak_live={} peak_reorder={}\n",
+                stats.blocks,
+                stats.peak_live,
+                stats.peak_reorder,
+            ) catch _ => { fail .stats; };
+        }
+    } else if eq(opts.path, "-") {
+        try scalar(env, env.stdin, opts.operation);
+    } else {
+        let file = env.fs.open(opts.path) catch _ => { fail .open; };
+        let result = scalar(env, file.reader(), opts.operation);
+        var closed = true;
+        file.close() catch _ => { closed = false; };
+        _ = try result;
+        if !closed {
+            fail .close;
+        }
+    }
+}
+
+fn usage(env: &Env) -> u8 {
+    env.stderr.write_all(
+        "usage: ipack compress|decompress [--mode scalar|pipeline] [--workers N] [--jobs N] [--stats] [--] FILE\n",
+    ) catch _ => {};
+    return 4;
+}
+
+fn report(env: &Env, e: Failure) -> u8 {
+    let (status, message) = match e {
+        .scalar(.invalid) | .pipeline(.invalid) => (2, "invalid IPK1 stream"),
+        .alloc(_) | .scalar(.no_space) | .pipeline(.alloc(_)) => (
+            3,
+            "allocation failed",
+        ),
+        .pipeline(.invalid_jobs) => { return usage(env); }
+        .scalar(.write(_)) | .pipeline(.write(_)) => (
+            5,
+            "failed to write stdout",
+        ),
+        .scalar(.same_file) | .pipeline(.same_file) => (
+            5,
+            "input and output are the same file",
+        ),
+        .scalar(.read(_)) | .pipeline(.read(_)) => (6, "failed to read input"),
+        .stats => (5, "failed to write stats"),
+        .open => (6, "failed to open input"),
+        .close => (6, "failed to close input"),
+        .pipeline(.canceled) => (6, "canceled"),
+    };
+    @format(env.stderr, "ipack: {}\n", message) catch _ => {};
+    return @narrow(u8, status);
+}
+
+pub fn main(env: &Env) -> u8 {
+    let opts = options(env.args) orelse { return usage(env); };
+    run(env, opts) catch e => { return report(env, e); };
+    return 0;
+}
+
+test "scalar defaults, explicit mode and end of options" {
+    let args = [3][]u8.{ "ipack", "compress", "-" };
+    let defaults = options(&args[..]) orelse @panic("stdin");
+    @assert(defaults.operation == .compress && !defaults.pipelined);
+    @assert(eq(defaults.path, "-") && !defaults.stats);
+    let named = [6][]u8.{
+        "ipack",
+        "decompress",
+        "--mode",
+        "scalar",
+        "--",
+        "--stats",
+    };
+    let opts = options(&named[..]) orelse @panic("dash path");
+    @assert(opts.operation == .decompress && !opts.pipelined);
+    @assert(eq(opts.path, "--stats") && !opts.stats);
+    for arg in [5][]u8.{ "", "--", "--stats", "-f", "--unknown" } {
+        let bad = [3][]u8.{ "ipack", "compress", arg };
+        if let .some(_) = options(&bad[..]) {
+            @panic("missing file or invalid option");
+        }
+    }
+}
+
+test "pipeline defaults and explicit limits independent of option order" {
+    let args = [5][]u8.{ "ipack", "compress", "--mode", "pipeline", "input" };
+    let defaults = options(&args[..]) orelse @panic("pipeline");
+    @assert(defaults.pipelined && defaults.jobs == 16 && !defaults.stats);
+    @assert((defaults.workers orelse 0) == 0);
+    let full = [11][]u8.{
+        "ipack",
+        "decompress",
+        "--stats",
+        "--jobs",
+        "64",
+        "--workers",
+        "016",
+        "--mode",
+        "pipeline",
+        "--",
+        "-in",
+    };
+    let opts = options(&full[..]) orelse @panic("full configuration");
+    @assert(opts.pipelined && opts.operation == .decompress && opts.stats);
+    @assert(opts.jobs == 64 && (opts.workers orelse 0) == 16);
+    @assert(eq(opts.path, "-in"));
+    for bad in [8][]u8.{
+        "0",
+        "-1",
+        "+1",
+        "1x",
+        " 1",
+        "",
+        "9223372036854775808",
+        "65",
+    } {
+        let widths = [7][]u8.{
+            "ipack",
+            "compress",
+            "--mode",
+            "pipeline",
+            "--jobs",
+            bad,
+            "input",
+        };
+        if let .some(_) = options(&widths[..]) {
+            @panic("invalid job count");
+        }
+    }
+}
+
+fn reject(args: [][]u8) {
+    if let .some(_) = options(args) {
+        @panic("invalid command accepted");
+    }
+}
+
+test "invalid commands, scalar conflicts and duplicate options" {
+    let args = [3][]u8.{ "ipack", "noop", "x" };
+    for n in 0..4 {
+        reject(&args[..n]);
+    }
+    for pair in [5]([]u8, []u8).{
+        ("a", "b"),
+        ("a", "--stats"),
+        ("--stats", "a"),
+        ("--mode", "pipeline"),
+        ("--workers", "1"),
+    } {
+        let cmd = [4][]u8.{ "ipack", "compress", pair.0, pair.1 };
+        reject(&cmd[..]);
+    }
+    let dash = [5][]u8.{ "ipack", "compress", "--mode", "pipeline", "-" };
+    reject(&dash[..]);
+    for pair in [5]([]u8, []u8).{
+        ("--mode", "bad"),
+        ("--mode", "scalar"),
+        ("--stats", "--stats"),
+        ("--workers", "17"),
+        ("--jobs", "0"),
+    } {
+        let cmd = [7][]u8.{
+            "ipack",
+            "compress",
+            "--mode",
+            "pipeline",
+            pair.0,
+            pair.1,
+            "a",
+        };
+        reject(&cmd[..]);
+    }
+    for flag in [2][]u8.{ "--jobs", "--workers" } {
+        let scalar_args = [5][]u8.{ "ipack", "compress", flag, "1", "a" };
+        reject(&scalar_args[..]);
+        let duplicate = [9][]u8.{
+            "ipack",
+            "compress",
+            "--mode",
+            "pipeline",
+            flag,
+            "1",
+            flag,
+            "2",
+            "a",
+        };
+        reject(&duplicate[..]);
+    }
+}

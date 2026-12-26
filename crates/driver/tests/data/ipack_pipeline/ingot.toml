@@ -1,4 +1,0 @@
-name = "ipack_pipeline"
-
-[deps]
-ipack = { path = "../../../../../packages/ipack" }
