@@ -6,6 +6,8 @@
 import std.fs.CreateErr;
 import std.fs.OpenErr;
 import std.io.ReadErr;
+import std.net.Ipv4Addr;
+import std.net.NetErr;
 import std.sync;
 
 extern "c" {
@@ -945,4 +947,173 @@ pub(pkg) fn os_main_thread() -> bool {
     unsafe("pthread_main_np takes no arguments and reports the calling thread") {
         return pthread_main_np() == 1;
     }
+}
+
+// Darwin IPv4 TCP. sys/socket.h, netinet/in.h and sys/fcntl.h.
+// sockaddr_in has a leading byte length and network-order port/address.
+copy struct SockAddr align(4) {
+    len: u8,
+    family: u8,
+    port: [2]u8,
+    ip: [4]u8,
+    zero: [8]u8,
+}
+
+const af_inet: i32 = 2;
+const sock_stream: i32 = 1;
+const sol_socket: i32 = 0xffff;
+const so_nosigpipe: i32 = 0x1022;
+const somaxconn: i32 = 128;
+const f_setfd: i32 = 2;
+const fd_cloexec: i32 = 1;
+const f_getfl: i32 = 3;
+const f_setfl: i32 = 4;
+const would_block: i32 = 35;
+
+extern "c" {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
+    fn bind(fd: i32, addr: *SockAddr, len: u32) -> i32;
+    fn listen(fd: i32, backlog: i32) -> i32;
+    fn getsockname(fd: i32, addr: *mut SockAddr, len: *mut u32) -> i32;
+    fn accept(fd: i32, addr: *mut SockAddr, len: *mut u32) -> i32;
+    fn setsockopt(fd: i32, level: i32, opt: i32, value: *i32, len: u32) -> i32;
+}
+
+fn socket_address(addr: Ipv4Addr) -> SockAddr {
+    return SockAddr.{
+        len: 16,
+        family: @narrow(u8, af_inet),
+        port: [2]u8.{ @wrap(u8, addr.port >> 8), @wrap(u8, addr.port) },
+        ip: addr.ip,
+        zero: @zero,
+    };
+}
+
+fn bound_address(addr: SockAddr) -> Ipv4Addr {
+    return Ipv4Addr.{
+        ip: addr.ip,
+        port: ((addr.port[0] as u16) << 8) | (addr.port[1] as u16),
+    };
+}
+
+// EPERM/EACCES, EADDRINUSE, EPIPE/ECONNABORTED/ECONNRESET.
+fn socket_error(err: i32) -> NetErr {
+    match err {
+        1 | 13 => { return .denied; }
+        48 => { return .address_in_use; }
+        32 | 53 | 54 => { return .reset; }
+        else => { return .failed; }
+    }
+}
+
+// macOS lacks accept4. Set the required flags explicitly for both
+// listeners and accepted sockets, before publishing the handle.
+fn socket_descriptor(raw: i32) -> i32 ! NetErr {
+    let fd = file_descriptor(raw) catch _ => { fail .failed; };
+    errdefer { _ = os_close(fd); }
+    unsafe("we exclusively own this newly opened socket and preserve its status flags") {
+        loop {
+            let flags = fcntl(fd, f_getfl);
+            if flags >= 0
+                && fcntl(fd, f_setfd, fd_cloexec) == 0
+                && fcntl(fd, f_setfl, flags | o_nonblock) == 0 {
+                return fd;
+            }
+            let err = __error().*;
+            if err != eintr {
+                fail socket_error(err);
+            }
+        }
+    }
+}
+
+pub(pkg) fn os_tcp_listen(addr: Ipv4Addr) -> (i32, Ipv4Addr) ! NetErr {
+    var address = socket_address(addr);
+    var len: u32 = 16;
+    unsafe("Darwin sockaddr_in is 16 bytes, aligned to 4, and remains live for each synchronous call") {
+        let raw = socket(af_inet, sock_stream, 0);
+        if raw < 0 {
+            fail socket_error(__error().*);
+        }
+        let fd = try socket_descriptor(raw);
+        errdefer { _ = os_close(fd); }
+        if bind(fd, &address as *SockAddr, len) != 0
+            || listen(fd, somaxconn) != 0
+            || getsockname(
+                fd,
+                &mut address as *mut SockAddr,
+                &mut len as *mut u32,
+            )
+                != 0 {
+            fail socket_error(__error().*);
+        }
+        if len != 16 || address.family as i32 != af_inet {
+            fail .failed;
+        }
+        return (fd, bound_address(address));
+    }
+}
+
+pub(pkg) fn os_tcp_accept(listener: i32) -> ?i32 ! NetErr {
+    unsafe("the nonblocking listener stays open, no peer address is requested, and setsockopt copies the option") {
+        loop {
+            let raw = accept(
+                listener,
+                @wrap(u64, 0) as *mut SockAddr,
+                @wrap(u64, 0) as *mut u32,
+            );
+            if raw >= 0 {
+                let fd = try socket_descriptor(raw);
+                errdefer { _ = os_close(fd); }
+                let on: i32 = 1;
+                if setsockopt(fd, sol_socket, so_nosigpipe, &on as *i32, 4)
+                    != 0 {
+                    fail socket_error(__error().*);
+                }
+                return .some(fd);
+            }
+            let err = __error().*;
+            if err == would_block {
+                return .none;
+            }
+            if err != eintr {
+                fail socket_error(err);
+            }
+        }
+    }
+}
+
+// The byte I/O wrappers already bound the count and retry EINTR.
+// Inspect errno only after a failed operation, before another OS call.
+fn socket_progress(n: i64) -> ?i64 ! NetErr {
+    if n >= 0 {
+        return .some(n);
+    }
+    let err = unsafe("read this thread's errno") { __error().* };
+    if err == would_block {
+        return .none;
+    }
+    fail socket_error(err);
+}
+
+pub(pkg) fn os_tcp_read(fd: i32, buf: []mut u8) -> ?i64 ! NetErr {
+    return try socket_progress(os_read_bytes(fd, buf));
+}
+
+pub(pkg) fn os_tcp_write(fd: i32, buf: []u8) -> ?i64 ! NetErr {
+    let n = os_write_bytes(fd, buf);
+    if n == 0 {
+        fail .failed;
+    }
+    return try socket_progress(n);
+}
+
+test "Darwin sockaddr_in layout and network byte order" {
+    @assert(@sizeof(SockAddr) == 16 && @alignof(SockAddr) == 4);
+    let addr = socket_address(Ipv4Addr.loopback(0x80ff));
+    @assert(addr.len == 16 && addr.family == 2);
+    let bytes = @bits([16]u8, addr);
+    @assert(bytes[2] == 0x80 && bytes[3] == 0xff);
+    @assert(bytes[4] == 127 && bytes[7] == 1);
+    @assert(bound_address(addr).port == 0x80ff);
 }

@@ -167,8 +167,8 @@ subranges and reuses their parents after the last child access.
 overlapping swaps, a local escaping through one half and retained loans.
 
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **850 cases**.
-The determinism check runs `ingot check --json` three times on 807 entries,
+all **853 cases**.
+The determinism check runs `ingot check --json` three times on 810 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -255,7 +255,7 @@ expects `accept`.
 
 ## What is covered
 
-The 850 cases comprise 176 `accept`, 476 `reject`, 132 `run`, 6 `trap` and 60 `cost`.
+The 853 cases comprise 177 `accept`, 478 `reject`, 132 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

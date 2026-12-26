@@ -1,0 +1,71 @@
+import std.Env;
+import std.net.Ipv4Addr;
+import std.net.NetErr;
+import std.net.TcpListener;
+import std.net.TcpStream;
+import std.task;
+
+fn echo(stream: &TcpStream) -> void ! NetErr {
+    var buf: [8192]u8 = @zero;
+    @assert((try stream.try_read(&mut buf[..0]) orelse -1) == 0);
+    @assert((try stream.try_write("") orelse -1) == 0);
+    loop {
+        let n = try stream.try_read(&mut buf[..]) orelse {
+            task.yield();
+            continue;
+        };
+        if n == 0 {
+            return;
+        }
+        var pos: i64 = 0;
+        while pos < n {
+            // Deliberately split larger reads. Advance by the count the
+            // socket accepted, even if the write was shorter still.
+            let end = if n - pos > 257 { pos + 257 } else { n };
+            let sent = try stream.try_write(&buf[pos..end]) orelse {
+                task.yield();
+                continue;
+            };
+            pos += sent;
+        }
+    }
+}
+
+fn session(stream: TcpStream) -> void ! NetErr {
+    {
+        errdefer {
+            stream.close() catch _ => {};
+        }
+        try echo(&stream);
+    }
+    try stream.close();
+}
+
+fn serve(env: &Env, listener: &TcpListener) -> void ! NetErr {
+    @format(env.stdout, "{}\n", listener.local_addr().port) catch _ => {
+        fail .failed;
+    };
+    for _ in 0..2 {
+        loop {
+            let stream = try listener.try_accept() orelse {
+                task.yield();
+                continue;
+            };
+            scope s {
+                let worker = spawn session(stream) in s;
+                try worker.join();
+            }
+            break;
+        }
+    }
+}
+
+pub fn main(env: &Env) -> u8 {
+    let listener = env.net.listen(Ipv4Addr.loopback(0)) catch _ => {
+        return 1;
+    };
+    var status: u8 = 0;
+    serve(env, &listener) catch _ => { status = 2; };
+    listener.close() catch _ => { return 3; };
+    return status;
+}

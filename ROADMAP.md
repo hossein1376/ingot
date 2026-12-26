@@ -929,6 +929,14 @@ text the default reduction counted 3.86× faster than scalar with four
 workers and 7.05× faster with twelve. End-to-end speedups were 2.66×
 and 3.48×. On 1 MiB four workers counted faster than twelve.
 
+## `iechod` phase 1. Linear TCP handles
+
+[`std.net`](docs/std/net.md) accepts IPv4 connections with nonblocking
+operations. A listener or stream can move into one task. The [checker
+cases](conformance/ownership/tcp_handles.ingot) require consumption even
+on error paths. A [sequential echo program](crates/driver/tests/data/tcp_echo/main.ingot)
+handles two connections on a kernel-selected loopback port.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

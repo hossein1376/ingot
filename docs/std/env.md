@@ -65,6 +65,9 @@ using the process's path resolution.
 `@test_env().env.fs` resolves paths relative to the test directory and
 rejects absolute paths, parent components and symlinks.
 
+`env.net` opens [TCP listeners](net.md). In tests the capability
+rejects binds outside the IPv4 loopback range before calling the OS.
+
 `gpu` is `.none` on a machine with no usable device. `env.heap` and `env.vm` are `Copy`
 capabilities; copying one does not give new authority, it is the same allocator or
 reservation authority.

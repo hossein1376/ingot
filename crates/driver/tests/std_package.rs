@@ -105,7 +105,7 @@ fn capability_types_have_no_public_field() {
         ("main.ingot", &["Vars"][..]),
         ("mem.ingot", &["Heap", "Vm"]),
         ("fs.ingot", &["Fs", "File", "Dir", "WriteFile"]),
-        ("net.ingot", &["Net"]),
+        ("net.ingot", &["Net", "TcpListener", "TcpStream"]),
         ("time.ingot", &["Clock", "Instant", "Duration"]),
         ("testing.ingot", &["ManualClock"]),
         ("rand.ingot", &["Rand"]),
@@ -214,6 +214,15 @@ fn capability_constructors_are_package_private() {
                     | (Some("File"), "read" | "reader" | "close")
                     | (Some("WriteFile"), "writer" | "truncate_regular" | "close")
                     | (Some("Dir"), "next" | "open_node" | "close") => f.mods.public,
+                    _ => !f.mods.pkg && !f.mods.public,
+                }
+            } else if file == "net.ingot" {
+                match (owner, f.name.as_str()) {
+                    (Some("Net"), "init") => internal,
+                    (Some("Net"), "listen")
+                    | (Some("Ipv4Addr"), "loopback")
+                    | (Some("TcpListener"), "local_addr" | "try_accept" | "close")
+                    | (Some("TcpStream"), "try_read" | "try_write" | "close") => f.mods.public,
                     _ => !f.mods.pkg && !f.mods.public,
                 }
             } else if file == "io.ingot" {

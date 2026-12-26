@@ -20,10 +20,11 @@ dispatch and reductions, [parallel SIMD kernels](docs/impl/kernels.md#parallel-d
 [worker-backed `par for`](docs/std/rt.md#indexed-worker-batches),
 `std.par.Split` and deterministic `map_reduce`. The M4
 [scheduler](docs/std/sched.md) parks tasks on one worker. The
-[conformance passing list](conformance/README.md) contains all 850 cases.
+[conformance passing list](conformance/README.md) contains all 853 cases.
 The M4 runtime supports [standard input](docs/std/plan.md#standard-input),
 [standard output and formatting](docs/std/plan.md#standard-output-and-formatting),
-[files and directories](docs/std/fs.md), text conversions and hashing.
+[files and directories](docs/std/fs.md), [IPv4 TCP listeners and streams](docs/std/net.md),
+text conversions and hashing.
 
 These are the initial profiles. The [target specification](docs/04-hardware.md#24-targets)
 now calls for broader platform support, including portable CPU profiles and

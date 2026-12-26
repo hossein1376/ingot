@@ -1,0 +1,36 @@
+//! expect: reject
+//! section: 10, 11, 20, 35
+
+import std.net.NetErr;
+import std.net.TcpListener;
+import std.net.TcpStream;
+
+fn leak_listener(listener: TcpListener) {} //~ E1003
+
+fn leak_on_error(stream: TcpStream) -> void ! NetErr { //~ E1003
+    _ = try stream.try_write("bytes");
+    stream.close() catch _ => {};
+}
+
+fn double_close(stream: TcpStream) {
+    stream.close() catch _ => {};
+    stream.close() catch _ => {}; //~ E1001
+}
+
+fn retry_close(listener: TcpListener) {
+    listener.close() catch _ => {
+        listener.close() catch _ => {}; //~ E1001
+    };
+}
+
+fn use_closed(stream: TcpStream) -> void ! NetErr {
+    try stream.close();
+    _ = try stream.try_write("bytes"); //~ E1001
+}
+
+fn share[T: Sync](v: &T) {}
+
+fn alias(listener: &TcpListener, stream: &TcpStream) {
+    share(listener); //~ E0801
+    share(stream); //~ E0801
+}

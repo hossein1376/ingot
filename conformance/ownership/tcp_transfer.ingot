@@ -1,0 +1,24 @@
+//! expect: accept
+//! section: 10, 18, 20, 35
+
+import std.net.NetErr;
+import std.net.TcpListener;
+import std.net.TcpStream;
+
+fn session(stream: TcpStream) {
+    defer {
+        stream.close() catch _ => {};
+    }
+    _ = stream.try_write("hello") catch _ => { return; };
+}
+
+fn accept_one(listener: TcpListener) -> void ! NetErr {
+    defer {
+        listener.close() catch _ => {};
+    }
+    if let .some(stream) = try listener.try_accept() {
+        scope s {
+            spawn session(stream) in s;
+        }
+    }
+}

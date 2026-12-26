@@ -1,0 +1,49 @@
+# TCP listeners and streams
+
+The [network capability](../../std/net.ingot) in [`Env`](env.md)
+opens IPv4 TCP listeners. A normal process supplies the address
+explicitly. [Test environments](env.md) allow only loopback (127/8),
+including when the process has other interfaces. The public API has
+no platform descriptor types.
+
+## Opening and closing
+
+`Ipv4Addr` holds four IP octets in address order and a numeric `u16`
+port. `Ipv4Addr.loopback(port)` selects 127.0.0.1. Pass port zero to
+ask the OS to choose a port, then use `listener.local_addr()` to find
+the bound address.
+
+```ingot
+let listener = try env.net.listen(Ipv4Addr.loopback(0));
+defer {
+    listener.close() catch _ => {};
+}
+let port = listener.local_addr().port;
+```
+
+Both `TcpListener` and `TcpStream` are linear. Each successful accept
+creates a separate stream that remains valid independently of its
+listener. Move a handle into one task or transfer it to another owner.
+The checker rejects sharing a handle between tasks. Calling `close`
+consumes the handle even on error. Retrying a failed close could affect
+a different socket after descriptor reuse.
+
+The [transfer case](../../conformance/ownership/tcp_transfer.ingot)
+moves a stream into a scoped task. The [negative cases](../../conformance/ownership/tcp_handles.ingot)
+cover leaks, double close, use after close and sharing.
+
+## Nonblocking operations
+
+| Operation | Successful result |
+| --- | --- |
+| `listener.try_accept()` | `.some(stream)` or `.none` when no peer is ready |
+| `stream.try_read(buf)` | `.some(n)` bytes placed in the prefix of `buf`, or `.none` when reading would block |
+| `stream.try_write(bytes)` | `.some(n)` bytes accepted from the prefix, or `.none` when writing would block |
+
+An empty buffer returns `.some(0)`. For a nonempty read, `.some(0)`
+means the peer has finished sending. Both reads and writes can make
+short progress. Advance by the returned count and retry only the
+remaining bytes. A failure leaves the borrowed handle with its owner.
+
+The [sequential fixture](../../crates/driver/tests/data/tcp_echo/main.ingot)
+exercises the low-level operations against a real loopback client.

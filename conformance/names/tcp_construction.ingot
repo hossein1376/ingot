@@ -1,0 +1,22 @@
+//! expect: reject
+//! section: 4.2, 10, 35
+
+import std.net.Net;
+import std.net.TcpListener;
+import std.net.TcpStream;
+
+fn make_capability() -> Net {
+    return @zero; //~ E0315
+}
+
+fn make_listener() -> TcpListener {
+    return @zero; //~ E0315
+}
+
+fn make_stream() -> TcpStream {
+    return @zero; //~ E0315
+}
+
+fn take_fd(stream: TcpStream) {
+    let TcpStream.{ .. } = stream; //~ E0307
+}

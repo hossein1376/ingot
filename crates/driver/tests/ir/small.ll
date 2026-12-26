@@ -10,7 +10,7 @@ target triple = "arm64-apple-macosx14.0.0"
 %t6 = type {}
 %t8 = type { i8, [3 x i8], [0 x i32], [4 x i8] }
 %t7 = type { %t8, [0 x i32] }
-%t9 = type {}
+%t9 = type { i1 }
 %t10 = type {}
 %t11 = type {}
 %t13 = type [0 x ptr]
@@ -1271,8 +1271,10 @@ bb0:
   store [16 x i8] zeroinitializer, ptr %l13
   %l14 = alloca [16 x i8], align 8
   store [16 x i8] zeroinitializer, ptr %l14
-  %l15 = alloca %t9, align 1
-  %l16 = alloca %t9, align 1
+  %l15 = alloca [16 x i8], align 8
+  store [16 x i8] zeroinitializer, ptr %l15
+  %l16 = alloca [16 x i8], align 8
+  store [16 x i8] zeroinitializer, ptr %l16
   %l17 = alloca %t10, align 1
   %l18 = alloca %t10, align 1
   %l19 = alloca %t11, align 1
@@ -1357,7 +1359,7 @@ bb5:
 bb6:
   %tmp13 = load %t7, ptr %l13
   store %t7 %tmp13, ptr %l14
-  %tmp14 = call %t9 @"_I3:std7:std.net18:std.net.Net[].init13:std.net.Net[]"()
+  %tmp14 = call %t9 @"_I3:std7:std.net18:std.net.Net[].init13:std.net.Net[]"(i1 false)
   store %t9 %tmp14, ptr %l15
   br label %bb7
 bb7:
@@ -2266,18 +2268,28 @@ bb0:
   ret %t5 %tmp3
 }
 
-define internal %t9 @"_I3:std7:std.net18:std.net.Net[].init13:std.net.Net[]"() nounwind #0 {
+define internal %t9 @"_I3:std7:std.net18:std.net.Net[].init13:std.net.Net[]"(i1 %arg0) nounwind #0 {
 bb0:
-  %tmp0 = alloca %t9, align 1
-  %l0 = alloca %t9, align 1
-  %l1 = alloca %t9, align 1
-  store %t9 zeroinitializer, ptr %tmp0
-  %tmp1 = load %t9, ptr %tmp0
-  store %t9 %tmp1, ptr %l0
-  %tmp2 = load %t9, ptr %l0
-  store %t9 %tmp2, ptr %l1
-  %tmp3 = load %t9, ptr %l1
-  ret %t9 %tmp3
+  %tmp1 = alloca %t9, align 1
+  %l0 = alloca i1, align 1
+  %l1 = alloca i1, align 1
+  %l2 = alloca [16 x i8], align 8
+  store [16 x i8] zeroinitializer, ptr %l2
+  %l3 = alloca [16 x i8], align 8
+  store [16 x i8] zeroinitializer, ptr %l3
+  store i1 %arg0, ptr %l0
+  %tmp0 = load i1, ptr %l0
+  store i1 %tmp0, ptr %l1
+  store %t9 zeroinitializer, ptr %tmp1
+  %tmp2 = load i1, ptr %l1
+  %tmp3 = getelementptr i8, ptr %tmp1, i64 0
+  store i1 %tmp2, ptr %tmp3
+  %tmp4 = load %t9, ptr %tmp1
+  store %t9 %tmp4, ptr %l2
+  %tmp5 = load %t9, ptr %l2
+  store %t9 %tmp5, ptr %l3
+  %tmp6 = load %t9, ptr %l3
+  ret %t9 %tmp6
 }
 
 define internal %t11 @"_I3:std8:std.rand20:std.rand.Rand[].init15:std.rand.Rand[]"() nounwind #0 {

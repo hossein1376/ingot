@@ -306,7 +306,7 @@ fn run_entry(argc: i32, argv: *mut *mut u8, entry: fn(&Env) -> i32) -> never {
     let heap = Heap.init();
     let vm = Vm.init();
     let fs = Fs.init();
-    let net = Net.init();
+    let net = Net.init(false);
     let clock = Clock.init();
     let rand = Rand.init();
     let stdin = Reader.init();
@@ -377,13 +377,14 @@ pub(pkg) fn test_start(env: &Env, tests: []fn(&testing.TestEnv) -> i32) -> i32 {
     }
     let dir = os_open(env.args[2], .none, true) catch _ => { return 2; };
     let fs = Fs.rooted(dir);
+    let net = Net.init(true);
     let own = Env.{
         args: env.args[0..1],
         vars: env.vars,
         heap: env.heap,
         vm: env.vm,
         fs: &fs,
-        net: env.net,
+        net: &net,
         clock: env.clock,
         rand: env.rand,
         stdin: env.stdin,

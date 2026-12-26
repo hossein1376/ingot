@@ -1,9 +1,112 @@
-// std.net (spec section 35). A capability type: no public field.
+// TCP over IPv4. Only the runtime can grant network access.
+import std.sync.Cell;
+import std.sys.macos;
 
-pub struct Net {}
+pub copy enum NetErr {
+    address_in_use,
+    denied,
+    reset,
+    failed,
+}
+
+/// Four address octets in presentation order and a host-order port.
+pub copy struct Ipv4Addr {
+    pub ip: [4]u8,
+    pub port: u16,
+}
+
+impl Ipv4Addr {
+    pub fn loopback(port: u16) -> Ipv4Addr {
+        return Ipv4Addr.{ ip: [4]u8.{ 127, 0, 0, 1 }, port: port };
+    }
+}
+
+pub struct Net {
+    loopback_only: bool,
+}
 
 impl Net {
-    pub(pkg) fn init() -> Net {
-        return Net.{};
+    pub(pkg) fn init(loopback_only: bool) -> Net {
+        return Net.{ loopback_only: loopback_only };
+    }
+
+    /// Bind a TCP listener. Port zero requests a fresh ephemeral port.
+    /// A TestEnv only permits addresses in 127.0.0.0/8.
+    pub fn listen(self: &Net, addr: Ipv4Addr) -> TcpListener ! NetErr {
+        if self.loopback_only && addr.ip[0] != 127 {
+            fail .denied;
+        }
+        let (fd, bound) = try macos.os_tcp_listen(addr);
+        return TcpListener.{ fd: fd, bound: bound, not_sync: [0]Cell[u8].{} };
+    }
+}
+
+/// A socket can move to another task, but can't be shared between tasks.
+pub linear struct TcpListener {
+    fd: i32,
+    bound: Ipv4Addr,
+    not_sync: [0]Cell[u8],
+}
+
+impl TcpListener {
+    pub fn local_addr(self: &TcpListener) -> Ipv4Addr {
+        return self.bound;
+    }
+
+    /// Accept one connection or return .none if none is waiting.
+    pub fn try_accept(self: &TcpListener) -> ?TcpStream ! NetErr {
+        let fd = try macos.os_tcp_accept(self.fd) orelse { return .none; };
+        return .some(TcpStream.{ fd: fd, not_sync: [0]Cell[u8].{} });
+    }
+
+    /// Closing consumes the listener even on failure.
+    pub fn close(self: TcpListener) -> void ! NetErr {
+        let TcpListener.{ fd, bound: _, not_sync: _ } = self;
+        if !macos.os_close(fd) {
+            fail .failed;
+        }
+    }
+}
+
+pub linear struct TcpStream {
+    fd: i32,
+    not_sync: [0]Cell[u8],
+}
+
+impl TcpStream {
+    /// Return .none if the read would block, .some(0) for an empty
+    /// request or EOF, or a positive count of bytes read into buf.
+    pub fn try_read(self: &TcpStream, buf: []mut u8) -> ?i64 ! NetErr {
+        if buf.len == 0 {
+            return .some(0);
+        }
+        return try macos.os_tcp_read(self.fd, buf);
+    }
+
+    /// Return .none if the write would block. Only an empty request can
+    /// return .some(0). A positive count can be short.
+    pub fn try_write(self: &TcpStream, buf: []u8) -> ?i64 ! NetErr {
+        if buf.len == 0 {
+            return .some(0);
+        }
+        return try macos.os_tcp_write(self.fd, buf);
+    }
+
+    /// Closing consumes the stream even on failure.
+    pub fn close(self: TcpStream) -> void ! NetErr {
+        let TcpStream.{ fd, not_sync: _ } = self;
+        if !macos.os_close(fd) {
+            fail .failed;
+        }
+    }
+}
+
+test "test network denies wildcard and non-loopback binds before opening a socket" {
+    let net = @test_env().env.net;
+    for ip in [2][4]u8.{ [4]u8.{ 0, 0, 0, 0 }, [4]u8.{ 192, 0, 2, 1 } } {
+        match net.listen(Ipv4Addr.{ ip: ip, port: 0 }) {
+            .err(.denied) => {}
+            else => { @panic("expected loopback confinement"); }
+        }
     }
 }

@@ -20,9 +20,8 @@ The following modules have implementations.
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
 | [io](../../std/io.ingot) | Synchronous streams through `Reader.read` and `Writer.write_all`, [copying](#stream-copy), [buffered line reading](#buffered-line-reading) and [buffered output](#buffered-output) |
 | [fs](fs.md) | Byte paths, linear files and directories, borrowed readers, writers and entry names, isolated test roots |
+| [net](net.md) | IPv4 TCP listeners, linear streams and nonblocking accept, read and write |
 | [time](time.md) | Durations, monotonic instants, waitable timers and a manually stepped test clock |
-
-Sockets remain open.
 
 ### Mutable slices
 
@@ -265,9 +264,8 @@ append. Public metadata queries and memory mapping remain open.
 The portable design keeps paths as `[]u8` and accepts `/` everywhere.
 Windows will convert at the OS boundary with WTF-8.
 
-**`std.net`.** TCP and UDP sockets, addresses and listeners. Needs `std.sys`, `std.io`,
-`std.mem` and `std.time`. `Net` is the capability in `Env`; the public address type is
-the same on all systems. No language gap.
+**`std.net`.** The [first TCP implementation](net.md) accepts IPv4
+connections through `env.net`. Outbound connections, IPv6 and UDP remain open.
 
 **`std.text`.** The [first conversions](text.md) work on byte slices and
 caller-owned strings. The [JSON package](../../packages/json/) uses them

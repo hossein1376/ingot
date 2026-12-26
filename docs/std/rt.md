@@ -522,6 +522,7 @@ The following are the OS layer, declared in `std.sys.rt.os` under `when`:
 | Declaration | Used by |
 |---|---|
 | `openat`, `fcntl`, `close` (macOS) | opening files and directories, creating output files, keeping descriptors above 2 and closing them |
+| `socket`, `bind`, `listen`, `getsockname`, `accept`, `setsockopt` (macOS) | [nonblocking IPv4 TCP](net.md), including ephemeral ports |
 | `fstatat`, `fstat` (macOS) | checking the kind of a path and the resulting descriptor during traversal |
 | `fdopendir`, `readdir`, `closedir` (macOS) | enumerating directory names and releasing the stream and its descriptor |
 | `read(fd: i32, buf: *mut u8, len: i64) -> i64` | standard input and files |
