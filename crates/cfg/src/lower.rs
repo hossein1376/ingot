@@ -4481,6 +4481,12 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             place = Self::apply_derefs(place, recv.derefs);
             let base_ty = self.strip_derefs(self.ty(base), recv.derefs);
             let value = match recv.mode {
+                ReceiverMode::Value
+                    if self.reborrow_arg(base_ty)
+                        && (recv.derefs != 0 || self.is_place_expr(base)) =>
+                {
+                    self.lend_arg(place, base_ty, self.span(base))
+                }
                 ReceiverMode::Value => {
                     let read = self.read_place(place, base_ty);
                     self.snapshot(read, base_ty, self.span(base))
@@ -4743,6 +4749,27 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         }
     }
 
+    fn reborrow_arg(&self, ty: TypeId) -> bool {
+        matches!(
+            self.kind(ty),
+            TyKind::Ref(Mutability::Mut, _) | TyKind::Slice(Mutability::Mut, _)
+        )
+    }
+
+    // §12: an exclusive borrow passed by value is lent, including in
+    // receiver position. It requires exclusivity at creation just like
+    // an explicit argument, unlike an automatic &mut receiver.
+    fn lend_arg(&mut self, place: Place, ty: TypeId, span: Span) -> Operand {
+        self.materialize(
+            Rvalue::Reborrow {
+                place,
+                two_phase: true,
+            },
+            ty,
+            span,
+        )
+    }
+
     fn lower_arg(&mut self, e: ExprId) -> Option<Operand> {
         let ty = self.ty(e);
         let span = self.span(e);
@@ -4757,19 +4784,10 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             self.arg_depth -= 1;
             return r;
         }
-        let reborrow = matches!(
-            self.kind(ty),
-            TyKind::Ref(Mutability::Mut, _) | TyKind::Slice(Mutability::Mut, _)
-        );
-        if reborrow && let Some(place) = self.expr_place(e) {
-            return Some(self.materialize(
-                Rvalue::Reborrow {
-                    place,
-                    two_phase: true,
-                },
-                ty,
-                span,
-            ));
+        if self.reborrow_arg(ty)
+            && let Some(place) = self.expr_place(e)
+        {
+            return Some(self.lend_arg(place, ty, span));
         }
         let op = self.lower_expr(e)?;
         Some(self.snapshot(op, ty, span))

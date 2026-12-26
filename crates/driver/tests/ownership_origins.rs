@@ -899,3 +899,63 @@ fn kept() -> i64 {
         &[],
     );
 }
+
+#[test]
+fn inferred_element_stores_do_not_make_scalar_referents_their_own_loan_holders() {
+    let start = "
+        fn probe() {
+            var a = 1;
+            var b = 2;
+            var refs = [2]&mut i64.{ &mut a, &mut b };
+            var xs = &mut refs[..];
+            let holder = &mut xs;
+            holder.swap(0, 1);
+        ";
+    expect(
+        "after_swap",
+        &format!("{start} @assert(a == 1 && b == 2); }}"),
+        &[],
+    );
+    expect(
+        "after_split",
+        &format!(
+            "{start}
+            let (left, right) = xs.split_at_mut(1);
+            @swap(&mut left[0], &mut right[0]);
+            var c = 3;
+            let old = @replace(&mut left[0], &mut c);
+            old.* = 4;
+            @assert(a == 4 && b == 2 && c == 3);
+        }}"
+        ),
+        &[],
+    );
+    for (name, src, assignment) in [
+        (
+            "live_element",
+            format!("{start} a = 3; @assert(holder[1].* == 1); }}"),
+            "a = 3;",
+        ),
+        (
+            "explicit_into_scalar",
+            "fn stash(slot: &mut i64, bytes: []u8 into slot) {}
+            fn caller() -> i64 {
+                var slot: i64 = 0;
+                var data: [2]u8 = @zero;
+                stash(&mut slot, &data[..]);
+                data[0] = 42;
+                return slot;
+            }"
+            .to_owned(),
+            "data[0] = 42;",
+        ),
+    ] {
+        let analysis = analyze_main(name, &src);
+        assert_reached_phase_8(&analysis);
+        assert!(analysis.not_implemented.is_empty());
+        assert_eq!(analysis.diagnostics.len(), 1);
+        let d = &analysis.diagnostics[0];
+        assert_eq!(d.code, "E1101");
+        assert_eq!(text_of(&analysis, &d.file, d.span), assignment);
+    }
+}

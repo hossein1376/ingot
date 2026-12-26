@@ -785,7 +785,7 @@ impl<'a> Cx<'a> {
                             .map(|(_, s)| s.clone())
                             .collect();
                         let others = union_all(&others);
-                        self.store_through(flow, f, &others);
+                        self.store_through(flow, f, &others, false);
                     }
                 }
                 all
@@ -1121,6 +1121,8 @@ impl<'a> Cx<'a> {
         Origin::Loan(id)
     }
 
+    /// Only @swap and @replace pass `strong = false`: these are inferred
+    /// transfers of slot values, even when the slot is a whole local.
     fn store_place(&mut self, flow: &mut OriginMap, place: &Place, set: &OriginSet, strong: bool) {
         if self.diverged {
             return;
@@ -1153,7 +1155,7 @@ impl<'a> Cx<'a> {
         }
         let origins = flow.get(&root).cloned().unwrap_or_default();
         let rest = after_first_deref(&steps);
-        self.widen(flow, &origins, &rest, &set, 0);
+        self.widen(flow, &origins, &rest, &set, 0, !strong);
     }
 
     /// `O(σ) ∪= set` through `S(op)`: the store a path with one dereference makes
@@ -1171,7 +1173,7 @@ impl<'a> Cx<'a> {
             return;
         }
         if matches!(op, Operand::Place(..)) {
-            self.store_through(flow, op, set);
+            self.store_through(flow, op, set, false);
             self.note_captured(set);
             return;
         }
@@ -1192,7 +1194,13 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn store_through(&mut self, flow: &mut OriginMap, op: &Operand, set: &OriginSet) {
+    fn store_through(
+        &mut self,
+        flow: &mut OriginMap,
+        op: &Operand,
+        set: &OriginSet,
+        type_param_flow: bool,
+    ) {
         let Operand::Place(place, _) = op else {
             return;
         };
@@ -1203,7 +1211,7 @@ impl<'a> Cx<'a> {
         steps.push(LoanStep::Deref);
         let origins = flow.get(&root).cloned().unwrap_or_default();
         let rest = after_first_deref(&steps);
-        self.widen(flow, &origins, &rest, set, 0);
+        self.widen(flow, &origins, &rest, set, 0, type_param_flow);
     }
 
     fn widen(
@@ -1213,6 +1221,7 @@ impl<'a> Cx<'a> {
         remaining: &[LoanStep],
         set: &OriginSet,
         depth: usize,
+        inferred: bool,
     ) {
         if self.diverged || set.is_empty() {
             return;
@@ -1239,9 +1248,30 @@ impl<'a> Cx<'a> {
                     let mut combined = loan.proj.clone();
                     combined.extend_from_slice(remaining);
                     if deref_count(&combined) == 0 {
+                        // A nested reborrow (§4.2) may include loans on scalars
+                        // reached through T, e.g. &mut i64. They protect the values
+                        // but cannot be slots for T in type-parameter flow or
+                        // @swap/@replace. Explicit `into` and captures still widen.
+                        if inferred
+                            && self.local_ty(loan.local).is_some_and(|ty| {
+                                matches!(
+                                    self.kind(ty),
+                                    TyKind::Int(_) | TyKind::Bool | TyKind::Float(_)
+                                )
+                            })
+                        {
+                            continue;
+                        }
                         union_into(flow, loan.local, set);
                     } else {
-                        self.store_steps(flow, loan.local, &combined, set, depth.saturating_add(1));
+                        self.store_steps(
+                            flow,
+                            loan.local,
+                            &combined,
+                            set,
+                            depth.saturating_add(1),
+                            inferred,
+                        );
                     }
                 }
                 Origin::Param(p) | Origin::Inner(p) | Origin::Scope(p) => {
@@ -1259,6 +1289,7 @@ impl<'a> Cx<'a> {
         steps: &[LoanStep],
         set: &OriginSet,
         depth: usize,
+        inferred: bool,
     ) {
         if self.diverged {
             return;
@@ -1280,7 +1311,14 @@ impl<'a> Cx<'a> {
         }
         let origins = flow.get(&local).cloned().unwrap_or_default();
         let rest = after_first_deref(steps);
-        self.widen(flow, &origins, &rest, set, depth.saturating_add(1));
+        self.widen(
+            flow,
+            &origins,
+            &rest,
+            set,
+            depth.saturating_add(1),
+            inferred,
+        );
     }
 
     fn killed_loans(&mut self, place: &Place) -> BTreeSet<u32> {
@@ -1704,7 +1742,7 @@ impl<'a> Cx<'a> {
                 // against `Self` when the argument is itself a scope parameter.
                 self.store_into_scope(flow, arg, set);
             } else {
-                self.store_through(flow, arg, set);
+                self.store_through(flow, arg, set, false);
             }
         }
         let type_params = self.callee_type_params(fn_ref);
@@ -1744,7 +1782,7 @@ impl<'a> Cx<'a> {
                     && mentions_any(&self.mentions(p.ty, *t))
                     && let Some(arg) = args.get(i)
                 {
-                    self.store_through(flow, arg, &u);
+                    self.store_through(flow, arg, &u, true);
                 }
             }
             u_of.push((*t, u));

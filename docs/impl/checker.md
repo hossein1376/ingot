@@ -258,6 +258,12 @@ For `dest = f(a_1, ..., a_n)`, after the arguments are evaluated. `A_i = S(a_i)`
    is not and may not be a view (no borrow, slice, `dyn` or type parameter at any
    depth), `U_T` is empty: a value of that type carries no origins, whatever the
    argument it was read out of (02-memory §13.3).
+   When following a chain of loans for this store or a builtin store in step 6,
+   skip a terminal local of integer, boolean or floating-point type. For example,
+   swapping two elements of `[]mut &mut i64` can move loans between the slots.
+   The integers they point to cannot themselves hold those loans. This exception
+   leaves the loans on those integers intact and does not apply to explicit
+   `into` contracts.
 3. **Result.** `S(dest)` is the union of:
    * for each `from p`: `A_p ∪ inner*(A_p)`;
    * for each `from p.*`: `inner(A_p)`;

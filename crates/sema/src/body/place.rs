@@ -189,10 +189,15 @@ impl Checker<'_, '_, '_> {
     /// An implicit exclusive argument reborrows the referent, just like
     /// `&mut p.*`. A shared borrow earlier on the path still restricts it.
     pub(crate) fn check_reborrow(&mut self, arg: ExprId) {
+        self.check_reborrow_at(arg, 0, self.ty_of(arg));
+    }
+
+    /// Value receivers follow the same rule, after automatic dereferences.
+    pub(crate) fn check_reborrow_at(&mut self, arg: ExprId, derefs: u32, ty: TypeId) {
         if matches!(
-            self.cx.d.types.kind(self.ty_of(arg)),
+            self.cx.d.types.kind(ty),
             TyKind::Ref(Mutability::Mut, _) | TyKind::Slice(Mutability::Mut, _)
-        ) && let Some(place) = self.place(arg)
+        ) && let Some(place) = self.receiver_place(arg, derefs)
         {
             let referent = Self::through(Some(place), Mutability::Mut);
             self.require_mutable(arg, Some(referent), Use::BorrowMut);

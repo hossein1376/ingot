@@ -1,0 +1,40 @@
+//! expect: reject
+//! section: 12, 13.1, 35
+
+fn original(xs: []mut i64) {
+    let (left, right) = xs.split_at_mut(2);
+    let alias = right;
+    left[0] = 3;
+    xs[2] = 9; //~ E1101
+    alias[0] = 4;
+}
+
+fn nested(xs: []mut i64) {
+    let (left, right) = xs.split_at_mut(2);
+    let (first, second) = left.split_at_mut(1);
+    right[0] = 4;
+    first[0] = 3;
+    left.swap(0, 1); //~ E1102
+    second[0] = 5;
+}
+
+fn still_overlaps(xs: []mut i64, i: i64, j: i64) {
+    if i < j {
+        @swap(&mut xs[i], &mut xs[j]); //~ E1102
+    }
+}
+
+fn escape() -> []mut i64 from static {
+    var data: [3]i64 = @zero;
+    let (_, tail) = (&mut data[..]).split_at_mut(1);
+    return tail; //~ E1203
+}
+
+fn retained() -> i64 {
+    var first: i64 = 1;
+    let last: i64 = 2;
+    var slots = [2]&i64.{ &first, &last };
+    (&mut slots[..]).swap(0, 1);
+    first = 3; //~ E1101
+    return slots[1].*;
+}

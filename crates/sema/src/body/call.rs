@@ -1537,7 +1537,7 @@ impl Checker<'_, '_, '_> {
                     ReceiverMode::Exclusive => self.require_mutable_receiver(base, derefs),
                     // 02-memory §11: a `self: &T` receiver may be a temporary.
                     ReceiverMode::Shared => {}
-                    ReceiverMode::Value => {}
+                    ReceiverMode::Value => self.check_reborrow_at(base, derefs, self_ty),
                 }
                 Some(Receiver { derefs, mode })
             }

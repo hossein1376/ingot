@@ -28,6 +28,39 @@ impl[T] []T {
 }
 
 impl[T] []mut T {
+    /// Reborrow two disjoint parts, including empty parts at either
+    /// endpoint. Empty slice addresses are unspecified. The ordinary
+    /// slice check reports T02 for an invalid mid.
+    pub fn split_at_mut(
+        self: []mut T,
+        mid: i64,
+    ) -> ([]mut T, []mut T) from self {
+        _ = self[..mid];
+        let len = self.len;
+        let ptr = self.ptr;
+        // Keep an empty tail non-null even if one-past would wrap.
+        let tail = if mid == len { ptr } else { @offset(ptr, mid) };
+        unsafe("0 <= mid <= len, so the two slices partition the exclusively borrowed elements without overlap, even when T is zero-sized") {
+            return (
+                @slice_from_raw(ptr, mid),
+                @slice_from_raw(tail, len - mid),
+            );
+        }
+    }
+
+    /// Check both indices against the original length (T01), even when
+    /// equal. Swapping distinct slots moves both values without copying.
+    pub fn swap(self: []mut T, i: i64, j: i64) {
+        _ = &self[i];
+        _ = &self[j];
+        if i == j {
+            return;
+        }
+        let (lo, hi) = if i < j { (i, j) } else { (j, i) };
+        let (left, right) = self.split_at_mut(hi);
+        @swap(&mut left[lo], &mut right[0]);
+    }
+
     /// A shared reborrow of an exclusive slice (section 5.5).
     pub fn shared(self: &[]mut T) -> []T from self {
         unsafe("the shared view lives only while the exclusive slice is borrowed") {
@@ -41,4 +74,70 @@ impl[T] ?T {
     pub fn take(self: &mut ?T) -> ?T {
         return @replace(self, .none);
     }
+}
+
+test "slice split_at_mut accepts every boundary and preserves each element" {
+    var data = [6]i64.{ 11, 0, 0, 0, 0, 22 };
+    let xs = &mut data[1..5];
+    for mid in 0..=xs.len {
+        let (left, right) = xs.split_at_mut(mid);
+        @assert(left.len == mid && right.len == 4 - mid);
+        for i in 0..left.len {
+            left[i] = i + 1;
+        }
+        for i in 0..right.len {
+            right[i] = 9 - i;
+        }
+        for i in 0..xs.len {
+            let expected = if i < mid { i + 1 } else { 9 - (i - mid) };
+            @assert(xs[i] == expected);
+        }
+    }
+    let (a, b) = xs[..0].split_at_mut(0);
+    @assert(a.len == 0 && b.len == 0);
+    @assert(data[0] == 11 && data[5] == 22);
+}
+
+linear struct SwapToken {
+    id: i64,
+}
+
+test "slice swap moves linear values once including equal and reversed indices" {
+    var data = [3]SwapToken.{
+        SwapToken.{ id: 1 },
+        SwapToken.{ id: 2 },
+        SwapToken.{ id: 3 },
+    };
+    let xs = &mut data[..];
+    xs.swap(0, xs.len - 1);
+    xs.swap(1, 1);
+    xs.swap(2, 1);
+    var value: i64 = 0;
+    for item in data {
+        let SwapToken.{ id } = item;
+        value = 10 * value + id;
+    }
+    @assert(value == 312);
+}
+
+test "slice swap preserves borrowed elements and reborrows mutable slice holders" {
+    var a = 1;
+    var b = 2;
+    var refs = [2]&mut i64.{ &mut a, &mut b };
+    var xs = &mut refs[..];
+    let holder = &mut xs;
+    holder.swap(0, 1);
+    holder[0].* += 10;
+    holder[1].* += 20;
+    @assert(a == 21 && b == 12);
+}
+
+test "slice split and swap support zero-sized elements" {
+    var data: [4][0]u8 = @zero;
+    let xs = &mut data[..];
+    let (left, right) = xs.split_at_mut(2);
+    left.swap(0, 1);
+    right.swap(1, 1);
+    @assert(left.len == 2 && right.len == 2);
+    xs.swap(0, 3);
 }

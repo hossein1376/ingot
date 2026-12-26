@@ -63,6 +63,7 @@ borrows/reservation_move.ingot
 borrows/reservation_mutate.ingot
 borrows/shared_keeps_borrowed.ingot
 borrows/slice_borrow_outlives_temporary.ingot
+borrows/split_at_mut.ingot
 borrows/temporary_lives_too_long.ingot
 borrows/two_exclusive.ingot
 borrows/two_phase_receiver.ingot
@@ -664,6 +665,7 @@ programs/igrep_client/main.ingot
 programs/json_client/main.ingot
 programs/linefreq_client/main.ingot
 programs/sha256.ingot
+programs/split_at_mut.ingot
 simd/arithmetic.ingot
 simd/bad_lane_index.ingot
 simd/bad_vector_type.ingot

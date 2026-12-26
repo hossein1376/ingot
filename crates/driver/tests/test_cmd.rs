@@ -525,6 +525,51 @@ test "empty past end" { run(3, 3, 2, 4); }
 }
 
 #[test]
+fn mutable_slice_split_and_swap_trap_on_the_original_bounds() {
+    let dir = scratch("mutable-slice-bounds");
+    write(&dir, "ingot.toml", "name = \"bounds\"\n");
+    write(
+        &dir,
+        "main.ingot",
+        r#"fn split(mid: i64) {
+    var a: [2]i64 = @zero;
+    _ = (&mut a[..]).split_at_mut(mid);
+}
+fn exchange(i: i64, j: i64) {
+    var a: [2]i64 = @zero;
+    (&mut a[..]).swap(i, j);
+}
+test "negative" { split(-1); }
+test "past end" { split(3); }
+test "first invalid" { exchange(4, -1); }
+test "second invalid" { exchange(1, 2); }
+test "equal invalid" { exchange(2, 2); }
+"#,
+    );
+    for opt in BOTH {
+        let run = ingot_test(&dir, &[], opt);
+        assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+        assert_eq!(run.tests().len(), 5, "{}", run.stdout);
+        for (name, code, op) in [
+            ("negative", "T02", "slice 0..-1"),
+            ("past end", "T02", "slice 0..3"),
+            ("first invalid", "T01", "index 4"),
+            ("second invalid", "T01", "index 2"),
+            ("equal invalid", "T01", "index 2"),
+        ] {
+            let case = by_name(&run, name);
+            let trap = case.get("trap").expect("trap details");
+            assert_eq!(text(trap, "code"), code, "{case:?}");
+            assert_eq!(
+                text(trap, "text"),
+                format!("{op} out of bounds for length 2")
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn split_rejects_invalid_chunk_sizes_boundaries_and_iterator_lengths() {
     let dir = scratch("split-contract");
     write(&dir, "ingot.toml", "name = \"bad_split\"\n");

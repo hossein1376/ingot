@@ -8,6 +8,7 @@ The following modules have implementations.
 
 | Module | Available in the bootstrap compiler |
 |---|---|
+| [core](../../std/core.ingot) | Slice iteration, shared reborrowing, [disjoint mutable halves and element swaps](#mutable-slices), option `take` |
 | [mem](../../std/mem.ingot) | `Heap`, `Vm`, `Arena`, `FixedBuf`, `Box`, `copy`, `fill` and `eq` |
 | [list](../../std/list.ingot) and [str](../../std/str.ingot) | Allocator-backed `List` and `Str` |
 | [text](text.md) | UTF-8 validation and scalar encoding, decimal conversion for `i64` and finite `f64` |
@@ -19,6 +20,22 @@ The following modules have implementations.
 | [fs](fs.md) | Byte paths, linear files and directories, borrowed readers, writers and entry names, isolated test roots |
 
 Timers and sockets remain open.
+
+### Mutable slices
+
+The [slice methods](../../std/core.ingot) use the ordinary receiver and
+origin rules in [section 12](../02-memory.md#12-borrows). After checking the
+split point `m` against length `n`, the left half maps index `i` to `i`,
+and the right maps `j` to `m + j`. These ranges partition the original
+logical elements, including for zero-sized types. For nonzero stride the
+two byte ranges are disjoint and retain the original allocation. An empty
+tail uses the original aligned pointer to avoid a wrapping one-past
+address. Its address is unspecified.
+
+The only raw construction is in `split_at_mut`. For distinct indices,
+`swap` splits at the larger index and uses `@swap` between the smaller
+index in the left half and element zero of the right half. This keeps
+the checker's conservative rule for two indices of the same slice.
 
 ### Standard input
 

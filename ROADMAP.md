@@ -652,6 +652,16 @@ The [benchmark](packages/itee/README.md#benchmark) compares the system
 `tee` with three Ingot block sizes. The 256 KiB block led across all
 four output counts on cached regular files and is the CLI default.
 
+## `isort` phase 1. Disjoint mutable slices
+
+[`split_at_mut` and `swap`](docs/std/plan.md#mutable-slices) partition one
+exclusive slice and exchange elements without copying. The checker now
+reborrows mutable slices passed as value receivers, just as it does for
+ordinary call arguments. [Nested splits](conformance/programs/split_at_mut.ingot)
+permit reuse after the last child access. [Live aliases](conformance/borrows/split_at_mut.ingot)
+still exclude the original slice. Swapping borrowed elements keeps their
+referents protected without making scalar referents loan holders themselves.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

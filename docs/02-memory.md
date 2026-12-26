@@ -112,6 +112,17 @@ free. Array and slice elements are not distinguished: `a[i]` and `a[j]` are the 
 place to the checker. Disjoint parts of a slice are obtained through library functions
 that prove disjointness once (`split_at_mut`, `chunks_mut`, iteration over `[]mut T`).
 
+`xs.split_at_mut(mid)` on `[]mut T` returns `([]mut T, []mut T) from self`
+covering `[0, mid)` and `[mid, xs.len)`. Both halves borrow the input.
+Use the halves independently, and resume using the original slice after
+the last use of both halves and their aliases. Either half may be empty.
+An out-of-range split traps as a slice check on `xs[..mid]` (T02).
+
+`xs.swap(i, j)` checks both indices against the original length, in
+argument order (T01), then exchanges the elements. Equal valid indices
+leave the slice unchanged. The operation requires no `Copy` or `Discard`
+bound. It applies to linear elements and preserves their retained borrows.
+
 **Reborrowing.** A place of type `&mut T` or `[]mut T` written as a call argument, a
 method receiver, a `spawn` or `dispatch` argument or the iterand of a `for` is lent for
 that use, as if `&mut p.*` were written, and is usable again afterwards. For a `spawn`

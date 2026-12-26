@@ -354,6 +354,8 @@ fn edit(h: &Hold) {
     _ = @replace(h.slot, 3);
     set(h.slot);
     clear(h.items);
+    h.items.swap(0, 1);
+    _ = h.items.split_at_mut(0);
 }
 ";
     let analysis = analyze_main("shared-holder", src);
@@ -369,6 +371,8 @@ fn edit(h: &Hold) {
             ("E0610", "h.slot".to_string()),
             ("E0610", "h.slot".to_string()),
             ("E0610", "h.slot".to_string()),
+            ("E0610", "h.items".to_string()),
+            ("E0610", "h.items".to_string()),
             ("E0610", "h.items".to_string()),
         ]
     );

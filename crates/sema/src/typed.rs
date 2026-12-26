@@ -375,7 +375,8 @@ pub struct Receiver {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceiverMode {
-    /// `self: T`: a `Copy` value is copied and anything else is moved.
+    /// `self: T` copies a `Copy` value, reborrows an exclusive reference
+    /// or mutable slice place, and otherwise moves the value.
     Value,
     /// `self: &T`: a shared borrow of the place (a reborrow when `derefs > 0`).
     Shared,
