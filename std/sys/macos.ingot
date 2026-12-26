@@ -1390,3 +1390,35 @@ test "Darwin kevent64 layout preserves the opaque registration token" {
     @assert(words[0] == 42 && words[1] == 0x0011ffff);
     @assert(words[3] == 0xfedcba9876543210);
 }
+
+// Darwin sys/resource.h, RUSAGE_INFO_V4. The prefix is a 16-byte UUID
+// followed by 29 u64 fields. Request this exact version even on newer SDKs.
+struct UsageV4 {
+    prefix: [31]u64,
+    instructions: u64,
+    cycles: u64,
+    suffix: [4]u64,
+}
+
+extern "c" {
+    fn getpid() -> i32;
+    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut UsageV4) -> i32;
+}
+
+/// Cumulative cycles and instructions for all threads in this process.
+/// Zero means the corresponding counter is unavailable.
+pub(pkg) fn os_bench_counts() -> (u64, u64) {
+    @static_assert(@sizeof(UsageV4) == 296, "rusage_info_v4 buffer size");
+    @static_assert(
+        @offsetof(UsageV4, instructions) == 248,
+        "ri_instructions offset",
+    );
+    @static_assert(@offsetof(UsageV4, cycles) == 256, "ri_cycles offset");
+    var usage: UsageV4 = @zero;
+    unsafe("RUSAGE_INFO_V4 writes one aligned UsageV4 during the call and retains no pointer") {
+        if proc_pid_rusage(getpid(), 4, &mut usage as *mut UsageV4) != 0 {
+            return (0, 0);
+        }
+    }
+    return (usage.cycles, usage.instructions);
+}

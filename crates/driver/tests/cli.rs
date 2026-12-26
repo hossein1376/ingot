@@ -655,6 +655,22 @@ fn optimized_cost_matches_the_built_program_and_preserves_semantic_rows() {
     );
     let asm = fs::read_to_string(dir.join("check.s")).unwrap();
     assert!(asm.contains("add.4s"));
+    // A lookup by the frame's linkage name must reproduce the actual
+    // optimized body, including its source locations and return sequence.
+    let selected = ingot(
+        &[
+            "asm",
+            "--fn",
+            measured.get("symbol").and_then(Json::as_str).unwrap(),
+        ],
+        &dir.join("main.ingot"),
+    );
+    assert!(selected.status.success(), "{selected:?}");
+    let listing = stdout(&selected);
+    let (_, body) = listing.split_once('\n').unwrap();
+    assert!(body.contains("-- Begin function measure\n"));
+    assert!(body.trim_end().ends_with("; -- End function"));
+    assert!(asm.contains(body), "{listing}");
     assert!(
         asm.lines()
             .any(|l| l.trim().starts_with("bl\t") && l.contains("demo.adjust"))

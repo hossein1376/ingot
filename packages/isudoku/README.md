@@ -127,6 +127,19 @@ cargo test --release --locked -p ingot-driver --test test_cmd -- isudoku
 scripts/bench_isudoku.py --rounds 5
 ```
 
+## Measuring one search
+
+```sh
+target/release/ingot asm packages/isudoku/main.ingot --fn isudoku.solve
+target/release/ingot bench packages/isudoku --filter backtracking --iterations 100
+```
+
+The [benchmark block](tests.ingot) solves the same backtracking puzzle
+on each call. Timing includes verifying all 81 output bytes and the
+2,232 visited nodes. It excludes process startup, parsing a file of
+records and writing results. To inspect the recursive search itself,
+use `--fn isudoku.search`.
+
 ## Benchmark
 
 Apple M4 Pro, macOS, optimized CLI. Each cell is the median elapsed

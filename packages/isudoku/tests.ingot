@@ -81,12 +81,15 @@ test "consistent givens can fail immediately or after forced moves" {
     }
 }
 
+const hard: []u8 = "1....7.9..3..2...8..96..5....53..9...1..8...26....4...3......1..4......7..7...3..";
+const hard_solution: []u8 = "162857493534129678789643521475312986913586742628794135356478219241935867897261354";
+
 test "backtracking restores all three masks and keeps the first solution" {
-    unique(
-        "1....7.9..3..2...8..96..5....53..9...1..8...26....4...3......1..4......7..7...3..",
-        "162857493534129678789643521475312986913586742628794135356478219241935867897261354",
-        2232,
-    );
+    unique(hard, hard_solution, 2232);
+}
+
+bench "solve with backtracking" {
+    unique(hard, hard_solution, 2232);
 }
 
 test "stop at two solutions even on an empty board" {
@@ -131,8 +134,6 @@ test "record boundaries, split CRLF, oversized input and bare CR at EOF" {
     }
 }
 
-const hard: []u8 = "1....7.9..3..2...8..96..5....53..9...1..8...26....4...3......1..4......7..7...3..";
-
 test "parallel invalid, forced and contradictory boards need no tasks" {
     let heap = @test_env().env.heap;
     let bad = try solve_parallel("?", heap, .none);
@@ -172,14 +173,7 @@ test "disjoint search sums all nodes or drains after two solutions" {
     );
     @assert(unique_result.interrupted == 0 && unique_result.drain_ns == 0);
     match unique_result.report.status {
-        .unique(grid) => {
-            @assert(
-                eq(
-                    &grid[..],
-                    "162857493534129678789643521475312986913586742628794135356478219241935867897261354",
-                ),
-            );
-        }
+        .unique(grid) => { @assert(eq(&grid[..], hard_solution)); }
         else => { @panic("lost unique solution"); }
     }
     // The two children each have exactly one solution.

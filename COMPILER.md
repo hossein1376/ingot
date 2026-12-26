@@ -118,7 +118,9 @@ check its root and all transitive calls, including generated helpers.
 |---|---|
 | `check`, `cost --fast` | Concrete source functions, tests and initializers in checked packages |
 | `build`, `run` | Root entry point and exports, plus required runtime helpers |
-| `test` | Selected test blocks in the root package and their dependencies |
+| `test` | Test blocks of the root package or requested module |
+| `bench` | Matching benchmark blocks of the root package or requested module |
+| `asm` | Native build roots for an executable. For a library, discover instances from concrete functions and retain the requested instances |
 | `cost` | Checked roots for source costs. Native build roots for optimization, or concrete functions in a library without `main` |
 
 Both native modes use the same LLVM IR. `--fast` selects `-O0` and the
@@ -137,6 +139,19 @@ Apple's system clang uses a different IR dialect.
   [field lowering](crates/codegen/src/format.rs), [structural printers](crates/codegen/src/show.rs)
   and [runtime writers](docs/std/rt.md#1-core). Preserve single evaluation,
   module visibility and the first write failure.
+
+### Inspecting performance
+
+The [assembly](crates/codegen/src/assembly.rs) and
+[cost](crates/codegen/src/cost.rs) reports use the [same compiler flags](crates/codegen/src/llvm.rs) as an optimized build.
+Check the symbol on a `cost` frame to inspect one generic instance.
+An executable can contain an inlined call without a standalone callee.
+
+The [test and benchmark driver](crates/driver/src/test_cmd.rs) builds
+one executable per invocation, runs one process per block and keeps
+program output separate from measurements. Check
+[selection, counts and failures](crates/driver/tests/test_cmd/performance.rs)
+when changing the [tool protocol](docs/impl/tools.md).
 
 ### SIMD and kernels
 
@@ -167,7 +182,7 @@ The [build driver](crates/driver/src/build.rs) resolves assembly paths from
 The build summary lists manifest link inputs. User libraries and frameworks
 still need forwarding to the native linker.
 
-The [runtime](std/sys/rt.ingot) supplies process and test entry points,
+The [runtime](std/sys/rt.ingot) supplies program, test and benchmark entry points,
 trap reporting and scheduler services. [Scheduler ownership](docs/std/sched.md)
 stays with the dispatcher. CPU helpers execute eligible nonparking tasks.
 Keep compiler-emitted stack probes in sync with the 16 KiB guard pages

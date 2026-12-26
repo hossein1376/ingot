@@ -22,7 +22,7 @@ that never blocks or spawns does not link the scheduler:
 | compute workers | [synchronous batches](#41-parallel-kernel-workers) | a call to `kernel_chunks` or `par_for_pool` is reachable |
 | spawn workers | [asynchronous compute tasks](sched.md#spawn-workers) | an eligible `spawn` is reachable |
 | I/O workers | [positional reads](sched.md#positional-file-reads) | a task-aware `ReadAtFile.read_at` is reachable |
-| test | `test_start`, the manual clock | `ingot test` |
+| test | `test_start` or `bench_start`, the manual clock | `ingot test` or `ingot bench` |
 | os | the `extern` declarations of the three systems | the group that uses it |
 
 `std.sys.rt.os` is selected with `when @target.os == ...`. Only its declarations are
@@ -59,8 +59,8 @@ pub noinline fn stack_probe(bytes: i64) -> void
 pub fn stack_overflow() -> never
 
 /// The process entry when no scheduler entry is reachable. `entry` is the
-/// compiler-generated `fn(&Env) -> i32` for the root package (for `ingot test`, a
-/// wrapper that calls `test_start` with the package's tests). The compiler emits the
+/// compiler-generated `fn(&Env) -> i32` for the root package. A harness entry
+/// passes its table of blocks to `test_start` or `bench_start`. The compiler emits the
 /// target's process entry symbol, which calls this (pipeline §8).
 pub(pkg) fn start(argc: i32, argv: *mut *mut u8, envp: *mut *mut u8, entry: fn(&Env) -> i32) -> never
 
@@ -69,11 +69,15 @@ pub(pkg) fn start(argc: i32, argv: *mut *mut u8, envp: *mut *mut u8, entry: fn(&
 /// decimal u64 seed. The test's `Env` has a
 /// filesystem rooted in that directory and `args` holding `argv[0]` only.
 pub(pkg) fn test_start(env: &Env, tests: []fn(&testing.TestEnv) -> i32) -> i32
+
+/// The same table ABI for benchmarks. Arguments after the directory
+/// are the iteration count and the harness's private result path.
+pub(pkg) fn bench_start(env: &Env, benches: []fn(&testing.TestEnv) -> i32) -> i32
 ```
 
 A test block is compiled as a function `fn(&testing.TestEnv) -> i32`, and
 `@test_env()` is its parameter (tools.md §3, `ingot test`): the `TestEnv` lives in
-`test_start`'s frame for the whole test, so no global state holds it. A `try` that
+the shared runner's frame for the whole test, so no global state holds it. A `try` that
 leaves the block prints `error: `, the error formatted as `{}` and a newline to
 standard error, then returns 1. Arguments the harness did not write (a wrong count, an index
 out of range, a non-decimal index) make `test_start` return 2.
@@ -83,6 +87,18 @@ before calling the test and closes it on return. Failure at either step
 also returns 2. The [filesystem capability](fs.md) uses that directory's
 descriptor for all opens. Entry points that create environments are package
 private so a test cannot obtain the process capability by calling `start`.
+
+The [benchmark harness](../impl/tools.md#ingot-bench-path---filter-text---iterations-n)
+uses the same environment setup. Each call receives the same `&TestEnv`
+until the requested iterations finish or a call fails. The runtime samples
+the OS monotonic clock around that loop. On M4, `proc_pid_rusage` with
+`RUSAGE_INFO_V4` supplies cumulative process counters before and after
+timing. An unavailable or non-increasing counter has no usable delta.
+
+The harness writes the result file outside the block's temporary root,
+using the process filesystem. On success it writes elapsed
+nanoseconds, cycles and instructions as three decimal totals, with zero
+for unavailable counters. Neither standard stream carries measurements.
 
 `start` builds the process's `Env` from `argc`, `argv` and `envp` and calls
 `entry` once. On M4 only `start_tasks` installs the [child stack guard

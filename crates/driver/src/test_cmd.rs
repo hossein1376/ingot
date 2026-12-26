@@ -1,4 +1,5 @@
 //! `ingot test [PATH] [--filter TEXT] [--seed N] [--opt] [--json]` (tools.md section 3).
+//! Also runs `ingot bench`, with the same isolation and a distinct optimized harness.
 //!
 //! The package's `test` blocks are built into one executable whose generated entry
 //! hands them to `std.sys.rt.test_start` as a table. The harness runs that executable
@@ -27,6 +28,18 @@ pub struct Options {
     /// `--opt`: the optimizing pipeline instead of `--fast`.
     pub opt: bool,
     pub json: bool,
+    /// A benchmark build repeats the selected block this many times.
+    pub iterations: Option<i64>,
+}
+
+impl Options {
+    fn command(&self) -> &'static str {
+        if self.iterations.is_some() {
+            "bench"
+        } else {
+            "test"
+        }
+    }
 }
 
 /// One test of the executable's table.
@@ -58,9 +71,55 @@ enum Outcome {
 /// What running one test produced.
 struct Ran {
     outcome: Outcome,
+    measurement: Option<Measurement>,
     ms: f64,
     stdout: String,
     stderr: String,
+}
+
+/// Private transport, separate from arbitrary output written by a block.
+struct Measurement {
+    iterations: i64,
+    ns: f64,
+    cycles: Option<f64>,
+    instructions: Option<f64>,
+}
+impl Measurement {
+    fn read(path: &Path, iterations: i64) -> Result<Self, String> {
+        let data =
+            std::fs::read_to_string(path).map_err(|e| format!("reading benchmark result: {e}"))?;
+        Self::parse(&data, iterations)
+    }
+
+    fn parse(data: &str, iterations: i64) -> Result<Self, String> {
+        let mut fields = data.split_ascii_whitespace().map(|f| f.parse::<u64>());
+        let (Some(Ok(ns)), Some(Ok(cycles)), Some(Ok(instructions)), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err("malformed benchmark result".into());
+        };
+        let per_iter = |n: u64| n as f64 / iterations as f64;
+        Ok(Self {
+            iterations,
+            ns: per_iter(ns),
+            cycles: (cycles != 0).then(|| per_iter(cycles)),
+            instructions: (instructions != 0).then(|| per_iter(instructions)),
+        })
+    }
+}
+
+#[test]
+fn benchmark_totals_are_averaged_and_missing_counters_are_independent() {
+    let m = Measurement::parse("101 0 315\n", 2).unwrap();
+    assert_eq!(m.ns, 50.5);
+    assert_eq!(m.cycles, None);
+    assert_eq!(m.instructions, Some(157.5));
+    let m = Measurement::parse("120 68 0", 4).unwrap();
+    assert_eq!(m.cycles, Some(17.0));
+    assert_eq!(m.instructions, None);
+    for bad in ["", "1 2", "-1 2 3", "1 2 3 4"] {
+        assert!(Measurement::parse(bad, 1).is_err(), "{bad}");
+    }
 }
 
 /// Run the command; the return value is the exit status (tools.md section 1). A named
@@ -68,9 +127,18 @@ struct Ran {
 /// prints as `{"type":"error"}` and a summary under `--json`.
 pub fn run(options: &Options) -> Result<u8, String> {
     let started = Instant::now();
-    let seed = options.seed.unwrap_or_else(draw_seed);
+    let seed = if options.iterations.is_some() {
+        0
+    } else {
+        options.seed.unwrap_or_else(draw_seed)
+    };
     let mut load = pipeline::Options {
-        roots: ingot_cfg::instances::Roots::Test,
+        roots: if options.iterations.is_some() {
+            ingot_cfg::instances::Roots::Bench
+        } else {
+            ingot_cfg::instances::Roots::Test
+        },
+        bench_filter: options.iterations.and(options.filter.clone()),
         ..pipeline::Options::default()
     };
     load.load.cache = crate::cache::default_cache();
@@ -85,7 +153,10 @@ pub fn run(options: &Options) -> Result<u8, String> {
         }
     }
     if analysis.workspace_root_without_package {
-        return Err("this workspace root is not a package; test one of its members".to_string());
+        return Err(format!(
+            "this workspace root is not a package; {} one of its members",
+            options.command()
+        ));
     }
     if !analysis.diagnostics.is_empty() {
         if options.json {
@@ -95,6 +166,12 @@ pub fn run(options: &Options) -> Result<u8, String> {
         return Ok(1);
     }
     if !analysis.not_implemented.is_empty() {
+        if options.iterations.is_some() {
+            return Err(format!(
+                "not implemented: {}",
+                analysis.not_implemented.join(", ")
+            ));
+        }
         for what in &analysis.not_implemented {
             eprintln!("ingot: not implemented: {what}");
         }
@@ -111,12 +188,22 @@ pub fn run(options: &Options) -> Result<u8, String> {
         return Ok(0);
     }
     let root = build::package_root(&options.path);
-    let built = match build::build_analysis_as(&mut analysis, &root, None, !options.opt, true) {
+    // A private artifact prevents concurrent invocations from exchanging
+    // test/bench tables between selection and execution.
+    let staging = options.iterations.map(|_| make_temp_dir()).transpose()?;
+    let artifact = staging.as_ref().map(|dir| dir.0.join("bench"));
+    let built = match build::build_analysis_as(
+        &mut analysis,
+        &root,
+        artifact.as_deref(),
+        !options.opt,
+        true,
+    ) {
         Ok(built) => built,
         Err(e) => {
             // The compiler's own failure, as `build` reports one (exit 2).
             if options.json {
-                for line in commands::failure_lines("test", &e.to_string(), started) {
+                for line in commands::failure_lines(options.command(), &e.to_string(), started) {
                     println!("{line}");
                 }
             } else {
@@ -133,7 +220,7 @@ pub fn run(options: &Options) -> Result<u8, String> {
         {
             continue;
         }
-        let ran = run_one(&built.artifact, test.index, seed)?;
+        let ran = run_one(&built.artifact, test.index, seed, options.iterations)?;
         let ok = matches!(ran.outcome, Outcome::Ok);
         if ok {
             passed += 1;
@@ -141,7 +228,10 @@ pub fn run(options: &Options) -> Result<u8, String> {
             failed += 1;
         }
         if options.json {
-            println!("{}", test_line(&analysis, test, &ran, seed));
+            println!(
+                "{}",
+                test_line(&analysis, test, &ran, seed, options.command())
+            );
         } else {
             print_test(test, &ran);
         }
@@ -195,19 +285,31 @@ fn item_span(front: &pipeline::FrontEnd, def: DefId) -> Span {
 /// Run the test executable for the test at `index`: a fresh temporary directory
 /// made before and removed after, whatever the outcome; standard input null; output
 /// captured.
-fn run_one(artifact: &Path, index: usize, seed: u64) -> Result<Ran, String> {
+fn run_one(
+    artifact: &Path,
+    index: usize,
+    seed: u64,
+    iterations: Option<i64>,
+) -> Result<Ran, String> {
     let dir = make_temp_dir()?;
+    let mut cmd = Command::new(artifact);
+    cmd.arg(index.to_string());
+    let measurement = dir.0.join("measurement");
+    if let Some(n) = iterations {
+        // Only the nested directory is visible through the TestEnv.
+        let root = dir.0.join("work");
+        std::fs::create_dir(&root).map_err(|e| format!("creating benchmark directory: {e}"))?;
+        cmd.arg(root).arg(n.to_string()).arg(&measurement);
+    } else {
+        cmd.arg(&dir.0).arg(seed.to_string());
+    }
     let started = Instant::now();
-    let output = Command::new(artifact)
-        .arg(index.to_string())
-        .arg(&dir)
-        .arg(seed.to_string())
+    let output = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output();
     let ms = started.elapsed().as_secs_f64() * 1000.0;
-    let _ = std::fs::remove_dir_all(&dir);
     let output = output.map_err(|e| format!("could not run {}: {e}", artifact.display()))?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -233,8 +335,14 @@ fn run_one(artifact: &Path, index: usize, seed: u64) -> Result<Ran, String> {
             signal: signal_of(&output.status),
         },
     };
+    let measurement = match iterations {
+        Some(n) if matches!(outcome, Outcome::Ok) => Some(Measurement::read(&measurement, n)?),
+        Some(_) if output.status.code() == Some(2) => return Err("benchmark harness failed".into()),
+        _ => None,
+    };
     Ok(Ran {
         outcome,
+        measurement,
         ms,
         stdout,
         stderr,
@@ -262,8 +370,15 @@ fn error_of(stderr: &str) -> String {
         .unwrap_or_else(|| stderr.trim_end().to_string())
 }
 
+struct TempDir(PathBuf);
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A new empty directory under the system temporary directory.
-fn make_temp_dir() -> Result<PathBuf, String> {
+fn make_temp_dir() -> Result<TempDir, String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     for _ in 0..100 {
@@ -282,7 +397,7 @@ fn make_temp_dir() -> Result<PathBuf, String> {
         #[cfg(not(unix))]
         let created = std::fs::create_dir(&dir);
         match created {
-            Ok(()) => return Ok(dir),
+            Ok(()) => return Ok(TempDir(dir)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
                 return Err(format!(
@@ -321,8 +436,8 @@ fn trap_span(analysis: &Analysis, trap: &TrapLine) -> Span {
 }
 
 /// The JSON line of one test.
-fn test_line(analysis: &Analysis, test: &Test, ran: &Ran, seed: u64) -> String {
-    let mut out = String::from("{\"type\":\"test\",\"name\":");
+fn test_line(analysis: &Analysis, test: &Test, ran: &Ran, seed: u64, command: &str) -> String {
+    let mut out = format!("{{\"type\":\"{command}\",\"name\":");
     json_string(&mut out, &test.name);
     out.push_str(",\"module\":");
     json_string(&mut out, &test.module);
@@ -359,8 +474,21 @@ fn test_line(analysis: &Analysis, test: &Test, ran: &Ran, seed: u64) -> String {
             }
         }
     }
-    out.push_str(&format!(",\"ms\":{:.3}", ran.ms));
-    if !matches!(ran.outcome, Outcome::Ok) {
+    if let Some(m) = &ran.measurement {
+        out.push_str(&format!(
+            ",\"iterations\":{},\"ns_per_iter\":{}",
+            m.iterations, m.ns
+        ));
+        if let Some(value) = m.cycles {
+            out.push_str(&format!(",\"cycles_per_iter\":{value}"));
+        }
+        if let Some(value) = m.instructions {
+            out.push_str(&format!(",\"instructions_per_iter\":{value}"));
+        }
+    } else {
+        out.push_str(&format!(",\"ms\":{:.3}", ran.ms));
+    }
+    if command == "test" && !matches!(ran.outcome, Outcome::Ok) {
         out.push_str(&format!(",\"seed\":{seed}"));
     }
     out.push('}');
@@ -370,6 +498,17 @@ fn test_line(analysis: &Analysis, test: &Test, ran: &Ran, seed: u64) -> String {
 /// The text form of one test: its line, and for a test that did not pass the output
 /// it wrote.
 fn print_test(test: &Test, ran: &Ran) {
+    if let Some(m) = &ran.measurement {
+        print!("{} {}: {:.3} ns/iter", test.module, test.name, m.ns);
+        if let Some(value) = m.cycles {
+            print!(", {value:.3} cycles/iter");
+        }
+        if let Some(value) = m.instructions {
+            print!(", {value:.3} instructions/iter");
+        }
+        println!(" ({} iterations)", m.iterations);
+        return;
+    }
     let how = match &ran.outcome {
         Outcome::Ok => "ok".to_string(),
         Outcome::Failed { error } => format!("FAILED  error: {error}"),
@@ -402,11 +541,19 @@ fn summary(
     seed: u64,
     started: Instant,
 ) {
+    let command = options.command();
     if options.json {
+        let replay = if command == "test" {
+            format!(",\"seed\":{seed}")
+        } else {
+            String::new()
+        };
         println!(
-            "{{\"type\":\"summary\",\"command\":\"test\",\"ok\":{ok},\"protocol\":1,\"errors\":{errors},\"passed\":{passed},\"failed\":{failed},\"seed\":{seed},\"ms\":{}}}",
+            "{{\"type\":\"summary\",\"command\":\"{command}\",\"ok\":{ok},\"protocol\":1,\"errors\":{errors},\"passed\":{passed},\"failed\":{failed}{replay},\"ms\":{}}}",
             started.elapsed().as_millis()
         );
+    } else if command == "bench" {
+        println!("{passed} measured, {failed} failed");
     } else {
         println!("{passed} passed, {failed} failed (seed {seed})");
     }

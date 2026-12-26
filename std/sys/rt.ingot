@@ -1,7 +1,6 @@
 // std.sys.rt: the runtime boundary (docs/std/rt.md §1).
 //
-// The compiler calls the entry points, trap handler and formatting helpers
-// in this module. Programs that spawn tasks also use the scheduler.
+// Program, test and benchmark entry points, traps, formatting and scheduling.
 
 import std.Env;
 import std.Vars;
@@ -25,6 +24,7 @@ import std.rand.Rand;
 import std.str.Str;
 import std.sync.Atomic;
 import std.sys.jobs;
+import std.sys.macos.os_bench_counts;
 import std.sys.macos.os_close;
 import std.sys.macos.os_exit;
 import std.sys.macos.os_ignore_sigpipe;
@@ -387,6 +387,76 @@ pub(pkg) fn test_start(env: &Env, tests: []fn(&testing.TestEnv) -> i32) -> i32 {
             }
         }
     }
+    return run_case(env, tests, one_test);
+}
+
+fn one_test(
+    _env: &Env,
+    t: &testing.TestEnv,
+    run: fn(&testing.TestEnv) -> i32,
+) -> i32 {
+    return run(t);
+}
+
+/// argv adds the iteration count and a result path outside the case's
+/// filesystem root. Neither stdout nor stderr carries timing records.
+pub(pkg) fn bench_start(
+    env: &Env,
+    benches: []fn(&testing.TestEnv) -> i32,
+) -> i32 {
+    if env.args.len != 5 {
+        return 2;
+    }
+    return run_case(env, benches, measure);
+}
+
+fn counter_delta(before: u64, after: u64) -> u64 {
+    return if before > 0 && after > before { after - before } else { 0 };
+}
+
+fn measure(
+    env: &Env,
+    t: &testing.TestEnv,
+    run: fn(&testing.TestEnv) -> i32,
+) -> i32 {
+    let iterations = parse_seed(env.args[3]) orelse { return 2; };
+    if iterations == 0 || iterations > 0x7fff_ffff_ffff_ffff {
+        return 2;
+    }
+    var remaining = iterations;
+    let (cycles0, instructions0) = os_bench_counts();
+    let start = os_monotonic_ns();
+    while remaining != 0 {
+        let status = run(t);
+        if status != 0 {
+            return status;
+        }
+        remaining -= 1;
+    }
+    let elapsed = os_monotonic_ns() - start;
+    let (cycles1, instructions1) = os_bench_counts();
+    let result = env.fs.create_new(env.args[4]) catch _ => { return 2; };
+    let cycles = counter_delta(cycles0, cycles1);
+    let instructions = counter_delta(instructions0, instructions1);
+    @format(
+        result.writer(),
+        "{} {} {}\n",
+        elapsed,
+        cycles,
+        instructions,
+    ) catch _ => {
+        _ = result.close() catch _ => {};
+        return 2;
+    };
+    result.close() catch _ => { return 2; };
+    return 0;
+}
+
+fn run_case(
+    env: &Env,
+    tests: []fn(&testing.TestEnv) -> i32,
+    execute: fn(&Env, &testing.TestEnv, fn(&testing.TestEnv) -> i32) -> i32,
+) -> i32 {
     let index = parse_index(env.args[1]);
     if index < 0 || index >= tests.len {
         return 2;
@@ -412,7 +482,7 @@ pub(pkg) fn test_start(env: &Env, tests: []fn(&testing.TestEnv) -> i32) -> i32 {
     manual_ns.store(0, .relaxed);
     let t = testing.TestEnv.init(&own, &clock, env.args[2]);
     let run = tests[index];
-    let status = run(&t);
+    let status = execute(env, &t, run);
     if !os_close(dir) {
         return 2;
     }

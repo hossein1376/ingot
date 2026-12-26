@@ -33,8 +33,8 @@ pub fn default_test_artifact(root: &Path, package: &str) -> PathBuf {
     default_artifact(root, &format!("{package}-test"))
 }
 
-/// `build_analysis`, or with `tests` the executable of the `test` blocks among the
-/// analysis's instances (`Roots::Test`): its entry calls `std.sys.rt.test_start`.
+/// With `tests` the executable runs the table selected by `Roots::Test`
+/// or `Roots::Bench`. Otherwise build the package's normal entry point.
 pub fn build_analysis_as(
     analysis: &mut Analysis,
     root: &Path,
@@ -96,6 +96,20 @@ pub(crate) fn optimized_costs(
 ) -> Result<Vec<ingot_codegen::OptimizedCost>, BuildError> {
     let stack = analysis.task_stack;
     ingot_codegen::optimized_costs(program(analysis, false)?, stack)
+}
+
+pub fn assembly(analysis: &mut Analysis, name: &str) -> Result<String, String> {
+    let stack = analysis.task_stack;
+    let file = analysis
+        .only_file
+        .clone()
+        .ok_or("asm requires a source file")?;
+    ingot_codegen::optimized_assembly(
+        program(analysis, false).map_err(|e| e.to_string())?,
+        stack,
+        &file,
+        name,
+    )
 }
 
 fn program(analysis: &mut Analysis, tests: bool) -> Result<ingot_codegen::Program<'_>, BuildError> {

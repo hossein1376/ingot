@@ -162,7 +162,7 @@ vector. The bounds below use mathematical integers.
 | `@offsetof(T, field) -> i64` | always | safe | — | Byte offset of a visible field in the struct `T`. The field argument is a single identifier. |
 | `@target` | always | safe | — | Profile queries only, listed below. |
 | `@static_assert(c: bool, msg: []u8) -> void` | always | safe | — | False gives E0810. A dependent condition is checked per reached instance. Use a literal diagnostic message. |
-| `@test_env() -> &std.testing.TestEnv` | no | safe | — | In a test body only, outside closures. Returns that test's environment. |
+| `@test_env() -> &std.testing.TestEnv` | no | safe | — | In a `test` or `bench` body, outside closures. Returns the environment for that block. |
 
 For `@offsetof`, use a struct type and the name of one of its direct
 fields. The name is resolved in that struct, with the same visibility

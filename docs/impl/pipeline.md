@@ -454,9 +454,15 @@ temporary. A size that depends on a type parameter is skipped in the generic bod
 * **Strategy.** Every instance reachable from the roots is compiled as its own copy.
   There is no drop glue, since the language has no destructors: an instance is only its
   body.
-* **Roots.** For `build`: `main` and every `export fn` of the root package. For `test`:
-  every `test` block. For `check`: every non-generic function, test, `const` and
-  `static` of the packages being checked.
+* **Roots.** A build starts from `main` and the root package's `export fn`
+  declarations. A test run starts from its `test` blocks and a benchmark
+  run from matching `bench` blocks. A file argument restricts either
+  harness to that module. Checking starts from every non-generic function,
+  test, benchmark, `const` and `static` in the checked packages.
+  Optimized `cost` and `asm` use build roots for executables. For a
+  library they discover instances from concrete functions. During native
+  optimization `cost` retains all such bodies and `asm` retains the
+  [requested instances](tools.md#ingot-asm-file---fn-name).
 * **An instance** is a body and its arguments after substitution: a function or method
   with type and constant arguments; a closure or `par for` body with its owner's
   arguments; a method table for each `(type, interface)` pair that is converted to
@@ -711,7 +717,7 @@ to the runtime's design document (`docs/std/rt.md`). The compiler needs:
 
 | Need | Used by |
 |---|---|
-| process entry: the compiler generates `entry: fn(&Env) -> i32` for the root package (for `ingot test`, a wrapper that passes the tests to `rt.test_start`, which runs the one the harness names; tools.md §3) and emits the target's process entry symbol, which calls `rt.start`, or `rt.start_tasks` when any scheduler entry is reachable, with it. `start` builds `Env`, calls `entry` and exits with its status | every executable |
+| process entry: the compiler generates `entry: fn(&Env) -> i32` for the root package (a wrapper around `rt.test_start` or `rt.bench_start` for the [two harnesses](tools.md#ingot-bench-path---filter-text---iterations-n)) and emits the target's process entry symbol, which calls `rt.start`, or `rt.start_tasks` when any scheduler entry is reachable, with it. `start` builds `Env`, calls `entry` and exits with its status | every executable |
 | `trap(site: &TrapSite, a: i64, b: i64, c: i64) -> never`, with the code, position and fixed text in the static `TrapSite` (§7) | every check |
 | [Formatting helpers](../std/rt.md#1-core), including `format_integer_field`, `format_float_field`, `format_slice_field` and `format_field` for width and precision | `@format`, `@debug` |
 | `hash_word` and `hash_bytes` for [key encoding](../std/hash.md#built-in-encodings) | generated `Hash.hash` methods |
@@ -742,7 +748,7 @@ importing them.
 | Item | What the compiler assumes |
 |---|---|
 | `std.Env` | the parameter type of `main` (§33.1) |
-| `std.testing.TestEnv` | what `@test_env()` gives a `test` block, by `&` (§32): `env: &Env`, the manual clock and the temporary directory |
+| `std.testing.TestEnv` | what `@test_env()` gives a `test` or `bench` block, by `&` (§32): `env: &Env`, the manual clock and the temporary directory |
 | `std.task.Scope` | the type behind `scope s`: `s` is a `&Scope`, and a scope parameter carries `Self(s)` origins (checker §2) |
 | `std.task.Task` | the result `Task[R]` of an expression-form `spawn`; linear, a view of its scope; `join` consumes it |
 | `std.task.Wait`, `std.task.WaitCx` | the operation a `waitable fn` prepares, and what its `poll` is given (§21). `select` and a direct call of a `waitable fn` poll through `Wait` |

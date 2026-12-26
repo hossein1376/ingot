@@ -29,10 +29,11 @@ Section 33 of the specification lists the commands. This file fixes their output
 * **Paths** are relative to the package root and use `/` on every system. When `PATH`
   is a single file inside a package (an `ingot.toml` in its directory or an ancestor),
   the package is checked and only the diagnostics of that file are printed; paths stay
-  relative to the package root. `build` and `test`, which an error anywhere in the
-  package stops, print every diagnostic of the package. A file with no manifest above it is a package of its
-  own: its name is the file's stem, its root is the directory containing it, it holds
-  that one module, and it depends only on `std`. Its paths are bare file names. A stem
+  relative to the package root. `build`, `test`, `bench` and `asm` print all
+  diagnostics because an error anywhere in the package stops the build.
+  A file with no manifest above it is a package of its own. Its name is the
+  file's stem, its root is the containing directory and its only dependency
+  is `std`. It has one module and uses bare file names for paths. A stem
   that is not a value identifier is made one: uppercase ASCII is lowered, every other
   character that cannot be in an identifier becomes `_`, a leading digit gets a `_`
   before it, and a keyword or type name gets a `_` after it (`my-tool.ingot` is
@@ -47,8 +48,8 @@ Section 33 of the specification lists the commands. This file fixes their output
 * Without `--json` a command prints text meant for a person. That text is not specified
   and must not be parsed.
 * **Determinism.** The same inputs give the same lines in the same order, except for
-  timing fields (`ms`, `ns_per_iter`) and the `seed` that `ingot test` draws when
-  `--seed` is not given.
+  measurements (`ms`, `ns_per_iter`, `cycles_per_iter` and `instructions_per_iter`)
+  and the `seed` that `ingot test` draws when `--seed` is not given.
 
 ## 2. Checking and fixing
 
@@ -193,20 +194,49 @@ as [`{}`](../05-tooling.md#35-standard-library-outline) and a newline to standar
 error and returns 1. `@test_env()` is that parameter, so repeated
 calls give the same `&TestEnv` and no global state is needed.
 
-### `ingot bench [PATH] [--filter TEXT]`
+### `ingot bench [PATH] [--filter TEXT] [--iterations N]`
+
+Builds the selected `bench` blocks with the optimizing pipeline. The default
+path is the current package. A file selects just its module. The filter
+matches a case-sensitive substring of the block name. Tests and benchmarks
+in dependencies never run. With no matches the command succeeds with zero
+results. Package diagnostics stop execution.
+
+Each block runs in its own process with one temporary directory and one
+`TestEnv`. The harness calls the block exactly `N` times unless it fails.
+The default is 1,000. `N` is a positive decimal integer up to `i64::MAX`.
+There are no extra warm-up calls. Local variables are initialized each
+time. Files and manual clock changes persist across iterations of one block.
+Check or otherwise use the result of the work. The optimizer can remove a
+computation whose result has no observable effect. See the
+[Sudoku example](../../packages/isudoku/README.md#measuring-one-search).
+
+The measurement covers the loop, calls and everything inside the block.
+It excludes compilation, process startup, environment setup and reporting.
+The runtime uses the operating system's monotonic clock independently of
+the manual clock. On macOS it also samples process-wide cycles and
+instructions across all threads. Each counter includes the cost of the
+sampling boundary and is omitted if unavailable or if no increase can be
+measured. All per-iteration fields are totals divided by `N`.
+
+With `--json` the harness writes one row per block in module path and
+source order, then a summary. Program output is captured separately.
 
 ```json
-{"type":"bench","name":"dot 4096","module":"t.simd","iterations":200000,
- "ns_per_iter":212.4,"cycles_per_iter":934.0,"instructions_per_iter":3170.0}
+{"type":"bench","name":"dot 4096","module":"t.simd","span":{"file":"simd.ingot","start":{"line":8,"col":1,"offset":124},"end":{"line":11,"col":2,"offset":201}},"status":"ok","iterations":200000,"ns_per_iter":212.4,"cycles_per_iter":934.0,"instructions_per_iter":3170.0}
+{"type":"summary","command":"bench","ok":true,"protocol":1,"errors":0,"passed":1,"failed":0,"ms":980}
 ```
 
-The cycle and instruction fields are absent where the operating system does not expose
-the counters.
+A failed block has the same `failed`, `trapped` or `crashed` status and
+details as a test, without a replay seed or per-iteration measurements.
+The remaining blocks still run. Any failed block makes the exit status 1.
+A harness or compiler failure gives status 2.
 
 ## 4. Reports
 
 The summaries of `api`, `audit`, `layout`, `targets` and `explain` have only the fields
-of §1. A report never needs the back end: it runs the front end as far as `check` does.
+of §1. These commands need only the front end. Optimized `cost` and `asm` also
+run the native back end.
 `api`, `audit` and `layout` first print the diagnostics `check` would print for the
 same path, then the report for what did resolve; any diagnostic makes `ok` false and the
 exit status 1, so an empty report is never mistaken for an empty package.
@@ -416,7 +446,24 @@ fetch failure is an `error` line.
 
 ### `ingot asm FILE --fn NAME`
 
-Prints assembly text. It has no JSON mode.
+Prints optimized M4 assembly for a function defined in `FILE`. It runs
+LLVM with the CPU and optimization flags of a native build, stops before
+linking and leaves no build artifacts. Output is assembly text only.
+`--json` is unsupported.
+
+* Use the full source path (`isudoku.solve`), an unambiguous suffix
+  (`solve` or `Records.next`), or one exact linkage name such as the
+  `symbol` in an optimized `cost` frame. Quote linkage names in the shell.
+  An unknown or ambiguous selector is a command error (status 2).
+* A source name selects all discovered instances, ordered by linkage name.
+  Each heading identifies the source function and its linkage name.
+  An uninstantiated generic or unreachable function has no native body.
+* For an executable the normal build roots determine which instances
+  survive optimization. A fully inlined or eliminated instance gets an
+  explanatory comment. Inspect its caller to see the resulting code.
+  In a library without `main`, the compiler discovers instances from
+  concrete functions and requests standalone code for the selected
+  instances. The command succeeds when a known function has no code.
 
 ## 5. Queries
 

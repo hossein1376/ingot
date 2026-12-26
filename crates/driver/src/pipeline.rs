@@ -38,9 +38,11 @@ pub struct Options {
     /// The roots phase 11a uses (pipeline §6a).
     pub roots: Roots,
     /// With `Roots::Test`: the display path of the one file whose tests are the roots
-    /// (`ingot test FILE`, tools.md §3). `analyze_path_with` fills it when `PATH` is a
-    /// file of a package; `None` selects every test of the root package.
+    /// (`ingot test FILE` or `ingot bench FILE`, tools.md §3). `analyze_path_with`
+    /// fills it for a file in a package. `None` selects the root package.
     pub test_file: Option<String>,
+    /// For a bench build, instantiate only matching benchmark roots.
+    pub bench_filter: Option<String>,
 }
 
 impl Default for Options {
@@ -50,6 +52,7 @@ impl Default for Options {
             load: LoadOptions::default(),
             roots: Roots::Check,
             test_file: None,
+            bench_filter: None,
         }
     }
 }
@@ -508,6 +511,7 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
                 roots,
                 root,
                 test_module,
+                options.bench_filter.as_deref(),
             )
         };
         // Both cost pipelines must analyze the same source call graph (in
@@ -654,7 +658,7 @@ pub fn analyze_path_with(path: &Path, options: &Options) -> io::Result<Analysis>
         None
     };
     let mut scoped;
-    let options = if only.is_some() && options.roots == Roots::Test {
+    let options = if only.is_some() && matches!(options.roots, Roots::Test | Roots::Bench) {
         scoped = options.clone();
         scoped.test_file = only.clone();
         &scoped

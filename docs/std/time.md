@@ -188,9 +188,10 @@ impl ManualClock {
 }
 ```
 
-Stepping is test-only because a `ManualClock` can only come from `@test_env`, which is
-test-only (E1706); no builtin and no notion of a test-only function is needed. A test
-must step the clock from a task that is not itself waiting on that clock. A test that
+Only `test` and `bench` blocks can obtain the manual clock from `@test_env`
+(E1706). A benchmark shares one manual clock across iterations. The harness
+measures elapsed time on a separate OS clock. Step the manual clock from
+a task that is not itself waiting on that clock. A test that
 waits on `after` with no other task to step the clock is a deadlock and reaches T13
 through the scheduler; that is a named runtime failure, not a `std.time` trap.
 

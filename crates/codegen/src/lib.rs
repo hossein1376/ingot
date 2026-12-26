@@ -33,6 +33,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
+mod assembly;
+pub use assembly::optimized_assembly;
 mod c_abi;
 mod concurrency;
 mod cost;
@@ -103,8 +105,8 @@ pub struct Program<'a> {
     pub checked_packages: &'a [usize],
     /// The target name, `aarch64-macos-m4` and so on.
     pub target: &'a str,
-    /// `ingot test`: the executable runs the `test` blocks among `instances`, through
-    /// `std.sys.rt.test_start`, instead of `main` (pipeline §8, tools.md §3).
+    /// Harness builds run the selected test or benchmark blocks via a
+    /// runtime table entry point (pipeline §8, tools.md §3).
     pub test_build: bool,
 }
 
@@ -284,7 +286,7 @@ fn find_cfg(cfgs: &Cfgs, extra: &[Cfg], key: &InstanceKey) -> Option<Cfg> {
         })
 }
 
-/// The `test` blocks of a test build, in the order of the executable's table: modules
+/// The `test` or `bench` blocks of a harness build, in the order of the executable's table: modules
 /// by path, then tests by position in the source (tools.md §3). The driver numbers the
 /// tests it runs with the same list.
 pub fn test_items(sema: &Sema, instances: &[Instance]) -> Vec<DefId> {
@@ -292,7 +294,7 @@ pub fn test_items(sema: &Sema, instances: &[Instance]) -> Vec<DefId> {
         .iter()
         .filter(|i| i.key.body == InstanceBody::Item)
         .map(|i| i.key.owner)
-        .filter(|def| matches!(sema.def(*def).kind, DefKind::Test { bench: false }))
+        .filter(|def| matches!(sema.def(*def).kind, DefKind::Test { .. }))
         .map(|def| {
             let d = sema.def(def);
             (sema.module(d.module).path.clone(), d.span.start, def)
@@ -321,7 +323,7 @@ struct Codegen<'p> {
     /// `std.sys.rt.start_tasks`: the entry of a program that reaches the scheduler.
     rt_start_tasks: DefId,
     rt_trap: DefId,
-    /// `std.sys.rt.test_start`, in a test build.
+    /// `std.sys.rt.test_start` or `std.sys.rt.bench_start` in a harness build.
     rt_test_start: DefId,
     symbols: BTreeMap<InstanceKey, String>,
     types: BTreeMap<TypeId, TypeInfo>,
@@ -434,10 +436,15 @@ impl<'p> Codegen<'p> {
         self.rt_trap = find_module_item(self.program.sema, "std.sys.rt", "trap")
             .ok_or_else(|| BuildError::Internal("std.sys.rt.trap is missing".to_string()))?;
         if self.program.test_build {
-            self.rt_test_start = find_module_item(self.program.sema, "std.sys.rt", "test_start")
-                .ok_or_else(|| {
-                    BuildError::Internal("std.sys.rt.test_start is missing".to_string())
-                })?;
+            let sema = self.program.sema;
+            let bench = self
+                .program
+                .instances
+                .iter()
+                .any(|i| matches!(sema.def(i.key.owner).kind, DefKind::Test { bench: true }));
+            let start = if bench { "bench_start" } else { "test_start" };
+            self.rt_test_start = find_module_item(sema, "std.sys.rt", start)
+                .ok_or_else(|| BuildError::Internal(format!("std.sys.rt.{start} is missing")))?;
         }
         let bodies = self.collect_instances()?;
         self.pool = concurrency::worker::classify(self, &bodies);
@@ -9070,8 +9077,8 @@ impl<'p> Codegen<'p> {
         Ok(())
     }
 
-    /// `_I.entry` of a test build: `rt.test_start(env, tests)`, where `tests` is the
-    /// static table of the test functions in `test_items` order (tools.md §3).
+    /// Pass the selected test or benchmark functions to the runtime in the
+    /// same `test_items` order the driver uses to number them (tools.md §3).
     fn emit_test_entry(&mut self) -> Result<(), BuildError> {
         let items = test_items(self.program.sema, self.program.instances);
         let mut symbols = Vec::new();
@@ -9104,16 +9111,21 @@ impl<'p> Codegen<'p> {
             .symbols
             .get(&key)
             .map(|s| global_ref(s))
-            .ok_or_else(|| BuildError::Internal("rt.test_start was not rooted".to_string()))?;
+            .ok_or_else(|| {
+                BuildError::Internal("the runtime harness entry was not rooted".to_string())
+            })?;
         let sig = self
             .program
             .decls
             .fn_sig(self.rt_test_start)
             .cloned()
-            .ok_or_else(|| BuildError::Internal("no signature for rt.test_start".to_string()))?;
+            .ok_or_else(|| {
+                BuildError::Internal("no signature for the runtime harness entry".to_string())
+            })?;
         if self.abi_params(&sig)? != ["ptr", "ptr", "i64"] || self.plain_ret_ll(&sig)? != "i32" {
             return Err(BuildError::Internal(
-                "rt.test_start is not `fn(&Env, []fn(&TestEnv) -> i32) -> i32`".to_string(),
+                "the runtime harness entry is not `fn(&Env, []fn(&TestEnv) -> i32) -> i32`"
+                    .to_string(),
             ));
         }
         let mut out = String::new();

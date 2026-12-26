@@ -96,29 +96,34 @@ with interior mutability.
 
 `ingot layout TYPE --json` prints size, alignment, field offsets and padding.
 
-`ingot asm FILE --fn NAME` prints the generated assembly for one function.
+`ingot asm FILE --fn NAME` prints optimized assembly for one source function.
+Generic functions can have several native instances. The [tool protocol](impl/tools.md#ingot-asm-file---fn-name)
+describes how to select an instance and how inlining affects the result.
 
 ## 32. Tests
 
 * `test "name" { ... }` blocks live next to the code. `ingot test` compiles and runs
   them and prints one JSON line per test: name, `ok` or the failure with its span.
 * A test body may use `try`. The test fails on a trap or if an error reaches the end.
-* `@test_env()` is available only inside `test` blocks, and not in a closure there,
-  which reaches only what it captures: capture its result instead (E1706). It gives a
-  `&testing.TestEnv`: `env`, a `&Env` whose file system is a fresh temporary directory
-  and whose network is loopback only; `clock`, the `&ManualClock` that `env.clock`
-  reads, which only advances when the test calls `clock.step(d)`; and `dir`, the
-  temporary directory's path. Stepping is test-only because a `ManualClock` can only
-  come from `@test_env`. A later test-only need (an address, a fault to inject) is a
-  field or a method of `TestEnv`, not a new builtin.
+* `@test_env()` returns the block's `&testing.TestEnv`. It is available
+  directly in `test` and `bench` blocks. A closure inside one must capture
+  the result instead (E1706). The `env` field gives a `&Env` with a fresh
+  temporary directory as its filesystem root and loopback-only networking.
+  The `dir` field holds the directory's path. The `clock` field gives a
+  `&ManualClock` that controls `env.clock`. It advances only when the
+  program calls `clock.step(d)`.
 * `ingot test --seed N` runs the [cooperative scheduler](std/sched.md#scheduling-and-replay)
   on one worker with deterministic choices at spawn, park, yield and
   `select`. Without `--seed` the driver generates and reports a seed.
   Replaying requires the same inputs and external readiness events.
   Multi-worker testing remains planned.
-* Tests in a dependency are not run.
-* `bench "name" { ... }` blocks are measured by `ingot bench`, which reports time per
-  iteration and, where the OS exposes them, cycles and instructions.
+* `bench "name" { ... }` blocks run only under `ingot bench`. Each iteration
+  executes the whole block, including local setup and deferred cleanup.
+  Iterations share one environment per block. An escaping error or a trap
+  stops that block. The [benchmark harness](impl/tools.md#ingot-bench-path---filter-text---iterations-n)
+  reports elapsed time per iteration and, where available, CPU cycles and
+  instructions per iteration.
+* Tests and benchmarks in dependencies are never run.
 
 ## 33. Packages and builds
 
@@ -486,7 +491,7 @@ Only the shape is specified here. Each module gets its own document as it is des
 | `std.time` | `Clock`, `Instant`, `Duration`, `Timestamp` |
 | `std.sync` | `Cell`, `Atomic`, `LoadOrder`, `StoreOrder`, `AtomicOrder`, `Mutex`, `RwLock`, `Once`, `Chan`, `WaitGroup`. Contents are `Owned` (section 13.6) |
 | `std.task`, `std.thread` | `Scope`, `Task`, `Wait`, `run`, `set_qos`, `yield`, `canceled`, `first_of`; `thread.spawn(s, f)` for a dedicated OS thread in a scope |
-| `std.testing` | `TestEnv`, `ManualClock`: what `@test_env()` gives a `test` block (section 32) |
+| `std.testing` | `TestEnv`, `ManualClock`: what `@test_env()` gives a `test` or `bench` block (section 32) |
 | `std.par` | `Split`, `chunks`, `zip`, `sum`, `map_reduce`, `try_each`, `sort`, `Arenas` |
 | `std.simd` | native-width aliases (`simd.F32`, `simd.U8`, ...), chunked iteration helpers |
 | `std.exec`, `std.gpu` | executors, `Device`, `Queue`, `Buffer`, `Grid` |

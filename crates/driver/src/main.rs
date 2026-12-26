@@ -33,12 +33,18 @@ fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
+const USAGE: &str = "usage: ingot <check|fix|fmt|query|api|cost|asm|audit|explain|layout|targets|deps|build|run|test|bench|serve|conformance> [options] [path]";
+const ASM: &str = "ingot asm FILE --fn NAME";
+const BENCH: &str = "ingot bench [PATH] [--filter TEXT] [--iterations N] [--json]";
+
 fn run(args: &[String]) -> Result<u8, String> {
     let Some(command) = args.first().map(String::as_str) else {
-        return Err(
-            "usage: ingot <check|fix|fmt|query|api|cost|audit|explain|layout|targets|deps|build|run|serve|conformance> [options] [path]".to_string(),
-        );
+        return Err(USAGE.into());
     };
+    if matches!(command, "help" | "--help" | "-h") {
+        println!("{USAGE}\n  {ASM}\n  {BENCH}");
+        return Ok(0);
+    }
     let json = has_flag(args, "--json");
     match command {
         "check" => {
@@ -356,6 +362,72 @@ fn run(args: &[String]) -> Result<u8, String> {
                 .map_err(|e| format!("could not run {}: {e}", built.artifact.display()))?;
             Ok(process_status(status))
         }
+        "asm" => {
+            if args.len() == 2 && args[1] == "--help" {
+                println!(
+                    "{ASM}\n  Show optimized native assembly for all matching instances or one exact symbol."
+                );
+                return Ok(0);
+            }
+            if json {
+                return Err("ingot asm has no --json mode".into());
+            }
+            validate_options(args, &["--fn"], &[])?;
+            let path = path_arg(args, &["--fn"])?;
+            let name = flag_value(args, "--fn")?
+                .filter(|n| !n.is_empty())
+                .ok_or_else(|| format!("usage: {ASM}"))?;
+            if !path.is_file() {
+                return Err(format!("usage: {ASM}"));
+            }
+            let mut options = pipeline::Options {
+                roots: ingot_cfg::instances::Roots::Cost,
+                ..Default::default()
+            };
+            options.load.cache = ingot_driver::cache::default_cache();
+            let mut analysis =
+                pipeline::analyze_path_with(&path, &options).map_err(|e| e.to_string())?;
+            print_analysis(&analysis, false);
+            if !analysis.diagnostics.is_empty() {
+                return Ok(1);
+            }
+            if !analysis.not_implemented.is_empty() {
+                return Err(format!(
+                    "not implemented: {}",
+                    analysis.not_implemented.join(", ")
+                ));
+            }
+            print!("{}", build::assembly(&mut analysis, &name)?);
+            Ok(0)
+        }
+        "bench" => {
+            if args.len() == 2 && args[1] == "--help" {
+                println!(
+                    "{BENCH}\n  Repeats each matching block N times (default 1000), optimized."
+                );
+                return Ok(0);
+            }
+            validate_options(args, &["--filter", "--iterations"], &["--json"])?;
+            let filter = flag_value(args, "--filter")?;
+            let iterations = match flag_value(args, "--iterations")? {
+                Some(n) => n
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|&v| v > 0 && n.bytes().all(|b| b.is_ascii_digit()))
+                    .ok_or_else(|| {
+                        "--iterations needs a positive decimal integer up to i64::MAX".to_string()
+                    })?,
+                None => 1000,
+            };
+            ingot_driver::test_cmd::run(&ingot_driver::test_cmd::Options {
+                path: path_arg(args, &["--filter", "--iterations"])?,
+                filter,
+                seed: None,
+                opt: true,
+                json,
+                iterations: Some(iterations),
+            })
+        }
         "test" => {
             let filter = flag_value(args, "--filter")?;
             let seed =
@@ -370,6 +442,7 @@ fn run(args: &[String]) -> Result<u8, String> {
                 path,
                 filter,
                 seed,
+                iterations: None,
                 opt: has_flag(args, "--opt"),
                 json,
             })
@@ -626,6 +699,30 @@ fn command_word(args: &[String]) -> String {
         Some(word) if !word.starts_with('-') => word.clone(),
         _ => String::new(),
     }
+}
+
+/// Commands with at most one path and no forwarded arguments.
+fn validate_options(args: &[String], valued: &[&str], flags: &[&str]) -> Result<(), String> {
+    let mut it = args.iter().skip(1);
+    let mut path = false;
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(arg) = it.next() {
+        if !arg.starts_with('-') {
+            if path {
+                return Err(format!("unexpected argument `{arg}`"));
+            }
+            path = true;
+        } else if !seen.insert(arg) {
+            return Err(format!("duplicate option `{arg}`"));
+        } else if valued.contains(&arg.as_str()) {
+            if it.next().is_none_or(|v| v.starts_with("--")) {
+                return Err(format!("{arg} needs a value"));
+            }
+        } else if !flags.contains(&arg.as_str()) {
+            return Err(format!("unknown option `{arg}` for ingot {}", args[0]));
+        }
+    }
+    Ok(())
 }
 
 /// The value of `--flag VALUE`, if the flag is given.

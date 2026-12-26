@@ -1,10 +1,10 @@
-// std.testing (spec sections 32 and 35): what `@test_env()` gives a `test` block.
+// std.testing (spec sections 32 and 35): what `@test_env()` gives a `test` or `bench` block.
 
 import std.Env;
 import std.sys.rt;
 import std.time.Duration;
 
-/// The test harness's environment. Only `std.sys.rt.test_start` builds one.
+/// The environment shared by calls to one test or benchmark block.
 pub struct TestEnv {
     pub env: &Env,
     /// The clock that `env.clock` reads; it moves only when the test steps it.
@@ -18,7 +18,7 @@ pub struct TestEnv {
 pub struct ManualClock {}
 
 impl TestEnv {
-    /// Not public API: the constructor `std.sys.rt.test_start` calls (rt.md §1).
+    /// Used by the test and benchmark harnesses (rt.md §1).
     pub(pkg) fn init(
         env: &Env,
         clock: &ManualClock,
@@ -29,7 +29,7 @@ impl TestEnv {
 }
 
 impl ManualClock {
-    /// Not public API: the constructor `std.sys.rt.test_start` calls (rt.md §1).
+    /// Used by the test and benchmark harnesses (rt.md §1).
     pub(pkg) fn init() -> ManualClock {
         return ManualClock.{};
     }

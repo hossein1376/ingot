@@ -34,6 +34,8 @@ pub enum Roots {
     /// of one module of it when `discover` is given `test_module`. Tests of a
     /// dependency are never roots.
     Test,
+    /// Like Test, selecting only bench blocks.
+    Bench,
 }
 
 /// The body part of an instance.
@@ -119,6 +121,7 @@ pub fn discover(
     roots: Roots,
     root: Option<usize>,
     test_module: Option<ModuleId>,
+    bench_filter: Option<&str>,
 ) -> Instances {
     let mut d = Discovery {
         sources,
@@ -150,7 +153,7 @@ pub fn discover(
         format_scratch: Vec::new(),
         not_implemented: Vec::new(),
     };
-    d.add_roots(roots);
+    d.add_roots(roots, bench_filter);
     d.run();
     d.finish()
 }
@@ -220,7 +223,7 @@ impl<'a> Discovery<'a> {
         subst
     }
 
-    fn add_roots(&mut self, roots: Roots) {
+    fn add_roots(&mut self, roots: Roots, bench_filter: Option<&str>) {
         if roots == Roots::Check {
             for body in self.bodies.bodies.values() {
                 if matches!(
@@ -269,12 +272,14 @@ impl<'a> Discovery<'a> {
                         && self.sema.packages[package].root == Some(module);
                     matches!(kind, DefKind::Fn) && (sig.is_some_and(|s| s.mods.export) || entry)
                 }
-                Roots::Test => {
+                Roots::Test | Roots::Bench => {
                     let module = self.sema.def(owner).module;
                     let package = self.sema.module(module).package.0 as usize;
-                    matches!(kind, DefKind::Test { bench: false })
+                    matches!(kind, DefKind::Test { bench } if bench == (roots == Roots::Bench))
                         && self.root.is_none_or(|root| root == package)
                         && self.test_module.is_none_or(|only| only == module)
+                        && bench_filter
+                            .is_none_or(|filter| self.sema.def(owner).name.contains(filter))
                 }
             };
             if yes || runtime {

@@ -38,6 +38,14 @@ target/release/ingot test packages/json
 target/release/ingot test --opt packages/json
 ```
 
+Inspect the [Sudoku solver](packages/isudoku/README.md) and time one
+puzzle. Every iteration checks the solution and the search count.
+
+```sh
+target/release/ingot asm packages/isudoku/main.ingot --fn isudoku.solve
+target/release/ingot bench packages/isudoku --filter backtracking --iterations 100 --json
+```
+
 ### A first program
 
 Save this as `target/number.ingot`. It numbers lines from standard input.
@@ -80,7 +88,7 @@ printf 'pear\nkiwi\n' | target/number
 
 | Target profile | Available commands |
 |---|---|
-| `aarch64-macos-m4` | Check, build, run and test |
+| `aarch64-macos-m4` | Check, build, run, test, benchmark and inspect assembly |
 | `x86_64-linux-znver4` | Check only |
 | `x86_64-windows-znver4` | Check only |
 
@@ -103,7 +111,10 @@ features under development.
 - **Tools.** Use `check --json` for diagnostics with source edits and
   `cost --fast` for checks, allocations and concurrency decisions.
   [Optimized cost reports](docs/impl/tools.md#optimized-costs) add missed
-  inlining, loop vectorization and stack frames. Native builds include
+  inlining, loop vectorization and stack frames. Inspect optimized code with
+  [`asm`](docs/impl/tools.md#ingot-asm-file---fn-name) and measure
+  [`bench` blocks](docs/impl/tools.md#ingot-bench-path---filter-text---iterations-n)
+  with per-iteration timings and available hardware counters. Native builds include
   source locations in a matching `.dSYM` bundle.
 
 ## Examples

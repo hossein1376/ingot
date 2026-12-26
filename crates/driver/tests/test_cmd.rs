@@ -17,6 +17,8 @@ mod custom_format;
 mod ipack;
 #[path = "test_cmd/isudoku.rs"]
 mod isudoku;
+#[path = "test_cmd/performance.rs"]
+mod performance;
 #[path = "test_cmd/task_workers.rs"]
 mod task_workers;
 

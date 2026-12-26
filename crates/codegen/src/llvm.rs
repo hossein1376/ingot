@@ -96,6 +96,30 @@ impl Work {
         }
     }
 
+    fn clang(
+        &self,
+        clang: &Path,
+        ir: &[u8],
+        fast: bool,
+        target: &str,
+    ) -> Result<Command, LinkError> {
+        std::fs::write(self.0.join("module.ll"), ir)?;
+        let (triple, cpu) = target_flags(target)?;
+        let mut cmd = Command::new(clang);
+        cmd.current_dir(&self.0)
+            .arg(if fast { "-O0" } else { "-O2" })
+            .arg("-fPIC")
+            .arg(format!("--target={triple}"))
+            .arg(format!("-mcpu={cpu}"));
+        Ok(cmd)
+    }
+
+    pub fn assembly(&self, clang: &Path, ir: &[u8], target: &str) -> Result<String, LinkError> {
+        let mut cmd = self.clang(clang, ir, false, target)?;
+        run(cmd.args(["-S", "module.ll", "-o", "module.s"]), "clang")?;
+        Ok(std::fs::read_to_string(self.0.join("module.s"))?)
+    }
+
     /// Both builds and optimization reports use this identical object pipeline.
     pub fn compile(
         &self,
@@ -105,14 +129,7 @@ impl Work {
         target: &str,
         report: bool,
     ) -> Result<String, LinkError> {
-        std::fs::write(self.0.join("module.ll"), ir)?;
-        let (triple, cpu) = target_flags(target)?;
-        let mut cmd = Command::new(clang);
-        cmd.current_dir(&self.0)
-            .arg(if fast { "-O0" } else { "-O2" })
-            .arg("-fPIC")
-            .arg(format!("--target={triple}"))
-            .arg(format!("-mcpu={cpu}"));
+        let mut cmd = self.clang(clang, ir, fast, target)?;
         if report {
             cmd.args([
                 "-fstack-usage",

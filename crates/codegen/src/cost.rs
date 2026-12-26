@@ -38,18 +38,7 @@ pub fn optimized_costs(
     if index.frames.is_empty() {
         return Ok(Vec::new());
     }
-    if cg.main_symbol.is_none() && !cg.program.test_build {
-        let roots = index
-            .frames
-            .values()
-            .map(|(symbol, _)| format!("ptr {}", global_ref(symbol)))
-            .collect::<Vec<_>>();
-        cg.globals.push(format!(
-            "@llvm.compiler.used = appending global [{} x ptr] [{}], section \"llvm.metadata\"",
-            roots.len(),
-            roots.join(", ")
-        ));
-    }
+    retain_library(&mut cg, index.frames.values().map(|(symbol, _)| symbol));
     let clang = llvm::find().map_err(BuildError::Toolchain)?;
     let work = llvm::Work::new(&std::env::temp_dir())?;
     let target = cg.target.clone();
@@ -60,6 +49,19 @@ pub fn optimized_costs(
             .map_err(|e| BuildError::Io(format!("reading LLVM's {name}: {e}")))
     };
     index.measure(&read("module.su")?, &read("module.opt.yaml")?, &dump)
+}
+
+pub(super) fn retain_library<'a>(cg: &mut Codegen<'_>, names: impl Iterator<Item = &'a String>) {
+    if cg.main_symbol.is_none() && !cg.program.test_build {
+        let roots = names
+            .map(|symbol| format!("ptr {}", global_ref(symbol)))
+            .collect::<Vec<_>>();
+        cg.globals.push(format!(
+            "@llvm.compiler.used = appending global [{} x ptr] [{}], section \"llvm.metadata\"",
+            roots.len(),
+            roots.join(", ")
+        ));
+    }
 }
 
 #[derive(Clone)]

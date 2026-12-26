@@ -5,12 +5,7 @@
 Work through these in order. Use [existing applications](README.md#examples)
 for regression tests and measurements.
 
-1. **Performance tools.** Implement `ingot asm FILE --fn NAME` and
-   `ingot bench [PATH] [--filter TEXT]` following the [tool protocol](docs/impl/tools.md).
-   Handle generic instances and fully inlined functions explicitly. Check
-   benchmark selection, iteration counts and timings. Include hardware counters
-   only where available.
-2. **Worker eligibility and I/O.**
+1. **Worker eligibility and I/O.**
    - **R4c** — Extend the [worker classifier](crates/cfg/src/worker.rs) to
      bounded aggregate arguments and results. Account for wrapper copies
      and stack space. Exercise both pool and cooperative execution.
@@ -18,12 +13,12 @@ for regression tests and measurements.
      generated route against `ingot cost` for each instance.
    - **R4e** — Add task-aware stream and file operations. Test cancellation,
      short transfers and buffer lifetimes while another task makes progress.
-3. **Linux native builds (T2).** Isolate target layout, ABI, object format,
+2. **Linux native builds (T2).** Isolate target layout, ABI, object format,
    linking and debug output. Define a portable x86-64 baseline alongside
    `x86_64-linux-znver4`. Bring up ELF and the System V AMD64 ABI, then
    process startup, memory, stack switching, threads and I/O. Run C interop,
    conformance and reproducibility tests on Linux in both build modes.
-4. **Multi-worker scheduling.** Give parking tasks a cross-worker wakeup
+3. **Multi-worker scheduling.** Give parking tasks a cross-worker wakeup
    protocol (R4f) before adding work stealing (R4g). Test simultaneous wakeup,
    cancellation, join and shutdown. Extend the [scheduler proofs](proofs/core/scheduler.md)
    for changes to task ownership and retirement. Preserve seeded single-worker
