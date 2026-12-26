@@ -1,0 +1,175 @@
+import idu;
+import idu.Usage;
+import idu.WalkErr;
+import std.Env;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.mem.eq;
+import std.task;
+import std.text.parse_i64;
+
+copy struct Options {
+    jobs: i64,
+    counts: bool,
+    first: i64,
+}
+
+fn options(args: [][]u8) -> ?Options {
+    var jobs: ?i64 = .none;
+    var counts = false;
+    var i: i64 = 1;
+    while i < args.len {
+        let arg = args[i];
+        if arg.len == 0 || arg[0] != '-' {
+            break;
+        }
+        i += 1;
+        if eq(arg, "--") {
+            break;
+        }
+        if eq(arg, "--counts") && !counts {
+            counts = true;
+        } else if eq(arg, "--jobs") && i < args.len {
+            if let .some(_) = jobs {
+                return .none;
+            }
+            let value = args[i];
+            if value.len == 0 || value[0] == '+' || value[0] == '-' {
+                return .none;
+            }
+            let n = parse_i64(value) catch _ => { return .none; };
+            if n < 1 || n > 16 {
+                return .none;
+            }
+            jobs = .some(n);
+            i += 1;
+        } else {
+            return .none;
+        }
+    }
+    return .some(Options.{ jobs: jobs orelse 1, counts: counts, first: i });
+}
+
+fn diagnostic(error: WalkErr) -> []u8 from static {
+    match error {
+        .open(.not_found) => { return "file not found"; }
+        .open(.denied) => { return "permission denied"; }
+        .open(.invalid_path) => { return "invalid path"; }
+        .open(.too_long) => { return "path too long"; }
+        .open(.failed) => { return "failed to open"; }
+        .read(_) => { return "failed to read"; }
+        .close(_) => { return "failed to close"; }
+        .alloc(_) => { return "allocation failed"; }
+        .changed => { return "entry changed"; }
+        .overflow => { return "count overflow"; }
+        .invalid_jobs => { return "invalid job count"; }
+        .canceled => { return "canceled"; }
+    }
+}
+
+fn emit(
+    out: &Writer,
+    path: []u8,
+    total: Usage,
+    counts: bool,
+) -> void ! WriteErr {
+    if counts {
+        try @format(
+            out,
+            "{}\t{}\t{}\t{}\t{}\n",
+            total.bytes,
+            total.files,
+            total.dirs,
+            total.skipped,
+            path,
+        );
+    } else {
+        try @format(out, "{}\t{}\n", total.bytes, path);
+    }
+}
+
+fn usage(env: &Env) -> u8 {
+    env.stderr.write_all(
+        "usage: idu [--jobs N] [--counts] [--] [PATH ...]\n",
+    ) catch _ => {};
+    return 2;
+}
+
+pub fn main(env: &Env) -> u8 {
+    let opts = options(env.args) orelse { return usage(env); };
+    if opts.jobs > 1 && !task.set_dispatchers(opts.jobs) {
+        return usage(env);
+    }
+    var status: u8 = 0;
+    let current = [1][]u8.{ "." };
+    let paths = if opts.first == env.args.len {
+        &current[..]
+    } else {
+        env.args[opts.first..]
+    };
+    for path in paths {
+        let total = idu.parallel(env.fs, path, env.heap, opts.jobs) catch e => {
+            @format(
+                env.stderr,
+                "idu: {}: {}\n",
+                path,
+                diagnostic(e),
+            ) catch _ => {};
+            status = 1;
+            continue;
+        };
+        emit(env.stdout, path, total, opts.counts) catch _ => {
+            env.stderr.write_all("idu: failed to write stdout\n") catch _ => {};
+            return 2;
+        };
+    }
+    return status;
+}
+
+test "default, bounded jobs and literal path arguments" {
+    let args = [7][]u8.{
+        "idu",
+        "--jobs",
+        "016",
+        "--counts",
+        "--",
+        "-",
+        "--counts",
+    };
+    let defaults = options(&args[..1]) orelse @panic("defaults");
+    @assert(defaults.jobs == 1 && !defaults.counts && defaults.first == 1);
+    let opts = options(&args[..]) orelse @panic("options");
+    @assert(opts.jobs == 16 && opts.counts && opts.first == 5);
+    let paths = [4][]u8.{ "idu", "name", "--jobs", "9" };
+    let stopped = options(&paths[..]) orelse @panic("paths");
+    @assert(stopped.jobs == 1 && stopped.first == 1);
+}
+
+test "reject invalid job counts and repeated or unknown options" {
+    for value in [7][]u8.{
+        "",
+        "0",
+        "17",
+        "+1",
+        "-2",
+        "1x",
+        "9223372036854775808",
+    } {
+        let args = [3][]u8.{ "idu", "--jobs", value };
+        if let .some(_) = options(&args[..]) {
+            @panic("invalid count");
+        }
+    }
+    let jobs = [5][]u8.{ "idu", "--jobs", "1", "--jobs", "2" };
+    for n in [3]i64.{ 2, 4, 5 } {
+        if let .some(_) = options(&jobs[..n]) {
+            @panic("missing or repeated count");
+        }
+    }
+    for flag in [2][]u8.{ "--counts", "--unknown" } {
+        let args = [3][]u8.{ "idu", "--counts", flag };
+        if let .some(_) = options(&args[..]) {
+            @panic("invalid option");
+        }
+    }
+}

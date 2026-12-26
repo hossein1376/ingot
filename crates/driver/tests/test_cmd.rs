@@ -1634,6 +1634,11 @@ fn check_package_tests(sources: &[(&str, i64)]) {
 }
 
 #[test]
+fn idu_runs_its_library_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/idu", 7), ("examples/idu", 2)]);
+}
+
+#[test]
 fn iserve_runs_its_library_and_cli_tests_in_both_pipelines() {
     check_package_tests(&[("packages/iserve", 5), ("examples/iserve", 3)]);
 }
@@ -4003,9 +4008,8 @@ unsafe fn scripted_close(fd: i32) -> i32 {
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
-#[test]
-fn igrep_retries_interrupted_directory_reads_and_reports_read_and_close_errors() {
-    let (std, dir) = scripted_io(
+fn scripted_directory_io() -> (PathBuf, PathBuf) {
+    scripted_io(
         &[("let entry = ", "readdir"), ("return ", "closedir")],
         r#"
 static attempts: Atomic[i64] = Atomic[i64].init(0);
@@ -4014,7 +4018,7 @@ static closes: Atomic[i64] = Atomic[i64].init(0);
 unsafe fn scripted_readdir(stream: *mut u8) -> *u8 {
     let step = attempts.add(1, .relaxed);
     unsafe("errno is thread-local and the caller owns the directory stream") {
-        let errno = __error() as *mut i32;
+        let errno = errno_ptr() as *mut i32;
         if step == 0 {
             errno.* = 4;
             return @wrap(u64, 0) as *u8;
@@ -4035,7 +4039,40 @@ unsafe fn scripted_closedir(stream: *mut u8) -> i32 {
     return if closes.add(1, .relaxed) == 1 { -1 } else { 0 };
 }
 "#,
-    );
+    )
+}
+
+#[test]
+fn idu_discards_partial_totals_on_directory_errors() {
+    let (std, dir) = scripted_directory_io();
+    // The second close is a child of the first genuine fork. It fails
+    // after scanning that directory, while another task can still be live.
+    for name in [
+        "bad-read/data",
+        "bad-close/a/data",
+        "bad-close/b/data",
+        "good/data",
+    ] {
+        write(&dir, name, "abc");
+    }
+    for opt in BOTH {
+        let run = scripted_example("idu", &std, &dir, opt)
+            .args(["--jobs", "2", "bad-read", "bad-close", "good"])
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(1), "{run:?}");
+        assert_eq!(run.stdout, b"3\tgood\n", "{run:?}");
+        assert_eq!(
+            run.stderr, b"idu: bad-read: failed to read\nidu: bad-close: failed to close\n",
+            "{run:?}"
+        );
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn igrep_retries_interrupted_directory_reads_and_reports_read_and_close_errors() {
+    let (std, dir) = scripted_directory_io();
     for name in ["bad-read/input", "bad-close/input", "good/input"] {
         write(&dir, name, "hit\n");
     }

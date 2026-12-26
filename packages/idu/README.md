@@ -4,6 +4,29 @@
 Sparse holes count toward the total. Each name for a hard-linked file
 contributes its full size. Directories contribute no bytes.
 
+## Command line
+
+```sh
+target/release/ingot build examples/idu -o target/idu
+target/idu packages examples
+target/idu --jobs 4 --counts .
+```
+
+The [command](../../examples/idu/main.ingot) accepts
+`idu [--jobs N] [--counts] [--] [PATH ...]`. Give each option at most
+once, before the first path. Use `--` before a name starting with a dash.
+With no paths it walks `.`. The default is one job. `--jobs N` requests
+up to 16 tasks and the same number of cooperative dispatchers.
+
+Each successful input produces one line, in argument order. The fields
+are tab-separated. The default is `bytes path`. With `--counts` the
+fields are `bytes files dirs skipped path`. Path bytes are printed
+verbatim, including tabs or newlines in filenames.
+
+The exit status is 0 on success. An input error prints a diagnostic,
+skips that input and continues with status 1. A usage error or failure
+writing standard output stops the command with status 2.
+
 ## Library
 
 `idu.serial(fs, path, alloc)` returns `Usage ! WalkErr`. Pass `env.fs`
@@ -59,3 +82,31 @@ before returning a successful total. With multiple jobs, workers also
 check between directory visits. A scan already in progress can finish.
 
 Run the library tests with `target/release/ingot test packages/idu`.
+
+## Measuring directory walks
+
+Run `python3 scripts/bench_idu.py --rounds 7` after building the release
+compiler. The [benchmark](../../scripts/bench_idu.py) uses an optimized
+binary. It verifies all four counters against a separate filesystem walk
+and measures process launch through exit. Each configuration warms up
+once. Timed rounds alternate job order and report median elapsed time,
+total CPU time and peak resident memory.
+
+With 8,192 generated files plus two names for one extra file, the
+following were median elapsed times in milliseconds over seven runs.
+The Linux run used the same trees and a four-vCPU x86-64 Apple container
+under Rosetta. These figures describe cached metadata on the two local
+filesystems.
+
+| Host and tree | 1 job | 2 jobs | 4 jobs | 8 jobs |
+|---|---:|---:|---:|---:|
+| M4 Pro, balanced | 24.14 | 14.67 | 9.69 | 10.91 |
+| M4 Pro, skewed | 26.07 | 16.22 | 12.90 | 11.01 |
+| Linux VM, balanced | 14.87 | 15.58 | 17.12 | 20.92 |
+| Linux VM, skewed | 16.53 | 15.84 | 18.11 | 19.85 |
+
+On the balanced tree, moving from one job to four increased CPU time
+from 23.63 to 29.91 ms on the Mac and from 13.81 to 20.11 ms in Linux.
+Peak memory grew from 1.55 to 1.75 MiB and 2.79 to 3.16 MiB respectively.
+Keep the serial default for a single flat directory. There is no subtree
+to share. For larger trees, measure on the intended filesystem.

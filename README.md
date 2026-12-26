@@ -159,7 +159,7 @@ Each guide covers the command line and the reusable package.
 |---|---|
 | Parsing and validation | [jsonfmt](packages/json/README.md), [jsonlcheck](packages/jsonlcheck/README.md) |
 | Text and records | [linefreq](packages/linefreq/README.md), [igrep](packages/igrep/README.md), [isort](packages/isort/README.md), [ijoin](packages/ijoin/README.md), [iwc](packages/iwc/README.md) |
-| Streams and files | [b64](packages/base64/README.md), [hexview](packages/hexview/README.md), [itee](packages/itee/README.md), [ifollow](packages/ifollow/README.md), [ipack](packages/ipack/README.md) |
+| Streams and files | [b64](packages/base64/README.md), [hexview](packages/hexview/README.md), [itee](packages/itee/README.md), [ifollow](packages/ifollow/README.md), [ipack](packages/ipack/README.md), [idu](packages/idu/README.md) |
 | SIMD and parallel computation | [pcmstat](packages/pcmstat/README.md), [pgmblur](packages/pgmblur/README.md), [bytehist](packages/bytehist/README.md), [mandel](packages/mandel/README.md), [nbody](packages/nbody/README.md), [isudoku](packages/isudoku/README.md) |
 | Networking | [iechod](packages/iechod/README.md), [ifetch](packages/ifetch/README.md), [iserve](packages/iserve/README.md) |
 

@@ -1,0 +1,4 @@
+name = "idu_cli"
+
+[deps]
+idu = { path = "../../packages/idu" }

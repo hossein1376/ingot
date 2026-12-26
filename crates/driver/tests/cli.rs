@@ -2045,6 +2045,112 @@ fn igrep_recursive_search_orders_entries_per_directory_and_skips_links() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn idu_counts_nested_trees_and_continues_after_errors() {
+    use std::os::unix::fs::symlink;
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/idu");
+    let checked = ingot(&["check", "--all-targets"], &source);
+    assert!(checked.status.success(), "{checked:?}");
+    let dir = scratch("idu");
+    let exe = dir.join("idu");
+    let tree = dir.join("tree");
+    fs::create_dir_all(tree.join("a/deep/sub")).unwrap();
+    fs::create_dir_all(tree.join("b")).unwrap();
+    fs::create_dir_all(tree.join("empty")).unwrap();
+    fs::write(tree.join("a/deep/sub/data"), b"abc").unwrap();
+    fs::hard_link(tree.join("a/deep/sub/data"), tree.join("a/second")).unwrap();
+    fs::write(tree.join("b/zero"), []).unwrap();
+    fs::write(tree.join(".hidden"), b"12345").unwrap();
+    fs::write(dir.join("-"), b"-").unwrap();
+    fs::write(dir.join("--counts"), b"--").unwrap();
+    symlink("..", tree.join("a/cycle")).unwrap();
+    symlink("a", tree.join("alias")).unwrap();
+    symlink("missing", tree.join("broken")).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(tree.join("fifo"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        let run = |args: &[&str]| {
+            Command::new(&exe)
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let default = Command::new(&exe).current_dir(&tree).output().unwrap();
+        expect_filter(default, 0, b"11\t.\n", "");
+        if cfg!(target_os = "linux") {
+            use std::os::unix::ffi::OsStrExt;
+            let name = std::ffi::OsStr::from_bytes(b"raw\xff");
+            fs::write(dir.join(name), b"abc").unwrap();
+            let raw = Command::new(&exe)
+                .current_dir(&dir)
+                .arg(name)
+                .output()
+                .unwrap();
+            expect_filter(raw, 0, b"3\traw\xff\n", "");
+        }
+        expect_filter(run(&["--", "-", "--counts"]), 0, b"1\t-\n2\t--counts\n", "");
+        expect_filter(
+            run(&["tree/b", "--counts"]),
+            0,
+            b"0\ttree/b\n2\t--counts\n",
+            "",
+        );
+        for jobs in ["1", "4", "16"] {
+            expect_filter(
+                run(&["--jobs", jobs, "--counts", "tree/", "tree/alias/", "tree/fifo", "tree/.hidden", "tree/a"]),
+                0,
+                b"11\t4\t6\t4\ttree/\n0\t0\t0\t1\ttree/alias/\n0\t0\t0\t1\ttree/fifo\n5\t1\t0\t0\ttree/.hidden\n6\t2\t3\t1\ttree/a\n",
+                "",
+            );
+            expect_filter(
+                run(&["--jobs", jobs, "tree", "missing", "", "tree/a"]),
+                1,
+                b"11\ttree\n6\ttree/a\n",
+                "idu: missing: file not found\nidu: : invalid path\n",
+            );
+        }
+        for args in [
+            &["--jobs"][..],
+            &["--jobs", "0"],
+            &["--jobs", "17"],
+            &["--jobs", "4", "--jobs", "1"],
+            &["--counts", "--counts"],
+            &["-unknown"],
+        ] {
+            expect_filter(
+                run(args),
+                2,
+                b"",
+                "usage: idu [--jobs N] [--counts] [--] [PATH ...]\n",
+            );
+        }
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let broken = Command::new(&exe)
+            .current_dir(&dir)
+            .args(["--jobs", "2", "missing", "tree", "later"])
+            .stdout(writer)
+            .output()
+            .unwrap();
+        expect_filter(
+            broken,
+            2,
+            b"",
+            "idu: missing: file not found\nidu: failed to write stdout\n",
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 // These filters accept stdin with no arguments or a single dash.
 fn check_filter_errors(name: &str, exe: &Path, dir: &Path, file: &Path) {
     // Invalid arguments must win even when reading stdin would fail.
