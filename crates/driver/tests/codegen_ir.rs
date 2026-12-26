@@ -420,3 +420,71 @@ fn variadic_calls_name_the_fixed_prefix_even_when_either_half_is_empty() {
     );
     assert!(ir.contains("call void (...) @tail(i64 "));
 }
+
+#[test]
+fn byte_slice_comparisons_use_guarded_memcmp_including_nested_keys() {
+    let ir = ir_of("byte_comparisons.ingot");
+    assert_eq!(ir.matches("declare i32 @memcmp(ptr, ptr, i64)").count(), 1);
+    // Both Eq and Ord compare one mutable slice and a pair of shared
+    // slices (one in an optional). The i8 slice keeps its signed loop.
+    let mut keys = 0;
+    for body in ir.split("\n}\n") {
+        let Some(header) = body.lines().find(|l| l.starts_with("define ")) else {
+            continue;
+        };
+        let calls = body.matches("call i32 @memcmp(").count();
+        if header.contains("[i8]") {
+            assert_eq!(calls, 0, "{header}");
+        }
+        if calls == 0 {
+            continue;
+        }
+        keys += 1;
+        let expected = if header.contains("sm[u8]") { 1 } else { 2 };
+        assert_eq!(calls, expected, "{header}");
+        assert_eq!(body.matches("phi i32 [ 0,").count(), calls);
+        assert_eq!(body.matches("label %bytes").count(), calls);
+        assert!(body.contains("icmp ne i64"), "{body}");
+        if header.contains(".Eq.eq") {
+            assert!(body.contains("icmp eq i64") && body.contains("and i1"));
+            assert!(!body.contains("call i32 @llvm.bswap"));
+        } else {
+            assert_eq!(body.matches("call i32 @llvm.bswap.i32").count(), 2 * calls);
+            assert_eq!(body.matches("label %word").count(), calls);
+            assert_eq!(
+                body.lines()
+                    .filter(|l| l.contains("icmp uge i64") && l.ends_with(", 4"))
+                    .count(),
+                calls
+            );
+            assert_eq!(
+                body.lines()
+                    .filter(|l| l.contains("load i32, ptr") && l.ends_with("align 1"))
+                    .count(),
+                2 * calls
+            );
+            for op in [
+                "icmp ult i64",
+                "icmp ugt i64",
+                "icmp slt i32",
+                "icmp sgt i32",
+            ] {
+                assert!(body.contains(op), "missing {op} in {header}");
+            }
+        }
+    }
+    assert_eq!(keys, 4);
+}
+
+#[test]
+fn byte_slice_comparisons_leave_program_c_symbols_alone() {
+    let exported = ir_of("export_bcmp.ingot");
+    assert!(exported.contains("define i64 @bcmp()"));
+    assert!(!exported.contains("declare i32 @memcmp"));
+    assert!(!exported.contains("call i32 @memcmp"));
+    let imported = ir_of("extern_memcmp.ingot");
+    assert_eq!(imported.matches("declare i32 @memcmp").count(), 1);
+    // Only the explicit extern call in main.
+    assert_eq!(imported.matches("call i32 @memcmp").count(), 1);
+    assert!(function_of(&imported, "main").contains("call i32 @memcmp"));
+}

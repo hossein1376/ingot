@@ -1,0 +1,11 @@
+import std.Env;
+
+export fn bcmp() -> i64 {
+    return 42;
+}
+
+pub fn main(env: &Env) {
+    let x = "x";
+    let y = "y";
+    @assert(x.cmp(&y) == .less && !x.eq(&y));
+}

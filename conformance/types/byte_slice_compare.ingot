@@ -1,0 +1,86 @@
+//! expect: run
+//! section: 4.4
+
+import std.Env;
+import std.mem.AllocErr;
+
+fn check[T: Ord](a: &T, b: &T, want: Ordering) {
+    @assert(a.cmp(b) == want);
+    @assert(a.eq(b) == (want == .equal));
+}
+
+fn at_boundary(xs: []u8) {
+    var data: [258]u8 = @zero;
+    // Each left operand ends at the first inaccessible address. A length
+    // mismatch must never cause a read past the shorter operand.
+    for n in 0..=xs.len {
+        let left = xs[xs.len - n..];
+        let same = &data[..n];
+        let longer = &data[..n + 1];
+        check(&left, &same, .equal);
+        check(&left, &longer, .less);
+        check(&longer, &left, .greater);
+        if n > 0 {
+            // An earlier difference takes priority over length, even
+            // after embedded zeroes and at an unaligned address.
+            data[n - 1] = 255;
+            let high = &data[..n];
+            check(&left, &high, .less);
+            check(&high, &left, .greater);
+            if n < xs.len {
+                let more = xs[xs.len - n - 1..];
+                check(&high, &more, .greater);
+            }
+            data[n - 1] = 0;
+        }
+    }
+}
+
+// Make the last difference disagree with the first. Exercise every
+// first mismatch in an unaligned word, across it, and in short tails.
+fn first_difference() {
+    var a: [19]u8 = @zero;
+    var b: [19]u8 = @zero;
+    for n in 2..=16 {
+        for i in 0..n - 1 {
+            a[1 + i] = 128;
+            b[3 + i] = 127;
+            b[3 + n - 1] = 255;
+            let x = &mut a[1..1 + n];
+            let y = &mut b[3..3 + n];
+            check(&x, &y, .greater);
+            check(&y, &x, .less);
+            a[1 + i] = 0;
+            b[3 + i] = 0;
+            b[3 + n - 1] = 0;
+        }
+    }
+}
+
+pub fn main(env: &Env) -> void ! AllocErr {
+    first_difference();
+    var a: [1]u8 = @zero;
+    var b: [1]u8 = @zero;
+    let x = &mut a[..];
+    let y = &mut b[..];
+    for i in 0..256 {
+        x[0] = @narrow(u8, i);
+        for j in 0..256 {
+            y[0] = @narrow(u8, j);
+            check(&x, &y, i.cmp(&j));
+        }
+    }
+    let vm = env.vm;
+    let page = vm.page_size();
+    @assert(page >= 257);
+    let base = try vm.reserve(2 * page);
+    unsafe("initialize the last 257 committed bytes, borrow them for the call and release the whole reservation") {
+        @assert(vm.commit(base, page));
+        let start = @offset(base, page - 257);
+        for i in 0..257 {
+            @offset(start, i).* = 0;
+        }
+        at_boundary(@slice_from_raw(start as *u8, 257));
+        vm.release(base, 2 * page);
+    }
+}

@@ -224,10 +224,6 @@ impl<'p> Codegen<'p> {
         }
     }
 
-    fn is_u8(&self, ty: TypeId) -> bool {
-        matches!(self.program.decls.types.kind(ty), TyKind::Int(IntTy::U8))
-    }
-
     /// The data pointer and length of the slice at `ptr`.
     fn show_slice_parts(&mut self, fb: &mut Fb, ptr: &str) -> (String, String) {
         let data = fb.tmp();

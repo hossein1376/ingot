@@ -5,6 +5,7 @@ Run after cargo build --locked --release --bin ingot. Python 3.9+.
 Include process startup and cached regular-file I/O, without fsync.
 Prepare files and verify every exit code and output outside timed regions.
 Collect peak RSS on warm-up, and isort counters on a separate build.
+Pass --baseline PATH to include a previously built isort executable.
 """
 
 import argparse
@@ -15,6 +16,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from itertools import permutations
 from pathlib import Path
 from statistics import median
 
@@ -121,39 +123,49 @@ def compare(label, rows, source, commands, probe, rounds):
         f"{label}: {len(rows)} lines, {size} bytes, "
         f"isort {int(counts[1])} comparisons, {int(counts[2])} allocations"
     )
-    peak = {exe: run(exe, source, expected)[1] for exe in commands}
-    times = {exe: [] for exe in commands}
+    peak = {name: run(exe, source, expected)[1] for name, exe in commands.items()}
+    times = {name: [] for name in commands}
+    # The default six rounds cover all orders with three executables
+    # and alternate the two orders without a baseline.
+    orders = list(permutations(commands))
     for i in range(rounds):
-        for exe in commands if i % 2 == 0 else reversed(commands):
-            times[exe].append(run(exe, source, expected)[0])
-    for exe, samples in times.items():
+        for name in orders[i % len(orders)]:
+            times[name].append(run(commands[name], source, expected)[0])
+    for name, samples in times.items():
         mid = median(samples)
         print(
-            f"  {exe.name:5} {mid * 1000:.2f} ms, {size / MIB / mid:.1f} MiB/s, "
+            f"  {name:8} {mid * 1000:.2f} ms, {size / MIB / mid:.1f} MiB/s, "
             f"range {min(samples) * 1000:.2f}–{max(samples) * 1000:.2f} ms, "
-            f"peak RSS {peak[exe]:.0f} KiB"
+            f"peak RSS {peak[name]:.0f} KiB"
         )
-    system, ingot = commands
-    paired = zip(times[system], times[ingot])
-    print(f"  paired median sort/isort {median(a / b for a, b in paired):.2f}x")
+    for name in commands:
+        if name != "isort":
+            paired = zip(times[name], times["isort"])
+            print(f"  paired median {name}/isort {median(a / b for a, b in paired):.2f}x")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rounds", type=int, default=6, help="timed pairs per fixture")
+    parser.add_argument("--rounds", type=int, default=6, help="timed rounds per fixture")
+    parser.add_argument("--baseline", type=Path, help="previously built isort executable")
     parser.add_argument("--lines", type=int, default=65536, help="rows (1/16 for long keys)")
     args = parser.parse_args()
     if args.rounds < 1 or args.lines < 1:
         parser.error("use positive rounds and lines")
     if not INGOT.is_file() or not SORT.is_file():
         parser.error("requires the release compiler and /usr/bin/sort")
+    if args.baseline and not (args.baseline.is_file() and os.access(args.baseline, os.X_OK)):
+        parser.error("--baseline must name an executable")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp).resolve()
         exe = build(directory / "isort", ROOT / "std")
         probe = build(directory / "instrumented", counter_std(directory))
+        commands = {"sort": SORT, "isort": exe}
+        if args.baseline:
+            commands["baseline"] = args.baseline.resolve()
         print(f"LC_ALL=C, {args.rounds} rounds, median wall time and input rate")
         for label, rows in fixtures(args.lines):
-            compare(label, rows, directory / "input", (SORT, exe), probe, args.rounds)
+            compare(label, rows, directory / "input", commands, probe, args.rounds)
 
 
 if __name__ == "__main__":

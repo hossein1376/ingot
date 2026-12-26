@@ -231,6 +231,15 @@ Each structural operation requires an idle receiver after last-use
 cleanup. Every earlier handle then stays invalid on later iterations.
 Access through a slice still checks its own current window.
 
+The [slice proofs](../../proofs/core/slice-operations.md) separate the
+partition of logical elements from the disjoint byte ranges used for
+nonempty storage. A swap preserves the elements and the uniqueness of
+their owners. For comparison, a readable view of initialized bytes
+authorizes the leading word and common prefix whenever the corresponding
+length guard succeeds. The comparison theorem assumes a stable heap and
+the sign contract of the target's read-only `memcmp`. The compiler and
+ABI still have to implement the [modeled operations](pipeline.md#7-code-generation-requirements).
+
 **One deliberate restriction to review** is that converting a bare integer
 to a pointer supplies no provenance. This matters for the [task runtime](../../std/sys/rt.ingot),
 which reconstructs argument and result pointers from integer addresses.

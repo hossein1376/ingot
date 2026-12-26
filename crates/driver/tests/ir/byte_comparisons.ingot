@@ -1,0 +1,28 @@
+import std.Env;
+
+// The second byte comparison is nested under both a tuple and a payload.
+fn compare(x: []u8, y: []u8) {
+    let a: ([]u8, ?[]u8) = (x, .some(x));
+    let b: ([]u8, ?[]u8) = (x, .some(y));
+    @assert(a.cmp(&b) == .less && !a.eq(&b));
+}
+
+fn mutable(x: []mut u8, y: []mut u8) {
+    @assert(x.cmp(&y) == .greater && !x.eq(&y));
+}
+
+pub fn main(env: &Env) {
+    compare("a", "aa");
+    compare("a\xff\xff\xff", "b\0\0\0");
+    compare("abcdx", "abcdy");
+    var a = [1]u8.{ 255 };
+    var b = [1]u8.{ 1 };
+    mutable(&mut a[..], &mut b[..]);
+
+    // The byte representation would give the opposite result for i8.
+    let x = [1]i8.{ -1 };
+    let y = [1]i8.{ 1 };
+    let p = &x[..];
+    let q = &y[..];
+    @assert(p.cmp(&q) == .less && !p.eq(&q));
+}

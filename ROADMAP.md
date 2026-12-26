@@ -681,11 +681,21 @@ unique output leaves all records available for another write.
 
 The [CLI](examples/isort/main.ingot) sorts files and stdin together,
 supports `-r` and `-u`, and checks input closes before writing.
-The [benchmark](packages/isort/README.md#benchmark) found the largest
-gap with system `sort` on long common prefixes. Moving the same bytes
-to a suffix left comparison and allocation counts unchanged and cut
-median `isort` time from 19.51 ms to 3.95 ms. This gives us a workload
-for optimizing native `[]u8` ordering.
+The first benchmark found the largest gap with system `sort` on long
+common prefixes. Moving the same bytes to a suffix left comparison
+and allocation counts unchanged.
+
+## Native byte-slice comparison
+
+[Byte-slice ordering](docs/impl/pipeline.md#7-code-generation-requirements)
+checks a leading four-byte word when both slices have room. A bounded
+`memcmp` resolves shorter or tied prefixes. `Str` uses the built-in
+slice operations for both ordering and equality. The
+[paired benchmark](packages/isort/README.md#benchmark) reduced median
+`isort` time on common prefixes from 19.24 ms to 5.57 ms.
+The [Rocq models](proofs/core/slice-operations.md) cover the read guards,
+unsigned ordering, equality, and the disjoint slices and swaps used by
+the sorter.
 
 ## Core checkpoint
 

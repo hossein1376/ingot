@@ -5,6 +5,8 @@ This directory contains the first executable model, a proof of the function's
 contract and a proof that reading bytes implements its list semantics.
 The [loan model](loans.md) derives the permissions for that load and proves
 how delegation, revocation, writes and deallocation affect the result.
+The [slice proofs](slice-operations.md) cover disjoint mutable halves,
+swaps of owned elements and guarded comparisons of byte slices.
 The [borrow checker proof](borrowing.md) connects local values and last
 uses to the same machine for a separate one-word fragment.
 The [join proof](joins.md) checks a common continuation for multiple

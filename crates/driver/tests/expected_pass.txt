@@ -723,6 +723,7 @@ types/builtin_module_type/main.ingot
 types/builtin_ord_composite.ingot
 types/builtin_ord_large_array.ingot
 types/builtin_ord_user_elements.ingot
+types/byte_slice_compare.ingot
 types/cannot_infer_type.ingot
 types/closure_bounds.ingot
 types/closure_fn_dyn.ingot

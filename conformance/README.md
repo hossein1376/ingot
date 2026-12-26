@@ -154,14 +154,18 @@ ordering, moves and discard. The [borrow cases](borrows/buffered_writer.ingot)
 protect the scratch slice and live writer aliases. The [ownership cases](ownership/buffered_writer.ingot)
 check task locality and consumption on success and failure.
 
+The [byte comparison case](types/byte_slice_compare.ingot) checks
+unsigned ordering and equality for all one-byte pairs, then compares
+shared slices ending at an inaccessible page to test the read bounds.
+
 The [mutable slice example](programs/split_at_mut.ingot) splits nested
 subranges and reuses their parents after the last child access.
 [Rejection cases](borrows/split_at_mut.ingot) cover a live alias,
 overlapping swaps, a local escaping through one half and retained loans.
 
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **834 cases**.
-The determinism check runs `ingot check --json` three times on 791 entries,
+all **835 cases**.
+The determinism check runs `ingot check --json` three times on 792 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -248,7 +252,7 @@ expects `accept`.
 
 ## What is covered
 
-The 834 cases comprise 176 `accept`, 473 `reject`, 119 `run`, 6 `trap` and 60 `cost`.
+The 835 cases comprise 176 `accept`, 473 `reject`, 120 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

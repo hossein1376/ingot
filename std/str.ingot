@@ -84,7 +84,7 @@ impl[A: Allocator] Str[A] {
 
     /// Byte-wise equality with `text`.
     pub fn eq(self: &Str[A], text: []u8) -> bool {
-        return mem.eq(self.bytes(), text);
+        return self.bytes().eq(&text);
     }
 
     /// Keeps the first `len` bytes; a larger `len` does nothing, a negative one clears.

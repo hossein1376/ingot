@@ -1,0 +1,14 @@
+import std.Env;
+
+extern "c" {
+    fn memcmp(a: *u8, b: *u8, n: u64) -> i32;
+}
+
+pub fn main(env: &Env) {
+    let x = "x";
+    let y = "y";
+    @assert(x.cmp(&y) == .less && !x.eq(&y));
+    unsafe("each string contains one byte") {
+        @assert(memcmp(x.ptr, y.ptr, 1) < 0);
+    }
+}

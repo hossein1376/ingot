@@ -11,7 +11,7 @@ python3 -B import_borrow.py "$work/PhaseData.v" "$work/CurrentPhaseData.v"
 set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     ExportSyntax Imported ExportExec ExportProof ExportSplit \
     ExportPair ExportDeletion ExportExamples ExportCombined ExportResults \
-    Loans Mutation Machine LoanViews LoanExamples \
+    Loans SliceSplit ByteCompare Mutation Machine LoanViews LoanExamples \
     Frames CoreValues Checker Liveness Bodies CheckerExamples \
     JoinFacts JoinEffects JoinCheck JoinFlow JoinExamples \
     LoopFacts LoopSolver Loops LoopExamples \

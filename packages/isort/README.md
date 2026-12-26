@@ -105,11 +105,12 @@ root on macOS with Python 3.9 or later.
 
 ```sh
 cargo build --locked --release --bin ingot
-python3 scripts/bench_isort.py --lines 65536 --rounds 6
+python3 scripts/bench_isort.py --lines 65536 --rounds 12
 ```
 
-The optimized CLI and `/usr/bin/sort` run without flags under `LC_ALL=C`.
-Both read the same cached file through stdin and write stdout to a fresh
+To include an earlier binary, add `--baseline /path/to/old/isort`.
+The optimized CLI, any baseline and `/usr/bin/sort` run without flags
+under `LC_ALL=C`. All read the same cached file through stdin and write stdout to a fresh
 file. Timings include process startup through exit and exclude file setup,
 verification and cleanup. There is no `fsync`. Every run checks the exit
 status, stderr and every output byte against Python's unsigned byte order.
@@ -120,26 +121,32 @@ inputs attach 512 identical bytes to the same 4,096 keys. The binary
 workload has 65,536 records of length 0–64, with embedded LF replaced by
 NUL. The generator uses seed 42.
 
-Results on an Apple M4 Pro, macOS 27.3.1, LLVM 22.1.8. After one warm-up
-per command, six timed pairs alternated which command ran first. Each
-timing cell gives median milliseconds and input MiB/s. The final column
-gives warm-up peak RSS in KiB, measured by `wait4`.
+Results on an Apple M4 Pro, macOS 27.3.1, LLVM 22.1.8. The baseline is
+the optimized `isort` from `7120e58`. After one warm-up per command,
+twelve rounds covered each ordering of the three commands twice. The
+times are medians. Speedup is the median of the baseline time divided
+by the new time within each round.
 
-| Input | `sort` ms / MiB/s | `isort` ms / MiB/s | RSS `sort` / `isort` |
-|---|---:|---:|---:|
-| Random | 10.61 / 100.2 | 16.18 / 65.7 | 8,880 / 5,696 |
-| Sorted | 8.50 / 125.1 | 11.18 / 95.0 | 6,096 / 5,696 |
-| Reversed | 8.71 / 122.0 | 11.85 / 89.7 | 6,096 / 5,696 |
-| Duplicates | 11.74 / 90.5 | 15.20 / 69.9 | 6,448 / 5,696 |
-| Common suffix | 3.51 / 588.1 | 3.95 / 523.5 | 4,240 / 4,400 |
-| Common prefix | 5.13 / 402.4 | 19.51 / 105.9 | 4,256 / 4,400 |
-| Binary | 13.76 / 149.8 | 18.20 / 113.2 | 7,536 / 7,248 |
+| Input | `sort` ms | Baseline ms | New `isort` ms | Speedup | New MiB/s |
+|---|---:|---:|---:|---:|---:|
+| Random | 10.84 | 16.99 | 13.04 | 1.30× | 81.5 |
+| Sorted | 8.43 | 11.65 | 8.93 | 1.30× | 119.0 |
+| Reversed | 8.89 | 12.32 | 8.91 | 1.38× | 119.2 |
+| Duplicates | 11.95 | 15.61 | 12.23 | 1.28× | 86.9 |
+| Common suffix | 3.68 | 3.95 | 3.76 | 1.04× | 548.9 |
+| Common prefix | 5.19 | 19.24 | 5.57 | 3.50× | 370.9 |
+| Binary | 14.26 | 19.45 | 18.37 | 1.06× | 112.2 |
+
+The two `isort` builds had similar warm-up peak RSS measured by `wait4`.
+Both used 5,696 KiB for random keys, 4,400 KiB with a common prefix and
+7,248 KiB for binary data. The small differences in timing for the
+common suffix and binary workloads are sensitive to run-to-run variation.
 
 A separate untimed build counts `Str.cmp` calls and nonzero `Heap.alloc`
 requests in a temporary copy of `std`. The random input took 1,894,776
 comparisons and 65,553 allocations. Both long-line cases took 85,706
-comparisons and 4,109 allocations. Moving the shared bytes from the end
-to the beginning increased median `isort` time by 4.9×. The
-[native slice comparison](../../crates/codegen/src/lib.rs) compares
-elements one by one. This pair of inputs can measure the effect of a
-specialized unsigned byte comparison.
+comparisons and 4,109 allocations. The
+[native comparison](../../docs/impl/pipeline.md#7-code-generation-requirements)
+can resolve differences in the first four bytes inline. When those
+bytes match, a bounded `memcmp` handles long common prefixes. The
+sorting algorithm, allocation strategy and output buffer are unchanged.

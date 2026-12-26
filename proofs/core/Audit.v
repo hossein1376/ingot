@@ -933,3 +933,36 @@ Check Channel.blocking_conservation.
 Print Assumptions Channel.blocking_conservation.
 Check Channel.returned_once.
 Print Assumptions Channel.returned_once.
+
+(* Slice partition, ownership and guarded byte operations. *)
+Require SliceSplit ByteCompare.
+Check SliceSplit.split_storage.
+Print Assumptions SliceSplit.split_storage.
+Check SliceSplit.sibling_loans.
+Print Assumptions SliceSplit.sibling_loans.
+Check SliceSplit.split_indices.
+Print Assumptions SliceSplit.split_indices.
+Check SliceSplit.exchange_exact.
+Print Assumptions SliceSplit.exchange_exact.
+Check SliceSplit.swap_checked.
+Print Assumptions SliceSplit.swap_checked.
+Check SliceSplit.swap_preserves_owners.
+Print Assumptions SliceSplit.swap_preserves_owners.
+Check ByteCompare.guards.
+Print Assumptions ByteCompare.guards.
+Check ByteCompare.prefix_access.
+Print Assumptions ByteCompare.prefix_access.
+Check ByteCompare.prefix_readable.
+Print Assumptions ByteCompare.prefix_readable.
+Check ByteCompare.ord_correct.
+Print Assumptions ByteCompare.ord_correct.
+Check ByteCompare.eq_correct.
+Print Assumptions ByteCompare.eq_correct.
+Check ByteCompare.compare_slices.
+Print Assumptions ByteCompare.compare_slices.
+Check ByteCompare.big_order.
+Print Assumptions ByteCompare.big_order.
+Check ByteCompare.first_word.
+Print Assumptions ByteCompare.first_word.
+Check ByteCompare.fast_correct.
+Print Assumptions ByteCompare.fast_correct.

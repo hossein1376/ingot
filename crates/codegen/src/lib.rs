@@ -315,6 +315,7 @@ struct Codegen<'p> {
     profile_meta: Vec<String>,
     next_global: usize,
     externs: BTreeMap<String, String>,
+    use_memcmp: bool,
     functions: Vec<String>,
     /// The generated bodies of the built-in `Eq`/`Ord`/`Hash` methods, by interface and
     /// concrete type.
@@ -335,6 +336,17 @@ struct Codegen<'p> {
 
 impl<'p> Codegen<'p> {
     fn new(program: Program<'p>) -> Codegen<'p> {
+        // LLVM can turn an equality-only memcmp into bcmp. Keep the ordinary
+        // element loop if the program claims either C symbol. Builtins are
+        // emitted before calls, so the extern declaration map is not yet full.
+        let use_memcmp = !program.sema.defs.iter().enumerate().any(|(i, d)| {
+            matches!(d.name.as_str(), "memcmp" | "bcmp")
+                && (d.kind == DefKind::ExternFn
+                    || program
+                        .decls
+                        .fn_sig(DefId(i as u32))
+                        .is_some_and(|s| s.mods.export))
+        });
         Codegen {
             target: program.target.to_string(),
             subst: Subst::new(),
@@ -357,6 +369,7 @@ impl<'p> Codegen<'p> {
             profile_meta: Vec::new(),
             next_global: 0,
             externs: BTreeMap::new(),
+            use_memcmp,
             functions: Vec::new(),
             builtin_symbols: BTreeMap::new(),
             builtin_requests: BTreeSet::new(),
@@ -374,6 +387,10 @@ impl<'p> Codegen<'p> {
 
     fn type_display(&self, ty: TypeId) -> String {
         self.program.decls.types.display(self.program.sema, ty)
+    }
+
+    fn is_u8(&self, ty: TypeId) -> bool {
+        matches!(self.program.decls.types.kind(ty), TyKind::Int(IntTy::U8))
     }
 
     fn run(&mut self) -> Result<(), BuildError> {
@@ -3277,9 +3294,46 @@ impl<'a, 'p> BuiltinGen<'a, 'p> {
         ))
     }
 
+    /// Compare a nonempty byte prefix only. On an empty prefix neither
+    /// data pointer needs to be dereferenceable. Use the active block's
+    /// label since a slice may itself be an element of a structural key.
+    fn guarded_memcmp(&mut self, a: &str, b: &str, n: &str, guard: &str) -> String {
+        self.cg
+            .externs
+            .entry("memcmp".into())
+            .or_insert_with(|| "declare i32 @memcmp(ptr, ptr, i64) nounwind".into());
+        let skip = self.blocks[self.cur].label.clone();
+        let compare = self.fresh_label("bytes");
+        let end = self.fresh_label("end");
+        self.emit(format!("br i1 {guard}, label %{compare}, label %{end}"));
+        self.cur = self.new_block(compare.clone());
+        let raw = self.fresh_tmp();
+        self.emit(format!(
+            "{raw} = call i32 @memcmp(ptr {a}, ptr {b}, i64 {n})"
+        ));
+        self.br(&end);
+        self.cur = self.new_block(end);
+        let out = self.fresh_tmp();
+        self.emit(format!(
+            "{out} = phi i32 [ 0, %{skip} ], [ {raw}, %{compare} ]"
+        ));
+        out
+    }
+
     fn eq_slice(&mut self, elem: TypeId, a: &str, b: &str) -> Result<(String, String), BuildError> {
         let (pa, la) = self.slice_parts(a);
         let (pb, lb) = self.slice_parts(b);
+        if self.cg.use_memcmp && self.cg.is_u8(elem) {
+            let same = self.fresh_tmp();
+            self.emit(format!("{same} = icmp eq i64 {la}, {lb}"));
+            let nonempty = self.fresh_tmp();
+            self.emit(format!("{nonempty} = icmp ne i64 {la}, 0"));
+            let guard = self.and(&same, &nonempty);
+            let raw = self.guarded_memcmp(&pa, &pb, &la, &guard);
+            let equal = self.fresh_tmp();
+            self.emit(format!("{equal} = icmp eq i32 {raw}, 0"));
+            return Ok((self.and(&same, &equal), "i1".to_string()));
+        }
         let index = self.alloca("i64", 8);
         let same = self.alloca("i1", 1);
         self.emit(format!("store i64 0, ptr {index}"));
@@ -3541,6 +3595,78 @@ impl<'a, 'p> BuiltinGen<'a, 'p> {
         })
     }
 
+    /// Load an unaligned, big-endian word. On this little-endian target
+    /// unsigned comparison after reversal has byte-lexicographic order.
+    fn leading_word(&mut self, data: &str) -> String {
+        self.cg
+            .externs
+            .entry("llvm.bswap.i32".into())
+            .or_insert_with(|| "declare i32 @llvm.bswap.i32(i32) nounwind readnone".into());
+        let word = self.fresh_tmp();
+        self.emit(format!("{word} = load i32, ptr {data}, align 1"));
+        let out = self.fresh_tmp();
+        self.emit(format!("{out} = call i32 @llvm.bswap.i32(i32 {word})"));
+        out
+    }
+
+    fn cmp_bytes(&mut self, pa: &str, la: &str, pb: &str, lb: &str) -> (String, String) {
+        let shorter = self.fresh_tmp();
+        self.emit(format!("{shorter} = icmp ult i64 {la}, {lb}"));
+        let n = self.fresh_tmp();
+        self.emit(format!("{n} = select i1 {shorter}, i64 {la}, i64 {lb}"));
+        // Most pairs differ early. Resolve a difference in the first
+        // four bytes without a library call, never reading past n.
+        let word = self.fresh_label("word");
+        let slow = self.fresh_label("prefix");
+        let done = self.fresh_label("ordered");
+        let fits = self.fresh_tmp();
+        self.emit(format!("{fits} = icmp uge i64 {n}, 4"));
+        self.emit(format!("br i1 {fits}, label %{word}, label %{slow}"));
+        self.cur = self.new_block(word.clone());
+        let x = self.leading_word(pa);
+        let y = self.leading_word(pb);
+        let equal = self.fresh_tmp();
+        self.emit(format!("{equal} = icmp eq i32 {x}, {y}"));
+        let before = self.fresh_tmp();
+        self.emit(format!("{before} = icmp ult i32 {x}, {y}"));
+        let fast = self.fresh_tmp();
+        let ll = self.ret_ll.clone();
+        let less = int_literal(&ll, self.ordering.0);
+        let greater = int_literal(&ll, self.ordering.2);
+        self.emit(format!(
+            "{fast} = select i1 {before}, {ll} {less}, {ll} {greater}"
+        ));
+        self.emit(format!("br i1 {equal}, label %{slow}, label %{done}"));
+        self.cur = self.new_block(slow);
+        let nonempty = self.fresh_tmp();
+        self.emit(format!("{nonempty} = icmp ne i64 {n}, 0"));
+        let raw = self.guarded_memcmp(pa, pb, &n, &nonempty);
+        // Only the sign of memcmp is specified. Break ties by length.
+        let same = self.fresh_tmp();
+        self.emit(format!("{same} = icmp eq i32 {raw}, 0"));
+        let less = self.fresh_tmp();
+        self.emit(format!("{less} = icmp slt i32 {raw}, 0"));
+        let greater = self.fresh_tmp();
+        self.emit(format!("{greater} = icmp sgt i32 {raw}, 0"));
+        let longer = self.fresh_tmp();
+        self.emit(format!("{longer} = icmp ugt i64 {la}, {lb}"));
+        let lt = self.fresh_tmp();
+        self.emit(format!("{lt} = select i1 {same}, i1 {shorter}, i1 {less}"));
+        let gt = self.fresh_tmp();
+        self.emit(format!(
+            "{gt} = select i1 {same}, i1 {longer}, i1 {greater}"
+        ));
+        let full = self.order_value(&lt, &gt);
+        let pred = self.blocks[self.cur].label.clone();
+        self.br(&done);
+        self.cur = self.new_block(done);
+        let result = self.fresh_tmp();
+        self.emit(format!(
+            "{result} = phi {ll} [ {fast}, %{word} ], [ {full}, %{pred} ]"
+        ));
+        (result, ll)
+    }
+
     fn cmp_slice(
         &mut self,
         elem: TypeId,
@@ -3549,6 +3675,9 @@ impl<'a, 'p> BuiltinGen<'a, 'p> {
     ) -> Result<(String, String), BuildError> {
         let (pa, la) = self.slice_parts(a);
         let (pb, lb) = self.slice_parts(b);
+        if self.cg.use_memcmp && self.cg.is_u8(elem) {
+            return Ok(self.cmp_bytes(&pa, &la, &pb, &lb));
+        }
         let (less, equal, greater) = self.ordering;
         let equal_lit = int_literal(&self.ret_ll, equal);
         let index = self.alloca("i64", 8);

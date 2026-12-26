@@ -471,6 +471,23 @@ These hold for any back end. With LLVM they translate as noted.
 * **Shifts** are a check followed by the shift. The shift itself must be defined for
   every count the check allows.
 * **Division** is the check for zero, the check for `MIN / -1`, then the division.
+* **Byte slices.** Built-in `Eq` and `Ord` on `[]u8` and `[]mut u8`
+  compare unsigned bytes in order. The native back end takes the following
+  shortcuts only for this element type. Other element types can have
+  different orders or observable comparison methods.
+  * Equality rejects unequal lengths immediately. Two empty slices are
+    equal. For equal positive lengths, compare exactly that many bytes.
+  * Ordering takes the minimum length. If it is at least four, load the
+    first four bytes of each slice with alignment one. Reverse the bytes
+    on the little-endian target so unsigned `i32` comparison gives the
+    first byte the most weight. Different words decide the order.
+    Otherwise compare the full common range, breaking ties by length.
+  * The range comparison skips empty ranges and uses only the sign of
+    `memcmp`'s signed `i32` result. The pointers can alias. A program that
+    imports or exports `memcmp` or `bcmp` retains element-wise lowering
+    because LLVM can use either C symbol for equality. See the
+    [Rocq model](../../proofs/core/slice-operations.md) and
+    [page boundary tests](../../conformance/types/byte_slice_compare.ingot).
 * **Floating point.** No reassociation, no contraction of multiply-add, no assumption
   that values are finite or not NaN, no approximate reciprocals. (LLVM: emit no
   fast-math flags; emit `llvm.fma` only for `@fma`.) Float-to-integer conversion goes
