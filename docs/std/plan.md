@@ -15,7 +15,7 @@ The following modules have implementations.
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex`, `Guard` and [blocking and nonblocking channels](sync.md#6-chant-a) |
 | [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
-| [io](../../std/io.ingot) | Synchronous streams through `Reader.read` and `Writer.write_all`, [buffered line reading](#buffered-line-reading) and [buffered output](#buffered-output) |
+| [io](../../std/io.ingot) | Synchronous streams through `Reader.read` and `Writer.write_all`, [copying](#stream-copy), [buffered line reading](#buffered-line-reading) and [buffered output](#buffered-output) |
 | [fs](fs.md) | Byte paths, linear files and directories, borrowed readers, writers and entry names, isolated test roots |
 
 Timers and sockets remain open.
@@ -37,6 +37,22 @@ Use a nonempty buffer in a loop. Stop at zero and process only
 buffer length. A read can end in the middle of a UTF-8 sequence. The
 [JSON formatter](../../examples/jsonfmt/main.ingot) appends
 each prefix to an explicitly allocated byte list and parses once at EOF.
+
+### Stream copy
+
+`std.io.copy(input: &Reader, output: &Writer, scratch: []mut u8) -> u64 ! CopyErr`
+borrows both streams and uses only caller-provided storage. Each positive
+read goes to `output.write_all` before the next read. Short reads continue
+until EOF. The result counts bytes accepted by the writer. The caller still
+owns the streams and must finish any buffered writer and close files.
+Choose independent streams so that output cannot extend the input.
+
+| `CopyErr` | Effect |
+|---|---|
+| `.empty_scratch` | Reject an empty slice before either stream is touched. |
+| `.read(error)` | Stop on read failure. Previously written chunks stay written. |
+| `.write(error)` | A prefix of the last chunk may have reached the destination. The input has advanced by the whole chunk. No replay or further reads. |
+| `.overflow` | The count would exceed `u64`. Stop after reading the offending chunk and before writing it. |
 
 ### Buffered line reading
 

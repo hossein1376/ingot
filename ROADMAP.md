@@ -626,6 +626,13 @@ and append. A linear `WriteFile` lends the same `&Writer` as stdout.
 handle under a live writer or buffer. [Driver tests](crates/driver/tests/test_cmd.rs)
 cover confined paths, interrupted open, short writes and close failure.
 
+## `itee` phase 2. Streaming copy
+
+[`std.io.copy`](docs/std/plan.md#stream-copy) forwards each read to a
+borrowed writer using caller-owned scratch. It leaves flushing and closing
+to the caller. [Scripted tests](std/io.ingot) cover short reads, empty
+scratch, output failure without replay and the `u64` limit.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

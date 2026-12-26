@@ -290,6 +290,56 @@ impl Buffer {
     }
 }
 
+pub copy enum CopyErr {
+    empty_scratch,
+    read: from ReadErr,
+    write: from WriteErr,
+    overflow,
+}
+
+/// Copy through EOF without allocating, flushing or closing either stream.
+/// Return the number of bytes accepted by output. Empty scratch is rejected
+/// before I/O. On error the input may have advanced past the output prefix.
+/// Do not retry a failed write. A chunk that would overflow the count has
+/// been read but is not passed to output.
+pub fn copy(
+    input: &Reader,
+    output: &Writer,
+    scratch: []mut u8,
+) -> u64 ! CopyErr {
+    let read = fn [input](buf: []mut u8) -> i64 ! ReadErr {
+        return try input.read(buf);
+    };
+    let write = fn [output](bytes: []u8) -> void ! WriteErr {
+        try output.write_all(bytes);
+    };
+    return try copy_with(read, write, scratch, 0);
+}
+
+// Callbacks follow Reader.read and Writer.write_all. An initial count
+// lets tests exercise the u64 boundary without a huge input stream.
+fn copy_with[
+    R: FnMut([]mut u8) -> i64 ! ReadErr,
+    W: FnMut([]u8) -> void ! WriteErr,
+](read: R, write: W, scratch: []mut u8, initial: u64) -> u64 ! CopyErr {
+    if scratch.len == 0 {
+        fail .empty_scratch;
+    }
+    var count = initial;
+    loop {
+        let n = try read(scratch);
+        if n == 0 {
+            return count;
+        }
+        let next = count +% @narrow(u64, n);
+        if next < count {
+            fail .overflow;
+        }
+        try write(scratch.shared()[..n]);
+        count = next;
+    }
+}
+
 test "an empty stdin read returns zero without changing the buffer" {
     let input = @test_env().env.stdin;
     var bytes = [2]u8.{ 7, 9 };
@@ -508,4 +558,122 @@ test "buffered writer passes through zero capacity and exact capacity" {
         }
         buffered.discard();
     }
+}
+
+fn no_write(bytes: []u8) -> void ! WriteErr {
+    @panic("unexpected write");
+}
+
+test "io copy rejects empty scratch before reading and never writes at EOF" {
+    var buf: [1]u8 = @zero;
+    match copy_with(no_read, no_write, &mut buf[..0], 0) {
+        .err(.empty_scratch) => {}
+        else => { @panic("expected empty scratch"); }
+    }
+    @assert(try copy_with(end_input, no_write, &mut buf[..], 0) == 0);
+}
+
+test "io copy forwards short binary chunks before reading again" {
+    let parts = [4][]u8.{ "\0", "abc\xff", "\n#", "" };
+    var i: i64 = 0;
+    var j: i64 = 0;
+    let read = fn [parts, &mut i](buf: []mut u8) -> i64 ! ReadErr {
+        let chunk = parts[i.*];
+        i.* += 1;
+        mem.copy(buf, chunk);
+        return chunk.len;
+    };
+    let write = fn [parts, &mut j](bytes: []u8) -> void ! WriteErr {
+        @assert(mem.eq(bytes, parts[j.*]));
+        j.* += 1;
+    };
+    var storage: [6]u8 = @zero;
+    let n = try copy_with(read, write, &mut storage[1..5], 0);
+    @assert(n == 7 && i == 4 && j == 3);
+    @assert(storage[0] == 0 && storage[5] == 0);
+}
+
+test "io copy stops at a late read or write failure without replay or read ahead" {
+    for fail_read in [2]bool.{ false, true } {
+        var reads: i64 = 0;
+        var writes: i64 = 0;
+        let read = fn [fail_read, &mut reads](buf: []mut u8) -> i64 ! ReadErr {
+            reads.* += 1;
+            @assert(reads.* <= 2);
+            if fail_read && reads.* == 2 {
+                fail .failed;
+            }
+            buf[0] = @narrow(u8, reads.*);
+            return 1;
+        };
+        let write = fn [&mut writes](bytes: []u8) -> void ! WriteErr {
+            writes.* += 1;
+            @assert(bytes.len == 1 && bytes[0] == @narrow(u8, writes.*));
+            if writes.* == 2 {
+                fail .failed;
+            }
+        };
+        var buf: [8]u8 = @zero;
+        match copy_with(read, write, &mut buf[..], 0) {
+            .err(.read(.failed)) => { @assert(fail_read && writes == 1); }
+            .err(.write(.failed)) => { @assert(!fail_read && writes == 2); }
+            else => { @panic("expected stream error"); }
+        }
+        @assert(reads == 2);
+    }
+}
+
+test "io copy reaches u64 max but never writes an overflowing chunk" {
+    let max: u64 = 0xffff_ffff_ffff_ffff;
+    for extra in [2]bool.{ false, true } {
+        var i: i64 = 0;
+        let read = fn [extra, &mut i](buf: []mut u8) -> i64 ! ReadErr {
+            i.* += 1;
+            if i.* == 1 {
+                mem.copy(buf, "ok");
+                return 2;
+            }
+            buf[0] = '!';
+            return if extra { 1 } else { 0 };
+        };
+        let write = fn [](bytes: []u8) -> void ! WriteErr {
+            @assert(mem.eq(bytes, "ok"));
+        };
+        var buf: [2]u8 = @zero;
+        match copy_with(read, write, &mut buf[..], max - 2) {
+            .ok(n) => { @assert(!extra && n == max); }
+            .err(.overflow) => { @assert(extra); }
+            else => { @panic("unexpected copy result"); }
+        }
+        @assert(i == 2);
+    }
+}
+
+test "io copy leaves flushing to the caller" {
+    let fs = @test_env().env.fs;
+    let file = try fs.create("input");
+    {
+        errdefer {
+            file.close() catch _ => { @panic("close writer"); };
+        }
+        try file.writer().write_all("ok");
+    }
+    try file.close();
+    let source = try fs.open("input");
+    defer {
+        source.close() catch _ => { @panic("close reader"); };
+    }
+    // Flushing to this descriptor would fail.
+    let sink = Writer.init(-1);
+    var output: [3]u8 = @zero;
+    let buffer = BufferedWriter.init(&sink, &mut output[..]);
+    var scratch: [1]u8 = @zero;
+    {
+        errdefer { buffer.discard(); }
+        @assert(
+            try copy(source.reader(), buffer.writer(), &mut scratch[..]) == 2,
+        );
+    }
+    buffer.discard();
+    @assert(mem.eq(&output[..2], "ok"));
 }
