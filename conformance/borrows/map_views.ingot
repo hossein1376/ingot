@@ -1,0 +1,33 @@
+//! expect: reject
+//! section: 12, 13.1, 14.3, 35
+
+import std.map.Map;
+import std.mem.Heap;
+
+fn grow(m: &mut Map[i64, i64, Heap], key: i64) -> i64 {
+    let v = m.get_mut(&key) orelse { return 0; };
+    m.reserve(1) catch _ => { return 0; }; //~ E1102
+    return v.*;
+}
+
+fn overlap(m: &mut Map[i64, i64, Heap], key: i64) -> i64 {
+    let v = m.get(&key) orelse { return 0; };
+    let w = m.get_mut(&key) orelse { return 0; }; //~ E1102
+    return v.* + w.*;
+}
+
+fn destroy(m: Map[i64, i64, Heap], key: i64) -> i64 {
+    let v = m.get(&key);
+    m.deinit(); //~ E1104
+    let w = v orelse { return 0; };
+    return w.*;
+}
+
+fn retained_key(heap: Heap) -> i64 {
+    var m = Map[[]u8, i64, Heap].init(heap);
+    defer { m.deinit(); }
+    var buf: [2]u8 = @zero;
+    m.insert_or_return(&buf[..], 2) catch _ => { return 0; };
+    buf[0] = 1; //~ E1101
+    return m.len();
+}

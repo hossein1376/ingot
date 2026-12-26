@@ -1,0 +1,54 @@
+# Scalar map probing and ownership
+
+The [map](../../std/map.ingot) keeps each complete entry in a dense
+[List](list.md). A second list holds only dense indices and vacancies.
+The [library contract](../../docs/std/map.md) allows two keys to compare
+equal even if they own different storage. The model distinguishes the
+whole entry `E` from its semantic key `key : E -> K`.
+
+## Searching and rebuilding
+
+[MapIndex.v](MapIndex.v) represents a vacant slot by `None`. The
+`indexed` invariant requires every dense position to have a slot.
+Every occupied slot must lie in bounds, name a live entry and be the
+exact slot reached by probing for that entry's key. A deterministic
+probe therefore precludes duplicate positions and duplicate keys.
+
+`cycle` proves that one wraparound visits every slot exactly once.
+If a scan found no vacancy, every slot would have to appear in the
+list of probe results for the dense entries. `first_open` rules this
+out when there are fewer entries than slots. `lookup_hit` and
+`MapInsert.lookup_miss` cover present keys, absent keys and the
+unallocated table. Filling the first vacancy preserves every previous
+hit. `rehash` applies that step in dense order, even if all hashes
+collide.
+
+## Reservation and insertion
+
+[MapInsert.v](MapInsert.v) models the two allocation outcomes separately.
+`reserve_exact` checks the half-full limit and builds a fresh index
+when necessary. A failed dense reservation discards that tentative
+index and leaves both capacities and the old table unchanged.
+`reserve_dense` applies [ListSlots.v](ListSlots.v) to both extension
+and relocation. Both preserve the entire dense prefix, and relocation
+leaves every source slot vacant.
+
+`duplicate` returns the incoming entry for every allocation plan.
+`insert_exact` proves that a fresh insertion either returns the entry
+unchanged on reservation failure or fills the first unused dense slot.
+It reuses the initial probe only when the index stays unchanged.
+`owners_exact` projects any list of owner IDs from each key/value pair.
+The stored entries followed by the returned entry, if any, preserve
+the full input inventory in order and hence preserve uniqueness.
+
+## Boundary
+
+The model assumes stable, lawful equality and cached hashes. It uses
+natural numbers for capacities and treats nonpositive requests as zero.
+It assumes the source's size guards, power-of-two masks and signed slot
+encoding implement these bounds and cyclic positions. A plan abstracts
+size rejection and allocation failure, with a successful dense reservation
+providing space for the subsequent store. The proof concerns the map's
+contents and capacities. It assumes the allocator and List contracts for
+block lifetime and cleanup. It does not require allocator usage to roll
+back or verify compiler lowering, returned loans or destruction callbacks.

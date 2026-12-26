@@ -18,7 +18,7 @@ The compiler currently checks `aarch64-macos-m4`, `x86_64-linux-znver4` and
 implements B4 vector arithmetic, masks and loads, B5 sequential and SIMD kernel
 dispatch and reductions, `std.par.Split` and deterministic `map_reduce`. The M4
 [scheduler](docs/std/sched.md) parks tasks on one worker. The
-[conformance passing list](conformance/README.md) contains all 835 cases.
+[conformance passing list](conformance/README.md) contains all 837 cases.
 The M4 runtime supports [standard input](docs/std/plan.md#standard-input),
 [standard output and formatting](docs/std/plan.md#standard-output-and-formatting),
 [files and directories](docs/std/fs.md), text conversions and hashing.
@@ -600,6 +600,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R5 text conversions | — | UTF-8 validation and encoding, signed decimal integers and finite binary64 parsing and printing | [`std.text`](std/text.ingot), [JSON library](packages/json/README.md) and [external client](conformance/programs/json_client/main.ingot) |
 | R5 hashing | — | Allocation-free `Hasher`, generated structural methods and dispatch through `T: Hash` and `&dyn Hash` | [`std.hash`](docs/std/hash.md) and [byte-key client](crates/driver/tests/hash.rs) |
 | R5 sorting | — | In-place sorting of linear values through `Ord` or `FnMut`, byte ordering for `Str` | [`std.sort`](docs/std/plan.md#sorting) and [directory walk](examples/igrep/paths.ingot) |
+| R5 maps | — | Generic ownership of key/value pairs, fallible growth and borrowed views | [`std.map`](docs/std/map.md), [linear buckets](conformance/programs/map_owners.ingot) and [borrow conflicts](conformance/borrows/map_views.ingot) |
 | B7 byte comparison | — | Bounded four-byte ordering check and guarded `memcmp` for byte slices | [Rocq model](proofs/core/slice-operations.md), [native checks](conformance/types/byte_slice_compare.ingot) and [`isort` benchmark](packages/isort/README.md#benchmark) |
 | B6, B7, remaining R5 | — | The full C ABI; line tables and the optimizer cost items; further `io`, `fmt`, `fs`, `net` | their tests |
 | T2, T3, G1 | — | Initial Linux and Windows native profiles; additional portable and specialized profiles; Metal and Vulkan | the suite on each target |

@@ -1,0 +1,369 @@
+// Scalar open addressing with a separate dense list in insertion order.
+
+import std.hash.Hasher;
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.Allocator;
+import std.mem.FixedBuf;
+import std.mem.Heap;
+
+pub copy enum InsertErr {
+    duplicate,
+    alloc: from AllocErr,
+}
+
+/// An unsuccessful insertion returns both arguments to the caller.
+pub struct InsertFail[K, V] {
+    pub error: InsertErr,
+    pub key: K,
+    pub value: V,
+}
+
+struct Entry[K, V] {
+    hash: u64,
+    key: K,
+    value: V,
+}
+
+/// An owning map. Equal keys must hash identically. Keep the hash and
+/// equality of a key stable while it is stored.
+pub linear struct Map[K: Hash + Eq, V, A: Allocator] {
+    allocator: A,
+    entries: List[Entry[K, V], A],
+    // -1 or an index in entries. Empty or a power of two at most half
+    // full, so every probe terminates at a match or a vacant slot.
+    slots: List[i64, A],
+}
+
+fn digest[K: Hash](key: &K) -> u64 {
+    var h = Hasher.init();
+    key.hash(&mut h);
+    return h.finish();
+}
+
+// Add a known-distinct entry during rebuild, without calling user code.
+fn place(slots: []mut i64, hash: u64, index: i64) {
+    let mask = slots.len - 1;
+    var slot = @wrap(i64, hash) & mask;
+    while slots[slot] >= 0 {
+        slot = (slot + 1) & mask;
+    }
+    slots[slot] = index;
+}
+
+impl[K: Hash + Eq, V, A: Allocator] Map[K, V, A] {
+    /// Empty with no allocation.
+    pub fn init(a: A) -> Map[K, V, A] {
+        return Map[K, V, A].{
+            allocator: a,
+            entries: List[Entry[K, V], A].init(a),
+            slots: List[i64, A].init(a),
+        };
+    }
+
+    pub fn len(self: &Map[K, V, A]) -> i64 {
+        return self.entries.len();
+    }
+
+    pub fn is_empty(self: &Map[K, V, A]) -> bool {
+        return self.entries.is_empty();
+    }
+
+    /// Make room for extra distinct keys. A negative extra does nothing.
+    /// On failure neither the index nor the dense list has changed.
+    pub fn reserve(self: &mut Map[K, V, A], extra: i64) -> void ! AllocErr {
+        if extra <= 0 {
+            return;
+        }
+        let n = self.len();
+        if extra <= self.slots.len() / 2 - n {
+            try self.entries.reserve(extra);
+            return;
+        }
+
+        // At most 2^62 bytes per block. Check both limits before the
+        // addition. The slot limit is a power of two, so rounding fits too.
+        let limit = 1 << 62;
+        if extra > limit / @sizeof(i64) / 2 - n
+            || extra > limit / @sizeof(Entry[K, V]) - n {
+            fail .bad_request;
+        }
+        var size: i64 = 8;
+        while size / 2 < n + extra {
+            size *= 2;
+        }
+        var fresh = try List[i64, A].with_capacity(self.allocator, size);
+        errdefer { fresh.deinit(); }
+        for _ in 0..size {
+            try fresh.push(-1);
+        }
+        for i in 0..n {
+            place(fresh.items_mut(), self.entries.get(i).hash, i);
+        }
+
+        // Reserve the dense list last. No fallible work remains after
+        // moving the entries into a larger block.
+        try self.entries.reserve(extra);
+        let old = @replace(&mut self.slots, fresh);
+        old.deinit();
+    }
+
+    // Return (slot, entry index). A miss has index -1 and slot at the
+    // first vacancy, or (-1, -1) if the index has no storage yet.
+    fn probe(self: &Map[K, V, A], key: &K, hash: u64) -> (i64, i64) {
+        let slots = self.slots.items();
+        if slots.len == 0 {
+            return (-1, -1);
+        }
+        let mask = slots.len - 1;
+        var slot = @wrap(i64, hash) & mask;
+        loop {
+            let index = slots[slot];
+            if index < 0 {
+                return (slot, -1);
+            }
+            let e = self.entries.get(index);
+            if e.hash == hash && e.key.eq(key) {
+                return (slot, index);
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    pub fn get(self: &Map[K, V, A], key: &K) -> ?&V from self {
+        let (_, index) = self.probe(key, digest(key));
+        if index < 0 {
+            return .none;
+        }
+        return .some(&self.entries.get(index).value);
+    }
+
+    pub fn get_mut(self: &mut Map[K, V, A], key: &K) -> ?&mut V from self {
+        let (_, index) = self.probe(key, digest(key));
+        if index < 0 {
+            return .none;
+        }
+        return .some(&mut self.entries.get_mut(index).value);
+    }
+
+    /// Insert without replacing. A duplicate needs no allocation, even
+    /// when the next distinct key would trigger growth.
+    pub fn insert_or_return(
+        self: &mut Map[K, V, A],
+        key: K,
+        value: V,
+    ) -> void ! InsertFail[K, V] {
+        let hash = digest(&key);
+        let (slot, index) = self.probe(&key, hash);
+        if index >= 0 {
+            fail InsertFail[K, V].{ error: .duplicate, key: key, value: value };
+        }
+        let n = self.len();
+        let grow = n == self.slots.len() / 2;
+        self.reserve(1) catch e => {
+            fail InsertFail[K, V].{ error: .alloc(e), key: key, value: value };
+        };
+        let entry = Entry[K, V].{ hash: hash, key: key, value: value };
+        self.entries.push_or_return(entry) catch f => {
+            let failed = f.value;
+            fail InsertFail[K, V].{
+                error: .alloc(f.error),
+                key: failed.key,
+                value: failed.value,
+            };
+        };
+        if grow {
+            place(self.slots.items_mut(), hash, n);
+        } else {
+            self.slots.items_mut()[slot] = n;
+        }
+    }
+
+    /// Consume every pair in insertion order and release both blocks.
+    pub fn deinit_with[F: FnMut(K, V)](self: Map[K, V, A], f: F) {
+        self.slots.deinit();
+        var consume = f;
+        self.entries.deinit_with(
+            fn [&mut consume](entry: Entry[K, V]) {
+                consume(entry.key, entry.value);
+            },
+        );
+    }
+}
+
+impl[K: Hash + Eq + Discard, V: Discard, A: Allocator] Map[K, V, A] {
+    pub fn deinit(self: Map[K, V, A]) {
+        self.slots.deinit();
+        self.entries.deinit();
+    }
+}
+
+test "empty, reserved and duplicate inserts of byte keys" {
+    var storage: [1024]u8 = @zero;
+    let a = FixedBuf.init(&mut storage[..]);
+    var map = Map[[]u8, i64, &FixedBuf].init(&a);
+    defer { map.deinit(); }
+    @assert(map.is_empty() && map.len() == 0);
+    let empty = "";
+    if let .some(_) = map.get(&empty) {
+        @panic("unexpected entry");
+    }
+    try map.reserve(-1);
+    try map.reserve(0);
+    @assert(a.used() == 0);
+    try map.reserve(4);
+    let used = a.used();
+    for i, key in [4][]u8.{ "", "a", "a\0", "\xff" } {
+        map.insert_or_return(key, i) catch _ => { @panic("insert"); };
+    }
+    @assert(!map.is_empty() && map.len() == 4);
+    let bytes = [2]u8.{ 'a', 0 };
+    let query = &bytes[..];
+    match map.insert_or_return(query, 77) {
+        .err(f) => {
+            match f.error {
+                .duplicate => {}
+                .alloc(_) => { @panic("duplicate attempted growth"); }
+            }
+            @assert(f.key.eq(&query) && f.value == 77);
+        }
+        .ok(_) => { @panic("replaced a duplicate"); }
+    }
+    let v = map.get_mut(&query) orelse @panic("missing bytes");
+    @assert(v.* == 2);
+    v.* += 10;
+    @assert((map.get(&query) orelse @panic("missing bytes")).* == 12);
+    @assert(map.len() == 4 && a.used() == used);
+}
+
+linear struct Collision {
+    id: i64,
+}
+
+impl Hash for Collision {
+    fn hash(self: &Collision, h: &mut Hasher) {
+        // A single cluster starting at the last slot through size 256.
+        h.write_u8(160);
+    }
+}
+
+impl Eq for Collision {
+    fn eq(self: &Collision, other: &Collision) -> bool {
+        return self.id % 1000 == other.id % 1000;
+    }
+}
+
+linear struct Token {
+    id: i64,
+}
+
+fn verify_pair(k: Collision, v: Token, expected: i64) {
+    let Collision.{ id } = k;
+    @assert(id == expected);
+    let Token.{ id: number } = v;
+    @assert(number == -expected);
+}
+
+fn insert_pair[A: Allocator](map: &mut Map[Collision, Token, A], i: i64) {
+    map.insert_or_return(Collision.{ id: i }, Token.{ id: -i }) catch f => {
+        verify_pair(f.key, f.value, i);
+        @panic("unexpected insert failure");
+    };
+}
+
+test "full hash collisions wrap and grow without losing linear keys or values" {
+    var map = Map[Collision, Token, Heap].init(@test_env().env.heap);
+    for i in 0..80 {
+        insert_pair(&mut map, i);
+    }
+    // Both the rejected key and value differ from the stored pair.
+    match map.insert_or_return(Collision.{ id: 1060 }, Token.{ id: 42 }) {
+        .err(f) => {
+            let InsertFail[Collision, Token].{ error, key, value } = f;
+            match error {
+                .duplicate => {}
+                .alloc(_) => { @panic("unexpected allocation"); }
+            }
+            let found = map.get(&key) orelse @panic("missing key");
+            @assert(found.id == -60);
+            let Collision.{ id } = key;
+            let Token.{ id: rejected } = value;
+            @assert(id == 1060 && rejected == 42);
+        }
+        .ok(_) => { @panic("replaced linear pair"); }
+    }
+    @assert(map.len() == 80);
+    var seen: i64 = 0;
+    map.deinit_with(
+        fn [&mut seen](k: Collision, v: Token) {
+            verify_pair(k, v, seen.*);
+            seen.* += 1;
+        },
+    );
+    @assert(seen == 80);
+}
+
+test "failed dense growth returns the linear pair and preserves the map" {
+    // Room for four entries and a replacement index but no new dense
+    // block. An unsuccessful rebuild leaves the original entries intact.
+    var storage: [300]u8 = @zero;
+    let a = FixedBuf.init(&mut storage[..]);
+    var map = Map[Collision, Token, &FixedBuf].init(&a);
+    for i in 1..5 {
+        insert_pair(&mut map, i);
+    }
+    let bytes = a.used();
+    match map.insert_or_return(Collision.{ id: 5 }, Token.{ id: -5 }) {
+        .err(f) => {
+            match f.error {
+                .alloc(.out_of_memory) => {}
+                else => { @panic("expected allocation failure"); }
+            }
+            verify_pair(f.key, f.value, 5);
+        }
+        .ok(_) => { @panic("expected growth failure"); }
+    }
+    @assert(a.used() == bytes + 16 * @sizeof(i64));
+    @assert(map.len() == 4);
+    var seen: i64 = 0;
+    map.deinit_with(
+        fn [&mut seen](k: Collision, v: Token) {
+            seen.* += 1;
+            verify_pair(k, v, seen.*);
+        },
+    );
+    @assert(seen == 4);
+}
+
+test "oversized and failed reserves leave the original capacity usable" {
+    var storage: [600]u8 = @zero;
+    let a = FixedBuf.init(&mut storage[..]);
+    var map = Map[i64, i64, &FixedBuf].init(&a);
+    defer { map.deinit(); }
+    try map.reserve(8);
+    map.insert_or_return(0, 10) catch _ => { @panic("insert"); };
+    let initial = a.used();
+    match map.reserve(0x7fff_ffff_ffff_ffff) {
+        .err(.bad_request) => {}
+        else => { @panic("expected bad request"); }
+    }
+    @assert(a.used() == initial);
+    // The index for 128 entries cannot fit. For 16, the replacement
+    // index fits but growing the dense list fails.
+    for extra in [2]i64.{ 127, 15 } {
+        match map.reserve(extra) {
+            .err(.out_of_memory) => {}
+            else => { @panic("expected allocation failure"); }
+        }
+    }
+    let used = a.used();
+    try map.reserve(7);
+    for i in 1..8 {
+        map.insert_or_return(i, 10 + i) catch _ => { @panic("retry"); };
+    }
+    for i in 0..8 {
+        let value = map.get(&i) orelse @panic("missing key");
+        @assert(value.* == 10 + i);
+    }
+    @assert(map.len() == 8 && a.used() == used);
+}

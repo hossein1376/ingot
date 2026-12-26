@@ -697,6 +697,14 @@ The [Rocq models](proofs/core/slice-operations.md) cover the read guards,
 unsigned ordering, equality, and the disjoint slices and swaps used by
 the sorter.
 
+## `ijoin` phase 1. Owning maps
+
+[`std.map`](docs/std/map.md) keeps keys and values in a dense list and
+uses a separate scalar probe index. A duplicate or failed allocation
+returns both inputs. [Nested linear values](conformance/programs/map_owners.ingot)
+survive growth and [live views](conformance/borrows/map_views.ingot) prevent
+invalidation.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

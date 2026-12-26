@@ -966,3 +966,32 @@ Check ByteCompare.first_word.
 Print Assumptions ByteCompare.first_word.
 Check ByteCompare.fast_correct.
 Print Assumptions ByteCompare.fast_correct.
+
+(* Scalar map probing, dense storage and insertion. *)
+Require MapIndex MapInsert.
+Check MapIndex.cycle.
+Print Assumptions MapIndex.cycle.
+Check MapIndex.lookup_hit.
+Print Assumptions MapIndex.lookup_hit.
+Check MapIndex.unique_keys.
+Print Assumptions MapIndex.unique_keys.
+Check MapIndex.first_open.
+Print Assumptions MapIndex.first_open.
+Check MapIndex.place.
+Print Assumptions MapIndex.place.
+Check MapIndex.rehash.
+Print Assumptions MapIndex.rehash.
+Check MapInsert.init_valid.
+Print Assumptions MapInsert.init_valid.
+Check MapInsert.lookup_miss.
+Print Assumptions MapInsert.lookup_miss.
+Check MapInsert.reserve_exact.
+Print Assumptions MapInsert.reserve_exact.
+Check MapInsert.reserve_dense.
+Print Assumptions MapInsert.reserve_dense.
+Check MapInsert.duplicate.
+Print Assumptions MapInsert.duplicate.
+Check MapInsert.insert_exact.
+Print Assumptions MapInsert.insert_exact.
+Check MapInsert.owners_exact.
+Print Assumptions MapInsert.owners_exact.

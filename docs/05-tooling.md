@@ -463,7 +463,7 @@ Only the shape is specified here. Each module gets its own document as it is des
 | Module | Contents |
 |---|---|
 | `std.mem` | `Allocator`, `Heap`, `Vm`, `Arena`, `FixedBuf`, `Box`, `Arc`, `Pool`/`Handle`, `copy`, `fill`, `eq` |
-| `std.list`, `std.map`, `std.set`, `std.str`, `std.ring`, `std.heap` | `List[T, A]`, `Map[K, V, A]` (open addressing, SIMD group probing), `Set`, `Str[A]`, fixed ring buffer, binary heap |
+| `std.list`, `std.map`, `std.set`, `std.str`, `std.ring`, `std.heap` | `List[T, A]`, [`Map[K, V, A]`](std/map.md) (open addressing), `Set`, `Str[A]`, fixed ring buffer, binary heap |
 | [`std.text`](std/text.md) | UTF-8 validation, encoding and decoding, number parsing and printing, splitting, searching (SIMD) |
 | `std.fmt` | `@format(writer, "x={} y={:.3}", x, y)`: the format string is checked at compile time against the argument types. Any value prints with `{}`: a type that does not implement `Format` gets the structural form (below) |
 | `std.io`, `std.fs`, `std.net` | `Reader`, `Writer`, buffered wrappers, files, directories, memory mapping, TCP and UDP. Blocking calls park the task |

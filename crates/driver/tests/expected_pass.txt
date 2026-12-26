@@ -39,6 +39,7 @@ borrows/line_reader_loop.ingot
 borrows/line_reader_owner.ingot
 borrows/loop_local_borrow_escapes.ingot
 borrows/loop_local_borrow_inside.ingot
+borrows/map_views.ingot
 borrows/match_else.ingot
 borrows/move_while_borrowed.ingot
 borrows/mut_borrow_of_temporary.ingot
@@ -664,6 +665,7 @@ programs/hexview_client/main.ingot
 programs/igrep_client/main.ingot
 programs/json_client/main.ingot
 programs/linefreq_client/main.ingot
+programs/map_owners.ingot
 programs/sha256.ingot
 programs/split_at_mut.ingot
 simd/arithmetic.ingot

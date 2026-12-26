@@ -14,6 +14,7 @@ The following modules have implementations.
 | [sort](../../std/sort.ingot) | [In-place unstable sorting](#sorting) with `Ord` or a comparator |
 | [text](text.md) | UTF-8 validation and scalar encoding, decimal conversion for `i64` and finite `f64` |
 | [hash](hash.md) | Allocation-free 64-bit hashing, byte keys and native structural `Hash` methods |
+| [map](map.md) | Scalar open addressing, linear keys and values, fallible insertion and borrowed lookup |
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex`, `Guard` and [blocking and nonblocking channels](sync.md#6-chant-a) |
 | [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
@@ -276,9 +277,8 @@ printer. Decoding to scalar values, splitting and searching remain open.
 
 **`std.list`, `std.map`, `std.set`, `std.str`, `std.ring`, `std.heap`.** Owning
 containers. `List[T, A]` is a growable array and `Str[A]` is a byte string.
-The [`linefreq` table](../../packages/linefreq/README.md)
-uses scalar probing and [`std.hash`](hash.md). The longer-term plan for
-`Map[K, V, A]` is open addressing with SIMD group probing. `Set` is the
+[`Map[K, V, A]`](map.md) uses scalar probing and [`std.hash`](hash.md).
+SIMD group probing is a possible optimization. `Set` is the
 key-only form, `ring` is a fixed ring buffer and `heap` is a binary heap.
 All use `std.mem` for allocation.
 Every one is linear, carries its allocator, and uses `deinit` for `Discard` elements and

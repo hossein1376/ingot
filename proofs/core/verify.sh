@@ -23,7 +23,7 @@ set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     AggregatePlaces AggregateCheck AggregateMemory AggregateExit AggregateCapture AggregateExamples \
     ListSlots ListLayout ListBuffer ListGrowth ListPush ListOwnership ListLoans ListExamples \
     ListTakeSlots ListRemoval ListTransfer ListDrain ListDeinit ListDisposal ListConsumers \
-    ListRemovalExamples \
+    ListRemovalExamples MapIndex MapInsert \
     ListReceiver ListIssue ListEnd ListBorrow ListAccess ListGuard ListHistory ListBorrowExamples \
     ListReborrow ListSweep ListHolders ListDemand ListRegisters ListSchedule \
     ListActions ListPaths ListFacts ListBindings ListForward \
