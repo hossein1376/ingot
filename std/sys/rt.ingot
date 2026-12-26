@@ -1793,7 +1793,7 @@ fn run_select(arms: []mut SelectArm, has_else: bool) -> i64 {
     }
 }
 
-/// Run 1..=1024 kernel chunks and wait for completion. The caller owns
+/// Run 1..=1024 compute chunks and wait for completion. The caller owns
 /// ctx until return. The callback must be nonblocking and race-free for
 /// concurrent calls at distinct chunk indices and must not retain ctx.
 pub(pkg) unsafe fn kernel_chunks(
@@ -1819,4 +1819,94 @@ pub(pkg) unsafe fn kernel_chunks(
             }
         };
     }
+}
+
+// Several iterations can hit a check concurrently. One thread prints
+// the diagnostic and exits. The others hold no locks and cannot let the
+// caller cross the barrier. The pool shutdown hook skips an active batch.
+static reporting: Atomic[bool] = Atomic[bool].init(false);
+
+fn pool_trap(site: &TrapSite, a: i64, b: i64, c: i64) -> never {
+    if reporting.swap(true, .relaxed) {
+        loop {
+            os_sleep_ns(1000000000);
+        }
+    }
+    trap(site, a, b, c);
+}
+
+struct RangeBatch {
+    captures: *mut u8,
+    body: fn(*mut u8, i64, i64),
+    width: i64,
+    extra: i64,
+}
+
+// n > 0. Cap fan-out independently of worker count and keep a requested
+// minimum grain except when even the whole range is shorter.
+fn range_chunks(n: i64, grain: i64) -> i64 {
+    let g = if grain > 0 { grain } else { 1 };
+    let k = n / g;
+    return if k == 0 { 1 } else if k > 512 { 512 } else { k };
+}
+
+// width = n/k, extra = n%k. For 0 <= id < k even the exclusive upper
+// endpoint is <= n, including when n is i64::MAX.
+fn range_bounds(id: i64, width: i64, extra: i64) -> (i64, i64) {
+    let lo = id * width + if id < extra { id } else { extra };
+    let hi = lo + width + if id < extra { 1 } else { 0 };
+    return (lo, hi);
+}
+
+fn run_range(ctx: *mut u8, id: i64) {
+    let batch = unsafe("par_for_pool keeps this immutable batch live through the barrier") {
+        &((ctx as *RangeBatch).*)
+    };
+    let (lo, hi) = range_bounds(id, batch.width, batch.extra);
+    (batch.body)(batch.captures, lo, hi);
+}
+
+// The compiler supplies the number of iterations, a checked numeric
+// callback over global iteration ordinals, and a caller-owned record.
+unsafe fn par_for_pool(
+    n: i64,
+    grain: i64,
+    body: fn(*mut u8, i64, i64),
+    captures: *mut u8,
+) {
+    _ = require_task();
+    if n == 0 {
+        return;
+    }
+    let k = range_chunks(n, grain);
+    let batch = RangeBatch.{
+        captures: captures,
+        body: body,
+        width: n / k,
+        extra: n % k,
+    };
+    unsafe("run_range partitions 0..n disjointly. The compiler verified the callback and capture borrows; dispatch waits for all callbacks") {
+        kernel_chunks(&batch as *RangeBatch as *mut u8, k, run_range);
+    }
+}
+
+test "par for partitions cover the full ordinal range" {
+    let max: i64 = 9223372036854775807;
+    for n in [6]i64.{ 1, 511, 512, 513, 1025, max } {
+        for grain in [6]i64.{ 0, 1, 3, 32, max / 2, max } {
+            let k = range_chunks(n, grain);
+            @assert(1 <= k && k <= 512);
+            var end: i64 = 0;
+            for id in 0..k {
+                let (lo, hi) = range_bounds(id, n / k, n % k);
+                @assert(lo == end && hi > lo && hi <= n);
+                @assert(hi - lo >= grain || k == 1);
+                end = hi;
+            }
+            @assert(end == n);
+        }
+    }
+    @assert(range_chunks(max, 1) == 512);
+    @assert(range_chunks(35, 9) == 3);
+    @assert(range_chunks(4, max) == 1);
 }

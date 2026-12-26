@@ -876,6 +876,15 @@ distinguish numeric helpers from loops that need the caller, including
 a nested dispatch and a helper that yields. This phase records the
 choice in IR and leaves execution on the caller.
 
+## `nbody` phase 3. Parallel range and slice loops
+
+Eligible `par for` loops now [share the kernel pool](docs/std/rt.md#indexed-worker-batches).
+The caller waits for every chunk before reusing its captures or reading
+the next frame. The [Rocq proof](proofs/core/kernel-pool.md#indexed-par-for-jobs)
+connects chunk completion to disjoint, exhaustive item intervals. The
+[tests](crates/driver/tests/test_cmd.rs) exercise pool reuse across
+ordinary loops and kernels, startup rollback and concurrent bounds traps.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
@@ -975,8 +984,8 @@ implemented.
    vector writes and indexed memory builtins remain open.
 7. **R3 in progress.** The [scheduler](docs/std/sched.md) runs tasks on separate
    stacks on one worker. Channels, timers, `select` and cancellation can wake
-   parked tasks. Parallel kernels use native workers. General parallel loops
-   still execute chunks in order. Task workers and kqueue I/O remain open.
+   parked tasks. Parallel kernels and eligible range and slice loops use
+   native workers. Task workers and kqueue I/O remain open.
 8. **Tools.** Packages, workspaces, dependencies, `check`, `fix`, `fmt`, reports,
    cost analysis, queries and the language server work. The server implements a
    subset of the [tool protocol](docs/impl/tools.md). Open work includes line

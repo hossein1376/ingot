@@ -19,7 +19,7 @@ that never blocks or spawns does not link the scheduler:
 |---|---|---|
 | core | entry, `trap`, stack probe | every executable |
 | sched | scope, task, park/wake, select, `par for` | a `scope`, `spawn`, `par for`, `select`, or a blocking std call is reachable |
-| kernel workers | [synchronous kernel batches](#41-parallel-kernel-workers) | a call to `kernel_chunks` is reachable |
+| compute workers | [synchronous batches](#41-parallel-kernel-workers) | a call to `kernel_chunks` or `par_for_pool` is reachable |
 | test | `test_start`, the manual clock | `ingot test` |
 | os | the `extern` declarations of the three systems | the group that uses it |
 
@@ -359,6 +359,14 @@ pub fn par_for_range(
     captures: *mut u8,
 ) -> void
 
+/// Submit an eligible loop over ordinals 0..n to the synchronous pool.
+unsafe fn par_for_pool(
+    n: i64,
+    grain: i64,
+    body: fn(captures: *mut u8, lo: i64, hi: i64),
+    captures: *mut u8,
+) -> void
+
 /// Each callback receives the shared capture tuple, an item and its global index.
 pub fn par_for_split[S: Split + Send + Discard, C: Copy + Sync](
     it: S,
@@ -368,12 +376,15 @@ pub fn par_for_split[S: Split + Send + Discard, C: Copy + Sync](
 ) -> void
 ```
 
-A `par for` over a range or a slice uses `par_for_range`. Phase 8 lowers the loop body
+A `par for` over a range or a slice uses a counted index space.
+Phase 8 lowers the loop body
 to a function of one item (the capture record, the item, the index when written); the
 back end generates the chunk function `body` from it, which loops over its indices
 `lo..hi` and calls the item body, inlined. The runtime is given the index space, never
 the loop's own bounds: the compiler counts the iterations, `n`, and calls
-`par_for_range(0, n, grain, ...)`. A range `a..b step k` is `n = ceil((b - a) / k)`
+`par_for_pool(n, grain, ...)` for [eligible bodies](../impl/pipeline.md#worker-eligibility-for-par-for)
+or `par_for_range(0, n, grain, ...)` on the calling task.
+A range `a..b step k` is `n = ceil((b - a) / k)`
 indices, an inclusive one `(b - a) / k + 1`, both computed in 64 bits after widening the
 bounds, so a range that ends at the largest value of its type neither overflows nor
 runs forever. The range's start and step travel in the capture record, and the chunk
@@ -402,18 +413,49 @@ lengths before descending and checks the index before each callback.
 The implementer must preserve item identity and order across a split.
 Length checks alone cannot detect substituted or duplicated values.
 
-Every iteration completes before the caller resumes. Future workers
-may steal halves and run them out of order. The worker scheduler will
-target at least eight chunks per worker by default. M4 `exec.par` uses
-the more restricted kernel worker interface below.
+Every iteration completes before the caller resumes. A `Split`
+callback can use the scheduler, so it stays on the calling task.
+
+### Indexed worker batches
+
+The M4 runtime checks for a current task even on an empty loop. A zero
+count returns without starting workers or freezing the configuration.
+Otherwise let `g` be the positive grain, or one for an omitted or
+nonpositive grain. For `n` items, compute
+
+```text
+k = min(512, max(1, n / g))
+q = n / k
+r = n % k
+lo(j) = j*q + min(j, r)
+hi(j) = lo(j) + q + (if j < r then 1 else 0)
+```
+
+Each ticket `j` in `0..k` gives the callback the global interval
+`lo(j)..hi(j)`. The first `r` chunks have one extra item. Each chunk
+contains at least `g` items unless the whole input is shorter. The
+cap allows eight chunks per worker even with 64 workers when the
+input is large enough. The caller lends the capture record through
+the barrier. The [Rocq proof](../../proofs/core/kernel-pool.md#indexed-par-for-jobs)
+checks the arithmetic through `i64::MAX`, disjoint item indices and
+exact coverage at normal return. The [native test](../../conformance/concurrency/par_for_workers.ingot)
+checks repeated subrange updates and reuse.
+
+An implicit check that fails in an eligible callback or one of its
+helpers enters `pool_trap`. The first reporting thread claims the
+diagnostic with an atomic swap, prints it through `trap` and exits
+with status 101. Other failing threads wait for process exit. If
+several checks fail, which one reports is unspecified. The exit
+handler skips joins during an active submission so a helper never
+tries to join itself.
 
 ### 4.1 Parallel kernel workers
 
 The M4 [kernel pool](../../std/sys/workers.ingot) runs synchronous
 batches on the submitting thread and a team of native helpers. These
-helpers execute compiler-generated kernel code only. They have their
-own OS stacks and never run cooperative tasks. Ordinary `par for` and
-`map_reduce` still execute inline.
+helpers execute compiler-generated kernel chunks and eligible range
+and slice loops. They have their own OS stacks and never run cooperative
+tasks. `map_reduce` still executes inline.
 
 ```ingot
 pub(pkg) unsafe fn kernel_chunks(

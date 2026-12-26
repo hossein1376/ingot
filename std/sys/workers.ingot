@@ -1,4 +1,4 @@
-// A synchronous, single-submitter pool for generated kernel chunks.
+// A synchronous, single-submitter pool for kernels and numeric par for loops.
 // Helpers never enter the task scheduler or retain a caller's captures.
 import std.sync.Atomic;
 import std.sys.macos;
@@ -181,7 +181,7 @@ fn obtain(helpers: i64) -> *mut Pool ! Failure {
 
 /// The caller lends the context until return. The callback must be
 /// nonblocking, nonreentrant and safe to invoke concurrently for distinct
-/// chunk indices 0..chunks. Only the task worker submits kernel batches.
+/// chunk indices 0..chunks. Only the task worker submits batches.
 pub(pkg) unsafe fn dispatch_chunks(
     ctx: *mut u8,
     chunks: i64,

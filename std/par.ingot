@@ -4,9 +4,9 @@ import std.sys.macos;
 import std.sys.rt;
 import std.sys.workers;
 
-/// Override INGOT_KERNEL_WORKERS before the first nonempty parallel
-/// kernel dispatch. Includes the caller. False for a count outside
-/// 1..=64 or after dispatch has frozen the worker count.
+/// Override INGOT_KERNEL_WORKERS before the first nonempty exec.par
+/// dispatch or eligible par for. Counts include the caller. Returns
+/// false outside 1..=64 or once either operation freezes the count.
 pub fn set_kernel_workers(count: i64) -> bool {
     return workers.configure(count);
 }

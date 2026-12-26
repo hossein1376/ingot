@@ -91,6 +91,28 @@ state. The proof assumes correct masked guard and body evaluation and
 defined inactive computations. It does not check CFG recognition,
 liveness analysis, LLVM emission or termination.
 
+## Indexed par for jobs
+
+[ParRange.v](ParRange.v) partitions the item ordinals of an ordinary
+range or slice loop. Empty input issues no jobs. Otherwise, for count
+`n` and minimum grain `g` (one for nonpositive requests), use
+`k = min(512, max(1, n / g))`. Each chunk gets `n / k` items and the
+first `n % k` chunks get one extra item.
+
+`plan` and `chunk_bounds` prove the intermediate product, offsets and
+endpoints fit signed 64 bits for every valid count through `i64::MAX`.
+Every chunk gets at least the minimum grain unless the entire input
+is shorter, in which case a single chunk gets all items. `disjoint`
+excludes any mutable item index shared by two different chunks.
+
+`after_join` uses the worker barrier to prove each item belongs to one
+completed chunk, its ID occurs once and no participant can still use
+this job's captures. `cover` also applies to a serial loop over those
+same chunk IDs. The model assumes the item count is correct, ordinals
+map to valid range values or distinct logical slice elements, and each
+callback visits exactly its own interval. It does not verify address
+arithmetic, captures or callback effects.
+
 ## Assumptions
 
 The serial shortcut for one participant or one chunk bypasses the pool.

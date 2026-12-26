@@ -1,0 +1,42 @@
+//! expect: run
+//! section: 19, 20
+
+import std.Env;
+import std.par.set_kernel_workers;
+import std.task;
+
+fn check_slot(x: i64, i: i64) -> i64 {
+    return x + 2 * i + 1;
+}
+
+fn fill(data: []mut i64, grain: i64) {
+    par (grain: grain) for i, x in data {
+        x.* = check_slot(x.*, i);
+    }
+}
+
+fn cooperate() {
+    task.yield();
+}
+
+pub fn main(env: &Env) {
+    var data: [1033]i64 = @zero;
+    fill(&mut data[..0], 1);
+    // An indirect use of the scheduler cannot be sent to a pool helper.
+    par for _ in 0..4 {
+        cooperate();
+    }
+    @assert(set_kernel_workers(4));
+
+    // The global index starts at zero even for a nonzero subrange. Each
+    // successive call reads all updates from the preceding submission.
+    let grains = [6]i64.{ 1, 0, 32, 1030, 1031, 9223372036854775807 };
+    for k in 0..grains.len {
+        fill(&mut data[1..1032], grains[k]);
+        @assert(!set_kernel_workers(2));
+        @assert(data[0] == 0 && data[1032] == 0);
+        for j in 0..1031 {
+            @assert(data[j + 1] == (k + 1) * (2 * j + 1));
+        }
+    }
+}

@@ -332,6 +332,8 @@ struct Codegen<'p> {
     /// Some body opens a `scope`, spawns or runs a `par for`: the entry is
     /// `rt.start_tasks` and the scheduler's entry points are roots (rt.md §1, D1).
     uses_scheduler: bool,
+    /// Eligible par-for callbacks and the checked helpers that they call.
+    pool_bodies: BTreeSet<ingot_cfg::CfgKey>,
     task_stack: u64,
     /// The thunks and chunk functions already written, by symbol.
     synthetic: BTreeSet<String>,
@@ -381,6 +383,7 @@ impl<'p> Codegen<'p> {
             runtime_helpers: BTreeSet::new(),
             show: show::ShowState::default(),
             uses_scheduler: false,
+            pool_bodies: BTreeSet::new(),
             synthetic: BTreeSet::new(),
         }
     }
@@ -413,6 +416,9 @@ impl<'p> Codegen<'p> {
                 })?;
         }
         let bodies = self.collect_instances()?;
+        if self.uses_scheduler {
+            self.pool_bodies = concurrency::worker::pool_bodies(self, &bodies);
+        }
         if !self.program.test_build {
             self.find_main()?;
         }
@@ -6682,7 +6688,11 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let a = operands.first().cloned().unwrap_or_else(|| "0".to_string());
         let b = operands.get(1).cloned().unwrap_or_else(|| "0".to_string());
         let c = operands.get(2).cloned().unwrap_or_else(|| "0".to_string());
-        let trap_symbol = global_ref(&self.cg.trap_symbol()?);
+        let trap_symbol = if self.cg.pool_bodies.contains(&self.body.cfg.key) {
+            self.cg.runtime_helper("pool_trap")?
+        } else {
+            global_ref(&self.cg.trap_symbol()?)
+        };
         lines.push(format!(
             "call void {trap_symbol}(ptr @{site}, i64 {a}, i64 {b}, i64 {c})"
         ));

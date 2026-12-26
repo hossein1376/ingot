@@ -1123,3 +1123,22 @@ Check KernelLoop.inactive.
 Print Assumptions KernelLoop.inactive.
 Check KernelLoop.delay.
 Print Assumptions KernelLoop.delay.
+
+(* Indexed par for jobs over ranges and slices. *)
+Require ParRange.
+Check ParRange.empty.
+Print Assumptions ParRange.empty.
+Check ParRange.plan.
+Print Assumptions ParRange.plan.
+Check ParRange.chunk_bounds.
+Print Assumptions ParRange.chunk_bounds.
+Check ParRange.item_bound.
+Print Assumptions ParRange.item_bound.
+Check ParRange.adjacent.
+Print Assumptions ParRange.adjacent.
+Check ParRange.disjoint.
+Print Assumptions ParRange.disjoint.
+Check ParRange.cover.
+Print Assumptions ParRange.cover.
+Check ParRange.after_join.
+Print Assumptions ParRange.after_join.

@@ -18,7 +18,7 @@ use ingot_cfg::model::{
     BodyKey, CfgId, CfgKey, CfgLocal, Local, PlaceUse, SelectOp, SelectOperation,
 };
 
-mod worker;
+pub(super) mod worker;
 
 /// Scheduler entry points. Function-valued callbacks are discovered
 /// when emitting the body that takes their address.
@@ -901,21 +901,26 @@ impl<'a, 'p> FnGen<'a, 'p> {
         self.cg
             .emit_synthetic(chunk.clone(), cfg, |g| g.generate_chunk(&plan))?;
 
-        self.emit(if worker::eligible(self.cg, item_cfg, &plan.iter) {
-            "; par_for: pool-eligible"
+        if self.cg.pool_bodies.contains(&item_cfg.key) {
+            self.emit("; par_for: pool-eligible");
+            let pool = self.cg.runtime_helper("par_for_pool")?;
+            self.emit(format!(
+                "call void {pool}(i64 {count}, i64 {grain}, ptr {}, ptr {rec})",
+                global_ref(&chunk)
+            ));
         } else {
-            "; par_for: inline"
-        });
-        self.rt_call(
-            "par_for_range",
-            &[
-                ("i64", "0".to_string()),
-                ("i64", count),
-                ("i64", grain),
-                ("ptr", global_ref(&chunk)),
-                ("ptr", rec),
-            ],
-        )?;
+            self.emit("; par_for: inline");
+            self.rt_call(
+                "par_for_range",
+                &[
+                    ("i64", "0".to_string()),
+                    ("i64", count),
+                    ("i64", grain),
+                    ("ptr", global_ref(&chunk)),
+                    ("ptr", rec),
+                ],
+            )?;
+        }
         self.emit(format!("br label %{}", self.label_of(next)));
         Ok(())
     }

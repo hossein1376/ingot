@@ -12,7 +12,9 @@ parks, [yields or reaches a test scheduling point](#scheduling-and-replay).
 When the root parks, it dispatches ready tasks from the process
 stack until the root's condition changes. Children switch back to this
 dispatcher on suspension and completion. Only the dispatcher recycles
-a finished stack. `par for` and `map_reduce` still run inline.
+a finished stack. Eligible range and slice loops use [synchronous
+workers](rt.md#indexed-worker-batches). Other `par for` loops and
+`map_reduce` run inline.
 
 * Each child gets a [stack](#task-stacks) with a guard page on first dispatch. The
   worker keeps up to 32 idle stacks and releases the excess. The
@@ -146,13 +148,13 @@ The [M4 kernel pool](rt.md#41-parallel-kernel-workers) counts the
 submitting thread as one worker. The default is the online logical CPU
 count capped at 64, or one if unavailable. Set `INGOT_KERNEL_WORKERS`
 to a decimal integer from 1 to 64. An invalid setting traps T09 at the
-first nonempty parallel kernel dispatch.
+first nonempty parallel kernel dispatch or eligible `par for`.
 
 `std.par.set_kernel_workers(n)` returns true for an accepted override.
 Values outside 1 through 64 are rejected without changing the setting.
 The last accepted override takes precedence over the environment. The
-first nonempty dispatch freezes this count, even when it has only one
-chunk. Subsequent setter calls return false. This setting leaves task
+first nonempty submission of either kind freezes this count, even
+with only one chunk. Subsequent setter calls return false. This setting leaves task
 scheduling and its test seed unchanged.
 
 ## Three stages
@@ -180,9 +182,9 @@ steps R2, R3 and R4).
 3. **Workers** (R4). A deque per worker with stealing; an unstolen spawn is run by its
    parent at `join` (§23); the two groups on macOS (performance and efficiency cores,
    by quality-of-service class); per-worker caches for task records, stacks and the
-   heap. [`exec.par`](../impl/kernels.md#parallel-dispatch) uses a dedicated
-   kernel pool today. General worker support should run the same tests on
-   all workers and demonstrate `par for` scaling.
+   heap. [`exec.par`](../impl/kernels.md#parallel-dispatch) and eligible
+   `par for` loops share a synchronous pool today. General task workers
+   and stealing remain open.
 
 ## Rules that hold in every stage
 

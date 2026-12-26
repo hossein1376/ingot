@@ -40,6 +40,8 @@ The [scheduler proof](scheduler.md) checks task record ownership across
 dispatch, yield, park, wake and recycling on one worker.
 The [kernel pool proof](kernel-pool.md) checks unique chunk claims,
 completion and capture lifetime across serialized parallel jobs.
+The [indexed loop proof](kernel-pool.md#indexed-par-for-jobs) checks
+grain limits and disjoint range and slice partitions for `par for`.
 The [range proof](kernel-pool.md#chunk-and-lane-coverage) checks
 absolute SIMD indices, masked tails and reduction order after the barrier.
 The [masked loop proof](kernel-pool.md#delayed-loop-exits) checks when

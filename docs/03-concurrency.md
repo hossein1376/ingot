@@ -153,6 +153,11 @@ fn histogram(data: []u8, bins: &[256]Atomic[i64]) {
   performance and efficiency cores running at different speeds. The default grain aims for at least eight
   chunks per worker. `par(grain: n) for ...` sets the smallest chunk in items.
 
+  The current [M4 implementation](std/rt.md#indexed-worker-batches)
+  distributes eligible range and slice loops using a shared ticket
+  counter. Other bodies and `Split` iterators execute on the caller.
+  Recursive work stealing remains planned.
+
 ### 19.1 Deterministic reductions
 
 [`std.par.map_reduce(xs, identity, map, combine)`](../std/par.ingot)

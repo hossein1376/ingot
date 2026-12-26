@@ -16,30 +16,58 @@ const FRAME: usize = 2048 / 128;
 // borrowed elements and implicit copies of tuples in the wrapper.
 const MAX_PARTS: usize = 32;
 
-pub(super) fn eligible(cg: &Codegen<'_>, cfg: &Cfg, iter: &ParIter) -> bool {
-    let mut check = CheckBody {
-        cg,
-        left: BUDGET,
-        active: BTreeSet::new(),
-    };
-    cg.subst.is_empty()
-        && check.user_code(cfg.key.owner)
-        && !cg
-            .program
-            .decls
-            .fn_sig(cfg.key.owner)
-            .is_some_and(|s| s.mods.unsafe_)
-        && match iter {
-            ParIter::Range { .. } => true,
-            ParIter::Slice { slice_ty, .. } => check.parts(*slice_ty, MAX_PARTS).is_some(),
+/// Decide before emitting any bodies: a helper with checked arithmetic
+/// may be emitted before the loop that sends it to the worker pool.
+pub(crate) fn pool_bodies(cg: &Codegen<'_>, bodies: &[Body]) -> BTreeSet<CfgKey> {
+    let mut result = BTreeSet::new();
+    for caller in bodies {
+        if !caller.subst.is_empty() || caller.sig.mods.unsafe_ {
+            continue;
         }
-        && check.body(cfg)
+        for block in &caller.cfg.blocks {
+            let Terminator::ParFor {
+                body,
+                iterand,
+                split: None,
+                ..
+            } = &block.term
+            else {
+                continue;
+            };
+            let cfg = cg.program.cfgs.get(*body);
+            let mut check = CheckBody {
+                cg,
+                left: BUDGET,
+                active: BTreeSet::new(),
+                helpers: BTreeSet::new(),
+            };
+            // Even a slice with an ignored item must be in our data subset.
+            // Lowering snapshots a nonconstant iterand in a whole local.
+            let iter_ok = match iterand {
+                ParIterand::Range { .. } => true,
+                ParIterand::Value(Operand::Place(p, _)) => {
+                    p.proj.is_empty()
+                        && p.root().is_some_and(|id| {
+                            check.parts(caller.cfg.local(id).ty, MAX_PARTS).is_some()
+                        })
+                }
+                ParIterand::Value(Operand::Const(Const::Str(_))) => true,
+                ParIterand::Value(op) => check.operand(op),
+            };
+            if iter_ok && check.user_code(cfg.key.owner) && check.body(cfg) {
+                result.insert(cfg.key);
+                result.extend(check.helpers);
+            }
+        }
+    }
+    result
 }
 
 struct CheckBody<'a, 'p> {
     cg: &'a Codegen<'p>,
     left: usize,
     active: BTreeSet<DefId>,
+    helpers: BTreeSet<CfgKey>,
 }
 
 impl CheckBody<'_, '_> {
@@ -154,6 +182,7 @@ impl CheckBody<'_, '_> {
         {
             return false;
         }
+        self.helpers.insert(body.cfg.key);
         let ok = self.body(&body.cfg);
         self.active.remove(&def);
         ok

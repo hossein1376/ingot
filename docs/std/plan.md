@@ -284,7 +284,8 @@ Every one is linear, carries its allocator, and uses `deinit` for `Discard` elem
 `deinit_with` for linear elements. The linear-argument failure shape of mem.md L2
 applies to `push`, `insert` and `reserve`.
 
-**`std.par`.** [`Split`](rt.md#4-par-for) and `chunks` run inline on one
+**`std.par`.** Eligible range and slice loops use the [M4 worker pool](rt.md#indexed-worker-batches).
+[`Split`](rt.md#4-par-for) and `chunks` run inline on one
 worker. The compiler can check `par for` over `Chunks[T]` with `T: Sync`
 and over user-defined iterators with a known `Send` item. The language
 cannot yet express a bound on `S.Item` for an arbitrary `S: Split`.

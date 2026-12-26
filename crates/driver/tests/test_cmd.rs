@@ -1933,11 +1933,75 @@ fn scripted_io(sites: &[(&str, &str)], script: &str) -> (PathBuf, PathBuf) {
     (std, app)
 }
 
-#[test]
-fn kernel_workers_reuse_threads_and_join_on_success_and_partial_failure() {
+fn run_workers(cmd: &mut Command, workers: &str) -> Output {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
+    let mut child = cmd
+        .env("INGOT_KERNEL_WORKERS", workers)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(10) {
+            let _ = child.kill();
+            panic!(
+                "worker shutdown hung for {workers}: {:?}",
+                child.wait_with_output()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn par_for_concurrent_bounds_traps_report_one_complete_diagnostic() {
+    let dir = scratch("worker-traps");
+    write(&dir, "ingot.toml", "name = \"bounds\"\n");
+    write(
+        &dir,
+        "main.ingot",
+        r#"import std.Env;
+
+fn fail_all(src: []i64, dst: []mut i64) {
+    par for x in dst {
+        x.* = src[1];
+    }
+}
+
+pub fn main(env: &Env) {
+    var data: [16384]i64 = @zero;
+    let one = [1]i64.{ 1 };
+    fail_all(&one[..], &mut data[..]);
+}
+"#,
+    );
+    let exe = dir.join("traps");
+    for opt in BOTH {
+        let mut build = command(&["build"], &dir);
+        if !opt {
+            build.arg("--fast");
+        }
+        let built = build.arg("-o").arg(&exe).output().unwrap();
+        assert!(built.status.success(), "{built:?}");
+        let ir = fs::read_to_string(exe.with_extension("ll")).unwrap();
+        assert!(ir.contains("; par_for: pool-eligible"));
+        for workers in ["1", "4", "12"] {
+            let out = run_workers(&mut Command::new(&exe), workers);
+            assert_eq!(out.status.code(), Some(101), "{out:?}");
+            assert_eq!(
+                out.stderr,
+                b"main.ingot:5:15: trap T01: index 1 out of bounds for length 1\n"
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn kernel_workers_reuse_threads_and_join_on_success_and_partial_failure() {
     // Instrument only the thread boundary. Run real helpers and count joins.
     // Refuse a fourth helper or the exit handler after three successful starts.
     let (std, dir) = scripted_io(
@@ -1999,6 +2063,16 @@ pub fn main(env: &Env) {
     if env.args.len > 1 {
         @assert(set_kernel_workers(2));
     }
+    // An eligible loop starts the pool. Kernels must reuse that same
+    // team, and thread creation failures take the same rollback path.
+    var data: [65]i64 = @zero;
+    par for n, x in &mut data[..] {
+        x.* = n + 1;
+    }
+    @assert(!set_kernel_workers(1));
+    for i in 0..data.len {
+        @assert(data[i] == i + 1);
+    }
     for i in 1..65 {
         let n = i * 257;
         let total = dispatch count() over 0..n on exec.par;
@@ -2036,24 +2110,10 @@ pub fn main(env: &Env) {
             ("", false, 0, bad),
         ] {
             let mut cmd = Command::new(&exe);
-            cmd.env("INGOT_KERNEL_WORKERS", workers)
-                .stderr(Stdio::piped());
             if override_count {
                 cmd.arg("override");
             }
-            let mut child = cmd.spawn().unwrap();
-            let start = Instant::now();
-            while child.try_wait().unwrap().is_none() {
-                if start.elapsed() > Duration::from_secs(10) {
-                    let _ = child.kill();
-                    panic!(
-                        "worker shutdown hung for {workers}: {:?}",
-                        child.wait_with_output()
-                    );
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let out = child.wait_with_output().unwrap();
+            let out = run_workers(&mut cmd, workers);
             let code = if trap.is_empty() { 0 } else { 101 };
             assert_eq!(out.status.code(), Some(code), "workers={workers}: {out:?}");
             assert_eq!(
