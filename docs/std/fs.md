@@ -86,6 +86,7 @@ The handle is linear and task-local. It retains neither the path nor `Fs`.
 | Operation | Existing file | Missing file |
 |---|---|---|
 | `fs.create_new(path)` | Fail with `.exists` | Create exclusively |
+| `fs.open_write(path)` | Start at offset zero, preserve existing contents | Create |
 | `fs.create(path)` | Truncate at open | Create |
 | `fs.append(path)` | Append at the end on each OS write | Create |
 
@@ -128,6 +129,23 @@ fn save(fs: &Fs, path: []u8, bytes: []u8) -> void ! SaveErr {
 prefix in the file. A single `write_all` may issue several OS writes and
 can interleave with another appender. Closing provides no durability
 guarantee. File operations are synchronous on the calling worker.
+
+### Checking for the same file
+
+When copying to a named file, truncating at open can erase the input.
+Use `input.regular_file()` on a `&Reader` to obtain `?FileId ! ReadErr`
+once. Keep the input open during comparisons. Open the destination with
+`fs.open_write`, then call `file.writer().same_file(id)`. This works
+through buffered writers without flushing them. It returns `false` for
+non-regular streams and reports inspection failures through `WriteErr`.
+On macOS it compares the device and inode of the open descriptors, so
+hard links and paths resolved through symlinks work too.
+
+If the check succeeds and the files differ, `file.truncate_regular()`
+can clear a regular destination before the first write. This takes
+`&mut WriteFile`, preserves the current offset and leaves pipes and
+other non-regular destinations alone. [`itee`](../../packages/itee/main.ingot)
+also checks append destinations to avoid extending its input indefinitely.
 
 ## Directory traversal
 

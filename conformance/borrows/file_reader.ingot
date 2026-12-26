@@ -27,3 +27,9 @@ fn close_with_pending_output(f: WriteFile, scratch: []mut u8) {
     f.close() catch _ => {}; //~ E1104
     buffer.finish() catch _ => {};
 }
+
+fn truncate_with_live_writer(f: &mut WriteFile) {
+    let out = f.writer();
+    f.truncate_regular() catch _ => {}; //~ E1102
+    out.write_all("late") catch _ => {};
+}

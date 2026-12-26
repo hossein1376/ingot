@@ -9,10 +9,19 @@ import std.str.Str;
 import std.sync.Cell;
 import std.sys.macos.os_close;
 import std.sys.macos.os_read_bytes;
+import std.sys.macos.os_regular_file;
+import std.sys.macos.os_truncate_regular;
 import std.sys.macos.os_write_bytes;
 
 pub copy enum ReadErr {
     failed,
+}
+
+/// Identity of an open regular file. Compare only while the source
+/// remains open, since the filesystem can reuse identifiers.
+pub copy struct FileId {
+    device: u32,
+    inode: u64,
 }
 
 /// A task-local stream borrowed from the process or an open file.
@@ -32,6 +41,14 @@ impl Reader {
 
     pub(pkg) fn close(self: Reader) -> bool {
         return os_close(self.fd);
+    }
+
+    /// Inspect the descriptor without advancing it. Pipes and other
+    /// non-regular streams have no regular file identity.
+    pub fn regular_file(self: &Reader) -> ?FileId ! ReadErr {
+        let id = os_regular_file(self.fd) catch _ => { fail .failed; };
+        let (device, inode) = id orelse { return .none; };
+        return .some(FileId.{ device: device, inode: inode });
     }
 
     /// Read into the start of buf. A positive count can be short. Zero
@@ -168,6 +185,22 @@ impl Writer {
     /// Only for the owned descriptor in a WriteFile.
     pub(pkg) fn close(self: Writer) -> bool {
         return os_close(self.fd);
+    }
+
+    pub(pkg) fn truncate_regular(self: &Writer) -> bool {
+        return os_truncate_regular(self.fd);
+    }
+
+    /// True when both streams refer to the same regular file. Look
+    /// through buffered writers without flushing the pending bytes.
+    pub fn same_file(self: &Writer, source: ?FileId) -> bool ! WriteErr {
+        if let .some(buf) = &self.buffer {
+            return try buf.out.same_file(source);
+        }
+        let src = source orelse { return false; };
+        let id = os_regular_file(self.fd) catch _ => { fail .failed; };
+        let (device, inode) = id orelse { return false; };
+        return src.device == device && src.inode == inode;
     }
 
     /// Accept all bytes without allocating. Process streams retry short

@@ -12,6 +12,7 @@ extern "c" {
     fn fcntl(fd: i32, op: i32, ...) -> i32;
     fn fstatat(dir: i32, path: *u8, dst: *mut u64, flags: i32) -> i32;
     fn fstat(fd: i32, dst: *mut u64) -> i32;
+    fn ftruncate(fd: i32, length: i64) -> i32;
     fn fdopendir(fd: i32) -> *mut u8;
     fn readdir(stream: *mut u8) -> *u8;
     fn closedir(stream: *mut u8) -> i32;
@@ -189,6 +190,7 @@ pub(pkg) fn os_open(path: []u8, root: ?i32, directory: bool) -> i32 ! OpenErr {
 
 pub(pkg) enum CreateMode {
     exclusive,
+    overwrite,
     truncate,
     append,
 }
@@ -217,6 +219,7 @@ pub(pkg) fn os_create(
     var flags = o_wronly | o_creat | o_cloexec | o_noctty;
     flags |= match mode {
         .exclusive => o_excl,
+        .overwrite => 0,
         .truncate => o_trunc,
         .append => o_append,
     };
@@ -248,8 +251,9 @@ pub(pkg) fn os_create(
     }
 }
 
-// macOS arm64 sys/stat.h: struct stat is 144 bytes, alignment 8,
-// st_mode a 16-bit field at offset 4. Read only its S_IFMT bits.
+// macOS arm64 sys/stat.h: struct stat is 144 bytes, alignment 8.
+// st_dev (32 bits), st_mode (16 bits) and st_ino (64 bits) start
+// at offsets 0, 4 and 8. Only the S_IFMT bits of st_mode matter here.
 const regular: u16 = 0x8000;
 const folder: u16 = 0x4000;
 const symlink: u16 = 0xa000;
@@ -257,7 +261,13 @@ const at_symlink_nofollow: i32 = 0x20;
 const o_nonblock: i32 = 4;
 const o_noctty: i32 = 0x20000;
 
-fn kind(fd: i32, name: ?[]u8) -> u16 ! OpenErr {
+copy struct Metadata {
+    kind: u16,
+    device: u32,
+    inode: u64,
+}
+
+fn metadata(fd: i32, name: ?[]u8) -> Metadata ! OpenErr {
     var buf: [18]u64 = @zero;
     unsafe("buf fits struct stat with the required alignment and any name is NUL terminated") {
         let dst = &mut buf[0] as *mut u64;
@@ -269,11 +279,45 @@ fn kind(fd: i32, name: ?[]u8) -> u16 ! OpenErr {
                 status = fstat(fd, dst);
             }
             if status == 0 {
-                return @wrap(u16, buf[0] >> 32) & 0xf000;
+                return Metadata.{
+                    kind: @wrap(u16, buf[0] >> 32) & 0xf000,
+                    device: @wrap(u32, buf[0]),
+                    inode: buf[1],
+                };
             }
             let err = __error().*;
             if err != eintr {
                 fail open_error(err);
+            }
+        }
+    }
+}
+
+fn kind(fd: i32, name: ?[]u8) -> u16 ! OpenErr {
+    let info = try metadata(fd, name);
+    return info.kind;
+}
+
+pub(pkg) fn os_regular_file(fd: i32) -> ?(u32, u64) ! OpenErr {
+    let info = try metadata(fd, .none);
+    if info.kind != regular {
+        return .none;
+    }
+    return .some((info.device, info.inode));
+}
+
+pub(pkg) fn os_truncate_regular(fd: i32) -> bool {
+    let ty = kind(fd, .none) catch _ => { return false; };
+    if ty != regular {
+        return true;
+    }
+    unsafe("the caller holds a live writable descriptor and off_t is i64") {
+        loop {
+            if ftruncate(fd, 0) == 0 {
+                return true;
+            }
+            if __error().* != eintr {
+                return false;
             }
         }
     }

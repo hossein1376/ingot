@@ -1,0 +1,227 @@
+import std.fs.CloseErr;
+import std.fs.CreateErr;
+import std.fs.Fs;
+import std.fs.WriteFile;
+import std.io;
+import std.io.FileId;
+import std.io.ReadErr;
+import std.io.Reader;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.Allocator;
+
+pub copy enum Mode {
+    truncate,
+    append,
+    exclusive,
+}
+
+pub copy enum OutputErr {
+    open: CreateErr,
+    same_file,
+    write: from WriteErr,
+    close: CloseErr,
+}
+
+pub copy enum TeeErr {
+    empty_scratch,
+    no_output,
+    alloc: from AllocErr,
+    read: from ReadErr,
+    overflow,
+    output,
+}
+
+linear struct Sink {
+    index: i64,
+    file: WriteFile,
+}
+
+impl Sink {
+    fn prepare(
+        self: &mut Sink,
+        source: ?FileId,
+        mode: Mode,
+    ) -> void ! OutputErr {
+        try check_output(source, self.file.writer());
+        if mode == .truncate {
+            try self.file.truncate_regular();
+        }
+    }
+
+    fn close[F: FnMut(?i64, OutputErr)](self: Sink, report: &mut F) -> bool {
+        self.file.close() catch e => {
+            report(.some(self.index), .close(e));
+            return false;
+        };
+        return true;
+    }
+}
+
+fn check_output(source: ?FileId, out: &Writer) -> void ! OutputErr {
+    if try out.same_file(source) {
+        fail .same_file;
+    }
+}
+
+/// Transfer through EOF, returning the byte count on complete success.
+/// Report every destination failure with its original zero-based path
+/// index (.none for stdout). Keep writing to healthy destinations until
+/// EOF or the last one fails. The caller owns and flushes stdout.
+/// Refuse aliases of a regular input file before truncating or writing.
+pub fn tee[A: Allocator, F: FnMut(?i64, OutputErr)](
+    input: &Reader,
+    stdout: ?&Writer,
+    fs: &Fs,
+    paths: [][]u8,
+    mode: Mode,
+    scratch: []mut u8,
+    allocator: A,
+    report: F,
+) -> u64 ! TeeErr {
+    if scratch.len == 0 {
+        fail .empty_scratch;
+    }
+    if paths.len == 0 {
+        if let .none = stdout {
+            fail .no_output;
+        }
+    }
+    let source = try input.regular_file();
+    var out = stdout;
+    var failed = false;
+    if let .some(w) = stdout {
+        check_output(source, w) catch e => {
+            report(.none, e);
+            out = .none;
+            failed = true;
+        };
+    }
+    if paths.len == 0 {
+        let writer = out orelse { fail .output; };
+        return io.copy(input, writer, scratch) catch e => {
+            match e {
+                .empty_scratch => { fail .empty_scratch; }
+                .overflow => { fail .overflow; }
+                .read(err) => { fail .read(err); }
+                .write(err) => {
+                    report(.none, .write(err));
+                    fail .output;
+                }
+            }
+        };
+    }
+
+    // Reserve before even the first destructive open. Only this setup
+    // allocation is needed, including when some destinations fail.
+    var files = try List[Sink, A].with_capacity(allocator, paths.len);
+    var notify = report;
+    let result = transfer(
+        input,
+        source,
+        out,
+        fs,
+        paths,
+        mode,
+        scratch,
+        &mut files,
+        &mut notify,
+    );
+    files.deinit_with(
+        fn [&mut notify, &mut failed](sink: Sink) {
+            if !sink.close(notify) {
+                failed.* = true;
+            }
+        },
+    );
+    let n = try result;
+    if failed {
+        fail .output;
+    }
+    return n;
+}
+
+fn open(fs: &Fs, path: []u8, mode: Mode) -> WriteFile ! CreateErr from static {
+    match mode {
+        .truncate => { return try fs.open_write(path); }
+        .append => { return try fs.append(path); }
+        .exclusive => { return try fs.create_new(path); }
+    }
+}
+
+fn transfer[A: Allocator, F: FnMut(?i64, OutputErr)](
+    input: &Reader,
+    source: ?FileId,
+    stdout: ?&Writer,
+    fs: &Fs,
+    paths: [][]u8,
+    mode: Mode,
+    scratch: []mut u8,
+    files: &mut List[Sink, A],
+    report: &mut F,
+) -> u64 ! TeeErr {
+    var failed = false;
+    for i, path in paths {
+        let file = open(fs, path, mode) catch e => {
+            report(.some(i), .open(e));
+            failed = true;
+            continue;
+        };
+        var sink = Sink.{ index: i, file: file };
+        sink.prepare(source, mode) catch e => {
+            report(.some(i), e);
+            failed = true;
+            _ = sink.close(report);
+            continue;
+        };
+        files.push_or_return(sink) catch e => {
+            _ = e.value.close(report);
+            fail .alloc(e.error);
+        };
+    }
+    var out = stdout;
+    var total: u64 = 0;
+    loop {
+        if files.is_empty() {
+            if let .none = out {
+                break;
+            }
+        }
+        let n = try input.read(scratch);
+        if n == 0 {
+            break;
+        }
+        let next = total +% @narrow(u64, n);
+        if next < total {
+            fail .overflow;
+        }
+        let chunk = scratch.shared()[..n];
+        if let .some(w) = out {
+            w.write_all(chunk) catch e => {
+                report(.none, .write(e));
+                failed = true;
+                out = .none;
+            };
+        }
+        var i: i64 = 0;
+        while i < files.len() {
+            files.get(i).file.writer().write_all(chunk) catch e => {
+                let sink = files.remove(i);
+                report(.some(sink.index), .write(e));
+                failed = true;
+                _ = sink.close(report);
+                // The next file shifted into the same slot. It still
+                // needs this chunk, even if the failed write was partial.
+                continue;
+            };
+            i += 1;
+        }
+        total = next;
+    }
+    if failed {
+        fail .output;
+    }
+    return total;
+}

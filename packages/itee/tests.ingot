@@ -1,0 +1,311 @@
+import itee.Mode;
+import itee.OutputErr;
+import itee.tee;
+import std.fs.File;
+import std.fs.Fs;
+import std.mem.FixedBuf;
+import std.mem.eq;
+
+fn put(fs: &Fs, path: []u8, contents: []u8) {
+    let file = fs.create(path) catch _ => { @panic("create"); };
+    file.writer().write_all(contents) catch _ => { @panic("write"); };
+    file.close() catch _ => { @panic("close writer"); };
+}
+
+fn source(fs: &Fs, contents: []u8) -> File {
+    put(fs, "source", contents);
+    return fs.open("source") catch _ => { @panic("reopen input"); };
+}
+
+fn expect(fs: &Fs, path: []u8, expected: []u8) {
+    let file = fs.open(path) catch _ => { @panic("open output"); };
+    defer {
+        file.close() catch _ => { @panic("close reader"); };
+    }
+    var at: i64 = 0;
+    var buf: [8]u8 = @zero;
+    loop {
+        let n = file.read(&mut buf[..]) catch _ => { @panic("read back"); };
+        if n == 0 {
+            break;
+        }
+        @assert(at + n <= expected.len && eq(&buf[..n], expected[at..at + n]));
+        at += n;
+    }
+    @assert(at == expected.len);
+}
+
+fn unexpected(index: ?i64, error: OutputErr) {
+    @panic("unexpected destination failure");
+}
+
+test "binary chunks reach stdout and every healthy file despite failed opens" {
+    let env = @test_env().env;
+    let data = "\0A\xff\ntail\0";
+    let input = source(env.fs, data);
+    defer {
+        input.close() catch _ => { @panic("close input"); };
+    }
+    let output = try env.fs.create("stdout");
+    put(env.fs, "a", "long previous content");
+    let paths = [4][]u8.{ "a", "missing/out", "b", "" };
+    var buf: [2]u8 = @zero;
+    var reports: i64 = 0;
+    let report = fn [&mut reports](index: ?i64, error: OutputErr) {
+        let i = index orelse @panic("stdout");
+        match error {
+            .open(.not_found) => { @assert(i == 1 && reports.* == 0); }
+            .open(.invalid_path) => { @assert(i == 3 && reports.* == 1); }
+            else => { @panic("unexpected error"); }
+        }
+        reports.* += 1;
+    };
+    match tee(
+        input.reader(),
+        .some(output.writer()),
+        env.fs,
+        &paths[..],
+        .truncate,
+        &mut buf[..],
+        env.heap,
+        report,
+    ) {
+        .err(.output) => {}
+        else => { @panic("expected open errors"); }
+    }
+    try output.close();
+    @assert(reports == 2);
+    expect(env.fs, "stdout", data);
+    expect(env.fs, "a", data);
+    expect(env.fs, "b", data);
+}
+
+test "reserve and scratch failures leave both input and existing paths intact" {
+    let env = @test_env().env;
+    let input = source(env.fs, "input");
+    defer {
+        input.close() catch _ => { @panic("close input"); };
+    }
+    put(env.fs, "existing", "old");
+    let paths = [1][]u8.{ "existing" };
+    var buf: [3]u8 = @zero;
+    var space: [0]u8 = @zero;
+    let allocator = FixedBuf.init(&mut space[..]);
+    match tee(
+        input.reader(),
+        .none,
+        env.fs,
+        &paths[..],
+        .truncate,
+        &mut buf[..0],
+        env.heap,
+        unexpected,
+    ) {
+        .err(.empty_scratch) => {}
+        else => { @panic("empty scratch"); }
+    }
+    match tee(
+        input.reader(),
+        .none,
+        env.fs,
+        &paths[..],
+        .truncate,
+        &mut buf[..],
+        &allocator,
+        unexpected,
+    ) {
+        .err(.alloc(.out_of_memory)) => {}
+        else => { @panic("reserve failed"); }
+    }
+    expect(env.fs, "existing", "old");
+    let n = try tee(
+        input.reader(),
+        .none,
+        env.fs,
+        &paths[..],
+        .append,
+        &mut buf[..],
+        env.heap,
+        unexpected,
+    );
+    @assert(n == 5);
+    expect(env.fs, "existing", "oldinput");
+}
+
+test "no destinations or only failed ones consume nothing and stdout alone never allocates" {
+    let env = @test_env().env;
+    let input = source(env.fs, "input");
+    defer {
+        input.close() catch _ => { @panic("close input"); };
+    }
+    put(env.fs, "existing", "old");
+    let paths = [1][]u8.{ "existing" };
+    var buf: [1]u8 = @zero;
+    match tee(
+        input.reader(),
+        .none,
+        env.fs,
+        &paths[..0],
+        .append,
+        &mut buf[..],
+        env.heap,
+        unexpected,
+    ) {
+        .err(.no_output) => {}
+        else => { @panic("no output"); }
+    }
+    var reported = false;
+    let report = fn [&mut reported](index: ?i64, error: OutputErr) {
+        @assert((index orelse @panic("stdout")) == 0);
+        match error {
+            .open(.exists) => { reported.* = true; }
+            else => { @panic("expected exclusive creation failure"); }
+        }
+    };
+    match tee(
+        input.reader(),
+        .none,
+        env.fs,
+        &paths[..],
+        .exclusive,
+        &mut buf[..],
+        env.heap,
+        report,
+    ) {
+        .err(.output) => {}
+        else => { @panic("exclusive creation"); }
+    }
+    @assert(reported);
+    expect(env.fs, "existing", "old");
+    var empty: [0]u8 = @zero;
+    let allocator = FixedBuf.init(&mut empty[..]);
+    let output = try env.fs.create("stdout");
+    {
+        errdefer {
+            output.close() catch _ => { @panic("close"); };
+        }
+        let n = try tee(
+            input.reader(),
+            .some(output.writer()),
+            env.fs,
+            &paths[..0],
+            .truncate,
+            &mut buf[..],
+            &allocator,
+            unexpected,
+        );
+        @assert(n == 5);
+    }
+    try output.close();
+    expect(env.fs, "stdout", "input");
+}
+
+test "a read failure takes precedence after reporting earlier output errors" {
+    let env = @test_env().env;
+    let input = try env.fs.open(".");
+    defer {
+        input.close() catch _ => { @panic("close input"); };
+    }
+    let paths = [3][]u8.{ "left", "bad\0name", "right" };
+    var scratch: [8]u8 = @zero;
+    var reported = false;
+    let report = fn [&mut reported](index: ?i64, error: OutputErr) {
+        @assert((index orelse @panic("unexpected stdout")) == 1);
+        match error {
+            .open(.invalid_path) => { reported.* = true; }
+            else => { @panic("unexpected output error"); }
+        }
+    };
+    match tee(
+        input.reader(),
+        .none,
+        env.fs,
+        &paths[..],
+        .exclusive,
+        &mut scratch[..],
+        env.heap,
+        report,
+    ) {
+        .err(.read(.failed)) => {}
+        else => { @panic("expected read failure"); }
+    }
+    @assert(reported);
+    expect(env.fs, "left", "");
+    expect(env.fs, "right", "");
+}
+
+test "input aliases are refused before truncation or append and other files still receive bytes" {
+    let env = @test_env().env;
+    let paths = [2][]u8.{ "source", "copy" };
+    for mode in [2]Mode.{ .truncate, .append } {
+        let data = if mode == .truncate { "data" } else { "" };
+        let input = source(env.fs, data);
+        defer {
+            input.close() catch _ => { @panic("close input"); };
+        }
+        put(env.fs, "copy", "");
+        var seen = false;
+        let report = fn [&mut seen](index: ?i64, error: OutputErr) {
+            @assert(!seen.* && (index orelse @panic("stdout")) == 0);
+            match error {
+                .same_file => { seen.* = true; }
+                else => { @panic("expected alias"); }
+            }
+        };
+        var buf: [3]u8 = @zero;
+        match tee(
+            input.reader(),
+            .none,
+            env.fs,
+            &paths[..],
+            mode,
+            &mut buf[..],
+            env.heap,
+            report,
+        ) {
+            .err(.output) => {}
+            else => { @panic("expected output error"); }
+        }
+        @assert(seen);
+        expect(env.fs, "source", data);
+        expect(env.fs, "copy", data);
+    }
+}
+
+test "an aliased stdout alone is reported without reading input" {
+    let env = @test_env().env;
+    let input = source(env.fs, "ok");
+    defer {
+        input.close() catch _ => { @panic("close input"); };
+    }
+    let out = try env.fs.open_write("source");
+    var seen = false;
+    let report = fn [&mut seen](index: ?i64, error: OutputErr) {
+        if let .some(_) = index {
+            @panic("not stdout");
+        }
+        match error {
+            .same_file => { seen.* = true; }
+            else => { @panic("expected alias"); }
+        }
+    };
+    let paths = [0][]u8.{};
+    var buf: [1]u8 = @zero;
+    match tee(
+        input.reader(),
+        .some(out.writer()),
+        env.fs,
+        &paths[..],
+        .append,
+        &mut buf[..],
+        env.heap,
+        report,
+    ) {
+        .err(.output) => {}
+        else => { @panic("expected output error"); }
+    }
+    try out.close();
+    @assert(seen);
+    @assert(try input.read(&mut buf[..]) == 1 && buf[0] == 'o');
+    expect(env.fs, "source", "ok");
+}

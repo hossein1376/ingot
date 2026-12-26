@@ -3,6 +3,7 @@
 import std.io.BufferedWriter;
 import std.io.ReadErr;
 import std.io.Reader;
+import std.io.WriteErr;
 import std.io.Writer;
 import std.mem;
 import std.sys.macos.DirStream;
@@ -61,6 +62,16 @@ impl Fs {
         path: []u8,
     ) -> WriteFile ! CreateErr from static {
         let fd = try os_create(path, self.root, .exclusive);
+        return WriteFile.{ output: Writer.init(fd) };
+    }
+
+    /// Create if missing or open at offset zero without truncating.
+    /// This lets a caller check file identity before modifying the file.
+    pub fn open_write(
+        self: &Fs,
+        path: []u8,
+    ) -> WriteFile ! CreateErr from static {
+        let fd = try os_create(path, self.root, .overwrite);
         return WriteFile.{ output: Writer.init(fd) };
     }
 
@@ -160,6 +171,14 @@ pub linear struct WriteFile {
 impl WriteFile {
     pub fn writer(self: &WriteFile) -> &Writer from self {
         return &self.output;
+    }
+
+    /// Clear a regular file without changing its current offset.
+    /// Other destinations, such as pipes, are left untouched.
+    pub fn truncate_regular(self: &mut WriteFile) -> void ! WriteErr {
+        if !self.output.truncate_regular() {
+            fail .failed;
+        }
     }
 
     /// Consume the handle even when the OS reports an error.
@@ -316,7 +335,7 @@ test "fs append creates and appends each write even with two independent offsets
     expect_contents(fs, "output", "abc00ff!");
 }
 
-test "fs create validates byte paths and confines all three modes" {
+test "fs validates byte paths and confines all writable opens" {
     let fs = @test_env().env.fs;
     match fs.create("") {
         .err(.invalid_path) => {}
@@ -344,6 +363,10 @@ test "fs create validates byte paths and confines all three modes" {
         else => { @panic("directory"); }
     }
     for path in [3][]u8.{ "/", "..", "sub/../name" } {
+        match fs.open_write(path) {
+            .err(.denied) => {}
+            else => { @panic("open_write escaped"); }
+        }
         match fs.create_new(path) {
             .err(.denied) => {}
             else => { @panic("exclusive creation escaped"); }
@@ -357,4 +380,38 @@ test "fs create validates byte paths and confines all three modes" {
             else => { @panic("append escaped"); }
         }
     }
+}
+
+test "fs checks identity through buffered output before truncation" {
+    let fs = @test_env().env.fs;
+    let first = try fs.open_write("original");
+    first.writer().write_all("source") catch _ => { @panic("seed"); };
+    try first.close();
+    let input = try fs.open("original");
+    defer {
+        input.close() catch _ => { @panic("close reader"); };
+    }
+    let id = try input.reader().regular_file();
+    let alias = try fs.open_write("original");
+    var scratch: [8]u8 = @zero;
+    let buffer = BufferedWriter.init(alias.writer(), &mut scratch[..]);
+    buffer.writer().write_all("pending") catch _ => { @panic("buffer"); };
+    @assert(buffer.writer().same_file(id) catch _ => false);
+    buffer.discard();
+    try alias.close();
+    expect_contents(fs, "original", "source");
+    let file = try fs.create("other");
+    file.writer().write_all("old suffix") catch _ => { @panic("seed"); };
+    try file.close();
+    var output = try fs.open_write("other");
+    {
+        errdefer {
+            output.close() catch _ => {};
+        }
+        @assert(!try output.writer().same_file(id));
+        try output.truncate_regular();
+        try output.writer().write_all("new");
+    }
+    try output.close();
+    expect_contents(fs, "other", "new");
 }

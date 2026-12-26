@@ -633,6 +633,14 @@ borrowed writer using caller-owned scratch. It leaves flushing and closing
 to the caller. [Scripted tests](std/io.ingot) cover short reads, empty
 scratch, output failure without replay and the `u64` limit.
 
+## `itee` phase 3. Multiple output files
+
+The [`itee` package](packages/itee/README.md) reserves its list of linear
+file handles before opening paths. Each read feeds every healthy destination.
+Failed outputs close once and retain their original path index in diagnostics.
+[File identity checks](docs/std/fs.md#checking-for-the-same-file) protect
+regular input from truncation or self-append, including through hard links.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
