@@ -3,7 +3,7 @@
 The grammar is LL(1) apart from three places that need more lookahead, all noted
 below. Terminals in capitals are tokens from section 1: `IDENT` (lowercase
 initial), `TYPE` (uppercase initial), `INT`, `FLOAT`, `STRING`, `CSTRING`, `BUILTIN`
-(`@name`), `SCALAR` (`i8` ... `f64`, `bool`, `void`, `never`) and `VECTOR` (`f32x4`,
+(an entry in the [builtin reference](builtins.md)), `SCALAR` (`i8` ... `f64`, `bool`, `void`, `never`) and `VECTOR` (`f32x4`,
 `boolx8`, ...). The words `par`, `step`, `over`, `on`, `reduce`, `grain`, `align`,
 `scope` and `spawn` are contextual: they are keywords only in the positions shown and
 are ordinary identifiers elsewhere. `scope` is the keyword only when an `IDENT` follows
@@ -156,12 +156,12 @@ literal      = INT | FLOAT | STRING | CSTRING | "true" | "false" ;
   expression, or is a block that cannot reach its end because it ends in `return`,
   `fail`, `break`, `continue` or a trap (E0207 otherwise). In `branch`, a final
   expression without `;` is the branch's value and must then stand alone.
-* **The first argument of a builtin** is a type when it is a `type` that does not
-  begin with an `IDENT` standing alone: a scalar or vector type, a borrow, slice, array,
-  pointer, optional or function type, or a `path_type`, including one that starts with
-  module names (`@lanes(simd.F32)`, `@bits(lib.Ticket, x)`). Field and variant names are
-  lower case, so a path that ends in a `TYPE` token and is followed by `,` or `)` can only
-  be a type. Anything else is an expression.
+* **Builtin arguments.** Only a builtin with a leading type parameter parses
+  its first argument as a type. A qualified type path ends with a `TYPE`
+  token, as in `@lanes(simd.F32)` and `@bits(lib.Ticket, x)`. For other builtins
+  an ambiguous prefix such as `&mut` or `(` begins an expression.
+  In `@offsetof(T, field)` the second argument must be a single `IDENT`.
+  It names a field of the struct `T`.
 * **Struct literals** always use `.{`, so `if x == y { ... }` never needs lookahead to
   tell a literal from a block.
 * **The parenthesization rule** (section 5.1) and the ban on chained comparisons are

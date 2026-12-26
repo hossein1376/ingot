@@ -1982,6 +1982,18 @@ impl Collector<'_, '_> {
                     self.expr(*hi, file, module, body);
                 }
             }
+            hir::ExprKind::OffsetOf(spec) => {
+                self.ty(file, module, &spec.ty);
+                if let Some(ExprRes::OffsetOf { field, .. }) =
+                    body.and_then(|b| b.expr(id)).map(|info| &info.res)
+                {
+                    self.occurrences.push(Occurrence {
+                        file,
+                        span: spec.field_span,
+                        target: Target::Def(*field),
+                    });
+                }
+            }
             hir::ExprKind::Field {
                 base, name_span, ..
             } => {
@@ -3212,6 +3224,7 @@ impl Scopes<'_> {
             | hir::ExprKind::CStr(_)
             | hir::ExprKind::Bool(_)
             | hir::ExprKind::Path(_)
+            | hir::ExprKind::OffsetOf(_)
             | hir::ExprKind::Poison => {}
         }
     }

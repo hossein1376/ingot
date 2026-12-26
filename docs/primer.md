@@ -446,6 +446,10 @@ let w = @select(m, v, @splat(f32x4, 0.0));
   Tail loads fill missing lanes with zero, so exclude them if zero would contribute
   to the result. Integer vector addition, subtraction and multiplication require
   explicit wrapping or saturating operators (`+%` or `+|`, for example).
+* For integer lanes use `@div_or(x, y, fallback)` or `@rem_or(x, y, fallback)`
+  with three vectors of the same type. Only lanes with a zero divisor or
+  signed overflow take the fallback. See the [builtin reference](builtins.md)
+  for shifts, conversions and the rules for constant expressions.
 * A `kernel fn` is applied to every index of a range. For example,
   `dispatch saxpy(2.0, xs, ys) over 0..xs.len on exec.simd;` runs a
   [masked vector loop](impl/kernels.md). Use `exec.seq` for a scalar

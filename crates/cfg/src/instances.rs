@@ -1492,11 +1492,7 @@ pub fn spell_const_expr(
             to.name(),
             spell_const_expr(decls, sema, *expr)
         ),
-        ConstExpr::Layout { size, ty } => format!(
-            "{}({})",
-            if *size { "sizeof" } else { "alignof" },
-            spell_type(decls, sema, *ty)
-        ),
+        ConstExpr::Layout { query, ty } => query.spell(sema, &spell_type(decls, sema, *ty)),
     }
 }
 

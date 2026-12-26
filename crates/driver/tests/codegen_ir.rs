@@ -605,6 +605,32 @@ fn simd_lane_operations_keep_vector_values_in_ir() {
 }
 
 #[test]
+fn simd_fallback_divides_by_a_safe_divisor_in_every_lane() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/simd/integer_math.ingot");
+    let ir = ir_at(&source);
+    for (name, sign, n, bits) in [("check", "s", 4, 32), ("unsigned", "u", 2, 64)] {
+        let body = function_of(&ir, name);
+        for op in ["div", "rem"] {
+            let inst = format!(" = {sign}{op} <{n} x i{bits}> ");
+            let mut operations = body.lines().filter(|l| l.contains(&inst)).peekable();
+            assert!(operations.peek().is_some(), "no {inst} in {name}");
+            for line in operations {
+                // Selecting a fallback after dividing cannot protect the division.
+                let (_, divisor) = instruction(line).rsplit_once(", ").unwrap();
+                let guard = format!("{divisor} = select <{n} x i1> ");
+                let one = format!(", <{n} x i{bits}> splat (i{bits} 1),");
+                assert!(
+                    body.lines()
+                        .any(|l| l.trim_start().starts_with(&guard) && l.contains(&one)),
+                    "unguarded {line}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn simd_lookup_handles_all_table_widths_without_memory_indexing() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/simd/lookup.ingot");
     let ir = ir_at(&source);

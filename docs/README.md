@@ -16,6 +16,7 @@ The [roadmap](../ROADMAP.md) lists upcoming work. The
 | [03-concurrency.md](03-concurrency.md) | Tasks, `scope`/`spawn`, `par for`, `Send`/`Sync`, channels, `select`, cancellation, the runtime's cost model |
 | [04-hardware.md](04-hardware.md) | Platform and target profiles, layout, SIMD, kernels and executors, GPU, FFI |
 | [05-tooling.md](05-tooling.md) | Diagnostics, cost reports, tests, packages, formatter, standard library outline |
+| [Builtin reference](builtins.md) | Signatures, overloads, constant evaluation, safety requirements and traps for each `@` builtin |
 | [grammar.md](grammar.md) | The complete EBNF |
 | [rationale.md](rationale.md) | Why each major decision of the first draft went the way it did, and what was rejected. Later decisions: [impl/decisions.md](impl/decisions.md) |
 | [later.md](later.md) | Features deliberately left for after v1: why each waits and what would bring it forward |

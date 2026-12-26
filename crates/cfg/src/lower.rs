@@ -1934,7 +1934,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             ExprKind::Str(bytes) => Some(Operand::Const(Const::Str(bytes))),
             ExprKind::CStr(bytes) => Some(Operand::Const(Const::CStr(bytes))),
             ExprKind::Path(_) => self.lower_path(e),
-            ExprKind::Field { .. } => self.lower_field_read(e),
+            ExprKind::OffsetOf(_) | ExprKind::Field { .. } => self.lower_field_read(e),
             ExprKind::TupleField { .. } => self.lower_field_read(e),
             ExprKind::Index { .. } => self.lower_index_read(e),
             ExprKind::Slice { .. } => self.lower_slice(e),
@@ -2177,7 +2177,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 ty,
                 span,
             )),
-            ExprRes::ArrayLen { len, .. } => {
+            ExprRes::ArrayLen { len, .. } | ExprRes::OffsetOf { offset: len, .. } => {
                 let c = match len {
                     ConstArg::Value(ConstValue::Int { value, .. }) => Const::Int { ty, value },
                     ConstArg::Param(d) => {
@@ -2190,7 +2190,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     },
                     ConstArg::Value(ConstValue::Bool(b)) => Const::Bool(b),
                     ConstArg::Poison => {
-                        self.fail("an array length that is poison");
+                        self.fail("a constant field value that is poison");
                         return None;
                     }
                 };
@@ -5565,7 +5565,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     // place visible to §31 for guards such as i + @lanes(V) <= xs.len.
     fn simple_index(&self, index: ExprId) -> bool {
         match &self.pkg.expr(self.unparen(index)).kind {
-            ExprKind::Int { .. } | ExprKind::Path(_) => true,
+            ExprKind::Int { .. } | ExprKind::OffsetOf(_) | ExprKind::Path(_) => true,
             ExprKind::Field { base, .. } | ExprKind::TupleField { base, .. } => {
                 self.simple_index(*base)
             }
@@ -6326,6 +6326,7 @@ impl Uses {
             | ExprKind::Str(_)
             | ExprKind::CStr(_)
             | ExprKind::Bool(_)
+            | ExprKind::OffsetOf(_)
             | ExprKind::Poison => {}
         }
     }

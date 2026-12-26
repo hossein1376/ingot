@@ -1,0 +1,37 @@
+//! expect: run
+//! section: 4.3, 9
+
+import std.Env;
+
+copy enum Signed: i16 {
+    negative = -1000,
+    small = 0,
+    high = 128,
+}
+copy enum Wide: u64 {
+    zero = 0,
+    high = 0xffff_ffff_ffff_ffff,
+}
+
+const known: ?Wide = @enum(Wide, 0xffff_ffff_ffff_ffff);
+const missing: ?Wide = @enum(Wide, 1);
+
+noinline fn check(tag: i16) -> bool {
+    if let .some(v) = @enum(Signed, tag) {
+        return (v as i16) == tag;
+    }
+    return false;
+}
+
+const valid: bool = check(-1000) && check(0) && !check(2);
+
+pub fn main(env: &Env) {
+    @assert(valid && check(-1000) && check(128) && !check(2));
+    let w = known orelse @panic("missing tag");
+    @assert((w as u64) == 0xffff_ffff_ffff_ffff);
+    if let .some(_) = missing {
+        @panic("accepted a variant ordinal as a tag");
+    }
+    let v = @enum(Wide, 0xffff_ffff_ffff_ffff) orelse @panic("wide tag");
+    @assert((v as u64) == 0xffff_ffff_ffff_ffff);
+}

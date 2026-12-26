@@ -1,8 +1,8 @@
-//! Builtins (`@name`, spec sections 5.3 to 5.5, 6.5, 7, 9, 26): the ones whose signature
-//! the specification gives are typed here. A builtin whose signature it does not give
-//! precisely is recorded as not implemented.
+//! Type checking for the signatures in docs/builtins.md. The field name in
+//! `@offsetof` needs its own resolution, handled by the layout checker.
 
 use super::Checker;
+use super::ops::Verdict;
 use crate::defs::DefKind;
 use crate::hir::{self, ExprId, ExprKind};
 use crate::sigs::{ItemSig, PropBound, Tri};
@@ -17,6 +17,17 @@ fn unsafe_builtin(name: &str) -> bool {
         || name.starts_with("unchecked_")
         || name.starts_with("atomic_")
         || name.ends_with("_from_raw")
+}
+
+/// Operands that share a math builtin's result type. A shift count never
+/// supplies a type hint, even when this call is nested inside another one.
+pub(super) fn numeric_inputs<'a>(name: &str, args: &'a [ExprId]) -> Option<&'a [ExprId]> {
+    match name {
+        "fma" | "sqrt" | "abs" | "min" | "max" | "floor" | "ceil" | "round" | "rem" | "div_or"
+        | "rem_or" => Some(args),
+        "shl" | "shr" => Some(&args[..args.len().min(1)]),
+        _ => None,
+    }
 }
 
 /// Why `@zero` is not allowed for a type.
@@ -128,6 +139,9 @@ impl Checker<'_, '_, '_> {
         if unsafe_builtin(name) {
             self.requires_unsafe(span, &format!("`@{name}`"));
             return self.unsafe_builtin_typed(e, name, targ, args);
+        }
+        if let Some(same) = numeric_inputs(name, args) {
+            return (self.numeric_builtin(e, name, args, same, hint), None);
         }
         match name {
             "zero" => {
@@ -266,17 +280,19 @@ impl Checker<'_, '_, '_> {
                 if !self.arity(e, name, args, 1) {
                     return (poison, t);
                 }
-                let x = self.expr(args[0], None);
                 let Some(t) = t else {
+                    self.blind_args(args);
                     return (poison, None);
                 };
-                if self.is_poison(x) {
-                    return (poison, Some(t));
-                }
                 let sig = match self.kind(t) {
                     TyKind::Adt(d, _) => self.cx.d.enum_sig(d).cloned(),
                     _ => None,
                 };
+                let hint = sig.as_ref().map(|sig| self.mk(TyKind::Int(sig.tag_ty)));
+                let x = self.expr(args[0], hint);
+                if self.is_poison(x) {
+                    return (poison, Some(t));
+                }
                 let Some(sig) = sig else {
                     let n = self.name(t);
                     self.err(
@@ -314,14 +330,6 @@ impl Checker<'_, '_, '_> {
                     return (self.i64_(), t);
                 }
                 (self.i64_(), t)
-            }
-            "offsetof" => {
-                self.blind_args(args);
-                self.ni(
-                    "`@offsetof(T, field)`: the field name is resolved as a value name \
-                     (specification section 9 does not say how it is written)",
-                );
-                (poison, targ)
             }
             "static_assert" => {
                 if args.len() != 2 {
@@ -1456,6 +1464,101 @@ impl Checker<'_, '_, '_> {
         }
     }
 
+    /// All math arguments have the result type except a shift count. As for
+    /// arithmetic operators, infer literal types from a typed sibling first.
+    fn numeric_builtin(
+        &mut self,
+        e: ExprId,
+        name: &str,
+        args: &[ExprId],
+        same: &[ExprId],
+        hint: Option<TypeId>,
+    ) -> TypeId {
+        let arity = match name {
+            "fma" | "div_or" | "rem_or" => 3,
+            "sqrt" | "abs" | "floor" | "ceil" | "round" => 1,
+            _ => 2,
+        };
+        if !self.arity(e, name, args, arity) {
+            return self.poison();
+        }
+        let shift = same.len() != args.len();
+        let anchor = same
+            .iter()
+            .copied()
+            .find(|&a| !self.untyped(a))
+            .or_else(|| same.iter().copied().find(|&a| self.has_float_literal(a)))
+            .unwrap_or(args[0]);
+        let ty = self.expr(anchor, hint);
+        let mut valid = !self.is_poison(ty);
+        let bound = match name {
+            "div_or" | "rem_or" | "shl" | "shr" => PropBound::Int,
+            "abs" | "min" | "max" => PropBound::Num,
+            _ => PropBound::Float,
+        };
+        for &a in args {
+            if a == anchor {
+                continue;
+            }
+            let t = self.expr(a, (!shift).then_some(ty));
+            if self.is_poison(t) || !valid {
+                valid = false;
+                continue;
+            }
+            if let (TyKind::Vector(_, n), TyKind::Vector(_, m)) = (self.kind(ty), self.kind(t))
+                && n != m
+            {
+                self.err(
+                    "E1503",
+                    format!("`@{name}` needs matching lane counts, found {n} and {m}"),
+                    self.span_of(a),
+                );
+                valid = false;
+            } else if shift {
+                let vector = matches!(self.kind(ty), TyKind::Vector(..));
+                valid = self.numeric_argument(a, name, t, bound, vector);
+            } else if t != ty && !self.is_never(t) {
+                self.mismatch(a, t, ty);
+                valid = false;
+            }
+        }
+        if valid && self.numeric_argument(e, name, ty, bound, name != "rem") {
+            ty
+        } else {
+            self.poison()
+        }
+    }
+
+    fn numeric_argument(
+        &mut self,
+        e: ExprId,
+        name: &str,
+        ty: TypeId,
+        bound: PropBound,
+        allow_vector: bool,
+    ) -> bool {
+        let scalar = match self.kind(ty) {
+            TyKind::Vector(lane, _) if allow_vector => self.lane_ty(lane),
+            _ => ty,
+        };
+        let ints = bound != PropBound::Float;
+        let allowed = (ints, ints, bound != PropBound::Int);
+        if self.poss(scalar).verdict(allowed) == Verdict::Ok {
+            return true;
+        }
+        if matches!(self.kind(ty), TyKind::Param(_)) {
+            self.missing_bound(ty, self.span_of(e), &format!("`@{name}`"));
+        } else {
+            let got = self.name(ty);
+            self.err(
+                "E0401",
+                format!("`@{name}` is not defined for `{got}`"),
+                self.span_of(e),
+            );
+        }
+        false
+    }
+
     fn simd_or_unspecified(
         &mut self,
         e: ExprId,
@@ -1595,46 +1698,6 @@ impl Checker<'_, '_, '_> {
                     _ => self.i64_(),
                 };
                 (ty, None)
-            }
-            "div_or" | "rem_or" => {
-                if !self.arity(e, name, args, 3) {
-                    return (poison, None);
-                }
-                let (a, b) = self.operands(args[0], args[1], None);
-                if self.is_poison(a) || self.is_poison(b) {
-                    self.expr(args[2], None);
-                    return (poison, None);
-                }
-                if matches!(self.kind(a), TyKind::Vector(..))
-                    || matches!(self.kind(b), TyKind::Vector(..))
-                {
-                    self.expr(args[2], None);
-                    self.ni(format!(
-                        "`@{name}` on an integer vector (the builtin reference, pipeline §11)"
-                    ));
-                    return (poison, None);
-                }
-                let c = self.expr(args[2], Some(a));
-                if a != b {
-                    self.mismatch(args[1], b, a);
-                    return (poison, None);
-                }
-                if a != c {
-                    self.mismatch(args[2], c, a);
-                    return (poison, None);
-                }
-                if !matches!(self.kind(a), TyKind::Int(_)) {
-                    if matches!(self.kind(a), TyKind::Vector(..)) {
-                        self.ni(format!(
-                            "`@{name}` on an integer vector (the builtin reference, pipeline \
-                             §11)"
-                        ));
-                    } else {
-                        self.builtin_type_error(e, name, "integers", a);
-                    }
-                    return (poison, None);
-                }
-                (a, None)
             }
             "shuffle" => {
                 if args.len() != 2 && args.len() != 3 {
@@ -1836,88 +1899,6 @@ impl Checker<'_, '_, '_> {
                 }
                 (self.void(), None)
             }
-            "fma" | "sqrt" | "abs" | "min" | "max" | "floor" | "ceil" | "round" | "rem" => {
-                let n = match name {
-                    "fma" => 3,
-                    "sqrt" | "abs" | "floor" | "ceil" | "round" => 1,
-                    _ => 2,
-                };
-                if !self.arity(e, name, args, n) {
-                    return (poison, None);
-                }
-                let first = self.expr(args[0], None);
-                let mut ok = !self.is_poison(first);
-                for a in &args[1..] {
-                    let t = self.expr(*a, Some(first));
-                    if self.is_poison(t) {
-                        ok = false;
-                    } else if t != first && !self.is_never(t) && ok {
-                        self.mismatch(*a, t, first);
-                        ok = false;
-                    }
-                }
-                if !ok {
-                    return (poison, None);
-                }
-                let kind = self.kind(first);
-                let valid = match (&kind, name) {
-                    // Every one of these is defined on a float scalar and on a float
-                    // vector (section 26.2); `@rem` is the float remainder (section 3).
-                    (TyKind::Float(_), _) => true,
-                    (TyKind::Vector(Lane::Float(_), _), _) => name != "rem",
-                    (TyKind::Vector(..), _) => {
-                        self.ni(format!(
-                            "`@{name}` on an integer vector (the builtin reference, \
-                             pipeline §11)"
-                        ));
-                        return (poison, None);
-                    }
-                    _ => false,
-                };
-                if !valid {
-                    if matches!(kind, TyKind::Int(_)) {
-                        self.ni(format!(
-                            "`@{name}` on an integer (the builtin reference, pipeline §11)"
-                        ));
-                    } else if matches!(kind, TyKind::Param(_)) {
-                        // Which bounds grant these is the builtin reference's to say.
-                        self.ni(format!(
-                            "`@{name}` on a type parameter (the builtin reference, pipeline §11)"
-                        ));
-                    } else {
-                        let n2 = self.name(first);
-                        self.err(
-                            "E0401",
-                            format!("`@{name}` is not defined for `{n2}`"),
-                            self.span_of(e),
-                        );
-                    }
-                    return (poison, None);
-                }
-                (first, None)
-            }
-            "shl" | "shr" => {
-                if !self.arity(e, name, args, 2) {
-                    return (poison, None);
-                }
-                let x = self.expr(args[0], None);
-                let n = self.expr(args[1], None);
-                if self.is_poison(x) || self.is_poison(n) {
-                    return (poison, None);
-                }
-                let (xk, nk) = (self.kind(x), self.kind(n));
-                if matches!(xk, TyKind::Vector(..)) || matches!(nk, TyKind::Vector(..)) {
-                    self.ni(format!(
-                        "`@{name}` on an integer vector (the builtin reference, pipeline §11)"
-                    ));
-                    return (poison, None);
-                }
-                if !matches!(xk, TyKind::Int(_)) || !matches!(nk, TyKind::Int(_)) {
-                    self.builtin_type_error(e, name, "integers", x);
-                    return (poison, None);
-                }
-                (x, None)
-            }
             "reduce_add" | "reduce_min" | "reduce_max" | "reduce_and" | "reduce_or" => {
                 if !self.arity(e, name, args, 1) {
                     return (poison, None);
@@ -1968,9 +1949,6 @@ impl Checker<'_, '_, '_> {
                 }
             }
             _ => {
-                // gather, scatter, shuffle, lookup, uninit, assume, unchecked_*,
-                // slice_from_raw, borrow_from_raw, name: the specification does not give
-                // a precise signature.
                 self.blind_args(args);
                 self.ni(format!(
                     "`@{name}`: the specification does not give its signature precisely"

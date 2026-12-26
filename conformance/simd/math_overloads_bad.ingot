@@ -1,0 +1,28 @@
+//! expect: reject
+//! section: 5.2, 5.3, 26.2
+
+fn floating_only(i: i32, v: i32x4, f: f32x4) {
+    _ = @sqrt(i); //~ E0401
+    _ = @floor(i); //~ E0401
+    _ = @ceil(i); //~ E0401
+    _ = @round(i); //~ E0401
+    _ = @fma(i, i, i); //~ E0401
+    _ = @rem(i, i); //~ E0401
+    _ = @sqrt(v); //~ E0401
+    _ = @fma(v, v, v); //~ E0401
+    _ = @rem(f, f); //~ E0401
+    _ = @div_or(f, f, f); //~ E0401
+    _ = @shl(f, 2); //~ E0401
+}
+
+fn shape(x: i32x4, y: u32x4, other: i32x8, m: boolx4) {
+    _ = @abs(m); //~ E0401
+    _ = @min(x, y); //~ E0401
+    _ = @max(x, other); //~ E1503
+    _ = @div_or(x, y, x); //~ E0401
+    _ = @rem_or(x, x, 0); //~ E0401
+    _ = @div_or(x, x, other); //~ E1503
+    _ = @shl(x, other); //~ E1503
+    _ = @shr(x, m); //~ E0401
+    _ = @shr(1, x); //~ E0401
+}

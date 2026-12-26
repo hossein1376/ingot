@@ -562,12 +562,12 @@ impl Declarations {
             ConstExpr::Int { ty, value } => Some(ConstValue::Int { ty, value }),
             ConstExpr::Bool(b) => Some(ConstValue::Bool(b)),
             ConstExpr::Param(_) => None,
-            ConstExpr::Layout { size, ty } => {
+            ConstExpr::Layout { query, ty } => {
                 let ty = self.fold_layout_exprs(ty);
                 let layout = self.layout_of(ty).ok()?;
                 Some(ConstValue::Int {
                     ty: IntTy::I64,
-                    value: i128::from(if size { layout.size } else { layout.align }),
+                    value: i128::from(query.value(&layout)),
                 })
             }
             ConstExpr::Unary { op, expr } => match self.eval_layout_expr(expr)? {

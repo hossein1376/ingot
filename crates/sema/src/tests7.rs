@@ -1593,10 +1593,40 @@ fn pub_pkg_fields_are_not_visible_from_another_package() {
 }
 
 #[test]
-fn a_math_builtin_on_a_type_parameter_is_not_implemented() {
-    let b = build("fn f[T: Float](x: T) -> T { return @sqrt(x); }\n");
-    assert_eq!(b.only_codes(), Vec::<String>::new());
-    assert!(b.ni().iter().any(|m| m.contains("on a type parameter")));
+fn math_builtins_follow_the_numeric_bounds_and_infer_literal_types() {
+    let b = build(
+        r#"
+fn root[T: Float](x: T) -> T { return @sqrt(@fma(2, 3, x)); }
+fn magnitude[T: Num](x: T) -> T { return @max(@abs(x), @min(1, x)); }
+fn scale[T: Int, N: UInt](x: T, n: N) -> T { return @shl(@div_or(1, 0, x), n); }
+fn literal(x: i16) -> i16 { return @min(1, x) + @max(x, 1) + @abs(-3); }
+fn inferred() -> i16 { return @min(1, 2); }
+fn lanes(x: u32x4, n: i64x4) -> u32x4 { return @shr(@rem_or(x, x, x), n); }
+"#,
+    );
+    assert!(b.only_codes().is_empty(), "{:?}", b.only_codes());
+    assert!(b.ni().is_empty());
+}
+
+#[test]
+fn math_builtins_reject_unsupported_numbers_and_lane_counts() {
+    for (expr, code) in [
+        ("@sqrt(4)", "E0401"),
+        ("@fma(v, v, v)", "E0401"),
+        ("@abs(true)", "E0401"),
+        ("@min(v, n)", "E1503"),
+        ("@div_or(v, v, n)", "E1503"),
+        ("@shr(v, n)", "E1503"),
+        ("@shl(2, v)", "E0401"),
+        ("@ceil(x)", "E0802"),
+        ("@div_or(x, x, x)", "E0802"),
+    ] {
+        let b = build(&format!(
+            "fn f[T: Num](x: T, v: i32x4, n: i32x8) {{ _ = {expr}; }}"
+        ));
+        assert_eq!(b.only_codes(), [code], "{expr}");
+        assert!(b.ni().is_empty());
+    }
 }
 
 #[test]

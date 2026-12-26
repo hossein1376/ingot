@@ -1,0 +1,17 @@
+//! expect: reject
+//! section: 9, 25
+
+struct Record {
+    payload: u32,
+}
+
+struct Cycle {
+    bytes: [@offsetof(Cycle, bytes)]u8, //~ E0812
+}
+
+fn bad() {
+    _ = @offsetof(i32, payload); //~ E0401
+    _ = @offsetof(Record, paylod); //~ E0314
+    _ = @offsetof(Record, 1); //~ E0401
+    _ = @offsetof(Record, payload, payload); //~ E0410
+}

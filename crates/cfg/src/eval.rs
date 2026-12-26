@@ -3,7 +3,7 @@
 //! Every constant expression outside the direct evaluator's subset is lowered to a
 //! CFG and run. The semantics are those of pipeline section 5: every check runs, a
 //! failing check or a trap is E0806, and the trap texts are the catalog's. A read of a
-//! `static`'s value, `unsafe`, an `extern` call and the concurrency terminators are
+//! `static`'s value, `unsafe`, an `extern` call, I/O and the concurrency terminators are
 //! E0807. Steps, call depth and live bytes have the fixed limits of E0808.
 //!
 //! Memory is a value tree per allocation: the locals and parameters of each frame,
@@ -21,7 +21,7 @@ use ingot_sema::hir::ExprId;
 use ingot_sema::interp::{ConstLookup, Host, Interpreter};
 use ingot_sema::sigs::ItemSig;
 use ingot_sema::ty::{
-    ConstArg, ConstExprId, ConstValue, FloatTy, GenericArg, IntTy, Subst, TyKind, TypeId,
+    ConstArg, ConstExprId, ConstValue, FloatTy, GenericArg, IntTy, Lane, Subst, TyKind, TypeId,
 };
 use ingot_sema::typed::{BodyRoot, CastKind, FnRef, FnSource, InterfaceVia, TypedBody};
 use ingot_sema::value::{AggKind as ValueAgg, AllocRef, PackElems, PathComp, SliceSource, Value};
@@ -1592,7 +1592,7 @@ impl<'a> Evaluator<'a> {
                 }
                 _ => Err(self.inconsistent(host, "an invalid constant cast")),
             },
-            ConstExpr::Layout { size, ty } => {
+            ConstExpr::Layout { query, ty } => {
                 let ty = self.subst_ty(host, ty);
                 let Some(layout) = host.layout(ty) else {
                     return Err(Fail::NotImplemented(
@@ -1602,7 +1602,7 @@ impl<'a> Evaluator<'a> {
                 let ty = self.i64_ty(host);
                 Ok(Value::Int {
                     ty,
-                    value: i128::from(if size { layout.size } else { layout.align }),
+                    value: i128::from(query.value(&layout)),
                 })
             }
         }
@@ -1651,16 +1651,24 @@ impl<'a> Evaluator<'a> {
 
     fn constant(&mut self, host: &mut dyn Host, fi: usize, c: &Const) -> Result<Value, Fail> {
         match c {
-            Const::Int { ty, value } => Ok(Value::Int {
-                ty: *ty,
-                value: *value,
-            }),
+            Const::Int { ty, value } => {
+                // A generic numeric literal can be instantiated at a float type.
+                let ty = self.subst_ty(host, *ty);
+                if matches!(host.declarations().types.kind(ty), TyKind::Float(_)) {
+                    Ok(Value::Float {
+                        ty,
+                        bits: self.float_bits(host, ty, *value as f64),
+                    })
+                } else {
+                    Ok(Value::int(ty, *value))
+                }
+            }
             Const::Float { ty, value } => {
-                let bits = match host.declarations().types.kind(*ty) {
-                    TyKind::Float(FloatTy::F32) => consteval::f32_bits(*value as f32),
-                    _ => value.to_bits(),
-                };
-                Ok(Value::Float { ty: *ty, bits })
+                let ty = self.subst_ty(host, *ty);
+                Ok(Value::Float {
+                    ty,
+                    bits: self.float_bits(host, ty, *value),
+                })
             }
             Const::Bool(b) => Ok(Value::Bool(*b)),
             Const::Unit => Ok(Value::Unit),
@@ -1742,6 +1750,12 @@ impl<'a> Evaluator<'a> {
             TyKind::Float(_) => Ok(Value::Float { ty, bits: 0 }),
             TyKind::Bool => Ok(Value::Bool(false)),
             TyKind::Void => Ok(Value::Unit),
+            TyKind::Vector(lane, n) => Ok(Value::Pack {
+                ty: lane_type(host, lane),
+                len: u64::from(n),
+                elems: None,
+                moved: BTreeSet::new(),
+            }),
             TyKind::Array(elem, len) => {
                 let n = self.const_len(host, len)?;
                 if is_scalar_type(host, elem) {
@@ -2509,115 +2523,114 @@ impl<'a> Evaluator<'a> {
                     _ => Err(self.inconsistent(host, "`@narrow` of a value that does not fit")),
                 }
             }
-            "abs" => {
-                let v = self.value_arg(host, fi, args.first())?;
-                match v {
-                    Value::Int { ty, value } => {
-                        let it = match host.declarations().types.kind(ty) {
-                            TyKind::Int(i) => *i,
-                            _ => {
-                                return Err(self.inconsistent(host, "`@abs` of a non-integer"));
-                            }
-                        };
-                        let value = if value < 0 {
-                            match consteval::int_unary(UnOp::Neg, it, value) {
-                                Ok(v) => v,
-                                Err(t) => return Err(self.trap(host, &t)),
-                            }
-                        } else {
-                            value
-                        };
-                        Ok(Value::Int { ty, value })
-                    }
-                    Value::Float { ty, bits } => {
-                        let v = self.float_of(host, ty, bits).abs();
-                        Ok(Value::Float {
-                            ty,
-                            bits: self.float_bits(host, ty, v),
+            "splat" | "iota" => {
+                let ty = type_arg.ok_or_else(|| self.inconsistent(host, "missing vector type"))?;
+                let TyKind::Vector(lane, n) = *host.declarations().types.kind(ty) else {
+                    return Err(self.inconsistent(host, "a non-vector constructor"));
+                };
+                let ty = lane_type(host, lane);
+                let raw = if name == "splat" {
+                    let x = self.value_arg(host, fi, args.first())?;
+                    let v = scalar_raw(&x)
+                        .ok_or_else(|| self.inconsistent(host, "a non-scalar lane"))?;
+                    vec![v; n as usize]
+                } else {
+                    (0..n)
+                        .map(|i| match lane {
+                            Lane::Int(_) => i128::from(i),
+                            Lane::Float(_) => i128::from(self.float_bits(host, ty, f64::from(i))),
                         })
-                    }
-                    _ => Err(self.inconsistent(host, "`@abs` of an unsupported value")),
-                }
+                        .collect()
+                };
+                Ok(packed_vector(ty, raw))
             }
-            "sqrt" | "floor" | "ceil" | "round" => {
-                let v = self.value_arg(host, fi, args.first())?;
-                let Value::Float { ty, bits } = v else {
-                    return Err(self.inconsistent(host, "a float builtin of a non-float"));
+            "insert" => {
+                let vector = self.value_arg(host, fi, args.first())?;
+                let index = self.value_arg(host, fi, args.get(1))?;
+                let x = self.value_arg(host, fi, args.get(2))?;
+                let (Value::Pack { ty, len, elems, .. }, Value::Int { value, .. }, Some(new)) =
+                    (vector, index, scalar_raw(&x))
+                else {
+                    return Err(self.inconsistent(host, "invalid vector insertion"));
                 };
-                let x = self.float_of(host, ty, bits);
-                let r = match name {
-                    "sqrt" => x.sqrt(),
-                    "floor" => x.floor(),
-                    "ceil" => x.ceil(),
-                    _ => x.round_ties_even(),
+                let mut raw = match elems {
+                    Some(p) => {
+                        let PackElems::Ints(v) = *p;
+                        v
+                    }
+                    None => vec![0; len as usize],
                 };
-                Ok(Value::Float {
-                    ty,
-                    bits: self.float_bits(host, ty, r),
+                let Some(slot) = raw.get_mut(value as usize) else {
+                    return Err(self.inconsistent(host, "out-of-range vector lane"));
+                };
+                *slot = new;
+                Ok(packed_vector(ty, raw))
+            }
+            "abs" | "min" | "max" | "fma" | "floor" | "ceil" | "round" | "sqrt" | "rem"
+            | "div_or" | "rem_or" | "shl" | "shr" | "unchecked_div" | "unchecked_neg"
+            | "unchecked_shr" => {
+                // Evaluate all operands once, including an unused fallback.
+                let args = args
+                    .iter()
+                    .map(|arg| self.value_arg(host, fi, Some(arg)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let Value::Pack { ty, len, .. } = args[0] else {
+                    return self.numeric_lane(host, name, &args);
+                };
+                let mut raw = Vec::with_capacity(len as usize);
+                let mut lane = Vec::with_capacity(args.len());
+                for j in 0..len as usize {
+                    lane.clear();
+                    for arg in &args {
+                        lane.push(match arg {
+                            Value::Pack { ty, elems, .. } => {
+                                pack_element(host, *ty, elems.as_deref(), j)
+                            }
+                            count => count.clone(), // scalar shift count
+                        });
+                    }
+                    let value = self.numeric_lane(host, name, &lane)?;
+                    raw.push(
+                        scalar_raw(&value)
+                            .ok_or_else(|| self.inconsistent(host, "a non-scalar result"))?,
+                    );
+                }
+                Ok(packed_vector(ty, raw))
+            }
+            "enum" => {
+                let Some(ty) = type_arg.map(|t| self.subst_ty(host, t)) else {
+                    return Err(self.inconsistent(host, "missing enum type"));
+                };
+                let Value::Int { value, .. } = self.value_arg(host, fi, args.first())? else {
+                    return Err(self.inconsistent(host, "a non-integer tag"));
+                };
+                let TyKind::Adt(def, _) = host.declarations().types.kind(ty) else {
+                    return Err(self.inconsistent(host, "a non-enum type"));
+                };
+                let Some(sig) = host.declarations().enum_sig(*def) else {
+                    return Err(self.inconsistent(host, "an unknown enum"));
+                };
+                let payload = sig
+                    .variants
+                    .iter()
+                    .position(|v| v.tag == value)
+                    .map(|index| {
+                        Box::new(Value::Variant {
+                            ty,
+                            index,
+                            payload: None,
+                        })
+                    });
+                Ok(Value::Variant {
+                    ty: intern(host, TyKind::Optional(ty)),
+                    index: usize::from(payload.is_some()),
+                    payload,
                 })
             }
-            "rem" => {
-                let a = self.value_arg(host, fi, args.first())?;
-                let b = self.value_arg(host, fi, args.get(1))?;
-                self.binary(host, BinOp::Rem, a, b)
+            "debug" | "format" => {
+                Err(self.e0807(host, &format!("a constant expression executes `@{name}`")))
             }
-            "fma" => {
-                let a = self.value_arg(host, fi, args.first())?;
-                let b = self.value_arg(host, fi, args.get(1))?;
-                let c = self.value_arg(host, fi, args.get(2))?;
-                let (
-                    Value::Float { ty, bits },
-                    Value::Float { bits: bb, .. },
-                    Value::Float { bits: cc, .. },
-                ) = (a, b, c)
-                else {
-                    return Err(self.inconsistent(host, "`@fma` of non-floats"));
-                };
-                // Do the fused operation at its own precision. Rounding a
-                // double result to f32 can choose the wrong side of a tie.
-                let bits = match host.declarations().types.kind(ty) {
-                    TyKind::Float(FloatTy::F32) => {
-                        use consteval::f32_from_bits as f;
-                        consteval::f32_bits(f(bits).mul_add(f(bb), f(cc)))
-                    }
-                    _ => f64::from_bits(bits)
-                        .mul_add(f64::from_bits(bb), f64::from_bits(cc))
-                        .to_bits(),
-                };
-                Ok(Value::Float { ty, bits })
-            }
-            "min" | "max" => {
-                let a = self.value_arg(host, fi, args.first())?;
-                let b = self.value_arg(host, fi, args.get(1))?;
-                match (a, b) {
-                    (Value::Int { ty, value: x }, Value::Int { value: y, .. }) => Ok(Value::Int {
-                        ty,
-                        value: if name == "min" { x.min(y) } else { x.max(y) },
-                    }),
-                    (Value::Float { ty, bits: x }, Value::Float { bits: y, .. }) => {
-                        let x = self.float_of(host, ty, x);
-                        let y = self.float_of(host, ty, y);
-                        // The host's min/max do not specify which zero wins a tie.
-                        let r = if x == 0.0 && y == 0.0 {
-                            if name == "min" {
-                                f64::from_bits(x.to_bits() | y.to_bits())
-                            } else {
-                                f64::from_bits(x.to_bits() & y.to_bits())
-                            }
-                        } else if name == "min" {
-                            x.min(y)
-                        } else {
-                            x.max(y)
-                        };
-                        Ok(Value::Float {
-                            ty,
-                            bits: self.float_bits(host, ty, r),
-                        })
-                    }
-                    _ => Err(self.inconsistent(host, "`@min`/`@max` of mixed values")),
-                }
-            }
-            "forget" | "debug" | "static_assert" => {
+            "forget" | "static_assert" => {
                 for a in args {
                     let _ = self.builtin_arg(host, fi, a)?;
                 }
@@ -2651,9 +2664,123 @@ impl<'a> Evaluator<'a> {
                 self.write_at(host, ab, &pb, va)?;
                 Ok(Value::Unit)
             }
+            _ => Err(Fail::NotImplemented(format!(
+                "constant evaluation of `@{name}`"
+            ))),
+        }
+    }
+
+    fn numeric_lane(
+        &mut self,
+        host: &mut dyn Host,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, Fail> {
+        match name {
+            "abs" => {
+                let v = args[0].clone();
+                match v {
+                    Value::Int { ty, value } => {
+                        let it = match host.declarations().types.kind(ty) {
+                            TyKind::Int(i) => *i,
+                            _ => {
+                                return Err(self.inconsistent(host, "`@abs` of a non-integer"));
+                            }
+                        };
+                        let value = value.abs().min(it.max());
+                        Ok(Value::Int { ty, value })
+                    }
+                    Value::Float { ty, bits } => {
+                        let v = self.float_of(host, ty, bits).abs();
+                        Ok(Value::Float {
+                            ty,
+                            bits: self.float_bits(host, ty, v),
+                        })
+                    }
+                    _ => Err(self.inconsistent(host, "`@abs` of an unsupported value")),
+                }
+            }
+            "sqrt" | "floor" | "ceil" | "round" => {
+                let v = args[0].clone();
+                let Value::Float { ty, bits } = v else {
+                    return Err(self.inconsistent(host, "a float builtin of a non-float"));
+                };
+                let x = self.float_of(host, ty, bits);
+                let r = match name {
+                    "sqrt" => x.sqrt(),
+                    "floor" => x.floor(),
+                    "ceil" => x.ceil(),
+                    _ => x.round_ties_even(),
+                };
+                Ok(Value::Float {
+                    ty,
+                    bits: self.float_bits(host, ty, r),
+                })
+            }
+            "rem" => {
+                let a = args[0].clone();
+                let b = args[1].clone();
+                self.binary(host, BinOp::Rem, a, b)
+            }
+            "fma" => {
+                let a = args[0].clone();
+                let b = args[1].clone();
+                let c = args[2].clone();
+                let (
+                    Value::Float { ty, bits },
+                    Value::Float { bits: bb, .. },
+                    Value::Float { bits: cc, .. },
+                ) = (a, b, c)
+                else {
+                    return Err(self.inconsistent(host, "`@fma` of non-floats"));
+                };
+                // Do the fused operation at its own precision. Rounding a
+                // double result to f32 can choose the wrong side of a tie.
+                let bits = match host.declarations().types.kind(ty) {
+                    TyKind::Float(FloatTy::F32) => {
+                        use consteval::f32_from_bits as f;
+                        consteval::f32_bits(f(bits).mul_add(f(bb), f(cc)))
+                    }
+                    _ => f64::from_bits(bits)
+                        .mul_add(f64::from_bits(bb), f64::from_bits(cc))
+                        .to_bits(),
+                };
+                Ok(Value::Float { ty, bits })
+            }
+            "min" | "max" => {
+                let a = args[0].clone();
+                let b = args[1].clone();
+                match (a, b) {
+                    (Value::Int { ty, value: x }, Value::Int { value: y, .. }) => Ok(Value::Int {
+                        ty,
+                        value: if name == "min" { x.min(y) } else { x.max(y) },
+                    }),
+                    (Value::Float { ty, bits: x }, Value::Float { bits: y, .. }) => {
+                        let x = self.float_of(host, ty, x);
+                        let y = self.float_of(host, ty, y);
+                        // The host's min/max do not specify which zero wins a tie.
+                        let r = if x == 0.0 && y == 0.0 {
+                            if name == "min" {
+                                f64::from_bits(x.to_bits() | y.to_bits())
+                            } else {
+                                f64::from_bits(x.to_bits() & y.to_bits())
+                            }
+                        } else if name == "min" {
+                            x.min(y)
+                        } else {
+                            x.max(y)
+                        };
+                        Ok(Value::Float {
+                            ty,
+                            bits: self.float_bits(host, ty, r),
+                        })
+                    }
+                    _ => Err(self.inconsistent(host, "`@min`/`@max` of mixed values")),
+                }
+            }
             "div_or" | "rem_or" | "shl" | "shr" | "unchecked_div" | "unchecked_neg"
             | "unchecked_shr" => {
-                let a = self.value_arg(host, fi, args.first())?;
+                let a = args[0].clone();
                 let Value::Int { ty, value } = a else {
                     return Err(self.inconsistent(host, "an integer builtin of a non-integer"));
                 };
@@ -2667,7 +2794,7 @@ impl<'a> Evaluator<'a> {
                     let value = consteval::wrap(it, -value);
                     return Ok(Value::Int { ty, value });
                 }
-                let Value::Int { value: mut b, .. } = self.value_arg(host, fi, args.get(1))? else {
+                let Value::Int { value: mut b, .. } = args[1].clone() else {
                     return Err(self.inconsistent(host, "an integer builtin of a non-integer"));
                 };
                 if matches!(name, "shl" | "shr") {
@@ -2681,15 +2808,11 @@ impl<'a> Evaluator<'a> {
                 };
                 match consteval::int_binary(op, it, value, b) {
                     Ok(value) => Ok(Value::Int { ty, value }),
-                    Err(_) if matches!(name, "div_or" | "rem_or") => {
-                        self.value_arg(host, fi, args.get(2))
-                    }
+                    Err(_) if matches!(name, "div_or" | "rem_or") => Ok(args[2].clone()),
                     Err(t) => Err(self.trap(host, &t)),
                 }
             }
-            _ => Err(Fail::NotImplemented(format!(
-                "constant evaluation of `@{name}`"
-            ))),
+            _ => Err(self.inconsistent(host, "unknown numeric builtin")),
         }
     }
 
@@ -2729,8 +2852,7 @@ impl<'a> Evaluator<'a> {
         )
     }
 
-    /// An operation outside the constant-expression rules (E0807): one of pipeline
-    /// section 4.6's five.
+    /// An operation outside the constant-expression rules (E0807, pipeline §4.6).
     fn e0807(&self, host: &mut dyn Host, what: &str) -> Fail {
         host.report(
             "E0807",
@@ -2846,6 +2968,27 @@ impl Evaluator<'_> {
 }
 
 // ---------------------------------------------------------------- helpers
+
+fn lane_type(host: &mut dyn Host, lane: Lane) -> TypeId {
+    intern(
+        host,
+        match lane {
+            Lane::Int(i) => TyKind::Int(i),
+            Lane::Float(f) => TyKind::Float(f),
+        },
+    )
+}
+
+/// Vector lanes use the same packed scalar representation as arrays, including
+/// the representation consumed by constant indexing and native globals.
+fn packed_vector(ty: TypeId, raw: Vec<i128>) -> Value {
+    Value::Pack {
+        ty,
+        len: raw.len() as u64,
+        elems: Some(Box::new(PackElems::Ints(raw))),
+        moved: BTreeSet::new(),
+    }
+}
 
 /// One element of a packed array: a zero when nothing was written, otherwise the raw
 /// bits of the element, read as the element's type.
@@ -3154,6 +3297,83 @@ mod tests {
             Some(ingot_sema::consteval::ValueState::Done(Ok(v))) => v.clone(),
             other => panic!("`{name}` has no value: {other:?}"),
         }
+    }
+
+    #[test]
+    fn numeric_builtins_fold_lanes_including_exceptional_operands() {
+        let b = build(
+            r#"
+fn fold() -> i32x4 {
+    let divisor = @insert(@iota(i32x4), 1, -1);
+    let values = @splat(i32x4, -2147483648);
+    return @shr(@div_or(values, divisor, @abs(values)), @iota(i64x4));
+}
+const folded: i32x4 = fold();
+const first: i32 = folded[0];
+const second: i32 = folded[1];
+const third: i32 = folded[2];
+const f: f32x4 = @fma(@iota(f32x4), @splat(f32x4, 2.0), @zero);
+const last: f32 = f[3];
+"#,
+        );
+        for (key, expected) in [
+            ("first", 2147483647),
+            ("second", 1073741823),
+            ("third", -268435456),
+        ] {
+            assert!(matches!(value(&b, key), Value::Int { value, .. } if value == expected));
+        }
+        assert!(
+            matches!(value(&b, "last"), Value::Float { bits, .. } if bits == consteval::f32_bits(6.0))
+        );
+    }
+
+    #[test]
+    fn enum_conversion_tests_tags_not_ordinals() {
+        let b = build(
+            r#"
+copy enum Kind: i16 { a = -2, b = 7 }
+const hit: ?Kind = @enum(Kind, 7);
+const miss: ?Kind = @enum(Kind, 1);
+"#,
+        );
+        let Value::Variant {
+            index: 1,
+            payload: Some(v),
+            ..
+        } = value(&b, "hit")
+        else {
+            panic!("expected .some");
+        };
+        assert!(matches!(
+            *v,
+            Value::Variant {
+                index: 1,
+                payload: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            value(&b, "miss"),
+            Value::Variant {
+                index: 0,
+                payload: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn only_executed_debug_calls_forbid_constant_evaluation() {
+        let b = build(
+            r#"
+fn f(print: bool) -> bool { if print { @debug("message"); } return true; }
+const ok: bool = f(false);
+const bad: bool = f(true);
+"#,
+        );
+        assert_eq!(value(&b, "ok"), Value::Bool(true));
+        assert_eq!(b.diagnostics().filter(|d| d.code == "E0807").count(), 1);
     }
 
     #[test]

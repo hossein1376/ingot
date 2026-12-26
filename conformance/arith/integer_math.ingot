@@ -1,0 +1,68 @@
+//! expect: run
+//! section: 5.2, 8, 9, 26.2
+
+import std.Env;
+
+fn magnitude[T: Num](x: T, limit: T) -> T {
+    return @max(0, @min(@abs(x), limit));
+}
+
+fn ratio[T: Int, N: Int](x: T, y: T, n: N) -> T {
+    let q = @div_or(x, y, 5);
+    let r = @rem_or(x, y, 7);
+    return @shl(q, n) ^ @shr(r, n);
+}
+
+fn float_math[T: Float](x: T) -> T {
+    return @rem(@fma(@sqrt(x), @floor(x), @ceil(x)), @round(x));
+}
+
+fn signed(x: i64) -> bool {
+    let largest: i64 = 9223372036854775807;
+    let small: i8 = -128;
+    let medium: i16 = -32768;
+    let word: i32 = -2147483648;
+    let count: u32 = 17;
+    let nested = @min(@abs(-2), medium);
+    let shifted = @max(@shl(3, count), medium);
+    return nested == medium
+        && shifted == 6
+        && @abs(x) == largest
+        && @min(x, largest) == x
+        && @abs(small) == 127
+        && @abs(medium) == 32767
+        && @abs(word) == 2147483647
+        && @min(1, medium) == medium
+        && @max(1, small) == 1
+        && magnitude(x, largest) == largest
+        && magnitude(word, 9) == 9
+        && ratio(small, -1, -7) == 9
+        && ratio(word, 0, 33) == 9;
+}
+
+fn unsigned(x: u64) -> bool {
+    let bit: u64 = 0x8000_0000_0000_0000;
+    let low: u8 = 255;
+    let high: u16 = 65535;
+    let word: u32 = 0x8000_0000;
+    return @abs(x) == x
+        && @min(x, bit) == bit
+        && @max(x, 0) == x
+        && @abs(high) == 65535
+        && @min(2, low) == 2
+        && @max(word, 0) == word
+        && magnitude(low, low) == 255
+        && ratio(high, 0, 16) == 2;
+}
+
+const smallest: i64 = -9223372036854775808;
+const all_bits: u64 = 0xffff_ffff_ffff_ffff;
+const ok: bool = signed(smallest) && unsigned(all_bits);
+const exact: i16 = @min(@abs(-32768), 32767);
+const result: f32 = float_math.[f32](4.0);
+
+pub fn main(env: &Env) {
+    @assert(ok && signed(smallest) && unsigned(all_bits));
+    @assert(exact == 32767 && magnitude(-3.5, 4.0) == 3.5);
+    @assert(result == 0.0 && float_math(4.0) == 0.0);
+}

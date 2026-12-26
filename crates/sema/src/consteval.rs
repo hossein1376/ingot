@@ -1,22 +1,16 @@
-//! Constant evaluation, first part (spec section 9).
+//! Constant evaluation (spec section 9 and pipeline section 4.6).
 //!
-//! This evaluates the constants that signatures need: array lengths, enum tag values,
-//! `align(...)` arguments, constant generic arguments and `const` initializers, as long
-//! as they are built only from integer and `bool` literals, arithmetic, comparisons,
-//! `&& || !`, parentheses, `as` between integer types, references to other such
-//! constants, `@sizeof`, `@alignof` and `@target`. Arithmetic follows section 5.2: an
-//! operation that traps is error E0806 with the trap's code and text.
-//!
-//! Everything else (a function call, a struct value, a float, a `static`, ...) is
-//! recorded as `not implemented: constant evaluation of <what>`; a value is never
-//! guessed. `ConstValue` is the value type; a later step adds floats, aggregates and
-//! enum values to it.
+//! The direct path evaluates integer and boolean expressions, layout queries
+//! (`@sizeof`, `@alignof`, `@offsetof`), lane counts and target properties.
+//! A layout that depends on generic parameters stays symbolic until substitution.
+//! Other expressions, including calls and lane-wise math, use the CFG interpreter.
+//! A trap during evaluation reports E0806 with the trap code and text.
 
 use crate::defs::{DefId, DefKind, Sema};
 use crate::hir::{self, ExprId, ExprKind, Res};
 use crate::lowering::{Cur, Cx};
 use crate::sigs::{FnSig, ItemSig};
-use crate::ty::{ConstArg, ConstExpr, ConstExprId, ConstValue, IntTy, TyKind};
+use crate::ty::{ConstArg, ConstExpr, ConstExprId, ConstValue, IntTy, LayoutQuery, TyKind};
 use ingot_diag::source::Span;
 use ingot_syntax::ast::{BinOp, UnOp};
 
@@ -295,6 +289,7 @@ impl Cx<'_, '_> {
                     )),
                 }
             }
+            ExprKind::OffsetOf(_) => Ok(Some(ValTy::Int(IntTy::I64))),
             ExprKind::Builtin { name, .. }
                 if name == "sizeof" || name == "alignof" || name == "lanes" =>
             {
@@ -503,6 +498,16 @@ impl Cx<'_, '_> {
                     }
                 }
             }
+            ExprKind::OffsetOf(spec) => {
+                let ty = self.lower_ty_in(pkg, &spec.ty);
+                let (index, field) = self.offset_field(ty, spec).ok_or(Fail::Reported)?;
+                let layout = self.layout_for_const(ty)?;
+                let value = LayoutQuery::Offset { index, field }.value(&layout);
+                Ok(ConstValue::Int {
+                    ty: IntTy::I64,
+                    value: i128::from(value),
+                })
+            }
             ExprKind::Builtin {
                 name,
                 type_arg,
@@ -513,7 +518,11 @@ impl Cx<'_, '_> {
                 };
                 let ty = self.lower_ty_in(pkg, t);
                 let layout = self.layout_for_const(ty)?;
-                let value = if name == "sizeof" { layout.0 } else { layout.1 };
+                let value = if name == "sizeof" {
+                    layout.size
+                } else {
+                    layout.align
+                };
                 Ok(ConstValue::Int {
                     ty: IntTy::I64,
                     value: i128::from(value),
@@ -753,18 +762,14 @@ impl Cx<'_, '_> {
         }
     }
 
-    /// Size and alignment of a type for `@sizeof` and `@alignof`.
-    fn layout_for_const(&mut self, ty: crate::ty::TypeId) -> Result<(u64, u64), Fail> {
+    fn layout_for_const(&mut self, ty: crate::ty::TypeId) -> Result<crate::Layout, Fail> {
         if self.d.types.has_poison(ty) {
             return Err(Fail::Reported);
         }
         if self.d.types.has_params(ty) {
             return Err(Fail::Generic);
         }
-        match self.layout_of_checked(ty) {
-            Some(l) => Ok((l.size, l.align)),
-            None => Err(Fail::Reported),
-        }
+        self.layout_of_checked(ty).ok_or(Fail::Reported)
     }
 
     /// The value of the `const` item `d` on the direct path, evaluated once. A value
@@ -1020,6 +1025,14 @@ impl Cx<'_, '_> {
                 let rhs = self.build_expr_inner(rhs, h)?;
                 ConstExpr::Binary { op, lhs, rhs }
             }
+            ExprKind::OffsetOf(spec) => {
+                let ty = self.lower_ty(&spec.ty);
+                let (index, field) = self.offset_field(ty, &spec)?;
+                ConstExpr::Layout {
+                    ty,
+                    query: LayoutQuery::Offset { index, field },
+                }
+            }
             ExprKind::Builtin {
                 name,
                 type_arg,
@@ -1027,7 +1040,11 @@ impl Cx<'_, '_> {
             } if args.is_empty() && (name == "sizeof" || name == "alignof") => {
                 let ty = self.lower_ty(type_arg.as_deref()?);
                 ConstExpr::Layout {
-                    size: name == "sizeof",
+                    query: if name == "sizeof" {
+                        LayoutQuery::Size
+                    } else {
+                        LayoutQuery::Alignment
+                    },
                     ty,
                 }
             }
@@ -1201,6 +1218,7 @@ fn collect_runtime_reads(pkg: &hir::Package, sema: &Sema, e: ExprId, out: &mut V
         }
         ExprKind::Unsafe { body, .. } => collect_runtime_reads(pkg, sema, *body, out),
         ExprKind::Int { .. }
+        | ExprKind::OffsetOf(_)
         | ExprKind::Float(_)
         | ExprKind::Str(_)
         | ExprKind::CStr(_)

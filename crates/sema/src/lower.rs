@@ -1619,6 +1619,38 @@ impl<'r, 'a> Lowerer<'r, 'a> {
                 name,
                 type_arg,
                 args,
+            } if name == "offsetof" => match (type_arg.as_deref(), args.as_slice()) {
+                (
+                    Some(t),
+                    [
+                        ast::Expr {
+                            kind: K::Ident(field),
+                            span: at,
+                        },
+                    ],
+                ) => hir::ExprKind::OffsetOf(Box::new(hir::OffsetOf {
+                    ty: self.lower_ty(t),
+                    field: field.clone(),
+                    field_span: *at,
+                    module: self.module,
+                })),
+                (Some(_), [v]) => {
+                    self.diag("E0401", "`@offsetof` expects a bare field name", v.span);
+                    hir::ExprKind::Poison
+                }
+                _ => {
+                    self.diag(
+                        "E0410",
+                        "`@offsetof` expects a struct type and a field name",
+                        span,
+                    );
+                    hir::ExprKind::Poison
+                }
+            },
+            K::Builtin {
+                name,
+                type_arg,
+                args,
             } => {
                 if name == "test_env" && !self.in_test {
                     self.diag(

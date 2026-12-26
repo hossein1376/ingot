@@ -351,6 +351,72 @@ impl Declarations {
 }
 
 impl Cx<'_, '_> {
+    /// Resolve the field before substitution, even when its offset depends on
+    /// type or constant parameters. Apply the same visibility as a field read.
+    pub(crate) fn offset_field(
+        &mut self,
+        ty: TypeId,
+        spec: &crate::hir::OffsetOf,
+    ) -> Option<(usize, DefId)> {
+        if self.d.types.has_poison(ty) {
+            return None;
+        }
+        if let TyKind::Adt(def, _) = *self.d.types.kind(ty) {
+            if self.is_busy(def) {
+                self.err(
+                    "E0812",
+                    "the field offset depends on its own declaration",
+                    spec.field_span,
+                );
+                return None;
+            }
+            self.ensure_sig(def);
+            if let Some(sig) = self.d.struct_sig(def) {
+                let Some((index, field)) = sig
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, f)| f.name == spec.field)
+                else {
+                    let candidates: Vec<_> = sig
+                        .fields
+                        .iter()
+                        .filter(|f| {
+                            self.sema.field_visible(
+                                self.sema.def(def).module,
+                                spec.module,
+                                f.public,
+                                f.pkg,
+                            )
+                        })
+                        .map(|f| f.name.clone())
+                        .collect();
+                    self.unknown_member(&spec.field, spec.field_span, &candidates, ty);
+                    return None;
+                };
+                if !self.sema.field_visible(
+                    self.sema.def(def).module,
+                    spec.module,
+                    field.public,
+                    field.pkg,
+                ) {
+                    let span = field.name_span;
+                    let path = self.sources.get(self.file_of(def)).path.clone();
+                    self.err(
+                        "E0307",
+                        format!("field `{}` is private", spec.field),
+                        spec.field_span,
+                    )
+                    .relate_in("declared", &path, span);
+                    return None;
+                }
+                return Some((index, field.def));
+            }
+        }
+        self.err("E0401", "`@offsetof` expects a struct type", spec.ty.span);
+        None
+    }
+
     /// The layout of `ty`, after making sure every struct and enum it is made of has a
     /// signature. A part of it the specification does not define is recorded.
     pub(crate) fn layout_of_checked(&mut self, ty: TypeId) -> Option<Layout> {

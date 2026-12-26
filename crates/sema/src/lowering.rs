@@ -205,6 +205,26 @@ impl<'a, 'i> Cx<'a, 'i> {
         self.d.types.display(self.sema, ty)
     }
 
+    /// Report an unknown member consistently for field reads and layout queries.
+    pub(crate) fn unknown_member(
+        &mut self,
+        name: &str,
+        span: Span,
+        candidates: &[String],
+        on: TypeId,
+    ) {
+        let near = crate::resolve::unique_near(name, candidates.iter().map(String::as_str));
+        let ty = self.ty_name(on);
+        let file = self.sources.get(self.cur.file).path.clone();
+        let d = self.err("E0314", format!("`{ty}` has no member `{name}`"), span);
+        if let Some(text) = near {
+            d.fix(
+                format!("replace `{name}` with `{text}`"),
+                Edit { file, span, text },
+            );
+        }
+    }
+
     pub(crate) fn enter(&mut self, def: DefId) -> Cur {
         let prev = self.cur;
         let parent = self.sema.def(def).parent;

@@ -1,0 +1,6 @@
+//! expect: reject
+//! section: 1
+
+fn f() {
+    _ = @name(); //~ E0109
+}

@@ -1,0 +1,72 @@
+//! expect: run
+//! section: 5.2, 26.2, 27.1, 27.2
+
+import std.Env;
+import std.exec;
+
+// Each invocation handles a vector. The widener must keep the four
+// components separate when several invocations execute together.
+kernel fn compute(
+    i: Idx,
+    xs: []i32x4,
+    ds: []i32x4,
+    ns: []i64x4,
+    out: []mut i32x4,
+) {
+    let x = xs[i];
+    let d = ds[i];
+    let n = ns[i];
+    let a = @abs(x);
+    if x[1] == 0 {
+        out[i] = @min(a, @splat(i32x4, 123));
+        return;
+    }
+    let q = @div_or(x, d, a);
+    let r = @rem_or(x, d, @max(x, d));
+    out[i] = @shl(q, n) ^ @shr(r, n) ^ @shr(a, -31);
+}
+
+kernel fn scalar(i: Idx, xs: []i32, ds: []i32, out: []mut i32) {
+    out[i] = @min(@abs(xs[i]), @max(xs[i], ds[i]));
+}
+
+pub fn main(env: &Env) {
+    var xs: [13]i32x4 = @zero;
+    var ds: [13]i32x4 = @zero;
+    var ns: [13]i64x4 = @zero;
+    var a: [13]i32x4 = @zero;
+    var b: [13]i32x4 = @zero;
+    for j in 0..xs.len {
+        let v = @insert(@splat(i32x4, -2147483648), 1, @wrap(i32, j % 3));
+        xs[j] = @insert(v, 2, @wrap(i32, -j));
+        let d = @insert(@splat(i32x4, -1), 2, 3);
+        ds[j] = @insert(d, 3, 0);
+        ns[j] = @insert(@splat(i64x4, -j), 3, j + 32);
+    }
+    dispatch compute(
+        &xs[..],
+        &ds[..],
+        &ns[..],
+        &mut a[..],
+    ) over 1..12 on exec.seq;
+    dispatch compute(
+        &xs[..],
+        &ds[..],
+        &ns[..],
+        &mut b[..],
+    ) over 1..12 on exec.simd;
+    for j in 0..xs.len {
+        @assert(@all(a[j] == b[j]));
+    }
+    @assert(a[0][0] == 0 && a[12][0] == 0 && a[3][0] == 123);
+    let data = [5]i32.{ -2147483648, -4, -2, 0, 17 };
+    let limit = [5]i32.{ 2147483647, 2, -1, 9, 20 };
+    var result: [5]i32 = @zero;
+    dispatch scalar(
+        &data[..],
+        &limit[..],
+        &mut result[..],
+    ) over 0..5 on exec.simd;
+    @assert(result[0] == 2147483647 && result[1] == 2 && result[2] == -1);
+    @assert(result[3] == 0 && result[4] == 17);
+}

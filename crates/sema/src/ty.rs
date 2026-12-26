@@ -167,6 +167,33 @@ pub enum ConstValue {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ConstExprId(pub u32);
 
+/// A layout property evaluated once its type is concrete. Struct layouts keep
+/// declaration order through substitution, so the checked field index is stable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LayoutQuery {
+    Size,
+    Alignment,
+    Offset { index: usize, field: DefId },
+}
+
+impl LayoutQuery {
+    pub fn value(self, layout: &crate::sigs::Layout) -> u64 {
+        match self {
+            Self::Size => layout.size,
+            Self::Alignment => layout.align,
+            Self::Offset { index, .. } => layout.fields[index].offset,
+        }
+    }
+
+    pub fn spell(self, sema: &Sema, ty: &str) -> String {
+        match self {
+            Self::Size => format!("sizeof({ty})"),
+            Self::Alignment => format!("alignof({ty})"),
+            Self::Offset { field, .. } => format!("offsetof({ty}, {})", sema.def(field).name),
+        }
+    }
+}
+
 /// A length or constant argument written as an expression over constant parameters.
 /// Interning makes two types equal exactly when their trees are equal.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -192,9 +219,9 @@ pub enum ConstExpr {
         to: IntTy,
         expr: ConstExprId,
     },
-    /// `@sizeof(T)` (`size`) or `@alignof(T)`; folded once `ty` is concrete.
+    /// A layout query folded once `ty` is concrete.
     Layout {
-        size: bool,
+        query: LayoutQuery,
         ty: TypeId,
     },
 }
@@ -443,8 +470,8 @@ impl TypeTable {
                 to,
                 expr: self.subst_expr_id(expr, s),
             },
-            ConstExpr::Layout { size, ty } => ConstExpr::Layout {
-                size,
+            ConstExpr::Layout { query, ty } => ConstExpr::Layout {
+                query,
                 ty: self.subst(ty, s),
             },
         };
@@ -1008,10 +1035,9 @@ impl TypeTable {
                 out.push_str(" as ");
                 out.push_str(to.name());
             }
-            ConstExpr::Layout { size, ty } => {
-                out.push_str(if *size { "@sizeof(" } else { "@alignof(" });
-                out.push_str(&self.display(sema, *ty));
-                out.push(')');
+            ConstExpr::Layout { query, ty } => {
+                out.push('@');
+                out.push_str(&query.spell(sema, &self.display(sema, *ty)));
             }
         }
         if parens {

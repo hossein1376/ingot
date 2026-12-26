@@ -6,3 +6,7 @@ import private_field.lib;
 fn peek(t: &lib.Ticket) -> i32 {
     return t.id; //~ E0307
 }
+
+fn offset() -> i64 {
+    return @offsetof(lib.Ticket, id); //~ E0307
+}

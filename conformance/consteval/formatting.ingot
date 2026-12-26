@@ -1,0 +1,12 @@
+//! expect: reject
+//! section: 9, 35
+
+fn traced(log: bool) -> bool {
+    if log {
+        @debug("trace {}\n", 1); //~ E0807
+    }
+    return true;
+}
+
+const quiet: bool = traced(false);
+const invalid: bool = traced(true);

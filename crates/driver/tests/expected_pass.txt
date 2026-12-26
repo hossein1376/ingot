@@ -7,6 +7,7 @@ arith/constant_overflow.ingot
 arith/constant_shift_out_of_range.ingot
 arith/division_by_zero.ingot
 arith/index_out_of_bounds.ingot
+arith/integer_math.ingot
 arith/narrow_out_of_range.ingot
 arith/nontrapping_builtins.ingot
 arith/overflow_traps.ingot
@@ -191,6 +192,8 @@ consteval/cycle_body.ingot
 consteval/cycle_impl_header.ingot
 consteval/cycle_signature.ingot
 consteval/dead_branch_constant.ingot
+consteval/field_offsets.ingot
+consteval/formatting.ingot
 consteval/limit_depth.ingot
 consteval/limit_memory.ingot
 consteval/limit_memory_args.ingot
@@ -205,6 +208,7 @@ consteval/trap_overflow.ingot
 consteval/trap_panic.ingot
 consteval/trap_unreachable.ingot
 consteval/values.ingot
+consteval/vector_math.ingot
 control/assign_through_shared_borrow.ingot
 control/assign_to_immutable.fixed.ingot
 control/assign_to_immutable.ingot
@@ -435,6 +439,7 @@ format/format_width.ingot
 format/format_writer.ingot
 generics/bound_not_satisfied_at_call.ingot
 generics/bound_not_satisfied_by_impl.ingot
+generics/builtin_missing_bounds.ingot
 generics/cannot_infer_type_argument.ingot
 generics/const_parameter_uppercase.ingot
 generics/const_parameter_values.ingot
@@ -507,6 +512,7 @@ kernels/shift_nonconstant.ingot
 kernels/simd_arithmetic.ingot
 kernels/simd_components.ingot
 kernels/simd_guard_pages.ingot
+kernels/simd_integer_builtins.ingot
 kernels/simd_loop_exit.ingot
 kernels/simd_loops.ingot
 kernels/simd_masks.ingot
@@ -519,6 +525,7 @@ kernels/unary_neg.ingot
 lex/all_caps_constant.fixed.ingot
 lex/all_caps_constant.ingot
 lex/bad_identifier.ingot
+lex/builtin_placeholder.ingot
 lex/float_needs_digits.ingot
 lex/negative_literal.ingot
 lex/tuple_field_index.ingot
@@ -718,6 +725,7 @@ simd/gather_out_of_bounds.ingot
 simd/gather_scatter.ingot
 simd/instance_dispatch.ingot
 simd/instance_dispatch_i32.ingot
+simd/integer_math.ingot
 simd/lanes.ingot
 simd/lanes_index.ingot
 simd/load_borrow.ingot
@@ -726,6 +734,7 @@ simd/load_tail.ingot
 simd/lookup.ingot
 simd/lookup_bad.ingot
 simd/mask_count.ingot
+simd/math_overloads_bad.ingot
 simd/memory_borrow.ingot
 simd/scatter_duplicate.ingot
 simd/scatter_out_of_bounds.ingot
@@ -793,6 +802,7 @@ types/dyn_not_capable.ingot
 types/dyn_supertrait_method.ingot
 types/eager_select.ingot
 types/enum_explicit_tags.ingot
+types/enum_from_tag.ingot
 types/float_constants.ingot
 types/float_remainder.ingot
 types/fn_pointer_to_dyn_fn.ingot
@@ -808,6 +818,7 @@ types/interface_call_without_self.ingot
 types/interface_method_direct_call.ingot
 types/interface_method_names.ingot
 types/invalid_dyn_callables.ingot
+types/invalid_field_offsets.ingot
 types/iter_for.ingot
 types/invalid_operand.fixed.ingot
 types/invalid_operand.ingot

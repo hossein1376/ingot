@@ -49,7 +49,6 @@ pub const BUILTINS: &[&str] = &[
     "mask_bits",
     "max",
     "min",
-    "name",
     "narrow",
     "nearest",
     "offset",

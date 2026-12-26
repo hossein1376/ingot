@@ -1,0 +1,31 @@
+//! expect: run
+//! section: 8, 9, 25
+
+import std.Env;
+
+struct Record[T] {
+    lead: u8,
+    payload: T,
+    tail: u16,
+}
+
+fn offset[T]() -> i64 {
+    return @offsetof(Record[T], payload);
+}
+
+fn prefix[T](bytes: [@offsetof(Record[T], tail)]u8) -> i64 {
+    return bytes.len;
+}
+
+const payload_offset: i64 = offset.[u64]();
+const tail_offset: i64 = @offsetof(Record[u32], tail);
+
+pub fn main(env: &Env) {
+    let payload = 91;
+    let bytes: [8]u8 = @zero;
+    @assert(@offsetof(Record[u32], lead) == 0);
+    @assert(@offsetof(Record[u32], payload) == 4 && payload == 91);
+    @assert(offset.[u8]() == 1 && offset.[u64]() == 8);
+    @assert(payload_offset == 8 && tail_offset == 8);
+    @assert(prefix.[u32](bytes) == tail_offset);
+}

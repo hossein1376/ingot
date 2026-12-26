@@ -120,7 +120,7 @@ expects `accept`.
 
 ## What is covered
 
-The 889 cases comprise 173 `accept`, 486 `reject`, 156 `run`, 12 `trap` and 62 `cost`.
+The 900 cases comprise 173 `accept`, 491 `reject`, 162 `run`, 12 `trap` and 62 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 
@@ -130,7 +130,7 @@ as [stack_exhausted](concurrency/stack_exhausted.ingot) does for T11 and
 
 | Group | Codes with a test | Codes without one |
 |---|---|---|
-| E01xx | 2 of 11 | E0101, E0102, E0103, E0106, E0107, E0108, E0109, E0110, E0111 |
+| E01xx | 3 of 11 | E0101, E0102, E0103, E0106, E0107, E0108, E0110, E0111 |
 | E02xx | 7 of 13 | E0202, E0203, E0208, E0211, E0212, E0213 |
 | E03xx | 17 of 17 | |
 | E04xx | 23 of 23 | |
@@ -148,7 +148,7 @@ as [stack_exhausted](concurrency/stack_exhausted.ingot) does for T11 and
 | E17xx | 11 of 12 | E1704 |
 | traps | 7 of 17 | T02, T05, T08, T09, T10, T11, T12, T13, T16, T17 |
 
-Markers cover 176 of the 205 active catalog codes. The totals exclude retired
+Markers cover 177 of the 205 active catalog codes. The totals exclude retired
 codes E0512 and E0513.
 
 E1701 for a *missing* `ingot.toml` has no conformance test, because the harness supplies

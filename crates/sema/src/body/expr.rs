@@ -4,7 +4,6 @@
 use super::Checker;
 use crate::defs::{Builtin, DefId, DefKind};
 use crate::hir::{self, ExprId, ExprKind, Handler, Res};
-use crate::resolve::unique_near;
 use crate::sigs::*;
 use crate::traits::{MethodCandidate, MethodSource};
 use crate::ty::*;
@@ -301,6 +300,26 @@ impl Checker<'_, '_, '_> {
             }
             ExprKind::Bool(_) => (self.bool_(), ExprRes::None),
             ExprKind::Path(p) => self.path_value(e, p),
+            ExprKind::OffsetOf(spec) => {
+                let ty = self.lower(&spec.ty);
+                let Some((index, field)) = self.cx.offset_field(ty, spec) else {
+                    self.errors += 1;
+                    return (self.poison(), ExprRes::None);
+                };
+                let query = LayoutQuery::Offset { index, field };
+                let offset = if self.cx.d.types.has_params(ty) {
+                    ConstArg::Expr(self.cx.d.types.intern_expr(ConstExpr::Layout { ty, query }))
+                } else if let Some(layout) = self.cx.layout_of_checked(ty) {
+                    ConstArg::Value(ConstValue::Int {
+                        ty: IntTy::I64,
+                        value: i128::from(query.value(&layout)),
+                    })
+                } else {
+                    self.errors += 1;
+                    return (self.poison(), ExprRes::None);
+                };
+                (self.i64_(), ExprRes::OffsetOf { field, offset })
+            }
             ExprKind::Builtin {
                 name,
                 type_arg,
@@ -733,17 +752,8 @@ impl Checker<'_, '_, '_> {
         candidates: &[String],
         on: TypeId,
     ) {
-        let near = unique_near(name, candidates.iter().map(String::as_str));
-        let tname = self.name(on);
-        let edit = near.as_ref().map(|n| self.edit(name_span, n.clone()));
-        let d = self.err(
-            "E0314",
-            format!("`{tname}` has no member `{name}`"),
-            name_span,
-        );
-        if let (Some(n), Some(edit)) = (near, edit) {
-            d.fix(format!("replace `{name}` with `{n}`"), edit);
-        }
+        self.errors += 1;
+        self.cx.unknown_member(name, name_span, candidates, on);
     }
 
     /// E0802: an operation the bounds of a type parameter do not grant.

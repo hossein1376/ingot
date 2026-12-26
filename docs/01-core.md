@@ -41,8 +41,8 @@ warnings.
   19), so `exec.par` is an ordinary name; `align` only where `align(n)` follows the name and generic parameters
   of a struct, or the type of a field or a `static`, so `size, align` is an ordinary
   pair of parameters.
-* Builtins are spelled `@name`. They are in their own namespace and are part of the
-  language, not the library.
+* Builtins are spelled `@name`. The [builtin reference](builtins.md) lists the
+  names in this separate language namespace, their types and their behavior.
 * Comments: `//` to end of line. `///` before a declaration is a doc comment and is
   returned by `ingot api`. There are no block comments.
 * Integer literals: `123`, `1_000_000`, `0xff`, `0o17`, `0b1010`. A character literal
@@ -225,7 +225,8 @@ enum LoadErr { io: from fs.IoErr, parse: from ParseErr, too_large: i64 }
 * `from` on a variant is used by `try` (section 6.3). At most one variant of an enum may
   be `from` any given type.
 * An enum with no payloads converts to its tag type with `as`. The other direction is
-  `@enum(Color, x)`, which gives `?Color`.
+  `@enum(Color, x)`, which gives `.some` of the variant with that tag or `.none`
+  if no variant has it. The tag type supplies the expected type of `x`.
 
 ### 4.4 Interfaces and implementations
 
@@ -408,11 +409,19 @@ assignment `p op= v` reads `p` after `v` is evaluated, by the same rule.
 Unary `-` is defined for signed integers and floats, and `-%` for every integer type.
 A shift count may have any integer type.
 
-Builtins that cannot trap, for code that must not (kernels, section 27):
-`@div_or(a, b, fallback)` and `@rem_or(a, b, fallback)` give `a / b` and `a % b`, or
-`fallback` when `b` is zero or the division overflows (`MIN / -1`); `@shl(x, n)` and
-`@shr(x, n)` shift by `n` modulo the bit width. The operands of each have one integer
-type, and the count of a shift may have any integer type.
+The following builtins cannot trap. Each also works lane-wise on integer vectors
+(section 26.2).
+
+* `@abs(x)` returns the absolute value, saturating at the largest representable
+  value. For `i8`, `@abs(-128)` gives 127. On unsigned values it returns `x`.
+  `@min(a, b)` and `@max(a, b)` compare with the signedness of their type.
+* `@div_or(a, b, fallback)` and `@rem_or(a, b, fallback)` give `a / b` and `a % b`.
+  They give `fallback` when `b` is zero or the division overflows (`MIN / -1`).
+  All three arguments are evaluated and have the same type.
+* `@shl(x, n)` and `@shr(x, n)` shift by `n` modulo the bit width, including for
+  negative counts. `@shr` preserves the sign of a signed operand. The count
+  may have any integer type. For a vector, one scalar count applies to every
+  lane, or a vector of integer counts supplies one per lane.
 
 The behavior is identical in every build. The compiler removes an overflow check when it
 can prove the result is in range (section 31 says exactly when it must), and `ingot cost`
@@ -428,6 +437,11 @@ division, with the sign of `a`, as `%` is for integers. `==` is IEEE equality; t
 and `Ord` implementations of floats use the total order instead (section 4.4). The only
 place the language permits a different association order is a `reduce` kernel
 (section 27), where it is declared.
+
+`@sqrt`, `@floor`, `@ceil`, `@round` (nearest, ties to even) and `@fma` require
+floats. On floats `@abs` clears the sign. `@min` and `@max` order negative zero
+below positive zero and return the numeric operand if just one input is NaN.
+These operations also apply lane-wise to float vectors. `@rem` is scalar only.
 
 ### 5.4 Conversions
 
@@ -625,7 +639,7 @@ _ = g();                  // discard a result on purpose (the type must be Disca
 ```
 
 * Every binding is initialized. `@zero` is the all-zero value. It is allowed for
-  numbers, `bool`, raw pointers and vectors, for arrays, tuples and structs of types
+  numbers, `bool`, raw pointers, vectors and masks, for arrays, tuples and structs of types
   that allow it (subject to the privacy rule of section 4.2), and for an enum that has a
   variant with tag value 0 (the first, unless tags are explicit) whose payload, if any,
   allows it. For any `?T` it is `.none`. It is an error for a type that contains a
@@ -786,20 +800,29 @@ struct Ring[T, const n: i64] { items: [n]T, head: i64 }
   must be consumed exactly once, because `T` might be linear.
 * No specialization, no higher-kinded types, no variadic generics, no macros.
 
+The numeric bounds grant the [math builtins](builtins.md#numeric-operations)
+defined for every type the bound permits. `Num` grants `@abs`, `@min` and `@max`.
+`Int`, `SInt` and `UInt` also grant the nontrapping integer division, remainder
+and shift builtins. `Float` grants the remaining scalar math builtins of section 5.3.
+
 ## 9. Compile-time evaluation
 
 * A constant expression is evaluated by the compiler: `const` initializers, array
   lengths, `const` generic arguments, enum tag values, `when` conditions, `align(...)`.
 * Any function may be called in a constant expression if its execution does not read a
-  `static`'s value, enter `unsafe`, call an `extern` function, spawn, run a `par for`,
-  `select` or `dispatch`, or exceed the evaluation limits. Taking the address of a static
-  is allowed: it is how one static borrows another. A generic function is evaluated with
+  `static`'s value, enter `unsafe`, call an `extern` function, execute `@debug` or
+  `@format`, spawn, run a `par for`, `select` or `dispatch`, or exceed the evaluation
+  limits. Taking the address of a static is allowed. This lets one static
+  borrow another. A generic function is evaluated with
   its arguments, without being instantiated for code generation. A trap during
   evaluation is a compile error at the operation that trapped, which also names the call
   in the constant expression that led there.
 * Compile-time builtins: `@sizeof(T)`, `@alignof(T)`, `@offsetof(T, field)` (each an
-  `i64`),
-  `@static_assert(cond, "msg")`, and the `@target` record (section 24).
+  `i64`), `@static_assert(cond, "msg")`, and the `@target` record (section 24).
+* `@offsetof(T, field)` gives the byte offset of a visible field in a struct.
+  Write a single field name, as in `@offsetof(Ring[T, n], head)`. The compiler
+  resolves the name in the struct and uses the layout of each concrete
+  instantiation, including any padding before the field.
 * The condition of `@static_assert` is a constant expression. In a generic function it
   may depend on the type and constant parameters, and is then checked for each
   instantiation that is reached from a non-generic function, test, `const` or `static`

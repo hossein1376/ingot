@@ -1,0 +1,37 @@
+//! expect: run
+//! section: 5.3, 9, 26.2
+
+import std.Env;
+
+noinline fn arithmetic(x: f32x4) -> f32x4 {
+    let y = @sqrt(@abs(x));
+    return @max(@floor(y), @min(@ceil(y), @round(y)));
+}
+
+const data: f32x4 = @insert(@splat(f32x4, -6.25), 1, 12.25);
+const rounded: f32x4 = arithmetic(data);
+const half: f64x2 = @splat(f64x2, -0.5);
+const neg: f64x2 = @round(half);
+const zero: f64x2 = @zero;
+const low: f64x2 = @min(zero, neg);
+const high: f64x2 = @max(neg, zero);
+const fused: f32x4 = @fma(
+    @splat(f32x4, 1.5),
+    @splat(f32x4, 1.00000011920928955078125),
+    @splat(f32x4, -1e-20),
+);
+
+pub fn main(env: &Env) {
+    @assert(
+        rounded[0] == 2.0 && rounded[1] == 4.0 && @all(
+            rounded == arithmetic(data),
+        ),
+    );
+    @assert(@bits(u64, neg[0]) == 0x8000_0000_0000_0000);
+    @assert(@bits(u64, @round(half)[1]) == @bits(u64, neg[1]));
+    @assert(@bits(u64, low[0]) == 0x8000_0000_0000_0000);
+    @assert(@bits(u64, high[0]) == 0);
+    @assert(@bits(u64, @min(zero, neg)[1]) == @bits(u64, low[1]));
+    @assert(@bits(u64, @max(neg, zero)[1]) == @bits(u64, high[1]));
+    @assert(@bits(u32, fused[0]) == 0x3fc0_0001);
+}

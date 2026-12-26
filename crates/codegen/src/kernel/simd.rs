@@ -1058,53 +1058,42 @@ impl Batch<'_, '_, '_> {
                         mask,
                         Some((args[1], args.get(2).copied())),
                     ),
-                    "shl" | "shr" => self.binary(
-                        if name == "shl" {
+                    "shl" | "shr" => self.pointwise(ty, &types, &args, |s, t, ts, a| {
+                        let op = if name == "shl" {
                             BinOp::Shl
                         } else {
                             BinOp::Shr
-                        },
-                        ty,
-                        args[0],
-                        types[1],
-                        args[1],
-                    ),
-                    "div_or" | "rem_or" => self.division(ty, name, &args),
+                        };
+                        s.binary(op, t, a[0], ts[1], a[1])
+                    }),
+                    "div_or" | "rem_or" => self.pointwise(ty, &types, &args, |s, t, _, a| {
+                        let TyKind::Int(i) = *s.kind(t) else {
+                            return Err(unsupported(format!("@{name}")));
+                        };
+                        let op = if name == "div_or" {
+                            BinOp::Div
+                        } else {
+                            BinOp::Rem
+                        };
+                        let out = s.f.fresh_tmp();
+                        Ok(s.f.guarded_division(out, op, i, Some(n), [a[0], a[1]], Some(a[2])))
+                    }),
                     "rem" => Ok(self.inst(format!("frem {ll} {}, {}", args[0], args[1]))),
-                    "sqrt" | "abs" | "floor" | "ceil" | "round" | "fma" | "min" | "max" => {
-                        self.pointwise(ty, &types, &args, |s, t, _, a| s.float_op(name, t, a))
-                    }
+                    "sqrt" | "abs" | "floor" | "ceil" | "round" | "fma" | "min" | "max" => self
+                        .pointwise(ty, &types, &args, |s, t, _, a| {
+                            let lane = match *s.kind(t) {
+                                TyKind::Float(f) => Lane::Float(f),
+                                TyKind::Int(i) => Lane::Int(i),
+                                _ => return Err(unsupported(format!("@{name}"))),
+                            };
+                            let ll = s.wide(t)?;
+                            s.f.math_op(name, lane, Some(n), &ll, a)
+                        }),
                     _ => self.vector_builtin(name, ty, &types, &args, raw),
                 }
             }
             _ => Err(unsupported(format!("expression in {}", frame.cfg.name))),
         }
-    }
-
-    fn division(&mut self, ty: TypeId, name: &str, args: &[&str]) -> Result<String> {
-        let TyKind::Int(i) = *self.kind(ty) else {
-            return Err(unsupported(format!("@{name}")));
-        };
-        let n = self.n;
-        let ll = self.wide(ty)?;
-        let scalar = self.f.cg.llvm_ty(ty)?;
-        let [a, b, fallback] = args else {
-            return Err(unsupported(format!("@{name} arguments")));
-        };
-        let mut bad = self.inst(format!("icmp eq {ll} {b}, zeroinitializer"));
-        if i.signed() {
-            let min = self.inst(format!("icmp eq {ll} {a}, splat ({scalar} {})", i.min()));
-            let neg = self.inst(format!("icmp eq {ll} {b}, splat ({scalar} -1)"));
-            let ov = self.inst(format!("and <{n} x i1> {min}, {neg}"));
-            bad = self.inst(format!("or <{n} x i1> {bad}, {ov}"));
-        }
-        // A select *after* division alone would still execute undefined
-        // divisions, even on completely inactive paths.
-        let safe = self.select(&bad, &ll, &format!("splat ({scalar} 1)"), b);
-        let sign = if i.signed() { "s" } else { "u" };
-        let op = if name == "div_or" { "div" } else { "rem" };
-        let v = self.inst(format!("{sign}{op} {ll} {a}, {safe}"));
-        Ok(self.select(&bad, &ll, fallback, &v))
     }
 
     fn binary(&mut self, op: BinOp, ty: TypeId, a: &str, rhs: TypeId, b: &str) -> Result<String> {
@@ -1144,17 +1133,7 @@ impl Batch<'_, '_, '_> {
                 let (&TyKind::Int(x), &TyKind::Int(y)) = (self.kind(ty), self.kind(rhs)) else {
                     return Err(unsupported("shift"));
                 };
-                let from = self.wide(rhs)?;
-                let mut count = b.to_string();
-                if x.bits() != y.bits() {
-                    let cast = if x.bits() < y.bits() { "trunc" } else { "zext" };
-                    count = self.inst(format!("{cast} {from} {b} to {ll}"));
-                }
-                let count = self.inst(format!(
-                    "and {ll} {count}, splat (i{} {})",
-                    x.bits(),
-                    x.bits() - 1
-                ));
+                let count = self.f.vector_shift_count(b, self.n, y.bits(), x.bits());
                 let instr = if op == Shl {
                     "shl"
                 } else if signed {

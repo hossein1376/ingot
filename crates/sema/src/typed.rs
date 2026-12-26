@@ -196,6 +196,11 @@ pub enum ExprRes {
         derefs: u32,
         len: ConstArg,
     },
+    /// A checked field identity and its (possibly instance-dependent) byte offset.
+    OffsetOf {
+        offset: ConstArg,
+        field: DefId,
+    },
     /// `TupleField`: element `index` of the tuple reached after `derefs` borrows.
     TupleField {
         derefs: u32,

@@ -1992,12 +1992,9 @@ impl<'p> Codegen<'p> {
                 }
                 _ => None,
             },
-            ConstExpr::Layout { size, ty } => {
+            ConstExpr::Layout { query, ty } => {
                 let layout = self.layout(ty)?;
-                Some(CeVal::Int(
-                    IntTy::I64,
-                    i128::from(if size { layout.size } else { layout.align }),
-                ))
+                Some(CeVal::Int(IntTy::I64, i128::from(query.value(&layout))))
             }
         };
         Ok(value)
@@ -4358,12 +4355,20 @@ impl<'a, 'p> FnGen<'a, 'p> {
     fn constant(&mut self, c: &Const) -> Result<(String, String), BuildError> {
         match c {
             Const::Int { ty, value } => {
-                let ll = self.cg.llvm_ty(*ty)?;
-                Ok((int_literal(&ll, *value), ll))
+                // A literal in a generic body may be typed by Num or Float.
+                let ty = self.cg.resolve_ty(*ty);
+                let ll = self.cg.llvm_ty(ty)?;
+                let text = match self.cg.program.decls.types.kind(ty) {
+                    TyKind::Float(FloatTy::F32) => format_float_f32(*value as f64),
+                    TyKind::Float(FloatTy::F64) => format_float_f64(*value as f64),
+                    _ => int_literal(&ll, *value),
+                };
+                Ok((text, ll))
             }
             Const::Float { ty, value } => {
-                let ll = self.cg.llvm_ty(*ty)?;
-                let text = match self.cg.program.decls.types.kind(*ty) {
+                let ty = self.cg.resolve_ty(*ty);
+                let ll = self.cg.llvm_ty(ty)?;
+                let text = match self.cg.program.decls.types.kind(ty) {
                     TyKind::Float(FloatTy::F32) => format_float_f32(*value),
                     _ => format_float_f64(*value),
                 };
@@ -4890,7 +4895,6 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 self.saturating(op, &a, &b, &all, &lty)
             }
             BinOp::Div | BinOp::Rem => {
-                let signed = self.cg.int_signed(lty);
                 if float {
                     let opcode = if matches!(op, BinOp::Div) {
                         "fdiv"
@@ -4900,62 +4904,46 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     self.emit(format!("{out} = {opcode} {all} {a}, {b}"));
                     return Ok((out, all));
                 }
-                // The check statement is emitted after the operation by phase 8, so
-                // the division here must be safe for every operand the check can
-                // still reject: LLVM's `sdiv` is undefined for 0 and MIN/-1.
-                let zero = self.fresh_tmp();
-                self.emit(format!("{zero} = icmp eq {all} {b}, 0"));
-                let mut bad = zero;
-                if signed {
-                    let minus_one = int_literal(&all, -1);
-                    let one = self.fresh_tmp();
-                    self.emit(format!("{one} = icmp eq {all} {b}, {minus_one}"));
-                    let min = int_literal(&all, int_min_i128(&all));
-                    let at_min = self.fresh_tmp();
-                    self.emit(format!("{at_min} = icmp eq {all} {a}, {min}"));
-                    let overflow = self.fresh_tmp();
-                    self.emit(format!("{overflow} = and i1 {one}, {at_min}"));
-                    let both = self.fresh_tmp();
-                    self.emit(format!("{both} = or i1 {bad}, {overflow}"));
-                    bad = both;
-                }
-                let safe = self.fresh_tmp();
-                self.emit(format!("{safe} = select i1 {bad}, {all} 1, {all} {b}"));
-                let opcode = match (op, signed) {
-                    (BinOp::Div, true) => "sdiv",
-                    (BinOp::Div, false) => "udiv",
-                    (BinOp::Rem, true) => "srem",
-                    (BinOp::Rem, false) => "urem",
-                    _ => unreachable!(),
-                };
-                self.emit(format!("{out} = {opcode} {all} {a}, {safe}"));
-                if let Some(fallback) = div_fallback {
-                    let (fallback, _) = self.value(fallback)?;
-                    let result = self.fresh_tmp();
-                    self.emit(format!(
-                        "{result} = select i1 {bad}, {all} {fallback}, {all} {out}"
+                let fallback = div_fallback.map(|v| self.value(v)).transpose()?;
+                let (TyKind::Int(int) | TyKind::Vector(Lane::Int(int), _)) =
+                    *self.cg.program.decls.types.kind(lty)
+                else {
+                    return Err(BuildError::Internal(
+                        "expected integer division operands".into(),
                     ));
-                    return Ok((result, all));
-                }
-                Ok((out, all))
+                };
+                let value = self.guarded_division(
+                    out,
+                    op,
+                    int,
+                    lanes,
+                    [&a, &b],
+                    fallback.as_ref().map(|(v, _)| v.as_str()),
+                );
+                Ok((value, all))
             }
             BinOp::Shl | BinOp::Shr => {
-                let scalar = match self.cg.program.decls.types.kind(lty) {
-                    TyKind::Vector(lane, _) => format!("i{}", lane.bits()),
-                    _ => all.clone(),
+                let lhs_bits = match self.cg.program.decls.types.kind(lty) {
+                    TyKind::Vector(lane, _) => lane.bits(),
+                    _ => int_bits(&all),
                 };
-                let shift = self.coerce_int(&b, &bll, &scalar)?;
-                // Widths are powers of two. The low bits give the count modulo
-                // the width even for negative or differently sized counts.
-                // Ordinary shifts also check the original count for T06.
-                let mask = int_bits(&scalar) - 1;
-                let safe = self.fresh_tmp();
-                self.emit(format!("{safe} = and {scalar} {shift}, {mask}"));
-                let safe = if let Some(n) = lanes {
-                    self.splat(&all, n, &scalar, &safe)
-                } else {
-                    safe
-                };
+                let rhs_ty = self.operand_ty(rhs)?;
+                let safe =
+                    if let TyKind::Vector(lane, n) = *self.cg.program.decls.types.kind(rhs_ty) {
+                        self.vector_shift_count(&b, n, lane.bits(), lhs_bits)
+                    } else {
+                        let scalar = format!("i{lhs_bits}");
+                        let shift = self.coerce_int(&b, &bll, &scalar)?;
+                        // The low bits give the count modulo the width even for
+                        // negative counts. Ordinary shifts also check T06.
+                        let safe = self.fresh_tmp();
+                        self.emit(format!("{safe} = and {scalar} {shift}, {}", lhs_bits - 1));
+                        if let Some(n) = lanes {
+                            self.splat(&all, n, &scalar, &safe)
+                        } else {
+                            safe
+                        }
+                    };
                 let opcode = match op {
                     BinOp::Shl => "shl",
                     BinOp::Shr if self.cg.int_signed(lty) => "ashr",
@@ -5045,6 +5033,75 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 Ok((out, "i1".to_string()))
             }
         }
+    }
+
+    /// Division must be defined even before a scalar check or on inactive
+    /// SIMD lanes. Substitute 1 for every invalid divisor *before* dividing.
+    fn guarded_division(
+        &mut self,
+        out: String,
+        op: BinOp,
+        int: IntTy,
+        lanes: Option<u32>,
+        [a, b]: [&str; 2],
+        fallback: Option<&str>,
+    ) -> String {
+        let bits = int.bits();
+        let ty = |b| match lanes {
+            Some(n) => format!("<{n} x i{b}>"),
+            None => format!("i{b}"),
+        };
+        let literal = |v: i128| match lanes {
+            Some(_) => format!("splat (i{bits} {v})"),
+            None => v.to_string(),
+        };
+        let (ll, pred) = (ty(bits), ty(1));
+        let mut inst = |op| {
+            let tmp = self.fresh_tmp();
+            self.emit(format!("{tmp} = {op}"));
+            tmp
+        };
+        let mut bad = inst(format!("icmp eq {ll} {b}, {}", literal(0)));
+        if int.signed() {
+            let neg = inst(format!("icmp eq {ll} {b}, {}", literal(-1)));
+            let min = inst(format!("icmp eq {ll} {a}, {}", literal(int.min())));
+            let ov = inst(format!("and {pred} {neg}, {min}"));
+            bad = inst(format!("or {pred} {bad}, {ov}"));
+        }
+        let safe = inst(format!(
+            "select {pred} {bad}, {ll} {}, {ll} {b}",
+            literal(1)
+        ));
+        let sign = if int.signed() { "s" } else { "u" };
+        let instr = if op == BinOp::Div { "div" } else { "rem" };
+        self.emit(format!("{out} = {sign}{instr} {ll} {a}, {safe}"));
+        if let Some(other) = fallback {
+            let result = self.fresh_tmp();
+            self.emit(format!(
+                "{result} = select {pred} {bad}, {ll} {other}, {ll} {out}"
+            ));
+            result
+        } else {
+            out
+        }
+    }
+
+    fn vector_shift_count(&mut self, count: &str, n: u32, from: u32, bits: u32) -> String {
+        let ll = format!("<{n} x i{bits}>");
+        let count = if from == bits {
+            count.to_string()
+        } else {
+            let cast = if from < bits { "zext" } else { "trunc" };
+            let tmp = self.fresh_tmp();
+            self.emit(format!("{tmp} = {cast} <{n} x i{from}> {count} to {ll}"));
+            tmp
+        };
+        let tmp = self.fresh_tmp();
+        self.emit(format!(
+            "{tmp} = and {ll} {count}, splat (i{bits} {})",
+            bits - 1
+        ));
+        tmp
     }
 
     fn coerce_int(&mut self, v: &str, from: &str, to: &str) -> Result<String, BuildError> {
@@ -5409,6 +5466,38 @@ impl<'a, 'p> FnGen<'a, 'p> {
             "reduce_add" | "reduce_min" | "reduce_max" | "reduce_and" | "reduce_or" => {
                 self.vector_reduce(name, operand(0)?)
             }
+            "enum" => {
+                let (value, ll) = self.value(operand(0)?)?;
+                let ty =
+                    type_arg.ok_or_else(|| BuildError::Internal("missing enum type".into()))?;
+                let TyKind::Adt(def, _) = self.cg.program.decls.types.kind(ty) else {
+                    return Err(BuildError::Internal("expected enum type".into()));
+                };
+                let tags = self
+                    .cg
+                    .program
+                    .decls
+                    .enum_sig(*def)
+                    .ok_or_else(|| BuildError::Internal("missing enum signature".into()))?
+                    .variants
+                    .iter()
+                    .map(|v| v.tag)
+                    .collect::<Vec<_>>();
+                // A payload-free enum stores exactly its tag. Select .none
+                // when no tag matches, including gaps and negative tags.
+                let mut absent = "true".to_string();
+                for tag in tags {
+                    let different = self.fresh_tmp();
+                    self.emit(format!(
+                        "{different} = icmp ne {ll} {value}, {}",
+                        int_literal(&ll, tag)
+                    ));
+                    let tmp = self.fresh_tmp();
+                    self.emit(format!("{tmp} = and i1 {absent}, {different}"));
+                    absent = tmp;
+                }
+                self.tagged_scalar(result_ty, &absent, &value, &ll)
+            }
             "insert" => self.vector_insert(operand(0)?, operand(1)?, operand(2)?),
             "iota" => self.vector_iota(result_ty),
             "select" => self.select_value(operand(0)?, operand(1)?, operand(2)?),
@@ -5604,7 +5693,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 self.binary(op, operand(0)?, operand(1)?, fallback)
             }
             "sqrt" | "abs" | "floor" | "ceil" | "round" | "fma" | "min" | "max" => {
-                self.float_builtin(name, args, result_ty)
+                self.math_builtin(name, args, result_ty)
             }
             "wrap" | "narrow" | "unchecked_narrow" | "sat" | "nearest" | "bits" => {
                 let target = type_arg.ok_or_else(|| {
@@ -5640,7 +5729,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         }
     }
 
-    fn float_builtin(
+    fn math_builtin(
         &mut self,
         name: &str,
         args: &[ingot_cfg::BuiltinArg],
@@ -5648,19 +5737,12 @@ impl<'a, 'p> FnGen<'a, 'p> {
     ) -> Result<(String, String), BuildError> {
         let ty = self.cg.resolve_ty(ty);
         let ll = self.cg.llvm_ty(ty)?;
-        let suffix = match *self.cg.program.decls.types.kind(ty) {
-            TyKind::Float(f) => f.name().to_string(),
-            TyKind::Vector(Lane::Float(f), n) => format!("v{n}{}", f.name()),
-            _ => return self.cg.ni(format!("non-float @{name}")),
+        let (lane, lanes) = match *self.cg.program.decls.types.kind(ty) {
+            TyKind::Float(f) => (Lane::Float(f), None),
+            TyKind::Int(i) => (Lane::Int(i), None),
+            TyKind::Vector(lane, n) => (lane, Some(n)),
+            _ => return self.cg.ni(format!("non-numeric @{name}")),
         };
-        let op = match name {
-            "abs" => "fabs",
-            "round" => "roundeven",
-            "min" => "minimumnum",
-            "max" => "maximumnum",
-            _ => name,
-        };
-        let intrinsic = format!("llvm.{op}.{suffix}");
         let mut values = Vec::new();
         for arg in args {
             let ingot_cfg::BuiltinArg::Value(v) = arg else {
@@ -5669,8 +5751,60 @@ impl<'a, 'p> FnGen<'a, 'p> {
             values.push(self.value(v)?.0);
         }
         let args: Vec<_> = values.iter().map(String::as_str).collect();
-        let result = self.numeric_intrinsic(&intrinsic, &ll, &ll, &args);
+        let result = self.math_op(name, lane, lanes, &ll, &args)?;
         Ok((result, ll))
+    }
+
+    /// One typed operation for scalar, explicit SIMD and kernel batches.
+    fn math_op(
+        &mut self,
+        name: &str,
+        lane: Lane,
+        lanes: Option<u32>,
+        ll: &str,
+        args: &[&str],
+    ) -> Result<String, BuildError> {
+        let prefix = lanes.map(|n| format!("v{n}")).unwrap_or_default();
+        let (op, elem) = match lane {
+            Lane::Float(f) => (
+                match name {
+                    "abs" => "fabs",
+                    "round" => "roundeven",
+                    "min" => "minimumnum",
+                    "max" => "maximumnum",
+                    _ => name,
+                },
+                f.name().to_string(),
+            ),
+            Lane::Int(i) => {
+                let elem = format!("i{}", i.bits());
+                let op = match (name, i.signed()) {
+                    ("abs", false) => return Ok(args[0].into()),
+                    ("abs", true) => {
+                        // max(x, saturating_neg(x)) maps MIN to MAX.
+                        let neg = self.numeric_intrinsic(
+                            &format!("llvm.ssub.sat.{prefix}{elem}"),
+                            ll,
+                            ll,
+                            &["zeroinitializer", args[0]],
+                        );
+                        return Ok(self.numeric_intrinsic(
+                            &format!("llvm.smax.{prefix}{elem}"),
+                            ll,
+                            ll,
+                            &[args[0], &neg],
+                        ));
+                    }
+                    ("min", true) => "smin",
+                    ("max", true) => "smax",
+                    ("min", false) => "umin",
+                    ("max", false) => "umax",
+                    _ => return self.cg.ni(format!("integer @{name}")),
+                };
+                (op, elem)
+            }
+        };
+        Ok(self.numeric_intrinsic(&format!("llvm.{op}.{prefix}{elem}"), ll, ll, args))
     }
 
     /// Pure LLVM intrinsics whose inputs all have the same type.
@@ -5819,7 +5953,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 let swapped = self.fresh_tmp();
                 self.emit(format!("{swapped} = extractvalue {pair_ll} {pair}, 1"));
                 let observed = self.atomic_from_mem(&rep, &observed);
-                self.cmpxchg_result(result_ty, &swapped, &observed, &rep.reg)
+                self.tagged_scalar(result_ty, &swapped, &observed, &rep.reg)
             }
             other => Err(BuildError::Internal(format!(
                 "`@{other}` is not an atomic builtin"
@@ -5827,15 +5961,14 @@ impl<'a, 'p> FnGen<'a, 'p> {
         }
     }
 
-    /// The `T ! T` of a compare-exchange: the previous value is `Ok` when the exchange
-    /// happened and the observed value is `Err` when it did not, and both are the one
-    /// value the instruction returned, so only the tag depends on `swapped`.
-    fn cmpxchg_result(
+    /// Two variants with the same scalar payload or one empty variant.
+    /// Compare-exchange picks Ok/Err and @enum picks none/some.
+    fn tagged_scalar(
         &mut self,
         result_ty: TypeId,
-        swapped: &str,
-        observed: &str,
-        observed_ll: &str,
+        first: &str,
+        scalar: &str,
+        scalar_ll: &str,
     ) -> Result<(String, String), BuildError> {
         let result_ty = self.cg.resolve_ty(result_ty);
         let ll = self.cg.llvm_ty(result_ty)?;
@@ -5847,12 +5980,10 @@ impl<'a, 'p> FnGen<'a, 'p> {
             ..
         } = self.cg.types[&result_ty].shape.clone()
         else {
-            return Err(BuildError::Internal(
-                "a compare-exchange whose result is not a result type".to_string(),
-            ));
+            return Err(BuildError::Internal("expected a tagged result".to_string()));
         };
-        let (ok, err) = match variants.as_slice() {
-            [ok, err] => (ok.tag, err.tag),
+        let (left, right) = match variants.as_slice() {
+            [a, b] => (a.tag, b.tag),
             _ => {
                 return Err(BuildError::Internal(
                     "a result type without two variants".to_string(),
@@ -5863,16 +5994,16 @@ impl<'a, 'p> FnGen<'a, 'p> {
         self.emit(format!("store {ll} zeroinitializer, ptr {slot}"));
         let chosen = self.fresh_tmp();
         self.emit(format!(
-            "{chosen} = select i1 {swapped}, {tag} {}, {tag} {}",
-            int_literal(&tag, ok),
-            int_literal(&tag, err)
+            "{chosen} = select i1 {first}, {tag} {}, {tag} {}",
+            int_literal(&tag, left),
+            int_literal(&tag, right)
         ));
         self.emit(format!("store {tag} {chosen}, ptr {slot}"));
         let payload = self.fresh_tmp();
         self.emit(format!(
             "{payload} = getelementptr i8, ptr {slot}, i64 {payload_offset}"
         ));
-        self.emit(format!("store {observed_ll} {observed}, ptr {payload}"));
+        self.emit(format!("store {scalar_ll} {scalar}, ptr {payload}"));
         let out = self.fresh_tmp();
         self.emit(format!("{out} = load {ll}, ptr {slot}"));
         Ok((out, ll))

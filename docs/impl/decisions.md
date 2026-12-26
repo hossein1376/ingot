@@ -305,6 +305,11 @@ code alone.
 
 ## 9. Kernels and SIMD
 
+* **Signed integer `@abs` saturates at `MAX`.** The magnitude of `MIN`
+  cannot fit in its signed type. Saturation keeps the result nonnegative
+  and the operation usable in a kernel. Unsigned inputs are unchanged.
+  The [builtin reference](../builtins.md) uses the same rule for scalars
+  and individual vector lanes.
 * **Kernel helpers instead of a whole-program phase 7k** (*user*, review 1, D35). A
   `kernel fn` whose first parameter is not an index is a helper; its body follows the
   kernel rules and is checked alone. *Why:* phase 7k was the only place where an error

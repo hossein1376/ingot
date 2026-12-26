@@ -182,8 +182,9 @@ lengths, enum tags, `align(...)`, constant generic arguments, and `const` and `s
 initializers. Phase 7 needs the condition of an `@static_assert` in a body.
 
 * **Two paths.** Some expressions are made only of literals, arithmetic, comparisons,
-  `&& || !`, `as` between integers, `@sizeof`, `@alignof`, `@target` and other such
-  constants. Phase 6 evaluates those directly. Every other constant expression is
+  `&& || !`, `as` between integers, `@sizeof`, `@alignof`, `@offsetof`, `@lanes`,
+  `@target` and other such constants. Phase 6 evaluates those directly. Every
+  other constant expression is
   evaluated by interpreting a CFG: a call, a struct, tuple, array or enum value, a
   float, a `match`, and so on. The expression's own initializer is typed (phase 7) and
   lowered (phase 8) like a body, and so is every function the evaluation reaches. Both
@@ -195,8 +196,9 @@ initializers. Phase 7 needs the condition of an `@static_assert` in a body.
   are built before any interpretation starts. A constant that an impl header needs is
   evaluated only on the direct path.
 * **E0812.** A constant depends on itself, and is E0812, when its evaluation needs:
-  - the signature or body that asked for it;
-  - its own value, through any chain of constants, signatures and bodies;
+  - the signature or body that asked for it, including an `@offsetof` query
+    that needs the struct declaration being checked,
+  - its own value, through any chain of constants, signatures and bodies, or
   - the impl tables, when it is a constant in an impl header that the direct path
     cannot evaluate.
 * **Errors in a pulled-forward body.** They are reported once, as phase 7 would report
@@ -213,7 +215,7 @@ initializers. Phase 7 needs the condition of an `@static_assert` in a body.
   - reading a `static`'s value;
   - executing an `unsafe` block or expression;
   - calling an `extern` function;
-  - executing `spawn`, `par for`, `select` or `dispatch`.
+  - executing `spawn`, `par for`, `select`, `dispatch`, `@debug` or `@format`.
 
   Taking the address of a static is constant: the value is that address.
 * **Where E0806 and E0807 point.** The primary span is the operation. When that
@@ -233,8 +235,12 @@ initializers. Phase 7 needs the condition of an `@static_assert` in a body.
   through a bound use the concrete argument.
 * **Floats** are IEEE 754 binary32 and binary64, and each operation is rounded to its
   type with round-to-nearest-even.
+* **Numeric builtins** use the [same overload](../builtins.md) at compile time
+  and at run time. Evaluate the arguments once in source order, including an
+  unused fallback. Apply the scalar operation independently to each lane.
 * **The value of a constant** is a tree of the following:
   - scalars: integers, `bool` and floats;
+  - vectors in lane order;
   - aggregates: a struct, tuple or array, or an enum variant with its payload;
   - string literals;
   - function values;
@@ -507,9 +513,14 @@ These hold for any back end. With LLVM they translate as noted.
   operation. A back end must not mark the operation as "cannot overflow" unless the
   check is present or phase 10 removed it. (LLVM: the `*.with.overflow` intrinsics, or
   plain `add` with `nsw`/`nuw` only where proven.) `+% -% *%` never carry such a mark.
-* **Shifts** are a check followed by the shift. The shift itself must be defined for
-  every count the check allows.
-* **Division** is the check for zero, the check for `MIN / -1`, then the division.
+* **Shifts.** The operators check the original count. For `@shl` and
+  `@shr`, mask each count by the destination lane width minus one.
+  A scalar count applies to all lanes. Preserve its low bits when the
+  source and destination have different widths.
+* **Integer division and remainder.** The operators check for zero and
+  signed `MIN / -1`. For `@div_or` and `@rem_or`, substitute a safe
+  divisor before executing the instruction and then select the fallback
+  for those lanes. This also applies to [inactive kernel lanes](kernels.md).
 * **Byte slices.** Built-in `Eq` and `Ord` on `[]u8` and `[]mut u8`
   compare unsigned bytes in order. The native back end takes the following
   shortcuts only for this element type. Other element types can have
@@ -807,8 +818,3 @@ so that earlier work does not rule it out.
   The `RwLock` operations remain open.
 * The M4 back end emits DWARF line tables and function names. Local variables
   and source types remain open.
-* **There is no builtin reference.** Builtins are named across eight sections. One
-  appendix table (name, signature, constant or not, `unsafe` or not, trap) is to be
-  written. It is also to say what `@abs`, `@min`, `@max` and the other §26.2 math
-  builtins do on integers, scalar and vector, and whether `@div_or`, `@rem_or`, `@shl` and `@shr` are
-  lane-wise on integer vectors.

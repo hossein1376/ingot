@@ -93,26 +93,6 @@ impl Batch<'_, '_, '_> {
         })
     }
 
-    pub(super) fn float_op(&mut self, name: &str, ty: TypeId, args: &[&str]) -> Result<String> {
-        let TyKind::Float(f) = *self.kind(ty) else {
-            return Err(unsupported(format!("@{name}")));
-        };
-        let op = match name {
-            "abs" => "fabs",
-            "round" => "roundeven",
-            "min" => "minimumnum",
-            "max" => "maximumnum",
-            op => op,
-        };
-        let ll = self.wide(ty)?;
-        Ok(self.f.numeric_intrinsic(
-            &format!("llvm.{op}.v{}{}", self.n, f.name()),
-            &ll,
-            &ll,
-            args,
-        ))
-    }
-
     pub(super) fn vector_builtin(
         &mut self,
         name: &str,

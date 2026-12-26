@@ -53,6 +53,11 @@ skips lowering and ownership analysis. Builtin interfaces live in
 [`builtin.ingot`](crates/sema/src/builtin.ingot). A diagnostic pointing into
 this hidden module indicates a compiler error.
 
+For an `@` builtin, check the [builtin reference](docs/builtins.md) and
+the [lexer inventory](crates/syntax/src/lexer.rs). Exercise one expression
+in a constant initializer and in both native build modes, as in the
+[integer vector cases](conformance/simd/integer_math.ingot).
+
 [Constant evaluation](docs/impl/pipeline.md#46-constant-evaluation) has two paths.
 The [direct evaluator](crates/sema/src/consteval.rs) handles simple expressions.
 For calls and control flow, the driver supplies a CFG interpreter through

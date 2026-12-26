@@ -1007,6 +1007,29 @@ fn completion_separates_types_from_values_and_offers_builtins() {
 }
 
 #[test]
+fn builtin_reference_covers_the_completion_list() {
+    use std::collections::BTreeSet;
+    let documented = include_str!("../../../docs/builtins.md")
+        .lines()
+        .filter_map(|row| row.strip_prefix("| `@"))
+        .map(|signature| signature.split(['(', '`']).next().unwrap())
+        .collect::<BTreeSet<_>>();
+    let offered = ingot_syntax::lexer::BUILTINS
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>();
+    assert_eq!(documented, offered);
+}
+
+#[test]
+fn builtin_offset_designator_refers_to_the_field() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/consteval/field_offsets.ingot");
+    let target = def(&at(&path, "payload) == 4", 0));
+    assert_eq!(text_field(&target[0], "item"), "field");
+}
+
+#[test]
 fn completion_offers_keywords_beside_names_and_builtins_after_an_at() {
     let (_dir, main) = complete_package("complete-keywords");
     // A partial name at the start of a statement: the local and the keywords.

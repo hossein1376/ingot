@@ -178,8 +178,18 @@ pub struct Expr {
     pub span: Span,
 }
 
+/// A field designator names a member of the type, never a value in scope.
+#[derive(Clone, Debug)]
+pub struct OffsetOf {
+    pub ty: Ty,
+    pub field: String,
+    pub field_span: Span,
+    pub module: ModuleId,
+}
+
 #[derive(Clone, Debug)]
 pub enum ExprKind {
+    OffsetOf(Box<OffsetOf>),
     Int {
         value: u128,
         negative: bool,

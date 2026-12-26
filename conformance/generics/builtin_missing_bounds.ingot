@@ -1,0 +1,18 @@
+//! expect: reject
+//! section: 5.2, 5.3, 8
+
+fn needs_int[T: Num](x: T) -> T {
+    return @div_or(x, x, x); //~ E0802
+}
+
+fn needs_count[N: Num](n: N) -> i32x4 {
+    return @shl(@iota(i32x4), n); //~ E0802
+}
+
+fn needs_float[T: Num](x: T) -> T {
+    return @sqrt(x); //~ E0802
+}
+
+fn needs_num[T: Copy](x: T) -> T {
+    return @abs(x); //~ E0802
+}

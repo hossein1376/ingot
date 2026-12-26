@@ -1,6 +1,7 @@
 //! Literals, operators and conversions (spec sections 5.1 to 5.4, 26.2).
 
 use super::Checker;
+use super::builtin::numeric_inputs;
 use crate::consteval::lossless;
 use crate::defs::DefKind;
 use crate::hir::{self, ExprId, ExprKind};
@@ -155,8 +156,12 @@ impl Checker<'_, '_, '_> {
             ExprKind::Builtin {
                 name,
                 type_arg: None,
-                ..
-            } => name == "zero",
+                args,
+            } => {
+                name == "zero"
+                    || numeric_inputs(name, args)
+                        .is_some_and(|same| same.iter().all(|&a| self.untyped(a)))
+            }
             ExprKind::Paren(i) => self.untyped(*i),
             ExprKind::Unary {
                 op: UnOp::Neg | UnOp::NegWrap | UnOp::BitNot,
@@ -268,9 +273,11 @@ impl Checker<'_, '_, '_> {
 
     /// Whether `e` contains a float literal, through parentheses and unary or binary
     /// untyped arithmetic.
-    fn has_float_literal(&self, e: ExprId) -> bool {
+    pub(super) fn has_float_literal(&self, e: ExprId) -> bool {
         match &self.hir.expr(e).kind {
             ExprKind::Float(_) => true,
+            ExprKind::Builtin { name, args, .. } => numeric_inputs(name, args)
+                .is_some_and(|same| same.iter().any(|&a| self.has_float_literal(a))),
             ExprKind::Paren(i) => self.has_float_literal(*i),
             ExprKind::Unary {
                 op: UnOp::Neg | UnOp::NegWrap,

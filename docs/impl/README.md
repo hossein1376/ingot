@@ -15,6 +15,7 @@ if they disagree.
 | Question | Reference |
 |---|---|
 | What does a term mean? | [Glossary](glossary.md) |
+| Which arguments does a builtin accept and when can it trap? | [Builtin reference](../builtins.md) |
 | Which phase enforces a rule? | [Pipeline](pipeline.md) |
 | How are moves, origins, loans and tasks checked? | [Ownership algorithms](checker.md) |
 | How do the CPU executors handle dispatch, masks and reductions? | [Kernel lowering](kernels.md) |
