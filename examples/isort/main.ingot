@@ -1,0 +1,147 @@
+import isort.Lines;
+import std.Env;
+import std.fs.OpenErr;
+import std.io.BufferedWriter;
+import std.io.LineErr;
+import std.io.WriteErr;
+import std.mem.Heap;
+import std.mem.eq;
+
+copy struct Options {
+    reverse: bool,
+    unique: bool,
+    start: i64,
+}
+
+fn options(args: [][]u8) -> ?Options {
+    var reverse = false;
+    var unique = false;
+    var i: i64 = 1;
+    while i < args.len {
+        let arg = args[i];
+        if eq(arg, "--") {
+            i += 1;
+            break;
+        }
+        if arg.len <= 1 || arg[0] != '-' {
+            break;
+        }
+        for flag in arg[1..] {
+            if flag == 'r' {
+                reverse = true;
+            } else if flag == 'u' {
+                unique = true;
+            } else {
+                return .none;
+            }
+        }
+        i += 1;
+    }
+    return .some(Options.{ reverse: reverse, unique: unique, start: i });
+}
+
+fn open_error(e: OpenErr) -> []u8 from static {
+    match e {
+        .not_found => { return "file not found"; }
+        .denied => { return "permission denied"; }
+        .invalid_path => { return "invalid path"; }
+        .too_long => { return "path too long"; }
+        .failed => { return "failed to open"; }
+    }
+}
+
+fn file_error(env: &Env, name: []u8, message: []u8) -> u8 {
+    @format(env.stderr, "isort: {}: {}\n", name, message) catch _ => {};
+    return 6;
+}
+
+fn read_error(env: &Env, name: []u8, e: LineErr) -> u8 {
+    match e {
+        .read(_) => { return file_error(env, name, "failed to read"); }
+        .alloc(_) => {
+            env.stderr.write_all("isort: allocation failed\n") catch _ => {};
+            return 3;
+        }
+    }
+}
+
+fn collect(env: &Env, lines: &mut Lines[Heap], path: []u8) -> u8 {
+    if eq(path, "-") {
+        lines.read(env.stdin) catch e => {
+            return read_error(env, "(standard input)", e);
+        };
+        return 0;
+    }
+    let file = env.fs.open(path) catch e => {
+        return file_error(env, path, open_error(e));
+    };
+    var status: u8 = 0;
+    lines.read(file.reader()) catch e => { status = read_error(env, path, e); };
+    file.close() catch _ => {
+        let code = file_error(env, path, "failed to close");
+        if status == 0 {
+            return code;
+        }
+    };
+    return status;
+}
+
+fn emit(env: &Env, lines: &mut Lines[Heap], opts: Options) -> void ! WriteErr {
+    var scratch: [65536]u8 = @zero;
+    let output = BufferedWriter.init(env.stdout, &mut scratch[..]);
+    {
+        errdefer { output.discard(); }
+        try lines.write_sorted(output.writer(), opts.reverse, opts.unique);
+    }
+    try output.finish();
+}
+
+pub fn main(env: &Env) -> u8 {
+    let opts = options(env.args) orelse {
+        env.stderr.write_all(
+            "usage: isort [-ru] [--] [FILE ...]\n",
+        ) catch _ => {};
+        return 4;
+    };
+    var lines = Lines[Heap].init(env.heap);
+    defer { lines.deinit(); }
+    let paths = env.args[opts.start..];
+    let implicit = [1][]u8.{ "-" };
+    let inputs = if paths.len == 0 { &implicit[..] } else { paths };
+    for path in inputs {
+        let status = collect(env, &mut lines, path);
+        if status != 0 {
+            return status;
+        }
+    }
+    emit(env, &mut lines, opts) catch _ => {
+        env.stderr.write_all("isort: failed to write stdout\n") catch _ => {};
+        return 5;
+    };
+    return 0;
+}
+
+test "flags combine, repeat and stop at the first operand" {
+    let args = [6][]u8.{ "isort", "-r", "-u", "-urr", "-", "-x" };
+    let plain = options(&args[..1]) orelse @panic("defaults");
+    @assert(!plain.reverse && !plain.unique && plain.start == 1);
+    let rev = options(&args[..2]) orelse @panic("reverse");
+    @assert(rev.reverse && !rev.unique && rev.start == 2);
+    let both = options(&args[..]) orelse @panic("combined");
+    @assert(both.reverse && both.unique && both.start == 4);
+    let cluster = [3][]u8.{ "isort", "-ru", "file" };
+    let ru = options(&cluster[..]) orelse @panic("cluster");
+    @assert(ru.reverse && ru.unique && ru.start == 2);
+}
+
+test "separator protects dash paths and invalid flags are rejected" {
+    let args = [4][]u8.{ "isort", "-u", "--", "-r" };
+    let opts = options(&args[..]) orelse @panic("separator");
+    @assert(!opts.reverse && opts.unique && opts.start == 3);
+    for invalid in [3][]u8.{ "-rx", "--reverse", "-u-" } {
+        let bad = [2][]u8.{ "isort", invalid };
+        if let .some(_) = options(&bad[..]) {
+            @panic("invalid flags");
+        }
+    }
+}

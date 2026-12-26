@@ -1310,8 +1310,8 @@ fn itee_runs_its_transfer_and_cli_tests_in_both_pipelines() {
 }
 
 #[test]
-fn isort_runs_its_line_tests_in_both_pipelines() {
-    check_package_tests(&[("packages/isort", 5)]);
+fn isort_runs_its_line_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/isort", 5), ("examples/isort", 2)]);
 }
 
 #[test]
@@ -2311,6 +2311,78 @@ unsafe fn scripted_close(fd: i32) -> i32 {
             run.stderr,
             b"hexview: failed to write stdout\nhexview: data: failed to close\n"
         );
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn isort_withholds_output_on_late_read_allocation_and_close_failures() {
+    let (std, dir) = scripted_io(
+        &[
+            ("let n = ", "read"),
+            ("p = ", "malloc"),
+            ("return ", "close"),
+        ],
+        r#"
+static reads: Atomic[i64] = Atomic[i64].init(0);
+static fail_alloc: Atomic[i64] = Atomic[i64].init(0);
+
+fn scripted_read(fd: i32, buf: *mut u8, len: i64) -> i64 {
+    unsafe("the caller provides a writable buffer and errno belongs to this thread") {
+        // Replace EOF with an error after a successful stdin read.
+        if fd == 0 && reads.add(1, .relaxed) > 0 {
+            let errno = __error() as *mut i32;
+            errno.* = 5;
+            return -1;
+        }
+        let n = read(fd, buf, len);
+        if n > 0 && buf.* == '!' {
+            fail_alloc.store(1, .relaxed);
+        }
+        return n;
+    }
+}
+
+unsafe fn scripted_malloc(size: i64) -> *mut u8 {
+    if fail_alloc.swap(0, .relaxed) != 0 {
+        return @wrap(u64, 0) as *mut u8;
+    }
+    unsafe("os_malloc supplies a nonnegative size") {
+        return malloc(size);
+    }
+}
+
+unsafe fn scripted_close(fd: i32) -> i32 {
+    unsafe("close the descriptor exactly once before reporting failure") {
+        @assert(close(fd) == 0);
+    }
+    return -1;
+}
+"#,
+    );
+    write(&dir, "input", "z\na\n");
+    write(&dir, "oom", "!data\n");
+    for opt in BOTH {
+        let cmd = scripted_example("isort", &std, &dir, opt);
+        for (path, code, diagnostic) in [
+            ("-", 6, "isort: (standard input): failed to read\n"),
+            ("input", 6, "isort: input: failed to close\n"),
+            (
+                "oom",
+                3,
+                "isort: allocation failed\nisort: oom: failed to close\n",
+            ),
+        ] {
+            let run = Command::new(cmd.get_program())
+                .current_dir(&dir)
+                .stdin(fs::File::open(dir.join("input")).unwrap())
+                .arg(path)
+                .output()
+                .unwrap();
+            assert_eq!(run.status.code(), Some(code), "{run:?}");
+            assert!(run.stdout.is_empty(), "{run:?}");
+            assert_eq!(run.stderr, diagnostic.as_bytes(), "{run:?}");
+        }
     }
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }

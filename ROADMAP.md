@@ -677,6 +677,16 @@ record from a borrowed reader into an owned string. Files can close
 between reads. Sorting is global across inputs, and descending or
 unique output leaves all records available for another write.
 
+## `isort` phase 4. Standalone line sorter
+
+The [CLI](examples/isort/main.ingot) sorts files and stdin together,
+supports `-r` and `-u`, and checks input closes before writing.
+The [benchmark](packages/isort/README.md#benchmark) found the largest
+gap with system `sort` on long common prefixes. Moving the same bytes
+to a suffix left comparison and allocation counts unchanged and cut
+median `isort` time from 19.51 ms to 3.95 ms. This gives us a workload
+for optimizing native `[]u8` ordering.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

@@ -1,0 +1,4 @@
+name = "isort_cli"
+
+[deps]
+isort = { path = "../../packages/isort" }

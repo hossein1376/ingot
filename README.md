@@ -23,8 +23,9 @@ The example below shows the language design. It still needs `std.simd` and
 [the byte histogram CLI](examples/bytehist/main.ingot),
 [the Base64 codec](examples/b64/main.ingot),
 [fixed-string search](examples/igrep/main.ingot),
-[the hex dump CLI](examples/hexview/main.ingot) and
-[the stream duplicator](examples/itee/main.ingot).
+[the hex dump CLI](examples/hexview/main.ingot),
+[the stream duplicator](examples/itee/main.ingot) and
+[the line sorter](examples/isort/main.ingot).
 
 ```ingot
 import std.Env;
@@ -409,6 +410,23 @@ target/release/ingot test packages/itee
 target/release/ingot test --opt packages/itee
 target/release/ingot test examples/itee
 target/release/ingot test --opt examples/itee
+```
+
+The [`isort` CLI](examples/isort/main.ingot) sorts byte lines across
+files and stdin in memory. Use `-r` for descending order and `-u` for
+distinct lines. See the [CLI contract](packages/isort/README.md#command-line-use),
+[library](packages/isort/README.md#using-the-library) and
+[comparison with system `sort`](packages/isort/README.md#benchmark).
+
+```sh
+target/release/ingot build examples/isort -o target/isort
+printf 'kiwi\npear\nkiwi\n' | target/isort -ru
+# pear
+# kiwi
+target/release/ingot test packages/isort
+target/release/ingot test --opt packages/isort
+target/release/ingot test examples/isort
+target/release/ingot test --opt examples/isort
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

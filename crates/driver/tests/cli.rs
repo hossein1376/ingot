@@ -984,6 +984,73 @@ fn itee_duplicates_binary_input_and_isolates_failed_destinations() {
 }
 
 #[test]
+fn isort_orders_bytes_across_files_and_stdin_in_both_pipelines() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/isort");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("isort");
+    let exe = dir.join("isort");
+    fs::write(dir.join("first file"), b"z\n\n\xff\na").unwrap();
+    fs::write(dir.join("-r"), b"\0\nz\n").unwrap();
+    fs::write(dir.join("input"), b"a\r\na\n\n").unwrap();
+    let mut long = vec![b'x'; 65537];
+    long.extend_from_slice(b"\nA");
+    fs::write(dir.join("long"), &long).unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(&exe);
+        cmd.current_dir(&dir)
+            .args(args)
+            .stdin(fs::File::open(dir.join("input")).unwrap());
+        cmd
+    };
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        expect_filter(pipe_through(&exe, b""), 0, b"", "");
+        expect_filter(pipe_through(&exe, b"z\n\nz"), 0, b"\nz\nz\n", "");
+        expect_filter(
+            run(&["first file", "-", "-r", "-"]).output().unwrap(),
+            0,
+            b"\n\n\0\na\na\na\r\nz\nz\n\xff\n",
+            "",
+        );
+        for opts in [&["-ru"][..], &["-u", "-r"], &["-urr", "-u"]] {
+            let out = run(opts).args(["first file", "-", "-r"]).output().unwrap();
+            expect_filter(out, 0, b"\xff\nz\na\r\na\n\0\n\n", "");
+        }
+        expect_filter(run(&["--", "-r"]).output().unwrap(), 0, b"\0\nz\n", "");
+        let expected = [b"A\n".as_slice(), &long[..long.len() - 1]].concat();
+        expect_filter(run(&["long"]).output().unwrap(), 0, &expected, "");
+        expect_filter(
+            run(&["-rx", "missing"]).output().unwrap(),
+            4,
+            b"",
+            "usage: isort [-ru] [--] [FILE ...]\n",
+        );
+        expect_filter(
+            run(&["first file", "missing", "."]).output().unwrap(),
+            6,
+            b"",
+            "isort: missing: file not found\n",
+        );
+        expect_filter(
+            run(&["first file", "."]).output().unwrap(),
+            6,
+            b"",
+            "isort: .: failed to read\n",
+        );
+
+        // Small output fails on finish. A large line fails during emission.
+        for path in ["first file", "long"] {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let out = run(&[path]).stdout(writer).output().unwrap();
+            expect_filter(out, 5, b"", "isort: failed to write stdout\n");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn igrep_cli_matches_literal_bytes_in_files_and_stdin_in_both_pipelines() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/igrep");
     let check = ingot(&["check", "--all-targets"], &source);
