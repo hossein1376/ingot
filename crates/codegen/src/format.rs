@@ -61,12 +61,25 @@ impl FnGen<'_, '_> {
         if name == "debug" || nested {
             return Ok(("zeroinitializer".to_string(), "{}".to_string()));
         }
-        // void ! WriteErr has tag 0 (ok) or 1 (err). Both payloads are
-        // all zeroes: void is empty and WriteErr.failed has tag zero.
+        // Printer status 0/1/2 encodes success, failure or cancellation.
+        // The result tag is one for either error. Its single payload byte
+        // holds the WriteErr discriminant (failed = 0, canceled = 1).
         let ll = self.cg.llvm_ty(result_ty)?;
+        let error = self.fresh_tmp();
+        let tag = self.fresh_tmp();
+        let canceled = self.fresh_tmp();
+        let payload = self.fresh_tmp();
+        let tagged = self.fresh_tmp();
         let result = self.fresh_tmp();
+        self.emit(format!("{error} = icmp ne i8 {failed}, 0"));
+        self.emit(format!("{tag} = zext i1 {error} to i8"));
+        self.emit(format!("{canceled} = icmp eq i8 {failed}, 2"));
+        self.emit(format!("{payload} = zext i1 {canceled} to i8"));
         self.emit(format!(
-            "{result} = insertvalue {ll} zeroinitializer, i8 {failed}, 0"
+            "{tagged} = insertvalue {ll} zeroinitializer, i8 {tag}, 0"
+        ));
+        self.emit(format!(
+            "{result} = insertvalue {ll} {tagged}, i8 {payload}, 1, 0"
         ));
         Ok((result, ll))
     }

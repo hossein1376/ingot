@@ -113,23 +113,28 @@ leave I/O waiters parked. These are assumptions about the runtime
 and OS. The proof does not check the FFI layout, syscall results,
 cancellation policy, delivery or progress.
 
-## Positional file reads
+## File reads and writes
 
-[Pread.v](Pread.v) follows nonempty reads through the
+[Pread.v](Pread.v) follows positional reads, sequential reads and
+individual write attempts through the same
 [file pool](../../std/sys/jobs.ingot) and
 [dispatcher](../../std/sys/rt.ingot). Each invocation has a distinct
 logical identity even if task, ticket and buffer addresses recur.
 Workers never see this identity. A slot is one of 16 permits shared
-by pending tickets, running reads and completed tickets. The model
+by pending tickets, running jobs and completed tickets. The model
 allows any claim and collection order, including FIFO.
 
-`exclusive` and `capacity` check unique ownership of tasks, destination
-regions, tickets, permits and running helpers. Different tasks can
-borrow the same file for reading. A capacity waiter holds no permit or
-posted ticket and can stop on cancellation. `reserved` and `pinned`
-keep the permit until collection and the caller's loans through
-resumption. A canceled caller may discard a published byte count even
-though the helper has written into the buffer.
+`exclusive` and `capacity` check unique ownership of tasks, tickets,
+permits and running helpers. `share_sources` and `overlap_safe` check
+half-open byte ranges. Two live requests may use overlapping sources
+for writes. A read destination excludes any overlap. Different tasks
+may borrow the same file handle.
+
+A capacity waiter has no permit or posted ticket and can stop on
+cancellation. `reserved`, `pinned` and `retained` keep the permit until
+collection and the ticket, handle and buffer loans through resumption.
+Cancellation after posting cannot close the handle or release the
+buffer early. Bytes may already have been transferred in either direction.
 
 The helper writes the ticket before publishing it under the mutex.
 `early` covers completion before the submitter parks. `durable` keeps
@@ -141,10 +146,29 @@ onto one call. A submitted call that returns has one claim, publication,
 wake and return in order. `retired` excludes later activity on the same
 invocation, including after address reuse.
 
-The proof assumes valid file and buffer loans, disjoint task stacks,
+`validated` and `write_prefix` check the direct writer loop for any
+finite sequence of replies. Each attempt starts at the end of the
+previously acknowledged prefix. Only a positive count within the
+remaining length advances the cursor. Error, cancellation, zero or
+an excessive count stops the loop. `confirmed` relates a pooled
+advance to a matching publication, wake and return. `canceled_write`
+rules out replay even when a helper published a positive count before
+cancellation won at resume. Synchronous calls supply the same replies
+directly. The loop models one `write_all` call.
+
+The proof assumes valid file and buffer loans at entry, accurate
+byte ranges, stable disjoint task stacks, an exclusive live ticket,
 faithful ring and counter operations, mutex visibility and no task
 switch between posting and parking. Only the dispatcher collects, and
 it matches the ticket to its parked task before resuming anyone.
+The writer supplies the remaining suffix and uses each attempt's
+return value once. The ticket retains a shared slice for writes, and
+[§15](../../docs/02-memory.md#15-unsafe) permits concurrent shared reads during
+the OS call. The model assumes valid pointers throughout each OS
+call, accesses within submitted extents and retries of interruptions
+only before progress. File position, interleaving of output from
+different tasks and choice of synchronous path are outside the model.
+
 The model checks safety. Progress also needs helpers and system calls
 to finish, dispatcher scans before sleep, bounded retry when hints are
 lost and eventual scheduling of ready tasks. It does not verify system

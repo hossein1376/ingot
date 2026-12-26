@@ -61,11 +61,7 @@ impl Fb {
 
     /// Stop on a failed write, including inside a collection loop.
     fn fragment(&mut self, callee: &str, args: &str) {
-        let (writer, stop) = if self.printer {
-            ("%writer", "failed")
-        } else {
-            ("null", "stop")
-        };
+        let writer = if self.printer { "%writer" } else { "null" };
         let status = self.tmp();
         let failed = self.tmp();
         let next = self.label("next");
@@ -73,7 +69,14 @@ impl Fb {
             "{status} = call i8 {callee}(ptr {writer}, {args}, i8 0)"
         ));
         self.line(format!("{failed} = icmp ne i8 {status}, 0"));
-        self.line(format!("br i1 {failed}, label %{stop}, label %{next}"));
+        if self.printer {
+            let stop = self.label("stop");
+            self.line(format!("br i1 {failed}, label %{stop}, label %{next}"));
+            self.start(&stop);
+            self.line(format!("ret i8 {status}"));
+        } else {
+            self.line(format!("br i1 {failed}, label %stop, label %{next}"));
+        }
         self.start(&next);
     }
 
@@ -242,7 +245,7 @@ impl<'p> Codegen<'p> {
             format!(
                 "define internal i8 {symbol}(ptr %writer, ptr %v, i8 %prior) nounwind #0 {{\n\
                      entry:\n  %stop = icmp ne i8 %prior, 0\n  br i1 %stop, label %failed, label %begin\n\
-                     failed:\n  ret i8 1\nbegin:\n"
+                     failed:\n  ret i8 %prior\nbegin:\n"
             )
         } else {
             format!("define internal void {symbol}(ptr %v) nounwind #0 {{\nentry:\n")

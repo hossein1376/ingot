@@ -589,6 +589,7 @@ struct Sched {
     poll_queue: ?i32,
     io_waiting: i64,
     last_token: u64,
+    stream: ?StreamRoute,
     files: ?jobs.Service,
     posted: i64,
     cpu: ?jobs.Service,
@@ -677,7 +678,7 @@ fn deadlock(waiting: i64) -> never {
                         write_bytes(": select\n");
                     }
                 }
-                .read_done | .read_slot | .io | .io_failed | .readable | .cancel => {
+                .file_done | .file_slot | .io | .io_failed | .readable | .cancel => {
                     @unreachable();
                 }
             }
@@ -764,6 +765,7 @@ pub(pkg) fn start_tasks(
     envp: *mut *mut u8,
     entry: fn(&Env) -> i32,
     stack_size: i64,
+    stream: ?StreamRoute,
 ) -> never {
     // The guard and LLVM's probe stride must agree with this machine.
     // Validate here too before using the value supplied by generated code.
@@ -777,6 +779,7 @@ pub(pkg) fn start_tasks(
     }
     var state: Sched = @zero;
     state.stack_size = stack_size;
+    state.stream = stream;
     var root = TaskRecord.{
         prev: null_task(),
         next: null_task(),
@@ -1341,8 +1344,8 @@ copy enum Event {
     select_wait,
     io,
     io_failed,
-    read_slot,
-    read_done,
+    file_slot,
+    file_done,
     cancel,
 }
 
@@ -1409,24 +1412,68 @@ pub(pkg) fn park_io(fd: i32, writing: bool) -> void ! NetErr {
     }
 }
 
+type StreamSubmit = fn(i32, jobs.Transfer, i64) -> i64 ! ReadAtErr;
+
+type StreamRoute = fn() -> ?StreamSubmit ! ReadAtErr;
+
+// Only executables with both task scheduling and stream transfers need
+// the routing hook. Without a scheduler we need only the null test.
+pub(pkg) fn stream_route() -> ?StreamSubmit ! ReadAtErr {
+    let s = sched();
+    if is_null(s) {
+        return .none;
+    }
+    unsafe("the route is installed once before entry and is immutable") {
+        let route = s.*.stream orelse { return .none; };
+        return try route();
+    }
+}
+
+fn task_stream() -> ?StreamSubmit ! ReadAtErr {
+    let task = current();
+    if is_null(task) {
+        return .none;
+    }
+    if canceled(task) {
+        fail .canceled;
+    }
+    // A lone root has nothing to overlap. Check all queues, including
+    // parked peers that a deadline or notification could make runnable.
+    let s = sched();
+    unsafe("the current task owns the scheduler until its next park") {
+        if s.*.ready.len == 0 && s.*.waiting.len == 0 && s.*.computing == 0 {
+            return .none;
+        }
+        return .some(park_transfer);
+    }
+}
+
+pub(pkg) fn park_read(fd: i32, offset: i64, buf: []mut u8) -> i64 ! ReadAtErr {
+    return try park_transfer(fd, .pread((buf.ptr, offset)), buf.len);
+}
+
 // Only tasks with a capacity permit can publish a borrowed stack
 // ticket. A posted ticket retires by completion only, never cancellation.
-pub(pkg) fn park_read(fd: i32, offset: i64, buf: []mut u8) -> i64 ! ReadAtErr {
+fn park_transfer(
+    fd: i32,
+    operation: jobs.Transfer,
+    len: i64,
+) -> i64 ! ReadAtErr {
     let task = require_task();
     if canceled(task) {
         fail .canceled;
     }
-    if buf.len == 0 {
+    if len == 0 {
         return 0;
     }
     let s = sched();
-    unsafe("only this task can submit. Neither the ticket nor the destination is accessed by the task again until collection") {
+    unsafe("only this task can submit. Retain the ticket, descriptor and exclusive destination or shared source until dispatcher collection") {
         if let .none = s.*.files {
             s.*.files = jobs.start(os_io_workers());
         }
         let service = s.*.files orelse { fail .failed; };
         while s.*.posted == jobs.capacity {
-            park(.read_slot, null_bytes() as *u8);
+            park(.file_slot, null_bytes() as *u8);
             if canceled(task) {
                 fail .canceled;
             }
@@ -1436,16 +1483,15 @@ pub(pkg) fn park_read(fd: i32, offset: i64, buf: []mut u8) -> i64 ! ReadAtErr {
         }
         var ticket = jobs.Ticket.{
             fd: fd,
-            offset: offset,
-            dst: buf.ptr,
-            len: buf.len,
+            operation: operation,
+            len: len,
             result: -1,
         };
         let ptr = &mut ticket as *mut jobs.Ticket;
         s.*.posted += 1;
         service.post(
             jobs.Job.{
-                start: jobs.read,
+                start: jobs.transfer,
                 args: ptr as *mut u8,
                 key: ptr as *u8,
                 cancel: null_bytes(),
@@ -1453,19 +1499,19 @@ pub(pkg) fn park_read(fd: i32, offset: i64, buf: []mut u8) -> i64 ! ReadAtErr {
             s.*.poll_queue,
         );
         // Only this dispatcher can collect, after park has linked the ticket.
-        park(.read_done, ptr as *u8);
+        park(.file_done, ptr as *u8);
         if canceled(task) {
             fail .canceled;
         }
         let n = ptr.*.result;
-        if n < 0 {
+        if n < 0 || n > len {
             fail .failed;
         }
         return n;
     }
 }
 
-fn collect_reads(s: *mut Sched) {
+fn collect_transfers(s: *mut Sched) {
     unsafe("the dispatcher retires each completed ticket before moving its owner back to ready") {
         let service = s.*.files orelse @unreachable();
         let full = s.*.posted == jobs.capacity;
@@ -1475,10 +1521,10 @@ fn collect_reads(s: *mut Sched) {
                 break;
             }
             s.*.posted -= 1;
-            wake(.read_done, key);
+            wake(.file_done, key);
         }
         if full && s.*.posted < jobs.capacity {
-            wake(.read_slot, null_bytes() as *u8);
+            wake(.file_slot, null_bytes() as *u8);
         }
     }
 }
@@ -1557,7 +1603,7 @@ fn schedule(task: *mut TaskRecord) {
             // itself, and must let a peer run before resuming.
             if !yielded {
                 if s.*.posted != 0 {
-                    collect_reads(s);
+                    collect_transfers(s);
                 }
                 if s.*.computing != 0 {
                     collect_cpu(s);
@@ -1632,7 +1678,7 @@ pub(pkg) fn task_yield() {
             }
         }
         if s.*.posted != 0 {
-            collect_reads(s);
+            collect_transfers(s);
         }
         if s.*.computing != 0 {
             collect_cpu(s);
@@ -1677,7 +1723,7 @@ fn wake(event: Event, key: *u8) {
                 (on == .writable
                     || on == .select_wait
                     || on == .io
-                    || on == .read_slot)
+                    || on == .file_slot)
                     && canceled(task)
             } else if on == .io {
                 // Never interpret the OS token as an address. A stale
@@ -1908,7 +1954,7 @@ fn format_custom[T: Format](writer: ?&Writer, value: &T, failed: u8) -> u8 {
     if failed != 0 {
         return failed;
     }
-    let stderr = Writer.init(2);
+    let stderr = Writer.diagnostic();
     var out = Formatter.init(writer orelse &stderr);
     value.format(&mut out);
     return out.status();
@@ -1947,21 +1993,22 @@ fn format_field(
     if failed != 0 {
         return failed;
     }
-    let stderr = Writer.init(2);
+    let stderr = Writer.diagnostic();
     return (writer orelse &stderr).render_field(value, print, width, left);
 }
 
-// Native @format and @debug pass the previous fragment's result (0 for
-// success, 1 for WriteErr.failed). Debug and error lines use .none.
+// Native printers preserve the first status across all fragments
+// (0 for success, 1 for failure, 2 for cancellation). Debug and error
+// lines use the synchronous diagnostic writer.
 fn format_bytes(writer: ?&Writer, bytes: []u8, failed: u8) -> u8 {
     if failed != 0 {
         return failed;
     }
     if let .some(out) = writer {
-        out.write_all(bytes) catch _ => { return 1; };
+        out.write_all(bytes) catch e => { return e.format_status(); };
     } else {
-        let stderr = Writer.init(2);
-        stderr.write_all(bytes) catch _ => { return 1; };
+        let stderr = Writer.diagnostic();
+        stderr.write_all(bytes) catch e => { return e.format_status(); };
     }
     return 0;
 }
@@ -2030,8 +2077,9 @@ pub(pkg) fn format_padding(writer: ?&Writer, count: i64, byte: u8) -> u8 {
     }
     var remaining = count;
     while remaining > buf.len {
-        if format_bytes(writer, &buf[..], 0) != 0 {
-            return 1;
+        let status = format_bytes(writer, &buf[..], 0);
+        if status != 0 {
+            return status;
         }
         remaining -= buf.len;
     }
@@ -2073,21 +2121,27 @@ fn format_number(
     var start: i64 = 0;
     if !left && pad > 0 {
         if zero && digits[0] == '-' {
-            if format_bytes(writer, "-", 0) != 0 {
-                return 1;
+            let sign = format_bytes(writer, "-", 0);
+            if sign != 0 {
+                return sign;
             }
             start = 1;
         }
         let fill: u8 = if zero { '0' } else { ' ' };
-        if format_padding(writer, pad, fill) != 0 {
-            return 1;
+        let padding = format_padding(writer, pad, fill);
+        if padding != 0 {
+            return padding;
         }
     }
-    if format_bytes(writer, digits[start..], 0) != 0 {
-        return 1;
+    let status = format_bytes(writer, digits[start..], 0);
+    if status != 0 {
+        return status;
     }
-    if trailing > 0 && format_padding(writer, trailing, '0') != 0 {
-        return 1;
+    if trailing > 0 {
+        let zeros = format_padding(writer, trailing, '0');
+        if zeros != 0 {
+            return zeros;
+        }
     }
     if left && pad > 0 {
         return format_padding(writer, pad, ' ');
@@ -2112,8 +2166,11 @@ fn format_slice_field(
     if conversion != 0 && pad > 0 {
         pad -= bytes.len;
     }
-    if !left && pad > 0 && format_padding(writer, pad, ' ') != 0 {
-        return 1;
+    if !left && pad > 0 {
+        let padding = format_padding(writer, pad, ' ');
+        if padding != 0 {
+            return padding;
+        }
     }
     let status = if conversion == 0 {
         format_bytes(writer, bytes, 0)
@@ -2140,8 +2197,9 @@ fn format_hex(writer: ?&Writer, bytes: []u8, upper: bool, failed: u8) -> u8 {
         buffer[n + 1] = alphabet[(byte & 15) as i64];
         n += 2;
         if n == buffer.len {
-            if format_bytes(writer, &buffer[..], 0) != 0 {
-                return 1;
+            let status = format_bytes(writer, &buffer[..], 0);
+            if status != 0 {
+                return status;
             }
             n = 0;
         }
@@ -2152,8 +2210,9 @@ fn format_hex(writer: ?&Writer, bytes: []u8, upper: bool, failed: u8) -> u8 {
 // A byte slice nested in a structural value is an escaped Ingot literal.
 // Top-level byte slice arguments still use format_bytes directly.
 fn format_quoted(writer: ?&Writer, bytes: []u8, failed: u8) -> u8 {
-    if format_bytes(writer, "\"", failed) != 0 {
-        return 1;
+    let quote = format_bytes(writer, "\"", failed);
+    if quote != 0 {
+        return quote;
     }
     let hex = "0123456789abcdef";
     var start: i64 = 0;
@@ -2162,8 +2221,9 @@ fn format_quoted(writer: ?&Writer, bytes: []u8, failed: u8) -> u8 {
         if b >= 32 && b <= 126 && b != '"' && b != '\\' {
             continue;
         }
-        if format_bytes(writer, bytes[start..i], 0) != 0 {
-            return 1;
+        let prefix = format_bytes(writer, bytes[start..i], 0);
+        if prefix != 0 {
+            return prefix;
         }
         let escaped: []u8 = match b {
             10 => "\\n",
@@ -2174,6 +2234,7 @@ fn format_quoted(writer: ?&Writer, bytes: []u8, failed: u8) -> u8 {
             34 => "\\\"",
             else => "",
         };
+        var status: u8 = 0;
         if escaped.len == 0 {
             let code = [4]u8.{
                 '\\',
@@ -2181,11 +2242,12 @@ fn format_quoted(writer: ?&Writer, bytes: []u8, failed: u8) -> u8 {
                 hex[(b >> 4) as i64],
                 hex[(b & 15) as i64],
             };
-            if format_bytes(writer, &code[..], 0) != 0 {
-                return 1;
-            }
-        } else if format_bytes(writer, escaped, 0) != 0 {
-            return 1;
+            status = format_bytes(writer, &code[..], 0);
+        } else {
+            status = format_bytes(writer, escaped, 0);
+        }
+        if status != 0 {
+            return status;
         }
         start = i + 1;
     }

@@ -21,7 +21,7 @@ for the compiler's entry points and [the scheduler](sched.md) for blocking behav
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
 | [simd](../../std/simd.ingot) and [exec](../../std/exec.ingot) | Native-width aliases and [CPU kernel executors](../impl/kernels.md) |
 | [fmt](../../std/fmt.ingot) | [Checked format strings](#standard-output-and-formatting), structural output and user-defined printers |
-| [io](../../std/io.ingot) | Synchronous streams through `Reader.read` and `Writer.write_all`, [copying](#stream-copy), [buffered line reading](#buffered-line-reading) and [buffered output](#buffered-output) |
+| [io](../../std/io.ingot) | [Task-aware streams](sched.md#file-and-stream-io), [copying](#stream-copy), [buffered line reading](#buffered-line-reading) and [buffered output](#buffered-output) |
 | [fs](fs.md) | Byte paths, linear files and directories, [shared positional reads](fs.md#positional-reads), borrowed readers, writers and entry names, isolated test roots |
 | [net](net.md) | IPv4 TCP listeners and linear streams, with nonblocking and task-aware operations |
 | [time](time.md) | Durations, monotonic instants, waitable timers and a manually stepped test clock |
@@ -65,10 +65,11 @@ the reader and initializes it for standard input. Only `std` can construct
 one. Like a writer, a reader is neither `Send` nor `Sync`.
 
 `reader.read(buf)` takes a `[]mut u8` and returns `i64 ! ReadErr`. It
-borrows the buffer only for the call and allocates nothing. An empty
-buffer returns zero immediately. Otherwise the call may block the
-runtime thread until data, EOF or an error arrives. An interrupted
-system call is retried. Other system errors produce `.failed`.
+borrows the buffer only for the call. An empty buffer returns zero
+immediately. With peers present, a read [parks the caller](sched.md#file-and-stream-io).
+Interrupted reads are retried. Other system errors produce `.failed`.
+After `.canceled`, the stream may have advanced and the buffer may
+contain an unknown number of new bytes.
 
 Use a nonempty buffer in a loop. Stop at zero and process only
 `buf[..n]` after each positive count, even when `n` is smaller than the
@@ -129,10 +130,13 @@ waiting for EOF, uses a reusable [`Str`](str.md) with the supplied allocator.
 Finish using the slice before calling `next` again or moving the reader.
 Copy the bytes if they must outlive that borrow.
 
-`LineErr.read(e)` and `LineErr.alloc(e)` leave the unfinished line available
-for retry. The next call resumes where it stopped. Reads are synchronous
-and can block the worker. Avoid interleaving reads through another handle
-to the same stream because the wrapper reads ahead.
+`LineErr.read(.failed)` and `LineErr.alloc(e)` leave the unfinished line
+available for retry. Calling `next` in an already canceled scope returns
+`.read(.canceled)` without consuming buffered input. If cancellation
+interrupts a refill, the underlying position may have advanced. Later
+calls keep returning `.read(.canceled)` to avoid joining fragments of
+different lines. Avoid interleaving reads through another handle to the
+same stream because the wrapper reads ahead.
 
 `LineReader` is linear. `deinit()` releases its storage and discards any
 unread buffered bytes. The caller still owns the underlying file and must
@@ -148,14 +152,11 @@ are local to the task and writes do not retain the input slice.
 `writer.write_all(bytes)` takes a `[]u8` and returns `void ! WriteErr`.
 On a process stream it advances past a positive short write, retries an
 interrupted call and reports `.failed` on zero progress or a system error.
-Empty input succeeds without a system call. There is no hidden buffer or
-allocation. A failure can leave a prefix on the stream, so retrying the
-whole operation can duplicate bytes.
-
-The M4 bootstrap runtime writes synchronously. A blocked write can stall
-the single runtime thread. A [timer](sched.md#timers) cannot interrupt
-a synchronous write. See [the runtime boundary](rt.md#1-core) for
-the process-wide broken-pipe policy.
+Empty input succeeds without a system call. Like reads, direct writes
+[park when there are peers](sched.md#file-and-stream-io). On `.failed`
+or `.canceled`, retrying the whole operation can duplicate bytes already
+written. See [the runtime boundary](rt.md#1-core) for the process-wide
+broken-pipe policy.
 
 The compiler checks format strings against [§35](../05-tooling.md#35-standard-library-outline).
 `@format` accepts a `&std.io.Writer` and returns `void ! std.io.WriteErr`.
@@ -239,9 +240,10 @@ same stream. `@debug` always goes directly to stderr. Flushing does not
 guarantee storage durability.
 
 If a downstream write fails, a prefix may already be visible. The buffer
-records the failure. Later calls to `write_all`, `flush` and `finish`
-return `WriteErr.failed` without sending any more bytes. This includes
-empty writes. Consume the buffer once with `finish` or `discard`. A new
+records the first error, including cancellation on a nonempty write
+before buffering. Later calls to `write_all`, `flush` and `finish` return
+that error (`.failed` or `.canceled`) without sending any more bytes. This
+includes empty writes. Consume the buffer once with `finish` or `discard`. A new
 writer cannot determine how much of a failed write reached the destination.
 
 `Writer` can now hold borrows and is a view type. A function returning a
@@ -262,11 +264,6 @@ queues and completion ports behind package-private APIs.
 **`std.sync`.** The [implementation](../../std/sync.ingot) includes
 atomics, mutex guards and bounded channels. The [synchronization design](sync.md)
 also specifies `RwLock`, `Once` and `WaitGroup`, which remain open.
-
-**`std.io`.** The synchronous standard streams, line reader and buffered
-writer are described above. Task-aware operations remain open. Parking calls need
-`rt.park`/`rt.wake`, `std.sys`, `std.mem` buffers and `std.time` for deadlines.
-They must report cancellation in a canceled scope.
 
 **`std.fs`.** [Files and directories](fs.md) use the `Fs` capability in `Env`.
 [Writable files](fs.md#writing) support exclusive creation, truncation and

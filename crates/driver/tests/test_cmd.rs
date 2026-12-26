@@ -19,6 +19,8 @@ mod ipack;
 mod isudoku;
 #[path = "test_cmd/performance.rs"]
 mod performance;
+#[path = "test_cmd/stream_io.rs"]
+mod stream_io;
 #[path = "test_cmd/task_workers.rs"]
 mod task_workers;
 
@@ -2413,6 +2415,7 @@ import std.fs;
 import std.fs.ReadAtFile;
 import std.task;
 import std.sync.Atomic;
+import std.time.Clock;
 
 fn queued(f: &ReadAtFile, finished: &Atomic[i64]) {
     var b: [1]u8 = @zero;
@@ -2430,6 +2433,11 @@ fn load(f: &ReadAtFile) {
     }
 }
 
+fn cancel_later(scope_ref: &task.Scope, clock: &Clock) {
+    clock.after_ms(2) catch _ => @panic("timer");
+    scope_ref.cancel();
+}
+
 pub fn main(env: &Env) {
     let f = env.fs.open_read_at("input") catch _ => @panic("open");
     let finished = Atomic[i64].init(0);
@@ -2439,8 +2447,13 @@ pub fn main(env: &Env) {
         // Fill all 15 remaining slots, then block 17 more callers on capacity.
         for _ in 0..32 { spawn queued(&f, &finished) in s; }
         task.yield();
-        env.clock.after_ms(2) catch _ => @panic("timer");
-        s.cancel();
+        // A stream write shares that same limit. Cancellation while waiting
+        // for a slot must return before the helper drains, without writing.
+        spawn cancel_later(s, env.clock) in s;
+        match env.stderr.write_all("unexpected write") {
+            .err(.canceled) => {}
+            else => { @panic("writer bypassed the full file pool"); }
+        }
         task.yield();
         // The 16 submitted buffers must remain lent until the worker returns.
         @assert(!fs.returned() && finished.load(.relaxed) == 17);
@@ -3176,6 +3189,7 @@ pub fn main(env: &Env) -> u8 {
     };
     match result {
         .err(.failed) => { return 7; }
+        .err(.canceled) => { @panic("unexpected cancellation"); }
         .ok(_) => { return 0; }
     }
 }
@@ -3863,7 +3877,9 @@ fn ifollow_reports_input_failures_and_cancels_the_other_worker() {
 #[test]
 fn jsonlcheck_isolates_input_and_allocation_failures_across_batches() {
     let (std, dir) = scripted_input_failures();
-    write(&dir, "good", "1\n{}");
+    // The allocation fault is process-wide. Keep the sibling allocation-free
+    // even if both reads finish together (an EOF fragment needs line storage).
+    write(&dir, "good", "1\n2\n");
     write(&dir, "read", "@\n"); // Failure after a classified record.
     write(&dir, "close", "c\n");
     write(&dir, "spill", &"!".repeat(65537));

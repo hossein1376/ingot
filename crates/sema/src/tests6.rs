@@ -1686,6 +1686,17 @@ fn foreign_functions_e1601_e1603_e1604() {
 }
 
 #[test]
+fn returned_function_pointer_carries_no_argument_loans() {
+    let d = app("copy enum Op { write: []u8 }\n\
+         type Submit = fn(Op) -> i64;\n\
+         fn available() -> ?Submit { return .none; }\n\
+         fn direct(f: fn([]u8)) -> fn([]u8) { return f; }\n\
+         fn bad() -> ?Submit from static { return .none; }\n\
+         fn view(x: Op) -> Op { return x; }\n");
+    assert_eq!(d.codes(), vec![("E1201".into(), 6), ("E1206".into(), 5)]);
+}
+
+#[test]
 fn origin_clauses_name_parameters_e1206() {
     let d = app("fn a(x: []u8) -> []u8 from x { return x; }\n\
          fn b(x: []u8) -> []u8 from y { return x; }\n\

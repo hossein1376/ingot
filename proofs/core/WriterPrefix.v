@@ -40,8 +40,9 @@ Inductive event :=
 Definition release cap (rest : list event) :=
   if cap =? 256 then rest else Release cap :: rest.
 
-(* The only pending write attempt is synchronous. A failure may already
-   have delivered some bytes, so cleanup must never repeat it. *)
+(* A drain models one complete write_all call. It may park while
+   borrowing these bytes. Error or cancellation can follow a visible
+   partial write, so cleanup must never repeat the call. *)
 Definition drain cap used (ok : bool) :=
   if 0 <? used then
     Drain cap used :: (if ok then release cap [] else Fail :: release cap [])

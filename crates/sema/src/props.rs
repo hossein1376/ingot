@@ -35,7 +35,9 @@ impl Declarations {
             seen.push(ty);
             match d.types.kind(ty).clone() {
                 TyKind::Ref(..) | TyKind::Slice(..) | TyKind::Dyn(..) | TyKind::DynFn(..) => true,
-                TyKind::Param(_) | TyKind::Projection(..) => false,
+                // A bare function pointer stores no environment. The
+                // signature describes borrows of a later invocation.
+                TyKind::FnPtr(_) | TyKind::Param(_) | TyKind::Projection(..) => false,
                 TyKind::Adt(_, _) | TyKind::Closure(..) => {
                     if d.props(ty).view == Tri::Yes {
                         return true;

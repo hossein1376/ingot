@@ -506,22 +506,27 @@ An empty buffer returns zero without consuming input. For a nonempty
 buffer, zero means EOF. A positive count `n` means the read filled
 `buf[..n]` with input bytes and left `buf[n..]` unchanged. A short read
 makes progress and the caller can read again. A failed read reports
-`ReadErr.failed`. The reader retains no borrow of `buf`.
+`ReadErr.failed`. Cancellation returns `ReadErr.canceled`. A submitted
+read may have changed the buffer and consumed input before cancellation.
+The reader retains no borrow of `buf` after return.
 
 **Standard output.** `env.stdout` and `env.stderr` are distinct, unbuffered
 `&std.io.Writer` capabilities. `writer.write_all(bytes)` takes a `[]u8` and
 returns `void ! std.io.WriteErr`. The writer accepts the exact bytes,
 including zeros, and retains no borrow of the input. For a process stream,
 success means the whole slice was written. An empty write succeeds without
-a system call. On `WriteErr.failed` a prefix may already have been written.
+a system call. On `WriteErr.failed` or `WriteErr.canceled` a prefix may
+already have been written. Both input and output use the
+[task-aware transfer rules](std/sched.md#file-and-stream-io).
 
 **Buffered output.** `std.io.BufferedWriter.init(out, scratch)` borrows
 an `&Writer` and an exclusive `[]mut u8`. Its `writer()` lends an `&Writer`
 for `write_all` and `@format`. Success on that writer can leave bytes pending.
 `flush()` delivers pending bytes through all layers. The linear buffer
 must be consumed by `finish()`, which flushes, or `discard()`, which drops
-only its pending bytes. A failed write or flush makes later writes and
-flushes on that buffer fail without replay. `finish()` consumes the buffer
+only its pending bytes. Buffering alone need not issue a transfer. A
+failed write or flush makes later writes and flushes on that buffer
+return the original error without replay. `finish()` consumes the buffer
 even on failure. See [buffered output](std/plan.md#buffered-output).
 
 **Format strings.** `@format(writer, literal, args...)` takes a

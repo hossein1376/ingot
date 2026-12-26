@@ -1,18 +1,20 @@
-(* One cooperative scheduler and a fixed mutex-protected read pool.
+(* One cooperative scheduler and a fixed mutex-protected file pool.
    The serial is a ghost invocation ID. A kernel hint carries no ID.
-   The file is a shared loan. The buffer names an exclusive region. *)
-From Stdlib Require Import List Arith Lia.
+   File handles and write sources are shared. Read destinations are exclusive. *)
+From Stdlib Require Import List Arith Lia Bool.
 Require ChannelSelect Scheduler TaskWait.
 Import ListNotations.
 
-Record call := Read {
-  serial : nat; task : nat; file : nat; buffer : nat; ticket : nat
+Inductive operation := PositionalRead | StreamRead | StreamWrite.
+Record call := Request {
+  serial : nat; task : nat; file : nat; ticket : nat;
+  op : operation; base : nat; size : nat
 }.
 Definition same (x y : call) : {x = y} + {x <> y}.
-Proof. decide equality; apply Nat.eq_dec. Defined.
+Proof. decide equality; try apply Nat.eq_dec; decide equality. Defined.
 
 (* A result denotes the exact byte count or error. A canceled caller
-   may discard the result even though pread has modified the buffer. *)
+   may discard it despite bytes already read into memory or written out. *)
 Inductive result := Bytes (n : nat) | Error.
 Inductive work := Queued | Running (helper : nat) | Done (r : result).
 Inductive phase :=
@@ -25,10 +27,24 @@ Definition table := call -> phase.
 Definition initial : table := fun _ => New.
 Definition put (s : table) i value : table := fun j => if same j i then value else s j.
 
-Inductive resource := Owner (x : nat) | Buffer (x : nat) | Ticket (x : nat)
+Inductive resource := Owner (x : nat) | Buffer (i : call) | Ticket (x : nat)
                     | Shared (task fd : nat) | Slot (n : nat) | Helper (h : nat).
-(* Two tasks may hold separate read loans on the same file. *)
-Definition borrowed i := [Owner (task i); Buffer (buffer i); Shared (task i) (file i)].
+(* Half-open intervals in a common byte address space. *)
+Definition overlaps i j :=
+  exists x, base i <= x < base i + size i /\ base j <= x < base j + size j.
+Definition conflict r q :=
+  match r, q with
+  | Buffer i, Buffer j =>
+      overlaps i j /\ (op i <> StreamWrite \/ op j <> StreamWrite)
+  | _, _ => r = q
+  end.
+Lemma symmetric r q : conflict r q -> conflict q r.
+Proof.
+  destruct r,q; cbn; try congruence.
+  intros [[x [A B]] D]. split; [exists x; auto|tauto].
+Qed.
+
+Definition borrowed i := [Owner (task i); Buffer i; Shared (task i) (file i)].
 Definition loans i := Ticket (ticket i) :: borrowed i.
 Definition holds i p :=
   match p with
@@ -39,9 +55,10 @@ Definition holds i p :=
   | Trying | Capacity => borrowed i
   end.
 Definition bounded r := match r with Slot n | Helper n => n < 16 | _ => True end.
-Definition free (s : table) r := forall i, ~ In r (holds i (s i)).
+Definition free (s : table) r :=
+  forall i q, In q (holds i (s i)) -> ~ conflict r q.
 Definition valid (s : table) := forall i r, In r (holds i (s i)) ->
-  bounded r /\ forall j, In r (holds j (s j)) -> i = j.
+  bounded r /\ forall j q, In q (holds j (s j)) -> conflict r q -> i = j.
 
 Inductive mark :=
 | Submit | Claim | Publish (r : result) | Wake (r : result)
@@ -99,15 +116,15 @@ Lemma preserves s i e u : valid s -> step s i e u -> valid u.
 Proof.
   intros V A. destruct A as [s i e p M|]; [|exact V].
   assert (K : forall r, In r (holds i p) ->
-      bounded r /\ forall j, In r (holds j (s j)) -> i = j).
+      bounded r /\ forall j q, In q (holds j (s j)) -> conflict r q -> i = j).
   { intros r R. destruct (acquired _ _ _ _ _ _ M R) as [Old|[B F]].
     - exact (V _ _ Old).
-    - split; [exact B|]. intros j L. contradiction (F j L). }
+    - split; [exact B|]. intros j q L C. contradiction (F j q L C). }
   intros x r X. unfold put in X |- *. destruct (same x i) as [->|D].
   - split; [exact (proj1 (K _ X))|]. intro y. destruct (same y i) as [->|]; auto.
     exact (proj2 (K _ X) _).
   - split; [exact (proj1 (V _ _ X))|]. intro y. destruct (same y i) as [->|].
-    + intro Y. symmetry. exact (proj2 (K _ Y) _ X).
+    + intros q Y C. symmetry. exact (proj2 (K _ Y) _ _ X (symmetric _ _ C)).
     + exact (proj2 (V _ _ X) _).
 Qed.
 
@@ -115,6 +132,22 @@ Theorem exclusive es u : trace initial es u -> valid u.
 Proof.
   assert (V : valid initial) by (intros i r; contradiction).
   revert V. generalize initial. intros s H T. induction T; eauto using preserves.
+Qed.
+
+(* Distinct live requests may overlap exactly when both lend
+   immutable source bytes. Shared sources permit arbitrary subranges. *)
+Theorem share_sources i j :
+  overlaps i j ->
+  (~ conflict (Buffer i) (Buffer j) <-> op i = StreamWrite /\ op j = StreamWrite).
+Proof. intro H. cbn. destruct (op i), (op j); intuition congruence. Qed.
+
+Theorem overlap_safe es s i j :
+  trace initial es s -> i <> j ->
+  In (Buffer i) (holds i (s i)) -> In (Buffer j) (holds j (s j)) ->
+  overlaps i j -> op i = StreamWrite /\ op j = StreamWrite.
+Proof.
+  intros T D I J O. apply (proj1 (share_sources _ _ O)).
+  intro C. exact (D (proj2 (exclusive _ _ T _ _ I) _ _ J C)).
 Qed.
 
 (* Project an arbitrary interleaving to one invocation. A phase records
@@ -188,7 +221,7 @@ Proof.
   induction P as [|i n ids slots R P IH]; [constructor|].
   inversion D as [|? ? F T]; subst. constructor; [|now apply IH].
   intro I. apply F. clear IH D T F. induction P; [contradiction|].
-  destruct I as [<-|I]; [left; symmetry; exact (proj2 (V _ _ R) _ H)|right; auto].
+  destruct I as [<-|I]; [left; symmetry; exact (proj2 (V _ _ R) _ _ H eq_refl)|right; auto].
 Qed.
 
 (* A cancellation request cannot make a posted call terminal until
@@ -210,6 +243,22 @@ Proof.
     destruct w; cbn [prefix delivered app] in E; injection E; intros; subst;
       match goal with H : _ = log i es |- _ => rewrite <- H end; cbn; auto.
   - destruct w; discriminate.
+Qed.
+
+Definition closeable (s : table) fd :=
+  forall j owner, ~ In (Shared owner fd) (holds j (s j)).
+
+Theorem retained s es u i n b w :
+  trace s es u -> s i = Posted n b w ->
+  (forall rec c, u i <> Returned rec c) ->
+  ~ closeable u (file i) /\ In (Buffer i) (holds i (u i)) /\
+  In (Ticket (ticket i)) (holds i (u i)).
+Proof.
+  intros T A R. destruct (pinned _ _ _ _ _ _ _ T A) as [L|(r & c & E & _)].
+  - split.
+    + intro C. apply (C i (task i)), L. cbn [loans borrowed In]. auto.
+    + split; apply L; cbn [loans borrowed In]; auto.
+  - contradiction (R _ _ E).
 Qed.
 
 Theorem reserved s es u i n b w :
@@ -244,7 +293,7 @@ Proof.
   split; [apply put_here|exact (put_other _ _ _)].
 Qed.
 
-(* Even an immediately completed read is durable before its caller
+(* Even an immediately completed call is durable before its caller
    reaches Park. No notification is needed to make the job collectible. *)
 Theorem early s i n h r :
   s i = Posted n false (Running h) ->
@@ -303,4 +352,93 @@ Theorem dispatch root p q wait d f test out c s i r u :
 Proof.
   intros A R O I M. split; [exact (proj1 (proj2 (wake_current _ _ _ _ A)))|].
   exact (TaskWait.wake_once _ _ _ _ _ _ _ _ _ R O I M).
+Qed.
+
+(* Writer.write_all takes one Return payload per physical attempt.
+   None denotes cancellation, even if Publish reported some bytes.
+   Synchronous attempts supply the same counts or errors directly. *)
+Definition reply := option result.
+Definition advance total pos (a : reply) :=
+  match a with
+  | Some (Bytes n) =>
+      if (0 <? n) && (n <=? total-pos) then Some (pos+n) else None
+  | _ => None
+  end.
+
+Theorem validated total pos a next :
+  advance total pos a = Some next <->
+  exists n, a = Some (Bytes n) /\ 0 < n <= total-pos /\ next = pos+n.
+Proof.
+  split.
+  - destruct a as [[n|]|]; cbn [advance]; try discriminate.
+    destruct (Nat.ltb_spec 0 n), (Nat.leb_spec n (total-pos)); try discriminate.
+    intro E. injection E as E. exists n. auto.
+  - intros [n [-> [[P B] ->]]]. cbn [advance].
+    rewrite (proj2 (Nat.ltb_lt _ _) P), (proj2 (Nat.leb_le _ _) B). reflexivity.
+Qed.
+
+Fixpoint attempts total pos (answers : list reply) : list (nat * reply) :=
+  match answers with
+  | [] => []
+  | a::rest =>
+      if pos <? total then
+        (pos,a) :: match advance total pos a with
+                   | None => []
+                   | Some next => attempts total next rest
+                   end
+      else []
+  end.
+
+(* The preceding attempts acknowledge a contiguous source prefix.
+   A failed, canceled, zero or out-of-range result is always last. *)
+Inductive prefix_of (total : nat) : nat -> list (nat * reply) -> nat -> Prop :=
+| Empty pos : prefix_of total pos [] pos
+| Extend pos n xs last :
+    0 < n <= total-pos -> prefix_of total (pos+n) xs last ->
+    prefix_of total pos ((pos,Some (Bytes n))::xs) last.
+
+Theorem write_prefix total start answers before pos a after :
+  attempts total start answers = before ++ (pos,a)::after ->
+  prefix_of total start before pos /\ pos < total /\
+  (advance total pos a = None -> after = []).
+Proof.
+  revert start before. induction answers as [|b answers IH]; intros start [|x before] E;
+    cbn [attempts app] in E; try discriminate;
+    destruct (Nat.ltb_spec start total); try discriminate; injection E as F G.
+  - subst. split; [constructor|]. split; [assumption|].
+    intro A. now rewrite A.
+  - destruct (advance total start b) as [next|] eqn:B; [|destruct before; discriminate].
+    apply validated in B as [n [-> [N ->]]]. subst x.
+    specialize (IH _ _ G) as [P R]. split; [now apply Extend|exact R].
+Qed.
+
+(* A pooled advance can only come from one matching uncanceled
+   publication and wake. Even a positive published count is ignored
+   when cancellation wins at resume. *)
+Theorem confirmed es s i a total pos next :
+  trace initial es s -> size i = total-pos -> In (Return a) (log i es) ->
+  advance total pos a = Some next ->
+  exists n, 0 < n <= size i /\ next = pos+n /\ next <= total /\
+    log i es = delivered (Bytes n) ++ [Return (Some (Bytes n))].
+Proof.
+  intros T B I A. apply validated in A as [n [-> [N E]]].
+  exists n. split; [lia|]. split; [exact E|]. split; [lia|].
+  pose proof (milestones _ _ _ i T) as P.
+  change (prefix (s i) = log i es) in P. rewrite <- P in I |- *.
+  destruct (s i) as [| | |k parked [|h|r]|r|[r|] [|]];
+    cbn [prefix delivered app In] in *; intuition congruence.
+Qed.
+
+(* A short physical write can be visible while its count is suppressed
+   by cancellation. The caller cannot retry the same suffix. *)
+Theorem canceled_write es s i n total answers before pos a after :
+  trace initial es s -> s i = Returned (Some (Bytes n)) true ->
+  In (Return a) (log i es) ->
+  attempts total 0 answers = before ++ (pos,a)::after ->
+  prefix_of total 0 before pos /\ a = None /\ after = [].
+Proof.
+  intros T U I E. rewrite (terminal _ _ _ _ _ T U) in I.
+  assert (a = None) by (cbn in I; intuition congruence). subst a.
+  destruct (write_prefix _ _ _ _ _ _ _ E) as [P [_ F]].
+  auto.
 Qed.

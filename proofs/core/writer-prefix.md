@@ -27,7 +27,12 @@ The model assumes fresh, disjoint, zero-filled VM storage on success,
 no retained mapping on rejection, and successful unmapping of valid
 ranges. A mapping at address zero is rejected and unmapped immediately
 inside the VM request, before any transfer to the field.
-The writer has exclusive access to the field while updating it.
-Copies respect slice bounds and downstream calls borrow bytes only
-until return. The proof abstracts over the VM wrapper, pointer validity,
-short writes inside the downstream writer and compiler lowering.
+The field and any downstream scratch stay private to the owning task.
+The proof assumes non-reentrant writer calls, stable parked stacks
+and copies that respect slice bounds. A drain represents one complete
+`write_all` call, which can park repeatedly. The
+[file pool proof](scheduler.md#file-reads-and-writes) keeps each posted
+source loan through collection and resumption. The field retains its
+mapping across the whole call. Cancellation follows the failure path
+even after a visible short write. The proof abstracts over the VM
+wrapper, pointer validity and compiler lowering.

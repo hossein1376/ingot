@@ -129,8 +129,9 @@ Scope cleanup waits for canceled workers before releasing the channel.
 
 Live storage scales with the batch width and the largest line and parse
 tree in each active file. Each task has a [guarded stack](../../docs/std/sched.md#task-stacks).
-The scheduler uses one OS thread. A blocking file operation or a very long
-record can delay the other tasks.
+One dispatcher runs the parsing tasks. [I/O helpers](../../docs/std/sched.md#file-and-stream-io)
+can read while another task parses. Opening a file or parsing a very long
+record can still delay other tasks.
 
 Run the [library tests](tests.ingot) with a fixed scheduling seed to
 repeat a run in either compiler mode.

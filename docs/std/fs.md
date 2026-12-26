@@ -70,7 +70,9 @@ fails with `.failed`. A borrowed reader cannot outlive the file or be used
 after close.
 
 The [macOS implementation](../../std/sys/macos.ingot) retries interrupted
-opens and reads. Both are synchronous and can block the single worker.
+opens and reads. Open runs on the calling worker. Reads with other tasks
+present [park the caller](sched.md#file-and-stream-io). A `.canceled`
+result can leave the position advanced and a prefix of the buffer changed.
 See the [native test client](../../crates/driver/tests/data/fs_read/main.ingot)
 for a complete read loop.
 
@@ -109,7 +111,7 @@ cursor stays task-local.
   If a caller promised a specific byte count, early EOF is truncation.
 
 `read_at` returns `i64 ! std.fs.ReadAtErr`. It can fail with `.failed`
-or `.canceled`. On macOS, [I/O workers](sched.md#positional-file-reads)
+or `.canceled`. On macOS, [I/O workers](sched.md#file-and-stream-io)
 run `pread` and retry interruptions. If the queue fills, the calling task
 parks until there is space or its scope is canceled.
 
@@ -174,7 +176,9 @@ fn save(fs: &Fs, path: []u8, bytes: []u8) -> void ! SaveErr {
 `close` consumes the handle even on error. A failed write can leave a
 prefix in the file. A single `write_all` may issue several OS writes and
 can interleave with another appender. Closing provides no durability
-guarantee. File operations are synchronous on the calling worker.
+guarantee. [Task-aware writes](sched.md#file-and-stream-io) can report
+`.canceled` after writing some or all of the bytes. Opening, truncating
+and closing a file still run on the calling worker.
 
 ### Checking for the same file
 

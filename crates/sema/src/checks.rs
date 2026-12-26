@@ -439,6 +439,7 @@ impl Cx<'_, '_> {
             match cx.d.types.kind(t) {
                 TyKind::Param(_) | TyKind::Projection(..) => true,
                 TyKind::Ref(..) | TyKind::Slice(..) => true,
+                TyKind::FnPtr(_) => false,
                 _ => {
                     cx.d.types
                         .children(t)

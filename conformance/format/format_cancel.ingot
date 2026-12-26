@@ -1,0 +1,52 @@
+//! expect: run
+//! stderr: diagnostic 7
+//! stderr: resumed
+//! section: 22, 35
+
+import std.Env;
+import std.fmt.Formatter;
+import std.io.WriteErr;
+import std.sync.Atomic;
+
+static visits: Atomic[i64] = Atomic[i64].init(0);
+
+copy struct Label {
+    number: i64,
+}
+
+impl Format for Label {
+    fn format(self: &Label, out: &mut Formatter) {
+        _ = visits.add(1, .relaxed);
+        @format(out, "{:04}", self.number);
+        out.write("!");
+    }
+}
+
+pub fn main(env: &Env) -> void ! WriteErr {
+    let label = Label.{ number: 7 };
+    scope s {
+        s.cancel();
+        // A canceled fragment stops the whole operation before the
+        // next custom printer, including through a nested Formatter.
+        match @format(env.stderr, "{} {}", label, label) {
+            .err(.canceled) => {}
+            else => { @panic("lost nested cancellation"); }
+        }
+        @assert(visits.load(.relaxed) == 1);
+        match @format(env.stderr, "{:>10}", label) {
+            .err(.canceled) => {}
+            else => { @panic("lost padding cancellation"); }
+        }
+        match @format(env.stderr, "{:>1}", label) {
+            .err(.canceled) => {}
+            else => { @panic("lost field cancellation"); }
+        }
+        match @format(env.stderr, "{}{}", (1, true), label) {
+            .err(.canceled) => {}
+            else => { @panic("lost structural cancellation"); }
+        }
+        @assert(visits.load(.relaxed) == 3);
+        @debug("diagnostic {}\n", 7);
+    }
+    try @format(env.stderr, "resumed\n");
+}

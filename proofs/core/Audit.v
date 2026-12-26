@@ -1115,12 +1115,18 @@ Print Assumptions Kqueue.closed.
 Require Pread.
 Check Pread.exclusive.
 Print Assumptions Pread.exclusive.
+Check Pread.share_sources.
+Print Assumptions Pread.share_sources.
+Check Pread.overlap_safe.
+Print Assumptions Pread.overlap_safe.
 Check Pread.capacity.
 Print Assumptions Pread.capacity.
 Check Pread.reserved.
 Print Assumptions Pread.reserved.
 Check Pread.pinned.
 Print Assumptions Pread.pinned.
+Check Pread.retained.
+Print Assumptions Pread.retained.
 Check Pread.early.
 Print Assumptions Pread.early.
 Check Pread.durable.
@@ -1135,6 +1141,14 @@ Check Pread.terminal.
 Print Assumptions Pread.terminal.
 Check Pread.retired.
 Print Assumptions Pread.retired.
+Check Pread.validated.
+Print Assumptions Pread.validated.
+Check Pread.write_prefix.
+Print Assumptions Pread.write_prefix.
+Check Pread.confirmed.
+Print Assumptions Pread.confirmed.
+Check Pread.canceled_write.
+Print Assumptions Pread.canceled_write.
 
 (* Exclusive spawn route, scope accounting and dispatcher retirement. *)
 Require SpawnPool.

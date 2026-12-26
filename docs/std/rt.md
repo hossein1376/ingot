@@ -21,7 +21,7 @@ that never blocks or spawns does not link the scheduler:
 | sched | scope, task, park/wake, select, `par for` | a `scope`, `spawn`, `par for`, `select`, or a blocking std call is reachable |
 | compute workers | [synchronous batches](#41-parallel-kernel-workers) | a call to `kernel_chunks` or `par_for_pool` is reachable |
 | spawn workers | [asynchronous compute tasks](sched.md#spawn-workers) | an eligible `spawn` is reachable |
-| I/O workers | [positional reads](sched.md#positional-file-reads) | a task-aware `ReadAtFile.read_at` is reachable |
+| I/O workers | [file and stream transfers](sched.md#file-and-stream-io) | `ReadAtFile.read_at` is reachable or the program uses both the scheduler and stream transfers |
 | test | `test_start` or `bench_start`, the manual clock | `ingot test` or `ingot bench` |
 | os | the `extern` declarations of the three systems | the group that uses it |
 
@@ -123,7 +123,8 @@ immediately, while `write_all` continues with the unwritten suffix.
 Before calling user code the runtime ignores `SIGPIPE`
 so a broken pipe produces a write error and the application can clean up.
 This disposition affects the whole process, including tests and foreign
-code. The bootstrap runtime performs synchronous writes.
+code. Diagnostic output bypasses cancellation and writes directly to
+standard error, even when a task-aware stream would park.
 
 The compiler lowers [supported formats](plan.md#standard-output-and-formatting)
 to private helpers in [`std.sys.rt`](../../std/sys/rt.ingot). It evaluates
@@ -150,8 +151,9 @@ width twice, stopping as soon as no padding is needed. This avoids
 overflow from doubling the length of a large input.
 
 The optional writer is present for `@format`. Debug output and error
-lines use standard error. Status 0 means success and 1 means
-`WriteErr.failed`. A failed fragment stops its structural printer, including
+lines use standard error. Status 0 means success, 1 means
+`WriteErr.failed` and 2 means `WriteErr.canceled`. A failed fragment stops
+its structural printer, including
 any element loop. Later fragments of the same operation receive the
 failure status and skip both writes and custom printers.
 
@@ -189,8 +191,9 @@ The same `?&Writer` calling convention also handles [buffered output](plan.md#bu
 Each fragment goes through `Writer.write_all`. A buffered writer borrows
 its downstream writer and its scratch slice. A private `Cell[i64]` holds
 the pending length or a negative failure marker. Only the current task
-can use the writer. Submitting bytes runs synchronously without yielding
-or calling user code. Downstream borrows point to previously constructed
+can use the writer. Submitting bytes can park during a downstream write.
+The suspended task retains exclusive access to its scratch and count.
+Downstream borrows point to previously constructed
 writers, and scratch is never lent back to clients. These constraints
 allow the implementation to mutate the count and the exclusively held
 bytes through a shared `&Writer`.
@@ -332,7 +335,10 @@ compiler bug, not a user-visible condition.
 
 On M4 the compiler selects `start_tasks` for a reachable `park_channel`,
 `park_io`, `park_read`, `task_yield` or `run_select`
-even in a program without a `scope`. Lowering a runtime function value
+even in a program without a `scope`. Its final argument is an optional
+stream routing function. The compiler supplies it if stream operations
+are reachable, including through generated printers. A stream operation
+alone does not require scheduler startup. Lowering a runtime function value
 also queues its body. This covers both the assembly switch's `run_task`
 entry and the OS stack-fault callback. A mutex-only program can reach the switch through its contention
 path. The driver resolves assembly paths against the standard library

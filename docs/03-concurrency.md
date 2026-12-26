@@ -340,6 +340,9 @@ operation that is not chosen is simply dropped (E1410 otherwise).
 * Cancellation is cooperative and is delivered as an error value. In a canceled scope
   these operations fail with their module's `.canceled` error instead of blocking: I/O,
   `Chan.send` and `Chan.recv`, and timers, on their own or as a `select` arm.
+  A [file or stream transfer](std/sched.md#file-and-stream-io) already
+  submitted to the OS must finish before its caller can release the buffer
+  or close the file. Cancellation does not undo transferred bytes.
   CPU-bound code polls `task.canceled()`.
 * `Mutex.lock`, `Task.wait`, `Task.join` and the wait at the end of a scope do not observe
   cancellation. Each waits for something that is itself bound to finish.

@@ -9,18 +9,20 @@ import std.sync.Atomic;
 /// and observes the first failure, including in a nested @format.
 pub struct Formatter {
     writer: &Writer,
-    failed: bool,
+    failure: u8,
 }
 
 impl Formatter {
     pub(pkg) fn init(writer: &Writer) -> Formatter from writer {
-        return Formatter.{ writer: writer, failed: false };
+        return Formatter.{ writer: writer, failure: 0 };
     }
 
     /// Write bytes verbatim. A failed operation ignores further writes.
     pub fn write(self: &mut Formatter, bytes: []u8) {
-        if !self.failed {
-            self.writer.write_all(bytes) catch _ => { self.failed = true; };
+        if self.failure == 0 {
+            self.writer.write_all(bytes) catch e => {
+                self.failure = e.format_status();
+            };
         }
     }
 
@@ -29,12 +31,12 @@ impl Formatter {
     }
 
     pub(pkg) fn status(self: &Formatter) -> u8 {
-        return if self.failed { 1 } else { 0 };
+        return self.failure;
     }
 
     pub(pkg) fn record(self: &mut Formatter, failed: u8) {
-        if failed != 0 {
-            self.failed = true;
+        if self.failure == 0 {
+            self.failure = failed;
         }
     }
 }

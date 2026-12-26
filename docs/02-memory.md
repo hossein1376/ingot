@@ -453,8 +453,16 @@ unsafe("ptr came from alloc(len) above and len bytes were initialized by read()"
   * A pointer made from a borrow of a place, by `as`, by `.ptr`, or through any chain of
     casts and `@offset`, may be used only until the place is next used in any other
     way: read, written, borrowed or moved, by its name or through another borrow, or
-    its storage ends. After that, every access through the pointer is undefined. Make
-    a new pointer.
+    its storage ends. Except for the shared reads below, later access through
+    that pointer is undefined. Make a new pointer.
+  * There is a narrow exception for a synchronous call that reads bytes through
+    a `*u8` made from a shared `[]u8`. If the original shared loan is kept live
+    independently for the entire call, other shared reads and shared reborrows
+    of those bytes do not invalidate those reads. The callee cannot retain the
+    pointer after returning. This grants no permission to write, access a
+    `Cell`, or extend the loan by keeping the pointer. For example, an
+    [I/O helper](std/sched.md#file-and-stream-io) holds the shared slice until
+    the OS write returns. Another task can read the same bytes meanwhile.
   * Memory that came from an allocator or from the operating system is not a place. A
     pointer to it is bound only by the first two rules, for the borrows made of it with
     `@borrow_from_raw` and `@slice_from_raw`.

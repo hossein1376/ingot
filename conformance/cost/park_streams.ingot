@@ -1,0 +1,28 @@
+//! expect: cost
+//! section: 23, 31, 35
+
+import std.fmt.Formatter;
+import std.fs.File;
+import std.io.ReadErr;
+import std.io.WriteErr;
+import std.io.Writer;
+
+fn input(file: &File, buf: []mut u8) -> i64 ! ReadErr {
+    _ = file.reader();
+    _ = try file.read(buf); //~ park_point
+    return try file.reader().read(buf); //~ park_point
+}
+
+fn nested(out: &mut Formatter) {
+    out.write("start"); //~ park_point
+    @format(out, "end"); //~ park_point
+}
+
+fn output(w: &Writer) -> void ! WriteErr {
+    @debug("direct");
+    try @format(w, "stream"); //~ park_point
+}
+
+fn caller(w: &Writer) {
+    output(w) catch _ => {}; //~ park_point
+}

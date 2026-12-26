@@ -241,7 +241,8 @@ fn capability_constructors_are_package_private() {
                 match (owner, f.name.as_str()) {
                     (Some("Reader" | "Writer"), "init" | "close")
                     | (Some("Reader"), "from_fd")
-                    | (Some("Writer"), "truncate_regular") => internal,
+                    | (Some("Writer"), "diagnostic" | "truncate_regular" | "render_field")
+                    | (Some("WriteErr"), "format_status") => internal,
                     (None, "copy")
                     | (Some("Reader"), "read" | "regular_file")
                     | (Some("Writer"), "write_all" | "same_file" | "is_regular_file")

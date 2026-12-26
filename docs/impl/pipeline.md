@@ -403,7 +403,7 @@ equal index values or equal lengths of two selected slices. The
 both restrictions.
 
 A rule-6 check dies with the facts about its operands. A raw pointer made from a
-borrow cannot change a local behind the analysis: its use ends at the local's next
+borrow cannot change a local behind the analysis: its write access ends at the local's next
 direct use (02-memory section 15), and every fact is made by such a use. Facts come
 from:
 
@@ -754,6 +754,9 @@ to the runtime's design document (`docs/std/rt.md`). The compiler needs:
 A program that uses none of the concurrency entry points must not link the scheduler.
 
 The entries that **may park** the current task, for the `park_point` cost item (05 §31):
+[file and stream transfers](../std/sched.md#file-and-stream-io)
+(`Reader.read`, `LineReader.next`, `File.read`, `ReadAtFile.read_at`, `io.copy`,
+`Writer.write_all`, `BufferedWriter.flush` and `finish`), `Formatter.write`, `@format`,
 [TCP connect, accept, read and write](../std/net.md#task-aware-operations),
 scope wait, handle join, select (and so a direct call of a `waitable fn`), park, and
 split-and-run (`par for` and a `dispatch` on `exec.par`, whose task waits for chunks

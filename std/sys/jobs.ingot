@@ -1,4 +1,4 @@
-// Bounded positional reads and eligible compute tasks use independent
+// Bounded I/O operations and eligible compute tasks use independent
 // instances of this pool. Only the dispatcher accesses scheduler state.
 // Each job moves from pending to a worker, then to completed and
 // finally back to the dispatcher for retirement.
@@ -7,10 +7,17 @@ import std.sys.macos;
 
 pub(pkg) const capacity: i64 = 16;
 
+// The write source stays a shared slice. The exclusive destinations and
+// descriptor belong to the submitting task until dispatcher collection.
+pub(pkg) copy enum Transfer {
+    pread: (*mut u8, i64),
+    read: *mut u8,
+    write: []u8,
+}
+
 pub(pkg) struct Ticket {
     pub fd: i32,
-    pub offset: i64,
-    pub dst: *mut u8,
+    pub operation: Transfer,
     pub len: i64,
     pub result: i64,
 }
@@ -21,7 +28,7 @@ pub(pkg) copy struct Job {
     pub start: fn(*mut u8),
     pub args: *mut u8,
     pub key: *u8,
-    /// A pointer to the task's stable atomic flag for CPU jobs, null for reads.
+    /// A pointer to the task's stable atomic flag for CPU jobs, null for I/O.
     pub cancel: *mut u8,
 }
 
@@ -50,10 +57,18 @@ pub(pkg) fn worker_canceled() -> ?bool {
     }
 }
 
-pub(pkg) fn read(args: *mut u8) {
+// One logical transfer per job. The OS wrappers cap the count and retry
+// EINTR. Only the caller can advance to a suffix after a short write.
+pub(pkg) fn transfer(args: *mut u8) {
     let t = args as *mut Ticket;
-    unsafe("the parked reader exclusively lends its ticket and buffer until dispatcher collection") {
-        t.*.result = macos.os_pread_raw(t.*.fd, t.*.offset, t.*.dst, t.*.len);
+    unsafe("the parked caller lends its live ticket and descriptor plus an exclusive read destination or shared write source of len bytes until collection") {
+        let fd = t.*.fd;
+        let len = t.*.len;
+        t.*.result = match t.*.operation {
+            .pread(pair) => macos.os_pread_raw(fd, pair.1, pair.0, len),
+            .read(dst) => macos.os_read_bytes(fd, @slice_from_raw(dst, len)),
+            .write(src) => macos.os_write_bytes(fd, src),
+        };
     }
 }
 

@@ -318,6 +318,15 @@ fn park_path(q: &str) -> bool {
         "std.sys.rt.park"
             | "std.sys.rt.park_io"
             | "std.sys.rt.park_read"
+            | "std.sys.rt.park_transfer"
+            | "std.io.Reader.read"
+            | "std.io.LineReader.next"
+            | "std.io.copy"
+            | "std.fmt.Formatter.write"
+            | "std.io.Writer.write_all"
+            | "std.io.BufferedWriter.flush"
+            | "std.io.BufferedWriter.finish"
+            | "std.fs.File.read"
             | "std.fs.ReadAtFile.read_at"
             | "std.net.Net.connect"
             | "std.net.TcpListener.accept"
@@ -360,10 +369,15 @@ pub fn instance_call_costs(
         }
     }
     for i in &instances.instances {
-        if cfg_for_key(cfgs, &i.key)
-            .is_some_and(|(_, cfg)| cfg_has_park(decls, sema, cfg, &i.key.subst))
-        {
+        let Some((id, cfg)) = cfg_for_key(cfgs, &i.key) else {
+            continue;
+        };
+        if cfg_has_park(decls, sema, cfg, &i.key.subst) {
             direct.insert(i.key.clone());
+        }
+        for span in cfg.stream_formats() {
+            direct.insert(i.key.clone());
+            items.push(item(id, cfg, CostKind::ParkPoint, span));
         }
     }
     let mut park = direct;
@@ -609,7 +623,15 @@ mod tests {
         assert!(!park_path("std.net.TcpListener.try_accept"));
         assert!(!park_path("std.net.TcpStream.try_read"));
         assert!(!park_path("std.net.TcpStream.try_write"));
-        assert!(!park_path("std.io.Reader.read"));
+        assert!(park_path("std.io.Reader.read"));
+        assert!(park_path("std.io.Writer.write_all"));
+        assert!(park_path("std.io.BufferedWriter.finish"));
+        assert!(park_path("std.io.BufferedWriter.flush"));
+        assert!(park_path("std.io.LineReader.next"));
+        assert!(park_path("std.io.copy"));
+        assert!(park_path("std.fs.File.read"));
+        assert!(!park_path("std.fs.File.reader"));
+        assert!(!park_path("std.io.BufferedWriter.discard"));
         assert!(!park_path("std.sync.Mutex.lock"));
     }
 }

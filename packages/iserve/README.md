@@ -35,7 +35,7 @@ or authentication. Anyone who can connect can read the selected file.
 
 Numeric limits must be positive. Choose at most one of `--connections`
 and `--duration-ms`. A connection counts even if its request fails.
-For pooled reads, [`INGOT_IO_WORKERS`](../../docs/std/sched.md#positional-file-reads)
+For pooled reads, [`INGOT_IO_WORKERS`](../../docs/std/sched.md#file-and-stream-io)
 sets the number of I/O helpers independently of the client limit.
 Use 1 through 16 helpers. The default is 4. An invalid setting makes
 the first pooled read fail, which can truncate a response after the
@@ -68,7 +68,7 @@ Backpressure therefore bounds the amount of file data held per client.
 Each transfer uses a 64 KiB payload buffer regardless of the file size.
 
 A timeout cancels the session and waits for its task to finish. The
-[pool](../../docs/std/sched.md#positional-file-reads) lets other clients
+[pool](../../docs/std/sched.md#file-and-stream-io) lets other clients
 and timers run during a read. A submitted read must finish before the
 session can release its buffer. A synchronous read can delay the entire
 scheduler. Deadlines are cooperative.

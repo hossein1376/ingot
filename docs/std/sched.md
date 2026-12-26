@@ -37,8 +37,6 @@ workers](rt.md#indexed-worker-batches). Other `par for` loops and
 * If no task can run and no real deadline, socket readiness or
   outstanding file or CPU job can wake one, T13 reports the waiting tasks
   and their reasons.
-  Standard streams still use synchronous
-  I/O, which can block the entire worker.
 
 ## Task stacks
 
@@ -188,21 +186,38 @@ before resuming the task. A wake retries the operation in task context.
 The [Rocq model](../../proofs/core/scheduler.md#one-shot-io-registrations)
 checks registration ownership and stale notifications after reuse.
 
-## Positional file reads
+## File and stream I/O
 
-[`ReadAtFile.read_at`](fs.md#positional-reads) parks only the caller.
-The scheduler starts a separate [file pool](../../std/sys/jobs.ingot)
-on first use. Set `INGOT_IO_WORKERS` to a decimal integer from 1 through
-16. The default is 4. An invalid setting or failure to create the pool
-returns `.failed`. Computation workers have a separate configuration.
+[`Reader.read`](plan.md#standard-input) and [`Writer.write_all`](plan.md#standard-output-and-formatting)
+use the [file pool](../../std/sys/jobs.ingot) when another task is ready,
+parked or running on a CPU helper. This covers standard streams, sequential
+files, buffered refills and drains, and `@format` output. With no current
+task or no peers, the caller performs the transfer directly.
+[`ReadAtFile.read_at`](fs.md#positional-reads) always uses the pool for
+nonempty reads. `read_at_sync`, opening and closing descriptors, metadata
+queries, truncation and directory traversal can block the dispatcher.
 
-At most 16 reads can be outstanding across the pending queue, running
-helpers and completion queue. A task waiting for capacity owns no
-slot and can stop immediately on cancellation. After submission, its
-stack ticket, borrowed file and exclusive destination stay live through
-collection. A helper takes a pending ticket under a mutex, runs the
-read outside the mutex and publishes completion under the mutex.
-Helpers never manipulate task queues.
+The first pooled transfer starts the helpers. Set `INGOT_IO_WORKERS` to
+a decimal integer from 1 through 16. The default is 4. An invalid setting
+or failure to start the pool returns `.failed` for pooled operations.
+All helpers can be blocked at once. Avoid depending on another queued
+transfer to unblock one of them. CPU workers have a separate pool.
+
+At most 16 transfers share the pending queue, running helpers and
+completion queue. A task waiting for capacity holds no permit and can
+cancel immediately. After submission, the task keeps its stack ticket,
+descriptor and buffer live until the dispatcher collects completion.
+Reads require exclusive access to their destination. Writes may share
+immutable source bytes. A helper takes a ticket under a mutex, makes the
+system call outside the mutex and publishes the result under the mutex.
+Only the dispatcher touches task queues.
+
+Cancellation cannot interrupt a submitted call. The resumed task checks
+cancellation before accepting the count. A canceled read can modify the
+buffer and advance the file position. A canceled write can leave visible
+output. A positive short read returns immediately. A short write submits
+only the remaining suffix, and zero progress fails. The runtime retries
+interrupted calls that transferred no bytes.
 
 A notification only prompts the dispatcher to check the completion
 queue. The queue retains a result even if the worker finished before
@@ -213,14 +228,14 @@ the helpers before releasing their storage.
 
 On macOS the first completion in an empty queue triggers an
 `EVFILT_USER` event with token zero. Socket events use nonzero tokens.
-While reads are outstanding, the dispatcher checks the queue before
+While transfers are outstanding, the dispatcher checks the queue before
 sleeping and limits each sleep to 50 ms, or less for an earlier
 timer. This also covers lost hints. After a failed trigger or a broken
 queue, the next submission retries registration.
-The [Rocq model](../../proofs/core/scheduler.md#positional-file-reads)
-checks the permit bound, ticket and loan lifetimes and the single
-wake for each completed call. Progress depends on eventual completion
-of the OS read and scheduling of the caller.
+The [Rocq model](../../proofs/core/scheduler.md#file-reads-and-writes)
+checks the permit bound, ticket and loan lifetimes, the single wake for
+each completed call and how writes advance over a prefix. Progress
+depends on eventual completion of the call and scheduling of the caller.
 
 ## Spawn workers
 
@@ -235,7 +250,7 @@ spawn freezes the setting.
 
 The dispatcher links one record into the scope and increments the
 active count once. There are 16 CPU credits, separate from the
-[read credits](#positional-file-reads). If the service cannot start,
+[I/O permits](#file-and-stream-io). If the service cannot start,
 or all credits are in use, the dispatcher queues this task locally.
 It makes that choice before posting. No posted task runs a second time
 on the dispatcher. No task switches stacks or migrates to another CPU

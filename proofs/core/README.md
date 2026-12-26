@@ -44,8 +44,9 @@ The [task wait proof](scheduler.md#waiting-for-task-completion) checks
 completion notifications, losing arms and result ownership through join.
 The [kqueue proof](scheduler.md#one-shot-io-registrations) checks
 I/O ticket retirement and rejects stale events after descriptor or task reuse.
-The [positional read proof](scheduler.md#positional-file-reads) checks
-borrowed buffers, completion before parking and cancellation after submission.
+The [file I/O proof](scheduler.md#file-reads-and-writes) checks shared
+write sources, exclusive read destinations, partial writes and cancellation
+across a bounded service.
 The [spawn proof](scheduler.md#spawn-workers) checks route selection,
 scope counts, worker publication and result ownership through reuse.
 The [worker cancellation proof](scheduler.md#worker-cancellation) checks

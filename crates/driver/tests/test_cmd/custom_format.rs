@@ -234,8 +234,8 @@ pub fn main(env: &Env) -> u8 ! Never {
         @format(env.stdout, "prefix{}", Never.{})
     };
     match result {
-        .ok(_) => { @panic("lost the first error"); }
         .err(.failed) => {}
+        else => { @panic("lost the first error"); }
     }
     @assert(visits.load(.relaxed) == if env.args.len == 1 { 1 } else { 0 });
     @format(env.stdout, "+") catch _ => { @panic("new call failed"); };
@@ -326,13 +326,13 @@ impl Format for Chunks {
 pub fn main(env: &Env) -> void ! WriteErr {
     let x = Chunks.{};
     match @format(env.stdout, "{:>20000}{}", x, x) {
-        .ok(_) => { @panic("expected mapping failure"); }
         .err(.failed) => {}
+        else => { @panic("expected mapping failure"); }
     }
     @assert(pending() == 0 && visits.load(.relaxed) == 1);
     match @format(env.stdout, "{:>4097}{}", x, x) {
-        .ok(_) => { @panic("expected write failure"); }
         .err(.failed) => {}
+        else => { @panic("expected write failure"); }
     }
     @assert(pending() == 0 && visits.load(.relaxed) == 2);
     try @format(env.stdout, "|{:>20000}|{:>4097}|", x, x);

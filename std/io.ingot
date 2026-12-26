@@ -1,4 +1,4 @@
-// std.io (spec section 35) provides synchronous streams for Env and File.
+// std.io (spec section 35) provides task-local streams for Env and File.
 
 import std.mem;
 import std.mem.AllocErr;
@@ -15,9 +15,11 @@ import std.sys.macos.os_truncate_regular;
 import std.sys.macos.os_unmap;
 import std.sys.macos.os_write_bytes;
 import std.sys.rt.format_padding;
+import std.sys.rt.stream_route;
 
 pub copy enum ReadErr {
     failed,
+    canceled,
 }
 
 /// Identity of an open regular file. Compare only while the source
@@ -55,12 +57,24 @@ impl Reader {
     }
 
     /// Read into the start of buf. A positive count can be short. Zero
-    /// means EOF or an empty buffer. Does not buffer or allocate.
+    /// means EOF or an empty buffer. A canceled submitted read may
+    /// have advanced the stream and changed the destination prefix.
     pub fn read(self: &Reader, buf: []mut u8) -> i64 ! ReadErr {
         if buf.len == 0 {
             return 0;
         }
-        let n = os_read_bytes(self.fd, buf);
+        let route = stream_route() catch _ => { fail .canceled; };
+        var n: i64 = 0;
+        if let .some(submit) = route {
+            n = submit(self.fd, .read(buf.ptr), buf.len) catch e => {
+                if e == .canceled {
+                    fail .canceled;
+                }
+                fail .failed;
+            };
+        } else {
+            n = os_read_bytes(self.fd, buf);
+        }
         if n < 0 || n > buf.len {
             fail .failed;
         }
@@ -106,8 +120,11 @@ impl[A: Allocator] LineReader[A] {
 
     /// Strip LF only. A blank line is .some(""), EOF is .none. The last
     /// nonempty line needs no LF. Borrow the bytes until the next mutable
-    /// use. After a read or allocation error, retry resumes the same line.
+    /// use. Retry after allocation or ordinary read failure resumes the
+    /// line. A canceled refill can consume bytes, so it ends this reader.
     pub fn next(self: &mut LineReader[A]) -> ?[]u8 ! LineErr from self {
+        // A pre-canceled call consumes no buffered input and can be retried.
+        _ = stream_route() catch _ => { fail .read(.canceled); };
         let input = self.input;
         let read = fn [input](dst: []mut u8) -> i64 ! ReadErr {
             return try input.read(dst);
@@ -119,6 +136,9 @@ impl[A: Allocator] LineReader[A] {
         self: &mut LineReader[A],
         read: F,
     ) -> ?[]u8 ! LineErr from self {
+        if self.end < 0 {
+            fail .read(.canceled);
+        }
         if self.eof {
             return .none;
         }
@@ -130,7 +150,13 @@ impl[A: Allocator] LineReader[A] {
         }
         loop {
             if self.at == self.end {
-                self.end = try read(&mut self.buf[..]);
+                self.end = read(&mut self.buf[..]) catch e => {
+                    if e == .canceled {
+                        // Do not join a partial line to an unknown suffix.
+                        self.end = -1;
+                    }
+                    fail .read(e);
+                };
                 self.at = 0;
                 if self.end == 0 {
                     self.eof = true;
@@ -170,6 +196,7 @@ impl[A: Allocator] LineReader[A] {
 /// have reached the destination.
 pub copy enum WriteErr {
     failed,
+    canceled,
 }
 
 /// A task-local output stream. The runtime owns the process descriptors.
@@ -182,6 +209,7 @@ pub struct Writer {
 
 enum Destination {
     direct,
+    diagnostic,
     buffered: Buffer,
     field: FieldSink,
 }
@@ -195,6 +223,12 @@ struct FieldSink {
 impl Writer {
     pub(pkg) fn init(fd: i32) -> Writer from static {
         return Writer.{ fd: fd, destination: .direct, not_send: [0]*u8.{} };
+    }
+
+    // @debug and runtime error lines must work in a canceled scope
+    // without parking or depending on the file pool.
+    pub(pkg) fn diagnostic() -> Writer from static {
+        return Writer.{ fd: 2, destination: .diagnostic, not_send: [0]*u8.{} };
     }
 
     /// Only for the owned descriptor in a WriteFile.
@@ -211,7 +245,7 @@ impl Writer {
         match &self.destination {
             .buffered(buf) => { return try buf.out.is_regular_file(); }
             .field(sink) => { return try sink.out.is_regular_file(); }
-            .direct => {}
+            .direct | .diagnostic => {}
         }
         let id = os_regular_file(self.fd) catch _ => { fail .failed; };
         if let .some(_) = id {
@@ -226,7 +260,7 @@ impl Writer {
         match &self.destination {
             .buffered(buf) => { return try buf.out.same_file(source); }
             .field(sink) => { return try sink.out.same_file(source); }
-            .direct => {}
+            .direct | .diagnostic => {}
         }
         let src = source orelse { return false; };
         let id = os_regular_file(self.fd) catch _ => { fail .failed; };
@@ -234,7 +268,7 @@ impl Writer {
         return src.device == device && src.inode == inode;
     }
 
-    /// Accept all bytes. Process streams retry short writes synchronously.
+    /// Accept all bytes. Cancellation can leave a written prefix.
     /// A buffered stream may retain a pending suffix.
     pub fn write_all(self: &Writer, bytes: []u8) -> void ! WriteErr {
         try self.submit(bytes, false);
@@ -259,14 +293,19 @@ impl Writer {
         let status = print(.some(&stream), value, 0);
         var field = state.into_inner();
         defer { field.release(); }
-        if status != 0 || field.failed {
+        if status != 0 {
+            return status;
+        }
+        if field.failed {
             return 1;
         }
-        if field.remaining > 0
-            && format_padding(.some(self), field.remaining, ' ') != 0 {
-            return 1;
+        if field.remaining > 0 {
+            let padding = format_padding(.some(self), field.remaining, ' ');
+            if padding != 0 {
+                return padding;
+            }
         }
-        field.drain(self) catch _ => { return 1; };
+        field.drain(self) catch e => { return e.format_status(); };
         return 0;
     }
 
@@ -280,11 +319,29 @@ impl Writer {
                 try (sink.submit)(sink.out, sink.state, bytes);
                 return;
             }
-            .direct => {}
+            .direct | .diagnostic => {}
         }
+        if bytes.len == 0 {
+            return;
+        }
+        let route = match &self.destination {
+            .direct => stream_route() catch _ => { fail .canceled; },
+            else => .none,
+        };
         var at: i64 = 0;
         while at < bytes.len {
-            let n = os_write_bytes(self.fd, bytes[at..]);
+            let rest = bytes[at..];
+            var n: i64 = 0;
+            if let .some(submit) = route {
+                n = submit(self.fd, .write(rest), rest.len) catch e => {
+                    if e == .canceled {
+                        fail .canceled;
+                    }
+                    fail .failed;
+                };
+            } else {
+                n = os_write_bytes(self.fd, rest);
+            }
             if n <= 0 || n > bytes.len - at {
                 fail .failed;
             }
@@ -350,9 +407,9 @@ struct Buffer {
 
 impl Buffer {
     fn submit(self: &Buffer, bytes: []u8, flush: bool) -> void ! WriteErr {
-        // The stream never exposes scratch, calls user code or yields.
-        // Downstream links borrow only older streams, so a write cannot
-        // re-enter this buffer. Only owned bytes and a count are mutated.
+        // Even while parked, no peer can access this task-local writer
+        // or its private scratch. Downstream links borrow older streams
+        // and cannot re-enter this buffer or call user code.
         let (
             used,
             buf,
@@ -362,10 +419,30 @@ impl Buffer {
                 @slice_from_raw(self.scratch.ptr, self.scratch.len),
             )
         };
+        // Latch the original error. A failed drain may already have
+        // written a prefix, so even finish cannot replay it.
+        if used.* == -2 {
+            fail .canceled;
+        }
         if used.* < 0 {
             fail .failed;
         }
-        errdefer { used.* = -1; }
+        Buffer.transfer(self.out, used, buf, bytes, flush) catch e => {
+            used.* = if e == .canceled { -2 } else { -1 };
+            fail e;
+        };
+    }
+
+    fn transfer(
+        out: &Writer,
+        used: &mut i64,
+        buf: []mut u8,
+        bytes: []u8,
+        flush: bool,
+    ) -> void ! WriteErr {
+        if bytes.len > 0 {
+            _ = stream_route() catch _ => { fail .canceled; };
+        }
         var at: i64 = 0;
         if used.* > 0 {
             let space = buf.len - used.*;
@@ -373,7 +450,7 @@ impl Buffer {
             mem.copy(buf[used.*..], bytes[..at]);
             used.* += at;
             if used.* == buf.len {
-                try self.out.write_all(buf.shared());
+                try out.write_all(buf.shared());
                 used.* = 0;
             }
         }
@@ -382,16 +459,26 @@ impl Buffer {
         if at < bytes.len {
             let rest = bytes[at..];
             if rest.len >= buf.len {
-                try self.out.write_all(rest);
+                try out.write_all(rest);
             } else {
                 mem.copy(buf, rest);
                 used.* = rest.len;
             }
         }
         if flush {
-            try self.out.submit(buf.shared()[..used.*], true);
+            try out.submit(buf.shared()[..used.*], true);
             used.* = 0;
         }
+    }
+}
+
+impl WriteErr {
+    // Native printers pass the first error between fragments. Zero is success.
+    pub(pkg) fn format_status(self: WriteErr) -> u8 {
+        return match self {
+            .failed => 1,
+            .canceled => 2,
+        };
     }
 }
 
@@ -527,7 +614,7 @@ fn submit_field(
 ) -> void ! WriteErr {
     // No call into a user printer while this borrow is live. The only
     // downstream calls are to older, distinct, task-local writers.
-    let field = unsafe("this cell is exclusively accessed during one synchronous write") {
+    let field = unsafe("only the owning task can reach this cell, including across a parked downstream write") {
         @borrow_from_raw(state.get())
     };
     try field.submit(out, bytes);
@@ -541,15 +628,15 @@ test "field streams on reaching width and latches a failed drain" {
     try field.submit(&sink, &bytes[..]);
     @assert(field.capacity == format_inline && field.remaining == 1);
     match field.submit(&sink, "!") {
-        .ok(_) => { @panic("invalid writer"); }
         .err(.failed) => {}
+        else => { @panic("expected a write failure"); }
     }
     @assert(field.failed);
     // Even an empty write, which normally succeeds on this sink, fails
     // after the pending prefix was submitted unsuccessfully.
     match field.submit(&sink, "") {
-        .ok(_) => { @panic("expected sticky failure"); }
         .err(.failed) => {}
+        else => { @panic("expected sticky failure"); }
     }
 }
 
@@ -939,4 +1026,72 @@ test "io copy leaves flushing to the caller" {
     }
     buffer.discard();
     @assert(mem.eq(&output[..2], "ok"));
+}
+
+test "pre-cancellation skips stream transfers but not empty operations" {
+    let input = Reader.from_fd(-1);
+    let output = Writer.init(-1);
+    var data: [4]u8 = @zero;
+    let buffer = BufferedWriter.init(&output, &mut data[..]);
+    {
+        errdefer { buffer.discard(); }
+        scope s {
+            s.cancel();
+            var b = [1]u8.{ 42 };
+            @assert(try input.read(&mut b[..0]) == 0);
+            try output.write_all("");
+            try buffer.writer().write_all("");
+            match input.read(&mut b[..]) {
+                .err(.canceled) => { @assert(b[0] == 42); }
+                else => { @panic("read touched the descriptor"); }
+            }
+            match output.write_all("x") {
+                .err(.canceled) => {}
+                else => { @panic("write touched the descriptor"); }
+            }
+            match buffer.writer().write_all("x") {
+                .err(.canceled) => {}
+                else => { @panic("buffered canceled bytes"); }
+            }
+        }
+    }
+    match buffer.finish() {
+        .err(.canceled) => { @assert(data[0] == 0); }
+        else => { @panic("lost buffer cancellation"); }
+    }
+}
+
+test "line reader preserves buffered input on entry cancellation and stops after a canceled refill" {
+    let env = @test_env().env;
+    var lines = LineReader[Heap].init(env.stdin, env.heap);
+    defer { lines.deinit(); }
+    let first = try lines.next_with(
+        fn [](dst: []mut u8) -> i64 ! ReadErr {
+            mem.copy(dst, "a\nb\nc");
+            return 5;
+        },
+    ) orelse @panic("missing line");
+    @assert(mem.eq(first, "a"));
+    scope s {
+        s.cancel();
+        match lines.next() {
+            .err(.read(.canceled)) => {}
+            else => { @panic("consumed a buffered line"); }
+        }
+    }
+    let second = try lines.next() orelse @panic("lost a buffered line");
+    @assert(mem.eq(second, "b"));
+    match lines.next_with(
+        fn [](dst: []mut u8) -> i64 ! ReadErr {
+            dst[0] = '\n';
+            fail .canceled;
+        },
+    ) {
+        .err(.read(.canceled)) => {}
+        else => { @panic("lost refill cancellation"); }
+    }
+    match lines.next_with(no_read) {
+        .err(.read(.canceled)) => {}
+        else => { @panic("crossed a canceled refill"); }
+    }
 }

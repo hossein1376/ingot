@@ -307,10 +307,12 @@ pub fn follow(
 }
 
 fn advance(control: &ManualClock, tick: Duration) {
-    // With two tasks the parent has registered its timeout by the
-    // time we resume, even when spawn selects the child first.
-    task.yield();
-    control.step(tick);
+    // The coordinator can park on an output flush before registering
+    // the next idle timer. Keep advancing until the coordinator exits.
+    while !task.canceled() {
+        task.yield();
+        control.step(tick);
+    }
 }
 
 test "queued data beats an idle deadline and manual time wakes an empty queue" {
@@ -331,6 +333,7 @@ test "queued data beats an idle deadline and manual time wakes an empty queue" {
         }
     }
     scope s {
+        defer { s.cancel(); }
         spawn advance(t.clock, tick) in s;
         if let .some(_) = try receive(&events, t.env.clock, .some(tick)) {
             @panic("idle timeout expected");
@@ -371,6 +374,7 @@ test "a burst after EOF completes a binary fragment and idle flushes the last on
     let out = BufferedWriter.init(output.writer(), &mut scratch[..]);
     let tick = Duration.from_nanos(10);
     scope s {
+        defer { s.cancel(); }
         spawn advance(t.clock, tick) in s;
         coordinate(
             &names[..],

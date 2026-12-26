@@ -447,6 +447,13 @@ impl<'p> Codegen<'p> {
                 .ok_or_else(|| BuildError::Internal(format!("std.sys.rt.{start} is missing")))?;
         }
         let bodies = self.collect_instances()?;
+        // Measure reachability before synthesizing diagnostic printers:
+        // they share Writer's implementation but always write synchronously.
+        // User @format calls introduce their own stream use during emission.
+        let streams = self.symbols.contains_key(&self.rt_key("stream_route")?)
+            || bodies
+                .iter()
+                .any(|body| body.cfg.stream_formats().next().is_some());
         self.pool = concurrency::worker::classify(self, &bodies);
         if !self.program.test_build && !library {
             self.find_main()?;
@@ -461,6 +468,9 @@ impl<'p> Codegen<'p> {
         // as they are generated. Only emit helpers each program uses.
         loop {
             self.generate_printers()?;
+            if self.uses_scheduler && streams {
+                self.runtime_helper("task_stream")?;
+            }
             if self.runtime_helpers.is_empty() {
                 break;
             }
@@ -9148,13 +9158,18 @@ impl<'p> Codegen<'p> {
             .fn_sig(self.start_def())
             .cloned()
             .ok_or_else(|| BuildError::Internal("no signature for rt.start".to_string()))?;
-        if start_sig.params.len() != 4 + usize::from(self.uses_scheduler) {
+        if start_sig.params.len() != 4 + 2 * usize::from(self.uses_scheduler) {
             return Err(BuildError::Internal(
                 "wrong number of runtime entry parameters".to_string(),
             ));
         }
         let stack = if self.uses_scheduler {
-            format!(", i64 {}", self.task_stack)
+            // The optional stream hook has the null-pointer niche (§25).
+            let route = self
+                .symbols
+                .get(&self.rt_key("task_stream")?)
+                .map_or_else(|| "null".to_string(), |symbol| global_ref(symbol));
+            format!(", i64 {}, ptr {route}", self.task_stack)
         } else {
             String::new()
         };

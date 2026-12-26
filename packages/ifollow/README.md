@@ -54,8 +54,9 @@ ifollow [--poll-ms N] [--idle-ms N] [--] FILE...
   An append after the last poll can escape observation.
 * Files must be append-only. Rotation, replacement and truncation are
   outside this contract. Reads continue from the same opened file and
-  offset. A blocked read or write can stall the single worker, so timers
-  provide no hard latency bound.
+  offset. [I/O helpers](../../docs/std/sched.md#file-and-stream-io) let
+  other tasks run during a transfer. An outstanding transfer can still
+  delay shutdown, so timers provide no hard latency bound.
 
 | Exit | Meaning |
 | ---: | --- |

@@ -190,8 +190,11 @@ code alone.
   lexical** (review 1, D32; §15).
 * **What a raw pointer may touch** (review 2, Q7; 02 §15): a shared borrow covers its
   referent's bytes against writes; an exclusive borrow against any other access; a
-  pointer made from a borrow of a place is usable only until the place's next direct
-  use. *Why:* it is the rule an author can follow without a model of the optimizer ("a
+  pointer made from a borrow of a place loses write access at the place's next direct
+  use. The exception for concurrent reads of a still-borrowed byte slice (§15)
+  allows `write` to read a shared source while a peer also reads it. The file
+  service keeps the slice in the ticket and derives the pointer at the OS call.
+  *Why:* it is the rule an author can follow without a model of the optimizer ("a
   pointer into a variable is good until you touch the variable again"), it lets phase 10
   trust its facts across calls (every fact is made by a direct use), and it justifies
   the back end's non-aliasing and read-only marks. *Rejected:* "until the loan ends",

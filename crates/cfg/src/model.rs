@@ -87,6 +87,21 @@ impl Cfg {
         crate::validate::validate(self)
     }
 
+    /// Calls through a Writer that acquire runtime edges only during
+    /// emission. The separate @debug operation writes synchronously.
+    pub fn stream_formats(&self) -> impl Iterator<Item = Span> + '_ {
+        self.blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Assign {
+                    value: Rvalue::Builtin { name, .. },
+                    ..
+                } if name == "format" => Some(stmt.span),
+                _ => None,
+            })
+    }
+
     pub fn local(&self, id: Local) -> &CfgLocal {
         &self.locals[id as usize]
     }
