@@ -6842,7 +6842,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let a = operands.first().cloned().unwrap_or_else(|| "0".to_string());
         let b = operands.get(1).cloned().unwrap_or_else(|| "0".to_string());
         let c = operands.get(2).cloned().unwrap_or_else(|| "0".to_string());
-        let trap_symbol = if self.cg.pool.bodies.contains(&self.body.cfg.key) {
+        let trap_symbol = if self.cg.pool.contains(self.body.cfg.key, &self.body.subst) {
             self.cg.runtime_helper("pool_trap")?
         } else {
             global_ref(&self.cg.trap_symbol()?)

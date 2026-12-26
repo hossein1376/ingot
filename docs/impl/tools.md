@@ -318,7 +318,7 @@ inside the package, with `"pub(pkg)"` in `modifiers`:
 | `copy` | `bytes` |
 | `not_inlined` | `callee`, `reason` |
 | `loop` | `vectorized`, `bits` when vectorized, `reason` when not |
-| `task_spawn` | [`route`, `reason` and `polls_cancellation`](#spawn-cost-details) |
+| `task_spawn` | [`route`, `reason`, `polls_cancellation` and `symbol` for generic caller instances](#spawn-cost-details) |
 | `lock`, `park_point` | none |
 | `frame` | `bytes`, `symbol` (the native linkage name) |
 
@@ -353,11 +353,29 @@ functions are roots, including functions that instantiate generics.
 
 #### Spawn cost details
 
-`ingot cost --fn ipack.pipeline.transform examples/ipack` reports both
-block transforms. Add `--json` for the three fields on each existing
-`task_spawn` row. The decision applies to the call site. It uses the
-same [eligibility checks](pipeline.md#worker-eligibility-for-spawn)
-as native lowering.
+Each `task_spawn` row uses the same
+[eligibility checks](pipeline.md#worker-eligibility-for-spawn) as native
+lowering. Both text and JSON report the decision for that call site.
+
+For a `spawn` inside a generic function, `--fn` selects all instances
+of the source function. Each checked caller instance gets one row per
+site. The `symbol` field gives the caller's linkage name and orders rows
+at the same site. Repeated uses of the same specialization share a row.
+These rows are identical in both modes, even for a caller that gets
+inlined or is unreachable from `main`. A generic body with no discovered
+instance gets one cooperative row per site without a symbol. A nongeneric
+caller also omits `symbol`, even when spawning a generic function.
+
+To see two routes for the same source line, run this from the repository root.
+
+```sh
+ingot cost --fast --json --fn spawn_generics.run crates/driver/tests/ir/spawn_generics.ingot
+```
+
+The [example](../../crates/driver/tests/ir/spawn_generics.ingot) passes
+`Batch[T, n]` with one field of type `[n + 1]T`. The struct and array
+each count as one component. With `n = 29` the total is 32 and the call
+is pool-eligible. With `n = 30` the total is 33 and the reason is `abi`.
 
 * `route` is `pool-eligible` or `cooperative`. A pool-eligible call can
   still run locally because of configuration, seeded scheduling, a
@@ -365,7 +383,8 @@ as native lowering.
 * `reason` explains the decision. `compute` identifies eligible work
   without cancellation polls. `polling` identifies an eligible body that reads
   `std.task.canceled()`. `yield_or_park` indicates a scheduling operation.
-  `indirect`, `generic`, `recursion`, `unsafe_or_foreign` and `unavailable`
+  `generic` means the type or constant arguments are still unresolved.
+  `indirect`, `recursion`, `unsafe_or_foreign` and `unavailable`
   identify calls the compiler cannot admit. `abi` covers unsupported
   signatures, including an oversized argument or result. `unsupported_data`
   covers a type in the body. `budget` means the combined stack estimate

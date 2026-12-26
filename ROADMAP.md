@@ -5,12 +5,9 @@
 Work through these in order. Use [existing applications](README.md#examples)
 for regression tests and measurements.
 
-1. **Worker eligibility and I/O.**
-   - **R4d** — Extend the [worker classifier](crates/cfg/src/worker.rs) to
-     concrete generic instances. Check the generated route against
-     `ingot cost` for each instance.
-   - **R4e** — Add task-aware stream and file operations. Test cancellation,
-     short transfers and buffer lifetimes while another task makes progress.
+1. **Task-aware I/O (R4e).** Add task-aware stream and file operations.
+   Test cancellation, short transfers and buffer lifetimes while another
+   task makes progress.
 2. **Linux native builds (T2).** Isolate target layout, ABI, object format,
    linking and debug output. Define a portable x86-64 baseline alongside
    `x86_64-linux-znver4`. Bring up ELF and the System V AMD64 ABI, then

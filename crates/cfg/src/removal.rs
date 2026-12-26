@@ -75,6 +75,8 @@ pub struct CostItem {
     pub allocator: Option<String>,
     /// The static worker route of a task spawn, before runtime admission.
     pub spawn: Option<crate::worker::SpawnEligibility>,
+    /// Linkage name of the enclosing generic instance, when known.
+    pub spawn_symbol: Option<String>,
 }
 
 /// The result of phase 10 for a package.
@@ -310,6 +312,7 @@ impl Engine<'_> {
                     bytes: None,
                     allocator: None,
                     spawn: None,
+                    spawn_symbol: None,
                 });
             }
             analysis.diagnostics.extend(step.diagnostics);

@@ -441,23 +441,13 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
         not_implemented.extend(removal.not_implemented);
         removed_cfgs = removal.cfgs;
         cost = removal.items;
-        // The cost rows that are properties of the checked CFG rather than a
-        // surviving check: alloc, indirect_call, copy and task_spawn (§31).
+        // Record allocations, indirect calls and copies from the checked CFG.
+        // Spawn routes need the caller instances discovered in phase 11a.
         cost.extend(ingot_cfg::cost::cost_items(
             &mut bodies.declarations,
             &output.sema,
             &removed_cfgs,
-            &checked_feed,
         ));
-        cost.sort_by(|a, b| {
-            (a.fn_name.clone(), a.file, a.span.start, a.span.end, a.kind).cmp(&(
-                b.fn_name.clone(),
-                b.file,
-                b.span.start,
-                b.span.end,
-                b.kind,
-            ))
-        });
         // `ingot test FILE`: the module of that file, whose tests are the roots.
         let test_module = options.test_file.as_deref().and_then(|file| {
             output.sema.modules.iter().find_map(|module| {
@@ -574,6 +564,13 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
                 .into_iter()
                 .filter(|m| m != UNCHECKED),
         );
+        cost.extend(ingot_cfg::cost::spawn_costs(
+            &mut bodies.declarations,
+            &output.sema,
+            &removed_cfgs,
+            &checked_feed,
+            &discovered.instances,
+        ));
         cost.extend(ingot_cfg::cost::instance_call_costs(
             &mut bodies.declarations,
             &output.sema,

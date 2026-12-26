@@ -467,9 +467,8 @@ pub fn main(env: &Env) {
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
-#[test]
-fn task_workers_move_aggregates_and_agree_with_cost() {
-    let (std, dir) = isolated_std("aggregate-jobs");
+fn traced_workers(label: &str) -> (PathBuf, PathBuf) {
+    let (std, dir) = isolated_std(label);
     // Trace actual helper executions. Exclude the submitter even if it
     // ever starts invoking thunks through the same runtime entry point.
     let pool = std.join("sys/jobs.ingot");
@@ -488,7 +487,12 @@ fn task_workers_move_aggregates_and_agree_with_cost() {
         ),
     )
     .unwrap();
+    (std, dir)
+}
 
+#[test]
+fn task_workers_move_aggregates_and_agree_with_cost() {
+    let (std, dir) = traced_workers("aggregate-jobs");
     write(
         &dir,
         "main.ingot",
@@ -555,5 +559,104 @@ fn task_workers_move_aggregates_and_agree_with_cost() {
             assert_eq!(run.stderr, vec![b'j'; expected]);
         }
     }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn task_workers_classify_concrete_generic_instances() {
+    let (std, dir) = traced_workers("generic-jobs");
+    write(
+        &dir,
+        "main.ingot",
+        include_str!("../ir/spawn_generics.ingot"),
+    );
+
+    // Checked caller order is deterministic across discovery and CLI modes.
+    // In each group the symbol identifies the instance, even when the
+    // source span is the same. A plain impl's implicit Self doesn't count.
+    let expected = [
+        ("fallback", "3:i64", "yield_or_park"),
+        ("fallback", "3:i64", "recursion"),
+        ("impl.spawn_one", "", "compute"),
+        ("layout", "12:a[i644][i64]", "unsupported_data"),
+        ("layout", "3:i64", "compute"),
+        ("open", "", "generic"),
+        ("run", "2:u86:ci6429", "polling"),
+        ("run", "2:u86:ci6430", "abi"),
+        ("run", "3:i645:ci641", "polling"),
+        ("start", "6:ci6430", "compute"),
+        ("start", "6:ci6431", "unsupported_data"),
+    ];
+    for opt in BOTH {
+        let exe = build(&dir, &std, opt);
+        let ir = fs::read_to_string(exe.with_extension("ll")).unwrap();
+        let body = |suffix: &str| {
+            ir.split("\ndefine ")
+                .find(|f| f.lines().next().unwrap().contains(&format!("{suffix}\"(")))
+                .unwrap_or_else(|| panic!("missing {suffix}"))
+        };
+        let mut cost = command(&["cost", "--json"], &dir);
+        if !opt {
+            cost.arg("--fast");
+        }
+        let out = super::Run::of(&cost.env("INGOT_STD", &std).output().unwrap(), true);
+        assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+        let rows = out
+            .lines
+            .iter()
+            .filter(|r| r.get("kind").and_then(super::Json::as_str) == Some("task_spawn"));
+        assert_eq!(rows.clone().count(), expected.len(), "{}", out.stdout);
+        for (row, (name, args, reason)) in rows.zip(expected) {
+            assert_eq!(super::text(row, "fn"), format!("prog.{name}"));
+            let route = match reason {
+                "compute" | "polling" => "pool-eligible",
+                _ => "cooperative",
+            };
+            assert_eq!(super::text(row, "route"), route);
+            assert_eq!(super::text(row, "reason"), reason);
+            let polls = name == "run";
+            assert_eq!(
+                row.get("polls_cancellation").unwrap().as_bool(),
+                Some(polls)
+            );
+            if args.is_empty() {
+                assert!(row.get("symbol").is_none());
+                continue;
+            }
+            let symbol = super::text(row, "symbol");
+            assert!(symbol.ends_with(&format!(".{name}{args}")), "{symbol}");
+            let marker = format!("; spawn: {route} reason={reason} polls_cancellation={polls}");
+            let ir = body(&symbol);
+            assert!(ir.contains(&marker), "{symbol} missing {marker}");
+            let pool_calls = ir.matches(".task_spawn_pool\"(").count();
+            let local_calls = ir.matches(".task_spawn\"(").count();
+            let calls = match (route, name) {
+                ("pool-eligible", _) => (1, 0),
+                (_, "fallback") => (0, 2),
+                _ => (0, 1),
+            };
+            assert_eq!((pool_calls, local_calls), calls, "{symbol}");
+        }
+        // The two spawns transitively call different specializations of
+        // one helper. Only the bounded one needs the concurrent trap path.
+        assert!(body(".size6:ci6431").contains(".pool_trap\"("));
+        assert!(body(".size6:ci6432").contains(".trap\"("));
+        assert!(!body(".size6:ci6432").contains(".pool_trap\"("));
+
+        // Six eligible calls per round, including a repeated specialization.
+        for (workers, count) in [("1", 0), ("2", 24)] {
+            let run = run_workers(Command::new(&exe).env("INGOT_TASK_WORKERS", workers), "1");
+            assert!(run.status.success(), "{run:?}");
+            assert_eq!(run.stderr, vec![b'j'; count]);
+        }
+    }
+    let human = command(&["cost", "--fast", "--fn", "prog.run"], &dir)
+        .env("INGOT_STD", &std)
+        .output()
+        .unwrap();
+    assert!(human.status.success(), "{human:?}");
+    let report = String::from_utf8(human.stdout).unwrap();
+    assert_eq!(report.matches("task_spawn ").count(), 3);
+    assert_eq!(report.matches(" symbol=").count(), 3);
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }

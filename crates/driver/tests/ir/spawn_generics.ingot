@@ -1,0 +1,116 @@
+import std.Env;
+import std.task;
+
+copy struct Batch[T: Copy, const n: i64] {
+    data: [n + 1]T,
+}
+
+fn last[T: Copy, const n: i64](v: Batch[T, n]) -> T from v {
+    return v.data[n];
+}
+
+fn pick[T: Copy + Owned, const n: i64](v: Batch[T, n]) -> T {
+    let value = last.[T, n](v);
+    _ = task.canceled();
+    return value;
+}
+
+fn run[T: Copy + Send + Owned, const n: i64](v: Batch[T, n]) -> T {
+    scope s {
+        let child = spawn pick.[T, n](v) in s;
+        return child.join();
+    }
+}
+
+fn size[const n: i64](i: i64) -> i64 {
+    var xs: [n]i64 = @zero;
+    xs[i] = i + 9;
+    return xs[i];
+}
+
+fn nested[const m: i64](i: i64) -> i64 {
+    return size.[{ m + 1 }](i);
+}
+
+fn start[const p: i64](i: i64) -> i64 {
+    scope s {
+        let child = spawn nested.[p](i) in s;
+        return child.join();
+    }
+}
+
+fn bytes[T: Copy](i: i64) -> i64 {
+    var a: [@sizeof(T)]u8 = @zero;
+    a[i] = 7;
+    return a.len + a[i] as i64;
+}
+
+fn layout[T: Copy](i: i64) -> i64 {
+    scope s {
+        let t = spawn bytes.[T](i) in s;
+        return t.join();
+    }
+}
+
+fn open[T: Copy + Owned + Send](v: T) -> T {
+    scope s {
+        let job = spawn passthrough.[T](v) in s;
+        return job.join();
+    }
+}
+
+fn passthrough[T](v: T) -> T from v {
+    return v;
+}
+
+copy struct Plain {
+    number: i64,
+}
+
+impl Plain {
+    fn spawn_one(self: Plain) -> i64 {
+        scope s {
+            let job = spawn passthrough.[Plain](self) in s;
+            return job.join().number;
+        }
+    }
+}
+
+fn busy[T: Copy + Owned](x: T) -> T {
+    task.yield();
+    return x;
+}
+
+fn recurse[T: Copy + Owned](x: T, count: i64) -> T {
+    return if count == 0 { x } else { recurse(x, count - 1) };
+}
+
+fn fallback[T: Copy + Owned + Send](x: T) {
+    scope s {
+        let a = spawn busy(x) in s;
+        let b = spawn recurse(x, 2) in s;
+        _ = a.join();
+        _ = b.join();
+    }
+}
+
+pub fn main(env: &Env) {
+    var near: Batch[u8, 29] = @zero;
+    near.data[29] = 19;
+    var over: Batch[u8, 30] = @zero;
+    over.data[30] = 33;
+    var pair: Batch[i64, 1] = @zero;
+    pair.data[1] = -31;
+    for _ in 0..4 {
+        @assert(run(near) == 19);
+        @assert(run(over) == 33);
+        @assert(run(pair) == -31);
+        @assert(run(near) == 19);
+        @assert(start.[30](30) == 39);
+        @assert(start.[31](31) == 40);
+        @assert(layout.[i64](0) == 15);
+        @assert(layout.[[4]i64](0) == 39);
+        @assert(Plain.{ number: 11 }.spawn_one() == 11);
+        fallback(2);
+    }
+}

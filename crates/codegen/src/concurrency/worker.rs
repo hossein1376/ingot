@@ -2,19 +2,30 @@
 //! Send/Sync and loan checks. Unsupported loops and reductions stay on
 //! the submitting task. Unsupported spawns use the cooperative scheduler.
 use super::*;
-use ingot_cfg::worker::{MAX_PARTS, SpawnEligibility, WorkerBodies};
+use ingot_cfg::worker::{MAX_PARTS, SpawnEligibility, WorkerBodies, WorkerInstance};
 use ingot_sema::ty::GenericArg;
 use ingot_sema::typed::FnRef;
 
 #[derive(Default)]
 pub(crate) struct PoolPlan {
     /// Any bodies that may run concurrently need the shared trap guard.
-    pub bodies: BTreeSet<CfgKey>,
+    bodies: BTreeMap<CfgKey, BTreeSet<Subst>>,
     pub spawns: BTreeMap<String, BTreeMap<usize, SpawnEligibility>>,
     pub map_reduce: Option<DefId>,
     /// A single map_reduce instance can serve both safe and ineligible
     /// callback pairs. Key by caller instance symbol and call-site block.
     pub reductions: BTreeMap<String, BTreeMap<usize, [TypeId; 2]>>,
+}
+
+impl PoolPlan {
+    fn include(&mut self, helpers: BTreeSet<WorkerInstance>) {
+        for (key, subst) in helpers {
+            self.bodies.entry(key).or_default().insert(subst);
+        }
+    }
+    pub(crate) fn contains(&self, key: CfgKey, subst: &Subst) -> bool {
+        self.bodies.get(&key).is_some_and(|set| set.contains(subst))
+    }
 }
 
 /// Decide before emitting any bodies: a helper with checked arithmetic
@@ -27,7 +38,7 @@ pub(crate) fn classify(cg: &mut Codegen<'_>, bodies: &[Body]) -> PoolPlan {
     let workers = WorkerBodies::new(
         cg.program.sema,
         cg.program.checked_packages,
-        bodies.iter().filter(|b| b.subst.is_empty()).map(|b| &b.cfg),
+        bodies.iter().map(|b| &b.cfg),
     );
     for caller in bodies {
         for (index, block) in caller.cfg.blocks.iter().enumerate() {
@@ -35,7 +46,7 @@ pub(crate) fn classify(cg: &mut Codegen<'_>, bodies: &[Body]) -> PoolPlan {
                 let (decision, helpers) = workers.spawn(
                     cg.program.decls,
                     target,
-                    !caller.subst.is_empty(),
+                    Some(&caller.subst),
                     caller.sig.mods.unsafe_,
                 );
                 result
@@ -44,7 +55,7 @@ pub(crate) fn classify(cg: &mut Codegen<'_>, bodies: &[Body]) -> PoolPlan {
                     .or_default()
                     .insert(index, decision);
                 if decision.pool_eligible() {
-                    result.bodies.extend(helpers);
+                    result.include(helpers);
                 }
             }
             if !caller.subst.is_empty() || caller.sig.mods.unsafe_ {
@@ -64,7 +75,7 @@ pub(crate) fn classify(cg: &mut Codegen<'_>, bodies: &[Body]) -> PoolPlan {
                     .entry(caller.symbol.clone())
                     .or_default()
                     .insert(index, types);
-                result.bodies.extend(helpers);
+                result.include(helpers);
             }
             let Terminator::ParFor {
                 body,
@@ -91,8 +102,12 @@ pub(crate) fn classify(cg: &mut Codegen<'_>, bodies: &[Body]) -> PoolPlan {
                 ParIterand::Value(op) => check.operand(op),
             };
             if iter_ok && check.user_code(cfg.key.owner) && check.accepts_body(cfg) {
-                result.bodies.insert(cfg.key);
-                result.bodies.extend(check.helpers);
+                result
+                    .bodies
+                    .entry(cfg.key)
+                    .or_default()
+                    .insert(Subst::new());
+                result.include(check.helpers);
             }
         }
     }
@@ -141,7 +156,7 @@ fn reduction(
     block: &BlockData,
     types: &[GenericArg],
     args: &[Operand],
-) -> Option<([TypeId; 2], BTreeSet<CfgKey>)> {
+) -> Option<([TypeId; 2], BTreeSet<WorkerInstance>)> {
     use GenericArg::Ty;
     let [Ty(source), Ty(acc), Ty(map_ty), Ty(combine_ty)] = types else {
         return None;
@@ -180,10 +195,6 @@ fn reduction(
     let slice = decls
         .types
         .intern(TyKind::Slice(Mutability::Shared, element));
-    let mut check = workers.check(decls);
-    if !check.user_code(cfg.key.owner) {
-        return None;
-    }
     for (f, ty, params) in [
         (map, map_ty, &[slice][..]),
         (combine, combine_ty, &[*acc, *acc][..]),
@@ -199,10 +210,16 @@ fn reduction(
             || sig.error.is_some()
             || sig.ret != *acc
             || sig.params.iter().map(|p| p.ty).ne(params.iter().copied())
-            || !check.accepts_callee(f)
         {
             return None;
         }
+    }
+    let mut check = workers.check(decls);
+    if !check.user_code(cfg.key.owner)
+        || !check.accepts_callee(map)
+        || !check.accepts_callee(combine)
+    {
+        return None;
     }
     Some(([element, *acc], check.helpers))
 }

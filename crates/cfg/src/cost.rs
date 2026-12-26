@@ -18,14 +18,8 @@ use std::collections::BTreeMap;
 /// The large-value threshold in §31: a copy is reported when it is larger than 64 bytes.
 const COPY_THRESHOLD: u64 = 64;
 
-pub fn cost_items(
-    decls: &mut Declarations,
-    sema: &Sema,
-    cfgs: &Cfgs,
-    checked: &[usize],
-) -> Vec<CostItem> {
+pub fn cost_items(decls: &mut Declarations, sema: &Sema, cfgs: &Cfgs) -> Vec<CostItem> {
     let mut items = Vec::new();
-    let workers = crate::worker::WorkerBodies::new(sema, checked, cfgs.iter().map(|(_, cfg)| cfg));
     for (id, cfg) in cfgs.iter() {
         let mut sizes = BTreeMap::new();
         let defs = temp_defs(cfg);
@@ -50,18 +44,7 @@ pub fn cost_items(
                         }
                     }
                 }
-                Terminator::Spawn { target, args, .. } => {
-                    let mut row = item(id, cfg, CostKind::TaskSpawn, block.term_span);
-                    let owner = cfg.key.owner;
-                    let generic = !decls.generics_of(owner).is_empty()
-                        || sema
-                            .def(owner)
-                            .parent
-                            .is_some_and(|p| !decls.generics_of(p).is_empty());
-                    let unsafe_ = cfg.key.body == BodyKey::Item
-                        && decls.fn_sig(owner).is_some_and(|sig| sig.mods.unsafe_);
-                    row.spawn = Some(workers.spawn(decls, target, generic, unsafe_).0);
-                    items.push(row);
+                Terminator::Spawn { args, .. } => {
                     for arg in args {
                         if let Some(ty) = operand_type(decls, cfg, arg) {
                             add_copy(decls, id, cfg, ty, block.term_span, &mut sizes, &mut items);
@@ -89,6 +72,60 @@ pub fn cost_items(
     items
 }
 
+/// Each concrete generic caller can make a different choice at the
+/// same source location. Use the checked roots (also for optimized cost)
+/// and preserve their deterministic symbol order. An unused template
+/// still gets a single row with no substitution or symbol.
+pub fn spawn_costs(
+    decls: &mut Declarations,
+    sema: &Sema,
+    cfgs: &Cfgs,
+    checked: &[usize],
+    instances: &[crate::instances::Instance],
+) -> Vec<CostItem> {
+    let mut items = Vec::new();
+    let workers = crate::worker::WorkerBodies::new(sema, checked, cfgs.iter().map(|(_, cfg)| cfg));
+    let mut callers = BTreeMap::new();
+    for instance in instances {
+        if let Some(key) = instance.key.cfg_key() {
+            callers.entry(key).or_insert_with(Vec::new).push(instance);
+        }
+    }
+    let empty = Subst::new();
+    for (id, cfg) in cfgs.iter() {
+        for block in &cfg.blocks {
+            let Terminator::Spawn { target, .. } = &block.term else {
+                continue;
+            };
+            let owner = cfg.key.owner;
+            // A non-generic impl may have a substitution for Self alone.
+            let generic = !decls.generics_of(owner).is_empty()
+                || sema.def(owner).parent.is_some_and(|p| {
+                    !decls.generics_of(p).is_empty() || sema.def(p).kind == DefKind::Interface
+                });
+            let unsafe_ = cfg.key.body == BodyKey::Item
+                && decls.fn_sig(owner).is_some_and(|sig| sig.mods.unsafe_);
+            let mut add = |subst, symbol| {
+                let mut row = item(id, cfg, CostKind::TaskSpawn, block.term_span);
+                row.spawn = Some(workers.spawn(decls, target, subst, unsafe_).0);
+                row.spawn_symbol = symbol;
+                items.push(row);
+            };
+            if let Some(instances) = callers.get(&cfg.key) {
+                for instance in instances {
+                    add(
+                        Some(&instance.key.subst),
+                        generic.then(|| instance.mangled.clone()),
+                    );
+                }
+            } else {
+                add((!generic).then_some(&empty), None);
+            }
+        }
+    }
+    items
+}
+
 fn item(id: CfgId, cfg: &Cfg, kind: CostKind, span: Span) -> CostItem {
     CostItem {
         kind,
@@ -100,6 +137,7 @@ fn item(id: CfgId, cfg: &Cfg, kind: CostKind, span: Span) -> CostItem {
         bytes: None,
         allocator: None,
         spawn: None,
+        spawn_symbol: None,
     }
 }
 
@@ -365,16 +403,7 @@ fn cfg_for_key<'a>(
     cfgs: &'a Cfgs,
     key: &crate::instances::InstanceKey,
 ) -> Option<(CfgId, &'a Cfg)> {
-    let body = match key.body {
-        crate::instances::InstanceBody::Item => BodyKey::Item,
-        crate::instances::InstanceBody::Closure(e) => BodyKey::Closure(e),
-        crate::instances::InstanceBody::ParFor(s) => BodyKey::ParFor(s),
-        _ => return None,
-    };
-    let want = CfgKey {
-        owner: key.owner,
-        body,
-    };
+    let want = key.cfg_key()?;
     cfgs.iter().find(|(_, cfg)| cfg.key == want)
 }
 

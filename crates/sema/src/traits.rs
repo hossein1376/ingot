@@ -526,7 +526,9 @@ impl Declarations {
         self.types.intern(rebuilt)
     }
 
-    pub(crate) fn fold_layout_const(&mut self, c: ConstArg) -> ConstArg {
+    /// Evaluate a constant expression once its layout queries are concrete.
+    /// Preserve the expression if it cannot yet be evaluated.
+    pub fn fold_layout_const(&mut self, c: ConstArg) -> ConstArg {
         if let ConstArg::Expr(id) = c
             && let Some(v) = self.eval_layout_expr(id)
         {

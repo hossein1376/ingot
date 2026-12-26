@@ -25,6 +25,8 @@ fn numeric(a: []i64, b: []mut i64) {
     }
     scope s {
         spawn copy_one(a, b) in s;
+        let gen = spawn generic.[i64](4) in s;
+        @assert(gen.join() == 4);
     }
 }
 
@@ -111,7 +113,6 @@ fn fallback(f: fn(i64) -> i64) {
         let rec = spawn recursive(2) in s;
         let big = spawn large(0) in s;
         let ptr = spawn f(3) in s;
-        let gen = spawn generic.[i64](4) in s;
         let pid = spawn foreign() in s;
         spawn calls_pause() in s;
         let deep = spawn level3(0) in s;
@@ -121,7 +122,6 @@ fn fallback(f: fn(i64) -> i64) {
         @assert(rec.join() == 0);
         @assert(big.join() == 1);
         @assert(ptr.join() == 6);
-        @assert(gen.join() == 4);
         @assert(pid.join() > 0);
     }
 }

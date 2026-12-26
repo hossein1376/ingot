@@ -79,6 +79,21 @@ pub struct InstanceKey {
     pub subst: Subst,
 }
 
+impl InstanceKey {
+    pub(crate) fn cfg_key(&self) -> Option<crate::model::CfgKey> {
+        let body = match self.body {
+            InstanceBody::Item => BodyKey::Item,
+            InstanceBody::Closure(e) => BodyKey::Closure(e),
+            InstanceBody::ParFor(s) => BodyKey::ParFor(s),
+            _ => return None,
+        };
+        Some(crate::model::CfgKey {
+            owner: self.owner,
+            body,
+        })
+    }
+}
+
 /// A finished instance.
 #[derive(Clone, Debug)]
 pub struct Instance {
@@ -467,16 +482,7 @@ impl<'a> Discovery<'a> {
     }
 
     fn cfg_of(&self, key: &InstanceKey) -> Option<&Cfg> {
-        let body = match key.body {
-            InstanceBody::Item => BodyKey::Item,
-            InstanceBody::Closure(e) => BodyKey::Closure(e),
-            InstanceBody::ParFor(s) => BodyKey::ParFor(s),
-            _ => return None,
-        };
-        let k = crate::model::CfgKey {
-            owner: key.owner,
-            body,
-        };
+        let k = key.cfg_key()?;
         self.index
             .get(&k)
             .copied()

@@ -147,15 +147,14 @@ fn function_of<'a>(ir: &'a str, name: &str) -> &'a str {
 fn only_small_transitively_nonparking_direct_spawns_reach_the_service() {
     let ir = ir_of("spawn_workers.ingot");
     let numeric = function_of(&ir, "numeric");
-    assert_eq!(numeric.matches("; spawn: pool-eligible").count(), 3);
-    assert_eq!(numeric.matches(".task_spawn_pool\"(").count(), 3);
+    assert_eq!(numeric.matches("; spawn: pool-eligible").count(), 4);
+    assert_eq!(numeric.matches(".task_spawn_pool\"(").count(), 4);
     assert!(function_of(&ir, "twice").contains(".pool_trap\"("));
     let fallback = function_of(&ir, "fallback");
     let reasons = [
         "recursion",
         "unsupported_data",
         "indirect",
-        "generic",
         "unsafe_or_foreign",
         "yield_or_park",
         "budget",

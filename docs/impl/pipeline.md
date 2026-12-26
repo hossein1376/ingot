@@ -458,7 +458,8 @@ temporary. A size that depends on a type parameter is skipped in the generic bod
   declarations. A test run starts from its `test` blocks and a benchmark
   run from matching `bench` blocks. A file argument restricts either
   harness to that module. Checking starts from every non-generic function,
-  test, benchmark, `const` and `static` in the checked packages.
+  test, benchmark, `const` and `static` in the checked packages. Both cost
+  modes use these roots for [spawn decisions](tools.md#spawn-cost-details).
   Optimized `cost` and `asm` use build roots for executables. For a
   library they discover instances from concrete functions. During native
   optimization `cost` retains all such bodies and `asm` retains the
@@ -680,13 +681,21 @@ and a user-defined `Split`.
 
 After the ordinary scope, `Send`, `Sync` and borrow checks, the
 [shared classifier](../../crates/cfg/src/worker.rs) considers
-direct calls from safe nongeneric bodies. The target must be a safe,
-nongeneric user function with up to 16 parameters and no error result.
+direct calls from safe bodies. The target must be a safe user-defined
+free function with up to 16 parameters and no error result.
 It can take and return numbers, booleans and nested aggregates of these
-values (tuples, fixed arrays and nongeneric user structs). Parameters
+values (tuples, fixed arrays and user structs). Parameters
 can also be shared or mutable slices of these types. The result can
 also be `void`. Borrowed results, borrows inside aggregates and explicit
 type or field alignments keep the spawn cooperative.
+
+For each [caller instance](#6a-instance-discovery-phase-11a), resolve
+the target and its direct helpers with the same type and constant
+arguments used for native calls. Check the concrete signature, struct
+fields, locals and operations at each step. The same source location can
+use different routes for different instances. Unresolved calls and
+recursion stay cooperative, including recursion that changes the type
+arguments. Track worker trap handling separately for each instance.
 
 Each parameter and result may have up to 32 components, counting each
 container and its contents recursively. For example, in the
@@ -694,7 +703,7 @@ container and its contents recursively. For example, in the
 `[31]i64` fits and `[32]i64` exceeds the limit. A slice counts its
 descriptor and one element for this check. Only the descriptor is copied.
 
-Direct callees must pass the same body and type checks as
+Each concrete helper must pass the nonparking and data checks used for
 [numeric loops](#worker-eligibility-for-par-for). The 256 KiB stack
 budget reserves 16 KiB for the runtime, thunk and scalar or slice
 transfers. For aggregate arguments and results the estimate also

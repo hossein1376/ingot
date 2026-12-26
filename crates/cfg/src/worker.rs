@@ -5,7 +5,7 @@
 use crate::model::*;
 use ingot_sema::defs::{DefId, Sema};
 use ingot_sema::sigs::{Declarations, FnSig, ItemSig};
-use ingot_sema::ty::{TyKind, TypeId};
+use ingot_sema::ty::{ConstArg, GenericArg, Subst, TyKind, TypeId};
 use ingot_sema::typed::{FnRef, FnSource, InterfaceVia};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,6 +81,19 @@ impl SpawnEligibility {
     }
 }
 
+/// Trap routing can differ between instances of the same source body.
+pub type WorkerInstance = (CfgKey, Subst);
+
+fn concrete(decls: &mut Declarations, arg: &GenericArg) -> bool {
+    match arg {
+        GenericArg::Ty(t) => !decls.types.has_params(*t) && !decls.types.has_poison(*t),
+        GenericArg::Const(c) => {
+            let c = decls.fold_layout_const(*c);
+            decls.types.const_arg_value(c).is_some()
+        }
+    }
+}
+
 pub struct WorkerBodies<'a> {
     sema: &'a Sema,
     checked: &'a [usize],
@@ -107,12 +120,13 @@ impl<'a> WorkerBodies<'a> {
         }
     }
 
-    pub fn check<'b>(&'b self, decls: &'b Declarations) -> CheckBody<'b> {
+    pub fn check<'b>(&'b self, decls: &'b mut Declarations) -> CheckBody<'b> {
         CheckBody {
             workers: self,
             decls,
             left: BUDGET,
             spawn: false,
+            subst: Subst::new(),
             active: BTreeSet::new(),
             helpers: BTreeSet::new(),
             decision: SpawnEligibility {
@@ -125,35 +139,27 @@ impl<'a> WorkerBodies<'a> {
     /// After Send/Sync and lifetime checks, admit only bounded thunk records.
     pub fn spawn(
         &self,
-        decls: &Declarations,
+        decls: &mut Declarations,
         target: &CallTarget,
-        generic: bool,
+        caller: Option<&Subst>,
         unsafe_: bool,
-    ) -> (SpawnEligibility, BTreeSet<CfgKey>) {
+    ) -> (SpawnEligibility, BTreeSet<WorkerInstance>) {
         let mut check = self.check(decls);
         check.spawn = true;
         check.left = SPAWN_BUDGET;
-        if generic {
-            check.reject(SpawnReason::Generic);
-        }
         if unsafe_ {
             check.reject(SpawnReason::UnsafeOrForeign);
         }
-        if let CallTarget::Fn { fn_ref, .. } = target {
-            if let Some(sig) = decls.fn_sig(fn_ref.def) {
-                if check.spawn_abi(sig) {
-                    // The 16 KiB reserve covers the thunk frame, record
-                    // pointer and scalar/descriptor staging. The argument
-                    // record itself lives off-stack. Additionally charge
-                    // each aggregate local and its transfer to/from the record.
-                    check.aggregate_copies(sig);
-                } else {
-                    check.reject(SpawnReason::Abi);
-                }
+        if let Some(caller) = caller.filter(|s| s.map.values().all(|a| concrete(check.decls, a))) {
+            check.subst = caller.clone();
+            if let CallTarget::Fn { fn_ref, .. } = target {
+                check.callee(fn_ref);
+            } else {
+                check.reject(SpawnReason::Indirect);
             }
-            check.callee(fn_ref);
         } else {
-            check.reject(SpawnReason::Indirect);
+            // A checked generic template can have no concrete callers.
+            check.reject(SpawnReason::Generic);
         }
         (check.decision, check.helpers)
     }
@@ -161,11 +167,12 @@ impl<'a> WorkerBodies<'a> {
 
 pub struct CheckBody<'a> {
     workers: &'a WorkerBodies<'a>,
-    decls: &'a Declarations,
+    decls: &'a mut Declarations,
     left: usize,
     spawn: bool,
+    subst: Subst,
     active: BTreeSet<DefId>,
-    pub helpers: BTreeSet<CfgKey>,
+    pub helpers: BTreeSet<WorkerInstance>,
     decision: SpawnEligibility,
 }
 
@@ -190,45 +197,64 @@ impl CheckBody<'_> {
         self.decision.reason == SpawnReason::Compute
     }
 
+    fn resolve(&mut self, ty: TypeId) -> TypeId {
+        if self.subst.is_empty() {
+            ty
+        } else {
+            self.decls.instantiate(ty, &self.subst)
+        }
+    }
+
     // Count components conservatively through borrows, too. Decreasing
     // the limit on descent also rules out recursive aggregate types.
-    pub fn parts(&self, ty: TypeId, limit: usize) -> Option<usize> {
+    pub fn parts(&mut self, ty: TypeId, limit: usize) -> Option<usize> {
+        let ty = self.resolve(ty);
         self.shape(ty, limit, false)
     }
 
-    // At the spawn boundary only a top-level slice parameter may
-    // carry a view. Inspect even the element of a zero-length array.
-    fn shape(&self, ty: TypeId, limit: usize, owned: bool) -> Option<usize> {
-        let decls = self.decls;
+    // The type at this point already has the current function's arguments.
+    // Data constructors have their own, independent field substitutions.
+    fn shape(&mut self, ty: TypeId, limit: usize, owned: bool) -> Option<usize> {
         let mut left = limit.checked_sub(1)?;
-        let mut field = |ty| {
-            left -= self.shape(ty, left, owned)?;
-            Some(())
-        };
-        match decls.types.kind(ty) {
+        match self.decls.types.kind(ty).clone() {
             TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool => {}
             TyKind::Void if !owned => {}
-            TyKind::Ref(_, ty) | TyKind::Slice(_, ty) if !owned => field(*ty)?,
+            TyKind::Ref(_, ty) | TyKind::Slice(_, ty) if !owned => {
+                left -= self.shape(ty, left, owned)?;
+            }
             TyKind::Array(ty, count) => {
                 let n = usize::try_from(count.as_len()?).ok()?;
-                let size = self.shape(*ty, left, owned)?;
+                let size = self.shape(ty, left, owned)?;
                 left = left.checked_sub(size.checked_mul(n)?)?;
             }
             TyKind::Tuple(types) => {
-                for &ty in types {
-                    field(ty)?;
+                for ty in types {
+                    left -= self.shape(ty, left, owned)?;
                 }
             }
-            TyKind::Adt(def, args) if args.is_empty() && self.user_code(*def) => {
-                let s = decls.struct_sig(*def)?;
-                if s.align.is_some() {
+            TyKind::Adt(def, args) if self.user_code(def) => {
+                if !args.is_empty() && !self.spawn
+                    || self.decls.generics_of(def).len() != args.len()
+                    || !args.iter().all(|a| concrete(self.decls, a))
+                {
                     return None;
                 }
-                for f in &s.fields {
-                    if f.align.is_some() {
-                        return None;
-                    }
-                    field(f.ty)?;
+                let s = self.decls.struct_sig(def)?;
+                if s.align.is_some()
+                    || s.fields.len() > left
+                    || s.fields.iter().any(|f| f.align.is_some())
+                {
+                    return None;
+                }
+                let fields = s.fields.iter().map(|f| f.ty).collect::<Vec<_>>();
+                let subst = self.decls.subst_for(def, &args);
+                for ty in fields {
+                    let ty = if subst.is_empty() {
+                        ty
+                    } else {
+                        self.decls.instantiate(ty, &subst)
+                    };
+                    left -= self.shape(ty, left, owned)?;
                 }
             }
             _ => return None,
@@ -236,17 +262,16 @@ impl CheckBody<'_> {
         Some(limit - left)
     }
 
-    fn spawn_abi(&self, sig: &FnSig) -> bool {
-        let owned = |ty, limit| self.shape(ty, limit, true).is_some();
+    fn spawn_abi(&mut self, sig: &FnSig) -> bool {
         sig.error.is_none()
             && sig.params.len() <= 16
-            && (sig.ret == self.decls.types.void || owned(sig.ret, MAX_PARTS))
+            && (sig.ret == self.decls.types.void || self.shape(sig.ret, MAX_PARTS, true).is_some())
             && sig
                 .params
                 .iter()
-                .all(|p| match self.decls.types.kind(p.ty) {
-                    TyKind::Slice(_, elem) => owned(*elem, MAX_PARTS - 1),
-                    _ => owned(p.ty, MAX_PARTS),
+                .all(|p| match *self.decls.types.kind(p.ty) {
+                    TyKind::Slice(_, elem) => self.shape(elem, MAX_PARTS - 1, true).is_some(),
+                    _ => self.shape(p.ty, MAX_PARTS, true).is_some(),
                 })
     }
 
@@ -260,7 +285,7 @@ impl CheckBody<'_> {
                 self.decls.types.kind(ty),
                 TyKind::Adt(..) | TyKind::Tuple(_) | TyKind::Array(..)
             ) {
-                let Some(n) = self.parts(ty, MAX_PARTS) else {
+                let Some(n) = self.shape(ty, MAX_PARTS, false) else {
                     return self.reject(SpawnReason::UnsupportedData);
                 };
                 if self.left < 2 * n {
@@ -286,13 +311,14 @@ impl CheckBody<'_> {
             self.reject(UnsupportedData);
         }
         for local in &cfg.locals {
-            let mut n = self.parts(local.ty, MAX_PARTS).unwrap_or_else(|| {
+            let ty = self.resolve(local.ty);
+            let mut n = self.shape(ty, MAX_PARTS, false).unwrap_or_else(|| {
                 self.reject(UnsupportedData);
                 1
             });
             // The element shape must pass the same bound, but a slice
             // local holds only its pointer and length.
-            if self.spawn && matches!(self.decls.types.kind(local.ty), TyKind::Slice(..)) {
+            if self.spawn && matches!(self.decls.types.kind(ty), TyKind::Slice(..)) {
                 n = 2;
             }
             if n > self.left {
@@ -363,12 +389,52 @@ impl CheckBody<'_> {
         ) {
             return self.reject(Indirect);
         }
-        if !f.args.is_empty() {
+        if !self.spawn && !f.args.is_empty() {
             return self.reject(Generic);
         }
         if !matches!(f.source, FnSource::Free) || sig.mods.kernel || !sig.has_body {
             return self.reject(Unsupported);
         }
+        let mut sig = sig.clone();
+        // Use phase 11a's exact substitution. Calls in the callee must
+        // resolve against its own arguments, then restore the caller's.
+        let subst = if self.spawn {
+            let Some(key) =
+                crate::instances::callee_key(self.workers.sema, self.decls, f, &self.subst)
+            else {
+                return self.reject(Unavailable);
+            };
+            if key.subst.map.len() != self.decls.generics_of(def).len()
+                || !key.subst.map.values().all(|a| concrete(self.decls, a))
+            {
+                return self.reject(Generic);
+            }
+            key.subst
+        } else {
+            Subst::new()
+        };
+        let saved = std::mem::replace(&mut self.subst, subst);
+        if self.spawn {
+            sig.ret = self.resolve(sig.ret);
+            for p in &mut sig.params {
+                p.ty = self.resolve(p.ty);
+            }
+            if self.active.is_empty() {
+                if self.spawn_abi(&sig) {
+                    // The runtime reserve covers scalar/descriptor staging.
+                    // Charge aggregate locals and record copies separately.
+                    self.aggregate_copies(&sig);
+                } else {
+                    self.reject(Abi);
+                }
+            }
+        }
+        self.function(def, &sig);
+        self.subst = saved;
+    }
+
+    fn function(&mut self, def: DefId, sig: &FnSig) {
+        use SpawnReason::*;
         if Some(def) == self.workers.canceled {
             self.decision.polls_cancellation = true;
             return self.reject(Polling);
@@ -376,24 +442,22 @@ impl CheckBody<'_> {
         if !self.user_code(def) {
             return self.reject(Unsupported);
         }
-        let Some(body) = self.workers.bodies.get(&def) else {
+        let Some(body) = self.workers.bodies.get(&def).copied() else {
             return self.reject(Unavailable);
         };
+        // Even a cycle that changes its generic arguments stays local.
         if !self.active.insert(def) {
             return self.reject(Recursion);
         }
         if self.spawn {
-            // Each call site (including the thunk's call) needs ABI
-            // snapshot and transfer space for register-split and indirect
-            // aggregates, in addition to the callee's own locals.
             self.aggregate_copies(sig);
         }
-        self.helpers.insert(body.key);
+        self.helpers.insert((body.key, self.subst.clone()));
         self.body(body);
         self.active.remove(&def);
     }
 
-    fn statement(&self, stmt: &StmtKind) -> bool {
+    fn statement(&mut self, stmt: &StmtKind) -> bool {
         match stmt {
             StmtKind::StorageStart(_) | StmtKind::StorageEnd(_) => true,
             StmtKind::Assign { place, value } => self.place(place) && self.value(value),
@@ -418,7 +482,7 @@ impl CheckBody<'_> {
         }
     }
 
-    fn value(&self, value: &Rvalue) -> bool {
+    fn value(&mut self, value: &Rvalue) -> bool {
         match value {
             Rvalue::Use(op)
             | Rvalue::Unary { operand: op, .. }
@@ -459,7 +523,7 @@ impl CheckBody<'_> {
         }
     }
 
-    fn place(&self, p: &Place) -> bool {
+    fn place(&mut self, p: &Place) -> bool {
         p.root().is_some()
             && p.proj.iter().all(|proj| match proj {
                 Projection::Index(op) => self.operand(op),
@@ -468,14 +532,27 @@ impl CheckBody<'_> {
             })
     }
 
-    pub fn operand(&self, op: &Operand) -> bool {
+    pub fn operand(&mut self, op: &Operand) -> bool {
         match op {
             Operand::Place(p, _) => self.place(p),
             Operand::Const(c) => match c {
                 Const::Int { .. } | Const::Float { .. } | Const::Bool(_) | Const::Unit => true,
                 Const::Zero { ty, .. } => self.parts(*ty, MAX_PARTS).is_some(),
                 Const::Named { def, .. } => {
-                    matches!(self.decls.item(*def), Some(ItemSig::Const(c)) if self.parts(c.ty, MAX_PARTS).is_some())
+                    let Some(ItemSig::Const(c)) = self.decls.item(*def) else {
+                        return false;
+                    };
+                    self.parts(c.ty, MAX_PARTS).is_some()
+                }
+                Const::Param { def, .. } if self.spawn => self.subst.get(*def).is_some_and(|arg| {
+                    matches!(arg, GenericArg::Const(_)) && concrete(self.decls, arg)
+                }),
+                Const::Expr { id, .. } if self.spawn => {
+                    let arg = self
+                        .decls
+                        .types
+                        .subst_arg(&GenericArg::Const(ConstArg::Expr(*id)), &self.subst);
+                    concrete(self.decls, &arg)
                 }
                 _ => false,
             },
