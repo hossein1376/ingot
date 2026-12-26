@@ -1,0 +1,4 @@
+name = "reject_ijoin_borrow"
+
+[deps]
+ijoin = { path = "../../../packages/ijoin" }

@@ -1,0 +1,176 @@
+import std.io.LineReader;
+import std.io.Reader;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.list.List;
+import std.map.Map;
+import std.mem.AllocErr;
+import std.mem.Allocator;
+import std.str.Str;
+
+pub copy enum Side {
+    lookup,
+    input,
+}
+
+pub copy enum JoinErr {
+    malformed: (Side, u64),
+    read: Side,
+    alloc: from AllocErr,
+    write: from WriteErr,
+    same_file,
+    overflow: Side,
+}
+
+/// Own the lookup keys and every value in original order.
+pub linear struct Index[A: Allocator] {
+    allocator: A,
+    groups: Map[Str[A], List[Str[A], A], A],
+}
+
+fn advance(number: u64, side: Side) -> u64 ! JoinErr {
+    if number == 0xffff_ffff_ffff_ffff {
+        fail .overflow(side);
+    }
+    return number + 1;
+}
+
+// Return the whole row and the first tab's position. The input row
+// can then be written unchanged, including any tabs in its value.
+fn next[A: Allocator](
+    lines: &mut LineReader[A],
+    side: Side,
+    number: &mut u64,
+) -> ?([]u8, i64) ! JoinErr from lines {
+    let row = lines.next() catch e => {
+        match e {
+            .read(_) => { fail .read(side); }
+            .alloc(a) => { fail .alloc(a); }
+        }
+    };
+    let bytes = row orelse { return .none; };
+    number.* = try advance(number.*, side);
+    for i in 0..bytes.len {
+        if bytes[i] == '\t' {
+            return .some((bytes, i));
+        }
+    }
+    fail .malformed((side, number.*));
+}
+
+fn append[A: Allocator](
+    group: &mut List[Str[A], A],
+    allocator: A,
+    value: []u8,
+) -> void ! AllocErr {
+    let owned = try Str[A].from_bytes(allocator, value);
+    group.push_or_return(owned) catch f => {
+        f.value.deinit();
+        fail f.error;
+    };
+}
+
+fn release[A: Allocator](key: Str[A], group: List[Str[A], A]) {
+    key.deinit();
+    group.deinit_with(fn [](value: Str[A]) { value.deinit(); });
+}
+
+impl[A: Allocator] Index[A] {
+    /// Consume lookup records through EOF. The returned index borrows
+    /// only the allocator. On failure the stream may have read ahead.
+    pub fn build(
+        lookup: &Reader,
+        allocator: A,
+    ) -> Index[A] ! JoinErr from allocator {
+        var index = Index[A].{
+            allocator: allocator,
+            groups: Map[Str[A], List[Str[A], A], A].init(allocator),
+        };
+        errdefer { index.deinit(); }
+        var lines = LineReader[A].init(lookup, allocator);
+        defer { lines.deinit(); }
+        var number: u64 = 0;
+        while let .some((row, tab)) = try next(
+            &mut lines,
+            .lookup,
+            &mut number,
+        ) {
+            try index.add(row[..tab], row[tab + 1..]);
+        }
+        return index;
+    }
+
+    fn add(self: &mut Index[A], key: []u8, value: []u8) -> void ! AllocErr {
+        let a = self.allocator;
+        if let .some(group) = self.groups.get_bytes_mut(key) {
+            try append(group, a, value);
+            return;
+        }
+        let owned = try Str[A].from_bytes(a, key);
+        var fresh = List[Str[A], A].init(a);
+        append(&mut fresh, a, value) catch e => {
+            release(owned, fresh);
+            fail e;
+        };
+        self.groups.insert_or_return(owned, fresh) catch f => {
+            release(f.key, f.value);
+            match f.error {
+                .alloc(e) => { fail e; }
+                .duplicate => { @panic("byte lookup missed a stored key"); }
+            }
+        };
+    }
+
+    /// Visit every input row in order. Emit one row per match in lookup
+    /// order. With left set, an unmatched row gets an empty last field.
+    /// Refuse the same regular file for input and output before reading.
+    /// The caller owns flushing and closing. On failure a prefix may
+    /// have been written and input may have read ahead. The index remains
+    /// usable with another stream.
+    pub fn join(
+        self: &Index[A],
+        input: &Reader,
+        output: &Writer,
+        left: bool,
+    ) -> void ! JoinErr {
+        let source = input.regular_file() catch _ => { fail .read(.input); };
+        if try output.same_file(source) {
+            fail .same_file;
+        }
+        var lines = LineReader[A].init(input, self.allocator);
+        defer { lines.deinit(); }
+        var number: u64 = 0;
+        while let .some((row, tab)) = try next(
+            &mut lines,
+            .input,
+            &mut number,
+        ) {
+            if let .some(group) = self.groups.get_bytes(row[..tab]) {
+                for value in group.items().refs() {
+                    try output.write_all(row);
+                    try output.write_all("\t");
+                    try output.write_all(value.bytes());
+                    try output.write_all("\n");
+                }
+            } else if left {
+                try output.write_all(row);
+                try output.write_all("\t\n");
+            }
+        }
+    }
+
+    pub fn deinit(self: Index[A]) {
+        self.groups.deinit_with(
+            fn [](key: Str[A], group: List[Str[A], A]) { release(key, group); },
+        );
+    }
+}
+
+test "one-based line numbers stop at the last u64" {
+    let last: u64 = 0xffff_ffff_ffff_ffff;
+    @assert(try advance(last - 1, .lookup) == last);
+    match advance(last, .input) {
+        .err(.overflow(.input)) => {}
+        else => { @panic("expected input overflow"); }
+    }
+}

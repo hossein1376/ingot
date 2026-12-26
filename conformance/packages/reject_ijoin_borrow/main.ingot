@@ -1,0 +1,15 @@
+//! expect: reject
+//! section: 12, 13.1, 14.3, 35
+
+import ijoin.Index;
+import ijoin.JoinErr;
+import std.io.Reader;
+import std.mem.FixedBuf;
+
+fn reset_before_release(input: &Reader) -> void ! JoinErr {
+    var bytes: [1024]u8 = @zero;
+    var pool = FixedBuf.init(&mut bytes[..]);
+    let index = try Index[&FixedBuf].build(input, &pool); //~ related E1102 borrow
+    pool.reset(); //~ E1102
+    index.deinit(); //~ related E1102 later_use
+}

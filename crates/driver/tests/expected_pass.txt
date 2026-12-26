@@ -647,6 +647,7 @@ packages/reject_duplicate_export/main.ingot
 packages/reject_hash_mismatch/main.ingot
 packages/reject_hexview_borrow/main.ingot
 packages/reject_igrep_borrow/main.ingot
+packages/reject_ijoin_borrow/main.ingot
 packages/reject_json_representation/main.ingot
 packages/reject_linefreq_borrow/main.ingot
 packages/reject_missing_dependency/main.ingot

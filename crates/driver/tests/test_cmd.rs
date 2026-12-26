@@ -1315,6 +1315,11 @@ fn isort_runs_its_line_and_cli_tests_in_both_pipelines() {
 }
 
 #[test]
+fn ijoin_runs_its_index_and_stream_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/ijoin", 9)]);
+}
+
+#[test]
 fn igrep_runs_its_matcher_and_cli_tests_in_both_pipelines() {
     check_package_tests(&[("packages/igrep", 4), ("examples/igrep", 4)]);
 }

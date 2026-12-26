@@ -1,0 +1,322 @@
+import ijoin.Index;
+import ijoin.JoinErr;
+import std.fs.Fs;
+import std.mem.AllocErr;
+import std.mem.Allocator;
+import std.mem.Heap;
+import std.mem.eq;
+import std.sync.Atomic;
+
+fn put(fs: &Fs, path: []u8, data: []u8) {
+    let out = fs.create(path) catch _ => { @panic("create"); };
+    out.writer().write_all(data) catch _ => { @panic("write"); };
+    out.close() catch _ => { @panic("close writer"); };
+}
+
+fn build[A: Allocator](fs: &Fs, path: []u8, a: A) -> Index[A] ! JoinErr from a {
+    let file = fs.open(path) catch _ => { @panic("open lookup"); };
+    defer {
+        file.close() catch _ => { @panic("close lookup"); };
+    }
+    return try Index[A].build(file.reader(), a);
+}
+
+fn run[A: Allocator](
+    index: &Index[A],
+    fs: &Fs,
+    path: []u8,
+    left: bool,
+) -> void ! JoinErr {
+    let file = fs.open(path) catch _ => { @panic("open input"); };
+    defer {
+        file.close() catch _ => { @panic("close input"); };
+    }
+    let out = fs.create("output") catch _ => { @panic("create output"); };
+    defer {
+        out.close() catch _ => { @panic("close output"); };
+    }
+    try index.join(file.reader(), out.writer(), left);
+}
+
+fn expect(fs: &Fs, expected: []u8) {
+    let file = fs.open("output") catch _ => { @panic("open output"); };
+    defer {
+        file.close() catch _ => { @panic("close reader"); };
+    }
+    var at: i64 = 0;
+    var buf: [512]u8 = @zero;
+    loop {
+        let n = file.read(&mut buf[..]) catch _ => { @panic("read"); };
+        if n == 0 {
+            break;
+        }
+        @assert(at + n <= expected.len && eq(&buf[..n], expected[at..at + n]));
+        at += n;
+    }
+    @assert(at == expected.len);
+}
+
+test "duplicate products preserve binary fields and each side's order" {
+    let env = @test_env().env;
+    let fs = env.fs;
+    put(fs, "src", "a\t1\n\t\n\0\xff\tx\t\r\na\t2");
+    let index = try build(fs, "src", env.heap);
+    defer { index.deinit(); }
+    // Replacing the lookup file cannot affect the built index.
+    put(fs, "src", "a\tb\n?\t\na\t\t\n\t\r\n\0\xff\t\0");
+    try run(&index, fs, "src", false);
+    expect(
+        fs,
+        "a\tb\t1\na\tb\t2\na\t\t\t1\na\t\t\t2\n\t\r\t\n\0\xff\t\0\tx\t\r\n",
+    );
+    try run(&index, fs, "src", true);
+    expect(
+        fs,
+        "a\tb\t1\na\tb\t2\n?\t\t\na\t\t\t1\na\t\t\t2\n\t\r\t\n\0\xff\t\0\tx\t\r\n",
+    );
+    put(fs, "src", "");
+    try run(&index, fs, "src", true);
+    expect(fs, "");
+}
+
+test "an empty lookup only emits left rows" {
+    let env = @test_env().env;
+    let fs = env.fs;
+    put(fs, "lookup", "");
+    let index = try build(fs, "lookup", env.heap);
+    defer { index.deinit(); }
+    put(fs, "input", "\t\nk\tx");
+    try run(&index, fs, "input", false);
+    expect(fs, "");
+    try run(&index, fs, "input", true);
+    expect(fs, "\t\t\nk\tx\t\n");
+}
+
+// Put the tab after two full LineReader buffers and keep EOF unterminated.
+fn long_row(fs: &Fs, path: []u8, byte: u8) {
+    var data: [16386]u8 = @zero;
+    data[16384] = '\t';
+    data[16385] = byte;
+    put(fs, path, &data[..]);
+}
+
+test "independent long rows span reads on both sides" {
+    let env = @test_env().env;
+    let fs = env.fs;
+    long_row(fs, "lookup", 'R');
+    let index = try build(fs, "lookup", env.heap);
+    defer { index.deinit(); }
+    long_row(fs, "input", 'L');
+    try run(&index, fs, "input", false);
+    var expected: [16389]u8 = @zero;
+    expected[16384] = '\t';
+    expected[16385] = 'L';
+    expected[16386] = '\t';
+    expected[16387] = 'R';
+    expected[16388] = '\n';
+    expect(fs, &expected[..]);
+}
+
+// Force every resize to move, and reject one chosen nonzero allocation.
+// Zero-byte blocks have no storage to release.
+struct Tracked {
+    heap: Heap,
+    attempts: Atomic[i64],
+    fail_at: Atomic[i64],
+    allocations: Atomic[i64],
+    frees: Atomic[i64],
+}
+
+impl Tracked {
+    fn init(heap: Heap) -> Tracked {
+        return Tracked.{
+            heap: heap,
+            attempts: Atomic[i64].init(0),
+            fail_at: Atomic[i64].init(-1),
+            allocations: Atomic[i64].init(0),
+            frees: Atomic[i64].init(0),
+        };
+    }
+
+    fn arm(self: &Tracked, point: i64) {
+        self.attempts.store(0, .relaxed);
+        self.fail_at.store(point, .relaxed);
+    }
+
+    fn live(self: &Tracked) -> i64 {
+        return self.allocations.load(.relaxed) - self.frees.load(.relaxed);
+    }
+}
+
+impl Allocator for &Tracked {
+    fn alloc(self: &Tracked, size: i64, align: i64) -> *mut u8 ! AllocErr {
+        if size != 0
+            && self.attempts.add(1, .relaxed) == self.fail_at.load(.relaxed) {
+            fail .out_of_memory;
+        }
+        let ptr = try self.heap.alloc(size, align);
+        if size != 0 {
+            _ = self.allocations.add(1, .relaxed);
+        }
+        return ptr;
+    }
+
+    unsafe fn resize(
+        self: &Tracked,
+        ptr: *mut u8,
+        old: i64,
+        new: i64,
+        align: i64,
+    ) -> bool {
+        return false;
+    }
+
+    unsafe fn free(self: &Tracked, ptr: *mut u8, size: i64, align: i64) {
+        unsafe("each block came from heap with the same size and alignment") {
+            self.heap.free(ptr, size, align);
+        }
+        if size != 0 {
+            _ = self.frees.add(1, .relaxed);
+        }
+    }
+}
+
+test "malformed rows identify side and line and a failed join leaves the index usable" {
+    let env = @test_env().env;
+    let fs = env.fs;
+    let a = Tracked.init(env.heap);
+    put(fs, "lookup", "x\t1\nx\t2\n\n");
+    match build(fs, "lookup", &a) {
+        .ok(unexpected) => {
+            unexpected.deinit();
+            @panic("accepted blank line");
+        }
+        .err(.malformed((.lookup, 3))) => {}
+        else => { @panic("wrong lookup location"); }
+    }
+    @assert(a.live() == 0);
+    put(fs, "lookup", "x\t1\n");
+    let index = try build(fs, "lookup", &a);
+    errdefer { index.deinit(); }
+    let stored = a.live();
+    put(fs, "input", "x\tA\nno tab");
+    match run(&index, fs, "input", false) {
+        .err(.malformed((.input, 2))) => {}
+        else => { @panic("wrong input location"); }
+    }
+    expect(fs, "x\tA\t1\n");
+    @assert(a.live() == stored);
+    put(fs, "input", "x\tB");
+    try run(&index, fs, "input", false);
+    expect(fs, "x\tB\t1\n");
+    index.deinit();
+    @assert(a.live() == 0);
+}
+
+test "directory read errors are distinct from malformed rows and EOF" {
+    let env = @test_env().env;
+    let fs = env.fs;
+    match build(fs, ".", env.heap) {
+        .ok(unexpected) => {
+            unexpected.deinit();
+            @panic("expected read failure");
+        }
+        .err(.read(.lookup)) => {}
+        else => { @panic("wrong lookup error"); }
+    }
+    put(fs, "lookup", "a\tx");
+    let index = try build(fs, "lookup", env.heap);
+    defer { index.deinit(); }
+    match run(&index, fs, ".", true) {
+        .err(.read(.input)) => {}
+        else => { @panic("wrong input error"); }
+    }
+    expect(fs, "");
+}
+
+test "every failed build allocation releases partial keys, groups and values" {
+    let env = @test_env().env;
+    let fs = env.fs;
+    // Grow the bucket for a and then the map itself. A final line without
+    // LF also allocates a spill buffer before the last key/value copies.
+    put(
+        fs,
+        "lookup",
+        "a\t1\na\t2\na\t3\na\t4\na\t5\nb\t1\nc\t2\nd\t3\ne\t4\nf\t5",
+    );
+    let a = Tracked.init(env.heap);
+    let index = try build(fs, "lookup", &a);
+    index.deinit();
+    @assert(a.live() == 0);
+    let attempts = a.attempts.load(.relaxed);
+    @assert(attempts > 0);
+    for point in 0..attempts {
+        a.arm(point);
+        match build(fs, "lookup", &a) {
+            .ok(unexpected) => {
+                unexpected.deinit();
+                @panic("expected failed allocation");
+            }
+            .err(.alloc(.out_of_memory)) => {}
+            else => { @panic("wrong allocation error"); }
+        }
+        @assert(a.attempts.load(.relaxed) == point + 1 && a.live() == 0);
+    }
+}
+
+test "failed input spill growth releases only scratch and permits reuse" {
+    let env = @test_env().env;
+    let fs = env.fs;
+    let a = Tracked.init(env.heap);
+    long_row(fs, "lookup", 'R');
+    let index = try build(fs, "lookup", &a);
+    errdefer { index.deinit(); }
+    let stored = a.live();
+    long_row(fs, "input", 'L');
+    a.arm(-1);
+    try run(&index, fs, "input", false);
+    let attempts = a.attempts.load(.relaxed);
+    @assert(attempts >= 2 && a.live() == stored);
+    for point in 0..attempts {
+        a.arm(point);
+        match run(&index, fs, "input", false) {
+            .err(.alloc(.out_of_memory)) => {}
+            else => { @panic("wrong spill error"); }
+        }
+        @assert(a.attempts.load(.relaxed) == point + 1 && a.live() == stored);
+        expect(fs, "");
+    }
+    a.arm(-1);
+    try run(&index, fs, "input", false);
+    index.deinit();
+    @assert(a.live() == 0);
+}
+
+test "an aliased append writer is rejected before consuming the input" {
+    let env = @test_env().env;
+    let fs = env.fs;
+    put(fs, "lookup", "a\t1\n");
+    let index = try build(fs, "lookup", env.heap);
+    defer { index.deinit(); }
+    // A nonmatching row would terminate even if the alias check regressed.
+    put(fs, "input", "b\t2\n");
+    let input = try fs.open("input");
+    defer {
+        input.close() catch _ => { @panic("close input"); };
+    }
+    let alias = try fs.append("input");
+    match index.join(input.reader(), alias.writer(), false) {
+        .err(.same_file) => {}
+        else => { @panic("expected alias error"); }
+    }
+    try alias.close();
+    let out = try fs.create("output");
+    {
+        errdefer {
+            out.close() catch _ => { @panic("close output"); };
+        }
+        try index.join(input.reader(), out.writer(), true);
+    }
+    try out.close();
+    expect(fs, "b\t2\t\n");
+}

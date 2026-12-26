@@ -713,6 +713,13 @@ pair and preserves survivor order. The [Rocq model](proofs/core/map.md)
 covers both operations. [`linefreq`](packages/linefreq/README.md#storage-and-failure)
 now uses the shared map for lookup, counting and ordered output.
 
+## `ijoin` phase 3. Reusable streaming join
+
+The [join library](packages/ijoin/README.md) owns the lookup keys and
+their ordered lists of values. A single index can serve multiple
+streaming inner or left joins after the lookup file closes. Duplicate
+keys produce every matching pair in input order, then lookup order.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
