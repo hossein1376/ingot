@@ -737,6 +737,9 @@ impl Checker<'_, '_, '_> {
             TyKind::FnPtr(s) => {
                 if s.ext {
                     self.requires_unsafe(self.span_of(e), "calling through an `extern fn` pointer");
+                    // A generic field can supply a callback whose instantiated
+                    // signature is never written in the calling function.
+                    self.cx.require_concrete_type(t, self.span_of(callee), None);
                 }
                 Some((s, ValueCall::FnPtr))
             }

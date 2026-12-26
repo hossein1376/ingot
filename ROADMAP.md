@@ -11,7 +11,7 @@ after the compiler can run the corresponding language features on the M4.
 | 1. B4 SIMD memory, implemented | Full, tail, unchecked and indexed accesses in [§26.3](docs/04-hardware.md#263-memory) | [Guard-page stores](conformance/simd/store.ingot), [gather and scatter](conformance/simd/gather_scatter.ingot), exact T14 and T15 diagnostics, borrow and [cost](conformance/cost/store_has_no_check.ingot) cases exercise both native builds or the relevant checker. |
 | 2. B4 vector operations, implemented | [Native-width aliases](std/simd.ingot), [lane operations](conformance/simd/lanes.ingot), [shuffles](conformance/simd/shuffle.ingot), [byte lookup](conformance/simd/lookup.ingot) and [conversions](conformance/simd/vector_conversions.ingot) | Fast and optimized M4 runs cover mixed widths, constant generic indices, boundary values, saturation, NaNs and rounding. [IR tests](crates/driver/tests/codegen_ir.rs) check instruction selection. |
 | 3. B5 CPU kernels, implemented | [Kernel lowering](docs/impl/kernels.md) for vectors, masks, enums, structs and nontrapping operations. | [Vector helpers](conformance/kernels/simd_vectors.ingot) and [nested records](conformance/kernels/simd_structs.ingot) run on all three CPU executors. [Guard pages](conformance/kernels/simd_guard_pages.ingot), [T16](crates/driver/tests/test_cmd.rs) and [parallel reductions](conformance/kernels/par_vector_reduce.ingot) cover empty ranges, tails and the last partial slot. |
-| 4. B6 C ABI | Complete M4 aggregate argument and return lowering. | Link separately compiled C and Ingot callers and callees in both directions. Compare layout and values across register, stack and indirect cases. |
+| 4. B6 C ABI, implemented | [M4 aggregate arguments and returns](docs/impl/pipeline.md#m4-c-abi) for foreign calls, exports and callbacks. | The [driver test](crates/driver/tests/codegen_ir.rs) links separately compiled [C](crates/driver/tests/ir/c_abi.c) and [Ingot](crates/driver/tests/ir/c_abi.ingot) in fast and optimized builds. Both sides check layout and values across register, stack and indirect cases. |
 | 5. B7 tooling | Emit reproducible line tables and report optimized `not_inlined`, `loop` and `frame` costs. | Check source locations, byte-identical rebuilds and report contents against emitted code. |
 
 B4 covers the portable operations defined in [§26.1–3](docs/04-hardware.md#26-simd).
@@ -1250,13 +1250,14 @@ implemented.
    consumption, borrows, origins, scopes and tasks. Everything in the standard library
    depends on this.
 4. **B1–B3 complete.** LLVM IR, Mach-O linking, scalar and pointer `extern` calls,
-   reproducible builds, `run` and `test`. The full C ABI for aggregates remains open (B6).
+   reproducible builds, `run` and `test`.
 5. **R1 complete.** The macOS layer supports `std.mem`, including `Heap`, `Vm`,
    `Arena`, `FixedBuf` and `Box`. `std.list` and `std.str` use those allocators.
    The [library plan](docs/std/plan.md) tracks the remaining modules.
-6. **B4 and B5 implemented on M4.** Native portable vector operations
+6. **B4–B6 implemented on M4.** Native portable vector operations
    and [CPU kernels](docs/impl/kernels.md) work across the three executors.
-   The next [compiler milestone](#current-compiler-milestones) is B6.
+   The [C ABI](docs/impl/pipeline.md#m4-c-abi) supports aggregate arguments
+   and results. The next [compiler milestone](#current-compiler-milestones) is B7.
 7. **R4 in progress.** The [scheduler](docs/std/sched.md) parks tasks on
    one dispatcher. Channels, timers, `select` and cancellation can wake
    parked tasks. Parallel kernels, eligible loops and reductions share

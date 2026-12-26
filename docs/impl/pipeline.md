@@ -557,6 +557,41 @@ These hold for any back end. With LLVM they translate as noted.
   interfaces. `export fn` uses its name unchanged. Mangling is deterministic
   and can change between compiler versions.
 
+### M4 C ABI
+
+[Section 29](../04-hardware.md#29-foreign-functions) defines which types
+can cross the boundary. The checker follows concrete fields and callback
+signatures, including nullable callbacks, and stops at raw pointers. An
+explicit alignment equal to the natural alignment is fine. Raising the
+alignment of any field or record is E1601.
+
+The [M4 classifier](../../crates/codegen/src/c_abi.rs) implements
+[AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst)
+with [Apple's arm64 rules](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms).
+The same signature drives declarations, exports, direct calls and calls
+through `extern fn` pointers. Apply the first matching row to each record.
+
+| Record | LLVM argument | LLVM result |
+|---|---|---|
+| Zero bytes | Omitted | `void` |
+| One to four fields of the same floating type after flattening nested records and ignoring empty fields | One array of `float` or `double` | Same array |
+| Up to 8 bytes | `i64` | Integer of the exact bit width |
+| 9 to 16 bytes | One `[2 x i64]` | `[2 x i64]` |
+| Larger | Pointer to a private caller copy | `void` with a leading typed `sret` pointer in `x8` |
+
+Grouping a record as one LLVM argument lets the target spill the whole
+record when too few registers remain. Temporary storage accommodates the
+full register width, but copies to and from Ingot places touch exactly the
+record's bytes. The indirect result slot is separate even for `x = f(x)`.
+Narrow integer and boolean arguments and results carry `signext` or
+`zeroext`. The fixed prefix of a variadic call uses the same rules. Only
+the promoted scalar types from §29 can follow it.
+
+Run `cargo test --release --locked -p ingot-driver --test codegen_ir -- c_abi`
+to link [C](../../crates/driver/tests/ir/c_abi.c) and
+[Ingot](../../crates/driver/tests/ir/c_abi.ingot) compiled separately
+at both optimization levels.
+
 ### Worker eligibility for `par for`
 
 For an ordinary range or slice, the M4 back end inspects the checked

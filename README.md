@@ -114,7 +114,9 @@ task parking, B4–B5 SIMD and kernel features and parts of the R5 standard
 library. It checks types, generics,
 interfaces, constants and ownership for all currently recognized targets. Its
 LLVM 22 back end builds native M4 programs with closures, `&dyn`, error returns,
-atomics and scoped tasks. The [roadmap](ROADMAP.md) tracks outstanding work.
+atomics, scoped tasks and the [M4 C ABI](docs/impl/pipeline.md#m4-c-abi).
+Ingot and C can pass and return compatible `copy struct` records by
+value, including through callbacks.
 
 The [task scheduler](docs/std/sched.md) uses one dispatcher. Tasks can park on
 channels, contended mutexes, joins, timers, scope exit, TCP operations and
@@ -181,8 +183,8 @@ can run on [`exec.seq`, `exec.simd` or `exec.par`](docs/impl/kernels.md)
 with vectors and masks of up to four lanes, payload-free copy enums
 and nested copy structs. Eligible `par for` loops
 over ranges and slices share the [native worker pool](docs/std/rt.md#indexed-worker-batches).
-The [next compiler milestones](ROADMAP.md#current-compiler-milestones) include
-the full C ABI, source line tables and optimized cost reporting.
+The [next compiler milestone](ROADMAP.md#current-compiler-milestones) covers
+source line tables and optimized cost reporting.
 Other work includes IPv6 and UDP, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
 contains all **878 cases**.

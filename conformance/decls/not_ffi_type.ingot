@@ -4,3 +4,41 @@
 extern "c" {
     fn length(s: []u8) -> i64; //~ E1601
 }
+
+copy struct Slot align(16) {
+    n: i64,
+}
+
+copy struct Outer {
+    slot: Slot,
+}
+
+copy struct Padded {
+    n: i32 align(8),
+}
+
+extern "c" {
+    fn nested(value: Outer); //~ E1601
+    fn raised() -> Padded; //~ E1601
+}
+
+fn invalid_callback(cb: ?extern fn([]u8) -> i64) { //~ E1601
+    _ = cb;
+}
+
+copy struct Hook[T: Copy] {
+    callback: extern fn(T) -> T,
+}
+
+fn indirect(h: Hook[?i64]) -> ?i64 {
+    return unsafe("C field") { (h.callback)(.none) }; //~ E1601
+}
+
+copy struct Aligned[const n: i64] align(n) {
+    value: i32,
+}
+
+extern "c" {
+    fn raised_instance(a: Aligned[8]); //~ E1601
+    fn nullable(cb: ?extern fn() -> ?i32); //~ E1601
+}

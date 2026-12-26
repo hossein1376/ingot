@@ -2774,17 +2774,26 @@ fn building_for_another_target_is_not_implemented() {
 }
 
 #[test]
-fn an_exported_aggregate_is_not_implemented() {
+fn a_c_abi_export_is_callable_from_ingot() {
     let dir = package(
         "export-aggregate",
         "name = \"app\"\n",
-        "import std.Env;\n\ncopy struct Fp { x: f64, y: f64 }\n\nexport fn swap_fp(p: Fp) -> f64 {\n    return p.y;\n}\n\npub fn main(env: &Env) -> u8 {\n    return 0;\n}\n",
+        r#"import std.Env;
+copy struct Fp { x: f64, y: f64 }
+export fn swap_fp(p: Fp) -> Fp {
+    return Fp.{ x: p.y, y: p.x };
+}
+pub fn main(env: &Env) {
+    let q = swap_fp(Fp.{ x: 1.5, y: 2.5 });
+    @assert(q.x == 2.5 && q.y == 1.5);
+}
+"#,
     );
-    let o = ingot(&["build"], &dir);
-    assert_eq!(o.status.code(), Some(2), "{}{}", stdout(&o), stderr(&o));
-    assert!(
-        stderr(&o).contains("not implemented: the C ABI for aggregates (B6)"),
-        "{}",
-        stderr(&o)
-    );
+    for fast in [true, false] {
+        let exe = dir.join("swap");
+        build_native(&dir, &exe, fast);
+        let run = Command::new(exe).output().unwrap();
+        assert!(run.status.success(), "{run:?}");
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

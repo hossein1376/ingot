@@ -497,8 +497,9 @@ pub struct Obligation {
     pub kind: ObligationKind,
 }
 
-/// A concrete type written in a signature or a body. E0521 is reported when an
-/// instantiated length is out of range or the type is above 2^62 bytes.
+/// A signature or body type requiring a check once concrete. Arrays and
+/// records have layout obligations (E0521), C callbacks have ABI obligations
+/// (E1601), including callbacks inferred at indirect calls.
 #[derive(Clone, Copy, Debug)]
 pub struct ConcreteType {
     pub file: usize,

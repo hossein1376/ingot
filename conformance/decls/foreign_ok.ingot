@@ -14,3 +14,13 @@ extern "c" {
 extern "c-blocking" {
     fn sleep(seconds: u32) -> u32;
 }
+
+// Explicit natural alignment is permitted, including through a callback cycle.
+copy struct Node align(8) {
+    id: i64 align(8),
+    next: ?extern fn(Node) -> Node,
+}
+
+extern "c" {
+    fn visit(node: Node) -> Node;
+}

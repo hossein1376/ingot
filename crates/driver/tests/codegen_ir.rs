@@ -878,3 +878,59 @@ fn byte_slice_comparisons_leave_program_c_symbols_alone() {
     assert_eq!(imported.matches("call i32 @memcmp").count(), 1);
     assert!(function_of(&imported, "main").contains("call i32 @memcmp"));
 }
+
+#[test]
+fn c_abi_links_independent_callers_and_callees_in_both_directions() {
+    use ingot_codegen::llvm;
+    use std::{fs, process::Command};
+
+    // Keep the C compiler's view of these declarations independent of Ingot's.
+    // In particular no inlining or LTO may hide a calling convention mismatch.
+    let ir = ir_of("c_abi.ingot");
+    // The machine may happen to preserve high bits even if a required
+    // extension is missing. Check the IR contract as well as the results.
+    assert!(ir.contains("declare i24 @c_tiny(i64, i8 signext, i16 zeroext, i1 zeroext)"));
+    assert!(ir.contains("define signext i8 @ig_code(i64 "));
+    assert!(ir.contains("call signext i8 @c_check()"));
+    assert!(ir.contains("declare void @c_empty(i32, i32)"));
+    assert!(ir.contains("call void (ptr, [2 x i64], ...) @c_var(ptr sret("));
+    let tmp = std::env::temp_dir().join(format!("ingot-c-abi-{}", std::process::id()));
+    fs::create_dir_all(&tmp).unwrap();
+    let ll = tmp.join("test.ll");
+    fs::write(&ll, &ir).unwrap();
+    let asm = ingot_driver::loader::std_root()
+        .unwrap()
+        .join("sys/switch.s");
+    let obj = tmp.join("oracle.o");
+    let exe = tmp.join("test");
+    let clang = llvm::find().expect("pinned clang");
+    for fast in [true, false] {
+        let compiled = Command::new(&clang)
+            .args([
+                "--target=arm64-apple-macosx14.0.0",
+                "-mcpu=apple-m4",
+                "-std=gnu11",
+                "-Wall",
+                "-Werror",
+            ])
+            .arg(if fast { "-O0" } else { "-O2" })
+            .arg("-c")
+            .arg(dir().join("c_abi.c"))
+            .arg("-o")
+            .arg(&obj)
+            .output()
+            .unwrap();
+        assert!(compiled.status.success(), "{compiled:?}");
+        llvm::link(
+            &ll,
+            &exe,
+            fast,
+            "aarch64-macos-m4",
+            &[asm.clone(), obj.clone()],
+        )
+        .expect("link C and Ingot");
+        let run = Command::new(&exe).output().unwrap();
+        assert!(run.status.success(), "fast={fast}: {run:?}");
+    }
+    fs::remove_dir_all(tmp).unwrap();
+}

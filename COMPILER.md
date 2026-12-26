@@ -18,7 +18,9 @@ The compiler currently checks `aarch64-macos-m4`, `x86_64-linux-znver4` and
 implements B4 fixed-width vectors and masks, B5 sequential and SIMD kernel
 dispatch and reductions, [parallel SIMD kernels](docs/impl/kernels.md#parallel-dispatch),
 [worker-backed `par for`](docs/std/rt.md#indexed-worker-batches),
-`std.par.Split` and deterministic `map_reduce`. The M4
+`std.par.Split` and deterministic `map_reduce`. B6 implements the
+[M4 C ABI](docs/impl/pipeline.md#m4-c-abi) for foreign calls, exports
+and callbacks. The M4
 [scheduler](docs/std/sched.md) parks tasks on one dispatcher and can run
 [eligible spawns](docs/std/sched.md#spawn-workers) on CPU helpers. The
 [conformance passing list](conformance/README.md) contains all 878 cases.
@@ -368,7 +370,8 @@ the body, the body's deferred code and storage ends, `cancel(σ)` on an error ex
 ## The back end (phases 11–14): design
 
 B1–B3 implement the first native back end. R2 adds atomics and task lowering.
-B4 adds SIMD and B5 extends kernel dispatch. This section also describes
+B4 adds SIMD, B5 extends kernel dispatch and B6 adds the M4 C ABI.
+This section also describes
 planned work on other targets and debug information.
 See [design decisions](docs/impl/decisions.md) for the
 rationale and [pipeline](docs/impl/pipeline.md) §6a, §7 and §8 for the rules.
@@ -402,7 +405,8 @@ v1, and no drop glue, since the language has no destructors.
 
 | Question | Answer |
 |---|---|
-| Calling convention | The target's C convention with our own argument lowering: scalars and pointers as they are; a slice as two arguments; an aggregate of up to two registers split into scalars; a larger one by a pointer to a copy the callee may not change (a moved value needs no copy). Vectors in vector registers |
+| Ingot calling convention | Scalars and pointers pass directly, slices as two arguments and small aggregates split into scalars. Larger aggregates pass by pointer to a copy the callee may not change (a moved value needs no copy). Vectors use vector registers. |
+| C calling convention | [Target-specific classification](docs/impl/pipeline.md#m4-c-abi) keeps each record in a single argument, including nested homogeneous floating-point records. |
 | `T ! E`, `?T` in memory | The enum layout of §25, nothing else |
 | `T ! E`, `?T` returned | The tag in one register, the payload in another when it fits; otherwise the payload through a result pointer and the tag still in a register, so `try` stays one compare and branch |
 | Closures | A closure value is its capture record. A call is a direct call of the body with the record by `&`, `&mut` or value |
@@ -643,13 +647,13 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R5 writable files | — | Exclusive creation, truncation and append, linear `WriteFile` and borrowed writers | [File output](docs/std/fs.md#writing) and [failure tests](crates/driver/tests/test_cmd.rs) |
 | R5 directories | — | Linear `Dir`, borrowed entry names and opens relative to an existing directory | [Traversal API](docs/std/fs.md#directory-traversal) and [`igrep -r`](packages/igrep/README.md#recursive-search) |
 | R5 buffered lines | — | `LineReader[A]` over `&Reader`, borrowed bytes per call and retry after read or allocation failure | [Line semantics](docs/std/plan.md#buffered-line-reading) and [`igrep`](packages/igrep/README.md) |
-| B6 variadic calls | — | M4 direct calls to variadic C functions with promoted scalar arguments | [Mixed arguments](conformance/decls/variadic_scalars.ingot) and [LLVM tests](crates/driver/tests/codegen_ir.rs) |
+| B6 | — | M4 C ABI including aggregate arguments, results, callbacks and variadic calls | [C](crates/driver/tests/ir/c_abi.c) and [Ingot](crates/driver/tests/ir/c_abi.ingot) interoperate in both directions. [Promoted scalars](conformance/decls/variadic_scalars.ingot) and [IR tests](crates/driver/tests/codegen_ir.rs) cover variadic calls. |
 | R5 text conversions | — | UTF-8 validation and encoding, signed decimal integers and finite binary64 parsing and printing | [`std.text`](std/text.ingot), [JSON library](packages/json/README.md) and [external client](conformance/programs/json_client/main.ingot) |
 | R5 hashing | — | Allocation-free `Hasher`, generated structural methods and dispatch through `T: Hash` and `&dyn Hash` | [`std.hash`](docs/std/hash.md) and [byte-key client](crates/driver/tests/hash.rs) |
 | R5 sorting | — | In-place sorting of linear values through `Ord` or `FnMut`, byte ordering for `Str` | [`std.sort`](docs/std/plan.md#sorting) and [directory walk](examples/igrep/paths.ingot) |
 | R5 maps | — | Generic ownership of key/value pairs, fallible growth and borrowed views | [`std.map`](docs/std/map.md), [linear buckets](conformance/programs/map_owners.ingot) and [borrow conflicts](conformance/borrows/map_views.ingot) |
 | B7 byte comparison | — | Bounded four-byte ordering check and guarded `memcmp` for byte slices | [Rocq model](proofs/core/slice-operations.md), [native checks](conformance/types/byte_slice_compare.ingot) and [`isort` benchmark](packages/isort/README.md#benchmark) |
-| B6, B7, remaining R5 | — | The full C ABI; line tables and the optimizer cost items; further `io`, `fmt`, `fs`, `net` | their tests |
+| B7, remaining R5 | — | Line tables, optimizer cost items and further `io`, `fmt`, `fs`, `net` | their tests |
 | T2, T3, G1 | — | Initial Linux and Windows native profiles; additional portable and specialized profiles; Metal and Vulkan | the suite on each target |
 
 Each B and R step ends with the `run` and `trap` tests it names passing under both

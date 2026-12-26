@@ -1,0 +1,174 @@
+// The other side of each call is compiled separately from c_abi.c.
+import std.Env;
+
+copy struct Empty {}
+
+copy struct Tiny {
+    x: i8,
+    y: u8,
+    on: bool,
+}
+
+copy struct Mixed {
+    f: f32,
+    t: Tiny,
+    n: i32,
+}
+
+copy struct Big {
+    m: Mixed,
+    id: u64,
+    tail: Tiny,
+}
+
+copy struct Pair[T: Copy] {
+    a: T,
+    b: T,
+}
+
+copy struct Five {
+    a: Pair[f32],
+    b: Pair[f32],
+    last: f32,
+}
+
+copy struct Hooks {
+    apply: ?extern fn(Big) -> Big,
+    tag: i32,
+}
+
+extern "c" {
+    fn c_tiny(t: Tiny, x: i8, y: u16, on: bool) -> Tiny;
+    fn c_words(
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        g: i64,
+        m: Mixed,
+        x: i8,
+        t: Tiny,
+    ) -> Mixed;
+    fn c_floats(
+        a: f64,
+        b: f64,
+        c: f64,
+        d: f64,
+        e: f64,
+        f: f64,
+        g: f64,
+        q: Pair[Pair[f64]],
+        h: f64,
+    ) -> Pair[Pair[f64]];
+    fn c_five(p: Pair[f32], v: Five) -> Five;
+    fn c_big(b: Big) -> Big;
+    fn c_var(m: Mixed, ...) -> Big;
+    fn c_hooks(h: Hooks) -> Hooks;
+    fn c_empty(a: i32, e: Empty, b: i32) -> Empty;
+    fn c_check() -> i8;
+}
+
+export fn ig_code(t: Tiny) -> i8 {
+    return t.x;
+}
+
+export fn ig_tiny(t: Tiny, x: i8, y: u16, on: bool) -> Tiny {
+    @assert(t.x == -7 && t.y == 241 && t.on);
+    @assert(x == -113 && y == 65530 && !on);
+    return Tiny.{ x: x, y: t.y, on: on };
+}
+
+export fn ig_words(
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+    e: i64,
+    f: i64,
+    g: i64,
+    m: Mixed,
+    x: i8,
+    t: Tiny,
+) -> Mixed {
+    @assert(a + b + c + d + e + f + g == 28);
+    @assert(m.f == 2.5 && m.t.y == 241 && m.n == 123456);
+    @assert(x == -3 && t.x == -7 && t.on);
+    return Mixed.{ f: m.f, t: t, n: -m.n };
+}
+
+export fn ig_floats(
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    e: f64,
+    f: f64,
+    g: f64,
+    q: Pair[Pair[f64]],
+    h: f64,
+) -> Pair[Pair[f64]] {
+    @assert(a + b + c + d + e + f + g == 28.0);
+    @assert(q.a.a == 1.5 && q.a.b == -2.0 && q.b.a == 3.0 && q.b.b == 4.0);
+    @assert(h == 9.0);
+    return Pair[Pair[f64]].{ a: q.b, b: q.a };
+}
+
+export fn ig_big(b: Big) -> Big {
+    @assert(
+        b.m.t.x == -7 && b.m.n
+            == 123456 && b.id == 4294967301 && b.tail.y == 241,
+    );
+    return Big.{ m: b.m, id: b.id + 3, tail: b.tail };
+}
+
+pub fn main(env: &Env) {
+    @static_assert(@sizeof(Tiny) == 3 && @sizeof(Mixed) == 12, "small records");
+    @static_assert(@sizeof(Big) == 32 && @alignof(Big) == 8, "indirect record");
+    let t = Tiny.{ x: -7, y: 241, on: true };
+    let m = Mixed.{ f: 2.5, t: t, n: 123456 };
+    let q = Pair[Pair[f64]].{
+        a: Pair[f64].{ a: 1.5, b: -2.0 },
+        b: Pair[f64].{ a: 3.0, b: 4.0 },
+    };
+    var big = Big.{ m: m, id: 4294967301, tail: t };
+    unsafe("the C test object defines these functions and returns a live callback") {
+        @assert(c_check() == -113);
+        _ = c_empty(123, Empty.{}, 456);
+        let s = c_tiny(t, -113, 65530, false);
+        @assert(s.x == -113 && s.y == 241 && !s.on);
+        let w = c_words(1, 2, 3, 4, 5, 6, 7, m, -3, t);
+        @assert(w.f == 2.5 && w.t.x == -7 && w.t.on && w.n == -123456);
+        let r = c_floats(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, q, 9.0);
+        @assert(r.a.a == 3.0 && r.a.b == 4.0 && r.b.a == 1.5 && r.b.b == -2.0);
+        let five = Five.{
+            a: Pair[f32].{ a: 3.0, b: 4.0 },
+            b: Pair[f32].{ a: 5.0, b: 6.0 },
+            last: 7.0,
+        };
+        let swapped = c_five(Pair[f32].{ a: 1.0, b: -2.0 }, five);
+        @assert(
+            swapped.a.b == 6.0 && swapped.b.a == 3.0 && swapped.last == -2.0,
+        );
+        let v = c_var(m, @narrow(i32, -42), 8.5);
+        @assert(v.m.n == 123456 && v.id == 987 && v.tail.y == 241);
+        let none = c_hooks(Hooks.{ apply: .none, tag: 7 });
+        match none.apply {
+            .none => {}
+            .some(_) => { @assert(false); }
+        }
+        let h = c_hooks(Hooks.{ apply: .some(ig_big), tag: 11 });
+        @assert(h.tag == 12);
+        match h.apply {
+            .some(cb) => {
+                let changed = cb(big);
+                @assert(changed.id == 4294967309 && big.id == 4294967301);
+                @assert(changed.tail.x == -30 && big.tail.x == -7);
+            }
+            .none => { @assert(false); }
+        }
+        big = c_big(big);
+        @assert(big.id == 4294967309 && big.m.t.on && big.tail.x == -30);
+    }
+}

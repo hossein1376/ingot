@@ -316,6 +316,12 @@ impl Cx<'_, '_> {
             if self.d.types.has_params(ty) || self.d.types.has_poison(ty) {
                 continue;
             }
+            if matches!(self.d.types.kind(ty), TyKind::FnPtr(_)) {
+                let before = self.d.diagnostics.len();
+                self.check_ffi_type(ty, false, c.file, c.span);
+                self.label_new(before, &instance.labels);
+                continue;
+            }
             let span = c.length_span.unwrap_or(c.span);
             let file = c.file;
             if let Some(trap) = self.instance_expr_trap(ty, &mut BTreeSet::new(), 0) {
@@ -657,6 +663,23 @@ impl Cx<'_, '_> {
         }
     }
 
+    pub(crate) fn align_value(&mut self, align: crate::sigs::AlignAttr, s: &Subst) -> Option<i128> {
+        let Some((owner, expr)) = align.raw else {
+            return Some(align.value);
+        };
+        match self.eval_signature_expr_with_subst(
+            self.pkg_of(owner),
+            self.file_of(owner),
+            expr,
+            crate::consteval::ValTy::Int(IntTy::I64),
+            owner,
+            s.clone(),
+        ) {
+            Ok(ConstValue::Int { value, .. }) => Some(value),
+            _ => None,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check_one_align(
         &mut self,
@@ -668,24 +691,11 @@ impl Cx<'_, '_> {
         instance: &crate::InstanceArgs,
         seen: &mut BTreeSet<DiagKey>,
     ) {
-        let value = match align.raw {
-            Some((owner, expr)) => {
-                let before = self.d.diagnostics.len();
-                let value = self.eval_signature_expr_with_subst(
-                    self.pkg_of(owner),
-                    self.file_of(owner),
-                    expr,
-                    crate::consteval::ValTy::Int(IntTy::I64),
-                    owner,
-                    s.clone(),
-                );
-                self.label_new(before, &instance.labels);
-                match value {
-                    Ok(ConstValue::Int { value, .. }) => value,
-                    _ => return,
-                }
-            }
-            None => align.value,
+        let before = self.d.diagnostics.len();
+        let value = self.align_value(align, s);
+        self.label_new(before, &instance.labels);
+        let Some(value) = value else {
+            return;
         };
         if crate::valid_align(value).is_none() {
             self.note(
@@ -728,30 +738,13 @@ impl Cx<'_, '_> {
         for field in &sig.fields {
             let t = self.d.types.subst(field.ty, s);
             let l = self.d.layout_of(t).ok()?.align;
-            let raised = match field.align {
-                None => 1,
-                Some(a) => match a.raw {
-                    Some((owner, expr)) => {
-                        let before = self.d.diagnostics.len();
-                        let value = self.eval_signature_expr_with_subst(
-                            self.pkg_of(owner),
-                            self.file_of(owner),
-                            expr,
-                            crate::consteval::ValTy::Int(IntTy::I64),
-                            owner,
-                            s.clone(),
-                        );
-                        self.label_new(before, &instance.labels);
-                        match value {
-                            Ok(ConstValue::Int { value, .. }) => {
-                                crate::valid_align(value).unwrap_or(1)
-                            }
-                            _ => 1,
-                        }
-                    }
-                    None => crate::valid_align(a.value).unwrap_or(1),
-                },
-            };
+            let before = self.d.diagnostics.len();
+            let raised = field
+                .align
+                .and_then(|a| self.align_value(a, s))
+                .and_then(crate::valid_align)
+                .unwrap_or(1);
+            self.label_new(before, &instance.labels);
             align = align.max(l).max(raised);
         }
         Some(align)

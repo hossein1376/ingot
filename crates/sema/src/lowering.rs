@@ -934,31 +934,41 @@ impl<'a, 'i> Cx<'a, 'i> {
         // 01-core §3: a length or size that depends on a constant generic argument is
         // checked where the type is concrete. The check runs after every signature
         // exists (check_obligations) for a concrete type, and per instance in phase 11a
-        // for one that still mentions a parameter.
+        // for one that still mentions a parameter. Check written C function
+        // pointer signatures here too, even outside an extern block (§29).
         if !self.d.types.has_poison(lowered)
             && matches!(
                 self.d.types.kind(lowered),
-                TyKind::Array(..) | TyKind::Adt(..)
+                TyKind::Array(..) | TyKind::Adt(..) | TyKind::FnPtr(FnPtrSig { ext: true, .. })
             )
         {
             let length_span = match &ty.kind {
                 hir::TyKind::Array { len, .. } => Some(self.pkgs[self.cur.pkg].expr(*len).span),
                 _ => self.invalid_argument_span(ty, lowered),
             };
-            let c = crate::sigs::ConcreteType {
-                file: self.cur.file,
-                span: ty.span,
-                owner: self.body_owner.or(self.sig_stack.last().copied()),
-                length_span,
-                ty: lowered,
-            };
-            if self.d.types.has_params(lowered) {
-                self.d.generic_types.push(c);
-            } else {
-                self.d.concrete_types.push(c);
-            }
+            self.require_concrete_type(lowered, ty.span, length_span);
         }
         lowered
+    }
+
+    pub(crate) fn require_concrete_type(
+        &mut self,
+        ty: TypeId,
+        span: Span,
+        length_span: Option<Span>,
+    ) {
+        let c = crate::sigs::ConcreteType {
+            file: self.cur.file,
+            span,
+            owner: self.body_owner.or(self.sig_stack.last().copied()),
+            length_span,
+            ty,
+        };
+        if self.d.types.has_params(ty) {
+            self.d.generic_types.push(c);
+        } else {
+            self.d.concrete_types.push(c);
+        }
     }
 
     /// The span of a constant generic argument whose value is not a valid length. It

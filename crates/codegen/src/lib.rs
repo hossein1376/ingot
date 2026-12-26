@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
+mod c_abi;
 mod concurrency;
 mod format;
 mod hash;
@@ -198,6 +199,7 @@ struct Body {
 enum RetAbi {
     Plain { ll: String },
     Result(ResultAbi),
+    C(c_abi::Signature),
 }
 
 #[derive(Clone, Debug)]
@@ -216,6 +218,7 @@ impl RetAbi {
     fn ret_ll(&self) -> String {
         match self {
             RetAbi::Plain { ll } => ll.clone(),
+            RetAbi::C(c) => c.result_ll(),
             RetAbi::Result(r) if r.ptr => r.tag_ll.clone(),
             RetAbi::Result(r) => format!("{{ {}, i64 }}", r.tag_ll),
         }
@@ -224,7 +227,7 @@ impl RetAbi {
     fn result(&self) -> Option<&ResultAbi> {
         match self {
             RetAbi::Result(r) => Some(r),
-            RetAbi::Plain { .. } => None,
+            RetAbi::Plain { .. } | RetAbi::C(_) => None,
         }
     }
 }
@@ -1719,9 +1722,6 @@ struct FnGen<'a, 'p> {
 
 impl<'p> Codegen<'p> {
     fn emit_body(&mut self, body: &Body) -> Result<(), BuildError> {
-        if body.sig.mods.export {
-            self.check_c_abi(&body.sig)?;
-        }
         self.subst = body.subst.clone();
         // A `test` block is `fn(&TestEnv) -> i32` (tools.md §3): 0 when it ends
         // normally, 1 after a `try` printed its error (`emit_test_return`).
@@ -1732,6 +1732,10 @@ impl<'p> Codegen<'p> {
                 },
                 vec!["ptr".to_string()],
             )
+        } else if body.sig.mods.export {
+            let sig = self.c_signature(&body.sig)?;
+            let params = sig.params_ll(true);
+            (RetAbi::C(sig), params)
         } else {
             (self.ret_abi(&body.sig)?, self.abi_params(&body.sig)?)
         };
@@ -2001,41 +2005,6 @@ impl<'p> Codegen<'p> {
         })
     }
 
-    /// The platform C ABI of an `extern` declaration or an `export fn` is B6 work
-    /// unless every parameter and the result is a scalar, a pointer or a payload-free
-    /// enum. Slices, `?T`, structs, tuples, arrays and `&dyn` are refused, never
-    /// emitted with the internal convention.
-    fn check_c_abi(&mut self, sig: &FnSig) -> Result<(), BuildError> {
-        for p in &sig.params {
-            if !self.c_abi_value(p.ty)? {
-                return self.ni("the C ABI for aggregates (B6)");
-            }
-        }
-        if !self.c_abi_value(sig.ret)? {
-            return self.ni("the C ABI for aggregates (B6)");
-        }
-        Ok(())
-    }
-
-    fn c_abi_value(&mut self, ty: TypeId) -> Result<bool, BuildError> {
-        let ty = self.resolve_ty(ty);
-        let kind = self.program.decls.types.kind(ty).clone();
-        Ok(match kind {
-            TyKind::Int(_)
-            | TyKind::Float(_)
-            | TyKind::Bool
-            | TyKind::Void
-            | TyKind::Never
-            | TyKind::Ref(..)
-            | TyKind::RawPtr(..)
-            | TyKind::FnPtr(_) => true,
-            TyKind::Adt(def, _) => {
-                Some(def) == self.program.decls.builtins.idx || self.tag_only_enum(ty).is_some()
-            }
-            _ => false,
-        })
-    }
-
     fn abi_params(&mut self, sig: &FnSig) -> Result<Vec<String>, BuildError> {
         let tys: Vec<TypeId> = sig.params.iter().map(|p| p.ty).collect();
         self.abi_params_for(&tys)
@@ -2294,6 +2263,10 @@ impl<'a, 'p> FnGen<'a, 'p> {
     }
 
     fn emit_params(&mut self) -> Result<(), BuildError> {
+        if let RetAbi::C(sig) = &self.ret_abi {
+            self.c_params(&sig.clone());
+            return Ok(());
+        }
         let params = self.body.cfg.params.clone();
         let mut arg = 0usize;
         for local in &params {
@@ -2420,6 +2393,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         }
         let abi = self.ret_abi.clone();
         match abi {
+            RetAbi::C(sig) => self.c_return(&sig, value),
             RetAbi::Plain { ll } => {
                 if ll == "void" {
                     if self.body.sig.ret == self.cg.program.decls.types.never {
@@ -7057,77 +7031,22 @@ impl<'a, 'p> FnGen<'a, 'p> {
         next: Block,
         external: bool,
     ) -> Result<(), BuildError> {
+        let callee = global_ref(symbol);
+        if external || sig.mods.export {
+            let abi = self.cg.c_signature(sig)?;
+            return self.call_c(&callee, &abi, args, dest, next);
+        }
         let params: Vec<TypeId> = sig
             .params
             .iter()
-            .map(|p| {
-                if external {
-                    p.ty
-                } else {
-                    self.cg.program.decls.instantiate(p.ty, subst)
-                }
-            })
+            .map(|p| self.cg.program.decls.instantiate(p.ty, subst))
             .collect();
-        let ret = if external {
-            sig.ret
-        } else {
-            self.cg.program.decls.instantiate(sig.ret, subst)
-        };
-        let error = sig.error.map(|e| {
-            if external {
-                e
-            } else {
-                self.cg.program.decls.instantiate(e, subst)
-            }
-        });
-        let ret_abi = if external {
-            RetAbi::Plain {
-                ll: if ret == self.cg.program.decls.types.void
-                    || ret == self.cg.program.decls.types.never
-                {
-                    "void".to_string()
-                } else {
-                    self.cg.llvm_ty(ret)?
-                },
-            }
-        } else {
-            self.cg.ret_abi_for(ret, error)?
-        };
-        let (mut abi_types, mut values) = if external {
-            let mut abi_types = Vec::new();
-            let mut values = Vec::new();
-            for (i, pty) in params.iter().enumerate() {
-                let ll = self.cg.llvm_ty(*pty)?;
-                abi_types.push(ll.clone());
-                let op = args.get(i).ok_or_else(|| {
-                    BuildError::Internal("an extern call with too few arguments".to_string())
-                })?;
-                let (v, vll) = self.value(op)?;
-                if vll != ll {
-                    return Err(BuildError::Internal(format!(
-                        "an extern argument of type {vll}, expected {ll}"
-                    )));
-                }
-                values.push(v);
-            }
-            (abi_types, values)
-        } else {
-            self.lower_call_args(&params, args)?
-        };
-        let mut callee = global_ref(symbol);
-        if sig.variadic {
-            // LLVM needs the explicit fixed prefix to select the C varargs
-            // ABI (on Darwin arm64 the extra arguments go on the stack).
-            // E1602 already requires C-promoted scalars for that suffix.
-            let mut fixed = abi_types.clone();
-            fixed.push("...".to_string());
-            callee = format!("({}) {callee}", fixed.join(", "));
-            for op in &args[params.len()..] {
-                let (v, ll) = self.value(op)?;
-                abi_types.push(ll);
-                values.push(v);
-            }
-        }
+        let ret = self.cg.program.decls.instantiate(sig.ret, subst);
+        let error = sig
+            .error
+            .map(|e| self.cg.program.decls.instantiate(e, subst));
+        let ret_abi = self.cg.ret_abi_for(ret, error)?;
+        let (mut abi_types, mut values) = self.lower_call_args(&params, args)?;
         self.emit_call(&callee, &ret_abi, &mut abi_types, &mut values, dest)?;
         self.emit(format!("br label %{}", self.label_of(next)));
         Ok(())
@@ -7147,19 +7066,11 @@ impl<'a, 'p> FnGen<'a, 'p> {
         dest: Option<&Place>,
         next: Block,
     ) -> Result<(), BuildError> {
-        let ret_abi = if ext {
-            RetAbi::Plain {
-                ll: if ret == self.cg.program.decls.types.void
-                    || ret == self.cg.program.decls.types.never
-                {
-                    "void".to_string()
-                } else {
-                    self.cg.llvm_ty(ret)?
-                },
-            }
-        } else {
-            self.cg.ret_abi_for(ret, error)?
-        };
+        if ext {
+            let abi = self.cg.c_abi(params.iter().copied(), ret, false)?;
+            return self.call_c(fp, &abi, args, dest, next);
+        }
+        let ret_abi = self.cg.ret_abi_for(ret, error)?;
         let (mut abi_types, mut values) = if let Some(data) = prepend {
             let (mut abi_types, mut values) = self.lower_call_args(params, args)?;
             abi_types.insert(0, "ptr".to_string());
@@ -7611,22 +7522,10 @@ impl<'p> Codegen<'p> {
             BuildError::Internal("a call of a function with no signature".to_string())
         })?;
         if external {
-            self.check_c_abi(&sig)?;
-            let ret = sig.ret;
-            let ret_ll =
-                if ret == self.program.decls.types.void || ret == self.program.decls.types.never {
-                    "void".to_string()
-                } else {
-                    self.llvm_ty(ret)?
-                };
-            let mut params_ll = Vec::new();
-            for p in &sig.params {
-                params_ll.push(self.llvm_ty(p.ty)?);
-            }
+            let abi = self.c_signature(&sig)?;
+            let ret_ll = abi.result_ll();
+            let params_ll = abi.params_ll(true);
             let noreturn = sig.ret == self.program.decls.types.never;
-            if sig.variadic {
-                params_ll.push("...".to_string());
-            }
             let decl = format!(
                 "declare {ret_ll} {}({}){} nounwind",
                 global_ref(&symbol),

@@ -1530,25 +1530,9 @@ impl Cx<'_, '_> {
         // E1601, E1604: the C boundary.
         if f.abi.is_some() || f.mods.export {
             for p in &f.params {
-                if !self.ffi_ok(p.ty, false, 0) {
-                    let name = self.ty_name(p.ty);
-                    self.error(
-                        "E1601",
-                        format!("`{name}` is not a type that can cross the C boundary"),
-                        file,
-                        p.ty_span,
-                    );
-                }
+                self.check_ffi_type(p.ty, false, file, p.ty_span);
             }
-            if !self.ffi_ok(f.ret, true, 0) {
-                let name = self.ty_name(f.ret);
-                self.error(
-                    "E1601",
-                    format!("`{name}` is not a type that can cross the C boundary"),
-                    file,
-                    f.ret_span,
-                );
-            }
+            self.check_ffi_type(f.ret, true, file, f.ret_span);
         }
         self.check_fn_symbol(f, file);
     }
@@ -1586,36 +1570,87 @@ impl Cx<'_, '_> {
         }
     }
 
-    /// Integers, floats, `bool`, raw pointers, `extern fn` pointers and `copy struct`s
-    /// of those (section 29). `void` only as a result.
-    fn ffi_ok(&mut self, ty: TypeId, result: bool, depth: u32) -> bool {
-        if self.d.types.has_poison(ty) || depth > 16 {
-            return true;
+    pub(crate) fn check_ffi_type(&mut self, ty: TypeId, result: bool, file: usize, span: Span) {
+        if self.ffi_ok(ty, result) {
+            return;
         }
-        match self.d.types.kind(ty).clone() {
-            TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool | TyKind::RawPtr(..) => true,
-            TyKind::Void | TyKind::Never => result,
-            TyKind::FnPtr(sig) => sig.ext,
-            // 04 §25/§29: a nullable C function pointer crosses the C ABI.
-            TyKind::Optional(inner) => match self.d.types.kind(inner) {
-                TyKind::FnPtr(sig) => sig.ext,
-                _ => false,
-            },
-            TyKind::Adt(d, args) => {
-                let Some(ItemSig::Struct(st)) = self.d.items.get(&d).cloned() else {
-                    return false;
-                };
-                if st.kind != StructKind::Copy {
-                    return false;
-                }
-                let s = self.d.subst_for(d, &args);
-                st.fields.iter().all(|f| {
-                    let t = self.d.types.subst(f.ty, &s);
-                    self.ffi_ok(t, false, depth + 1)
-                })
+        // A callback in an extern declaration (including a nullable one) is
+        // also a written type. The two checks can run in either order.
+        if self.d.diagnostics.iter().any(|d| {
+            let union = d.span.join(span);
+            d.code == "E1601"
+                && d.file == self.sources.get(file).path
+                && (union == d.span || union == span)
+        }) {
+            return;
+        }
+        let name = self.ty_name(ty);
+        self.error(
+            "E1601",
+            format!("`{name}` is not a type that can cross the C boundary"),
+            file,
+            span,
+        );
+    }
+
+    /// Walk the concrete C types (§29). A callback can take its own containing
+    /// record, so visit each type once. Raw pointees do not cross by value.
+    fn ffi_ok(&mut self, ty: TypeId, result: bool) -> bool {
+        let mut work = vec![(ty, result, 0)];
+        let mut seen = BTreeSet::new();
+        while let Some((ty, result, depth)) = work.pop() {
+            // Bound growing polymorphic recursion as in layout_inner. An
+            // unresolved tail must never be treated as a valid C type.
+            if depth > 256 {
+                return false;
             }
-            _ => false,
+            if !seen.insert((ty, result)) || self.d.types.has_poison(ty) {
+                continue;
+            }
+            match self.d.types.kind(ty).clone() {
+                TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool | TyKind::RawPtr(..) => {}
+                TyKind::Void | TyKind::Never if result => {}
+                TyKind::Optional(inner) if matches!(self.d.types.kind(inner), TyKind::FnPtr(_)) => {
+                    work.push((inner, false, depth + 1));
+                }
+                TyKind::FnPtr(sig) if sig.ext && sig.error.is_none() => {
+                    work.push((sig.ret, true, depth + 1));
+                    work.extend(sig.params.into_iter().map(|p| (p, false, depth + 1)));
+                }
+                TyKind::Adt(d, args) => {
+                    let Some(st) = self.d.struct_sig(d).cloned() else {
+                        return false;
+                    };
+                    if st.kind != StructKind::Copy {
+                        return false;
+                    }
+                    let s = self.d.subst_for(d, &args);
+                    let mut natural = 1;
+                    for f in st.fields {
+                        let t = self.d.types.subst(f.ty, &s);
+                        if st.align.is_some() || f.align.is_some() {
+                            let Ok(layout) = self.d.layout_of(t) else {
+                                return false;
+                            };
+                            natural = natural.max(layout.align);
+                            if let Some(a) = f.align
+                                && self.align_value(a, &s) != Some(i128::from(layout.align))
+                            {
+                                return false;
+                            }
+                        }
+                        work.push((t, false, depth + 1));
+                    }
+                    if let Some(a) = st.align
+                        && self.align_value(a, &s) != Some(i128::from(natural))
+                    {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
         }
+        true
     }
 
     /// E1603 on every `extern` block with an ABI string the specification lacks.
@@ -2045,6 +2080,10 @@ impl Cx<'_, '_> {
     /// negative or above 2^62, or a size above 2^62 bytes (01-core §3, the catalog).
     fn check_concrete_type(&mut self, c: &ConcreteType) {
         let ty = self.d.instantiate(c.ty, &Subst::new());
+        if matches!(self.d.types.kind(ty), TyKind::FnPtr(_)) {
+            self.check_ffi_type(ty, false, c.file, c.span);
+            return;
+        }
         if let Some(trap) = self.concrete_expr_trap(ty, &mut BTreeSet::new(), 0) {
             self.error(
                 "E0806",

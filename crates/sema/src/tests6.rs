@@ -1635,6 +1635,23 @@ fn missing_and_unwanted_bodies_e0518() {
 }
 
 #[test]
+fn foreign_records_check_deep_fields_and_callback_signatures() {
+    let mut src = String::from("copy struct Inner { x: ?i32 }\n");
+    let mut ty = "Inner".to_string();
+    for n in 0..20 {
+        src.push_str(&format!("copy struct Layer{n} {{ field: {ty} }}\n"));
+        ty = format!("Layer{n}");
+    }
+    src.push_str(&format!(
+        "extern \"c\" {{\n    fn deep(p: {ty});\n    fn f(cb: ?extern fn() -> ?i32);\n}}\n"
+    ));
+    assert_eq!(
+        app(&src).codes(),
+        vec![("E1601".to_string(), 23), ("E1601".to_string(), 24)]
+    );
+}
+
+#[test]
 fn foreign_functions_e1601_e1603_e1604() {
     let d = app("copy struct Pt { x: i32, y: i32 }\n\
          copy struct Gen[T: Copy] { x: T }\n\
