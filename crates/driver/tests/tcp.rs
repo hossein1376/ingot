@@ -18,7 +18,7 @@ impl Binary {
         fs::create_dir(&dir).unwrap();
         let exe = dir.join("server");
         let mut build = Command::new(env!("CARGO_BIN_EXE_ingot"));
-        build.arg("build");
+        build.arg("build").env("INGOT_STD", root.join("std"));
         if fast {
             build.arg("--fast");
         }
@@ -132,6 +132,49 @@ fn tcp_nonblocking_sequential_binary_echo() {
         echo(&mut first, &data);
         finish_echo(first);
         finish_echo(server.connect());
+        server.finish();
+    }
+}
+
+#[test]
+fn tcp_root_parks_without_a_spawn_and_resumes_after_backpressure() {
+    for fast in [true, false] {
+        let bin = Binary::build("crates/driver/tests/data/tcp_root.ingot", "root", fast);
+        let ir = fs::read_to_string(bin.0.with_extension("ll")).unwrap();
+        assert!(ir.contains("std.sys.rt.start_tasks"));
+        let server = bin.start(&[]);
+        let mut peer = server.connect();
+        let mut tx = peer.try_clone().unwrap();
+        // Drive more than a socket buffer in each direction. Delay the
+        // reader until the server has had time to encounter a short write.
+        let data = (0..=255).cycle().take((8 << 20) + 31).collect::<Vec<_>>();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                tx.write_all(&data).unwrap();
+                tx.shutdown(Shutdown::Write).unwrap();
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            let mut received = Vec::new();
+            peer.read_to_end(&mut received).unwrap();
+            assert!(received == data);
+        });
+        server.finish();
+    }
+}
+
+#[test]
+fn tcp_park_cancel_and_retry_with_timers_and_runnable_peers() {
+    for fast in [true, false] {
+        let bin = Binary::build("crates/driver/tests/data/tcp_park.ingot", "cancel", fast);
+        let server = bin.start(&[]);
+        for byte in [0, 255, 17] {
+            let mut peer = server.connect();
+            // No bytes are sent until the timer wakes the parent, the
+            // canceled task releases its wait and the next read starts.
+            assert_eq!(server.lines.recv_timeout(LIMIT).unwrap(), "send");
+            echo(&mut peer, &[byte]);
+            finish_echo(peer);
+        }
         server.finish();
     }
 }

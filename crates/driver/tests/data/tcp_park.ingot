@@ -1,0 +1,82 @@
+import std.Env;
+import std.net.Ipv4Addr;
+import std.net.NetErr;
+import std.net.TcpListener;
+import std.net.TcpStream;
+import std.sync.Atomic;
+import std.task;
+
+fn interrupted(listener: TcpListener) -> TcpListener {
+    match listener.accept() {
+        .err(.canceled) => {}
+        else => { @panic("expected canceled accept"); }
+    }
+    return listener;
+}
+
+fn cancel_accept(listener: TcpListener) -> TcpListener {
+    scope s {
+        let child = spawn interrupted(listener) in s;
+        task.yield();
+        s.cancel();
+        return child.join();
+    }
+}
+
+fn blocked(peer: TcpStream) -> TcpStream {
+    var buf: [1]u8 = @zero;
+    match peer.read(&mut buf[..]) {
+        .err(.canceled) => {}
+        else => { @panic("expected canceled read"); }
+    }
+    return peer;
+}
+
+fn cancel_read(env: &Env, peer: TcpStream) -> TcpStream {
+    scope s {
+        let child = spawn blocked(peer) in s;
+        task.yield();
+        // Neither the timer nor cancellation depends on network traffic.
+        env.clock.after_ms(20) catch _ => { @panic("timer"); };
+        s.cancel();
+        return child.join();
+    }
+}
+
+fn resume(peer: TcpStream, done: &Atomic[bool]) -> void ! NetErr {
+    defer {
+        peer.close() catch _ => {};
+        done.store(true, .release);
+    }
+    var buf: [1]u8 = @zero;
+    @assert(try peer.read(&mut buf[..]) == 1);
+    @assert(try peer.write(&buf[..]) == 1);
+    @assert(try peer.read(&mut buf[..]) == 0);
+}
+
+pub fn main(env: &Env) -> void ! NetErr {
+    let listener = cancel_accept(try env.net.listen(Ipv4Addr.loopback(0)));
+    defer {
+        listener.close() catch _ => {};
+    }
+    @format(env.stdout, "{}\n", listener.local_addr().port) catch _ => {
+        fail .failed;
+    };
+    for _ in 0..3 {
+        let peer = cancel_read(env, try listener.accept());
+        let done = Atomic[bool].init(false);
+        scope s {
+            let child = spawn resume(peer, &done) in s;
+            task.yield();
+            env.stdout.write_all("send\n") catch _ => {
+                @panic("lost client");
+            };
+            // The only running task keeps yielding. The dispatcher must
+            // observe socket events even when a peer stays runnable.
+            while !done.load(.acquire) {
+                task.yield();
+            }
+            try child.join();
+        }
+    }
+}

@@ -1,0 +1,30 @@
+// No scope, spawn or waitable operation. The socket methods alone
+// must make the compiler start the scheduler and park the root.
+import std.Env;
+import std.net.Ipv4Addr;
+import std.net.NetErr;
+
+pub fn main(env: &Env) -> void ! NetErr {
+    let listener = try env.net.listen(Ipv4Addr.loopback(0));
+    defer {
+        listener.close() catch _ => {};
+    }
+    @format(env.stdout, "{}\n", listener.local_addr().port) catch _ => {
+        fail .failed;
+    };
+    let peer = try listener.accept();
+    defer {
+        peer.close() catch _ => {};
+    }
+    var bytes: [4096]u8 = @zero;
+    loop {
+        let n = try peer.read(&mut bytes[..]);
+        if n == 0 {
+            return;
+        }
+        var at: i64 = 0;
+        while at < n {
+            at += try peer.write(&bytes[at..n]);
+        }
+    }
+}

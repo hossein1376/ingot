@@ -2034,6 +2034,113 @@ fn check_concurrent_traps(operation: &str, location: &str, source: &str) {
 }
 
 #[test]
+fn tcp_poll_rejects_stale_tickets_and_recovers_after_failure() {
+    // Inject at the syscall boundary. No real socket is required.
+    let (std, dir) = scripted_io(
+        &[("let n = ", "kevent64")],
+        r#"
+static polls: Atomic[i64] = Atomic[i64].init(0);
+
+pub(pkg) fn poll_count() -> i64 { return polls.load(.relaxed); }
+
+unsafe fn scripted_kevent64(
+    q: i32, changes: *Event64, nchanges: i32, events: *mut Event64,
+    nevents: i32, flags: u32, timeout: *i64,
+) -> i32 {
+    unsafe("mirror the ABI for one change or one event in the test runtime") {
+        let errno = __error() as *mut i32;
+        if nchanges == 1 {
+            let add = changes.*.flags == ev_add_oneshot;
+            if (add && changes.*.ident == 910) || (!add && changes.*.ident == 912) {
+                errno.* = 5;
+                return -1;
+            }
+            return 0;
+        }
+        if timeout as u64 != 0 && timeout.* == 0 && @offset(timeout, 1).* == 0 {
+            return 0;
+        }
+        let n = polls.add(1, .relaxed) + 1;
+        if n == 3 || n > 4 {
+            errno.* = 5;
+            return -1;
+        }
+        events.*.udata = @narrow(u64, n);
+        return 1;
+    }
+}
+"#,
+    );
+    let rt = std.join("sys/rt.ingot");
+    let mut src = String::from("import std.sys.macos.poll_count;\n");
+    src.push_str(&fs::read_to_string(&rt).unwrap());
+    src.push_str(
+        r#"
+test "scripted poll stale generation then queue failure" {
+    match park_io(910, false) {
+        .err(.failed) => {}
+        else => { @panic("registration should fail"); }
+    }
+    try park_io(911, false);
+    @assert(poll_count() == 2);
+    match park_io(911, false) {
+        .err(.failed) => {}
+        else => { @panic("poll should fail"); }
+    }
+    try park_io(911, false);
+    @assert(poll_count() == 4);
+    unsafe("only this task is running") {
+        @assert(sched().*.io_waiting == 0);
+        sched().*.last_token = 0xffff_ffff_ffff_ffff;
+    }
+    match park_io(911, false) {
+        .err(.failed) => {}
+        else => { @panic("token exhausted"); }
+    }
+}
+
+fn queue_failure(fd: i32) -> bool {
+    match park_io(fd, true) {
+        .err(.failed) => { return true; }
+        .ok(_) => { return false; }
+        else => { @panic("unexpected"); }
+    }
+}
+
+test "scripted poll failed disarm wakes remaining waiters" {
+    scope outer {
+        let a = spawn queue_failure(911) in outer;
+        task_yield();
+        scope inner {
+            let b = spawn queue_failure(912) in inner;
+            task_yield();
+            inner.cancel();
+            @assert(!b.join());
+        }
+        @assert(a.join());
+    }
+    @assert(poll_count() == 0);
+    unsafe("all child tasks have joined") { @assert(sched().*.io_waiting == 0); }
+}
+"#,
+    );
+    fs::write(&rt, src).unwrap();
+    for opt in BOTH {
+        let mut cmd = command(
+            &["test", "--json", "--filter", "scripted poll", "--seed", "5"],
+            &dir,
+        );
+        if opt {
+            cmd.arg("--opt");
+        }
+        let run = Run::of(&cmd.arg(&rt).env("INGOT_STD", &std).output().unwrap(), true);
+        assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+        assert_eq!(int(run.summary(), "passed"), 2, "{}", run.stdout);
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn kernel_workers_reuse_threads_and_join_on_success_and_partial_failure() {
     // Simulate a foreign caller first, then run real helpers and count joins.
     // Refuse a fourth helper or the exit handler after three successful starts.

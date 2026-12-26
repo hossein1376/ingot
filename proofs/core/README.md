@@ -38,6 +38,8 @@ The [selection proof](channel.md#selecting-receives-and-timers) checks
 the first completing arm and retirement of the whole wait set.
 The [scheduler proof](scheduler.md) checks task record ownership across
 dispatch, yield, park, wake and recycling on one worker.
+The [kqueue proof](scheduler.md#one-shot-io-registrations) checks
+I/O ticket retirement and rejects stale events after descriptor or task reuse.
 The [kernel pool proof](kernel-pool.md) checks unique chunk claims,
 completion and capture lifetime across serialized parallel jobs.
 The [indexed loop proof](kernel-pool.md#indexed-par-for-jobs) checks

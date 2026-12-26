@@ -35,3 +35,40 @@ that pointer operations implement these list changes, fresh blocks are
 disjoint and release follows the scope and handle rules. It omits raw
 links in unqueued records, stack switching, code generation, scheduling
 probabilities, progress and multiple workers.
+
+## One-shot I/O registrations
+
+[Kqueue.v](Kqueue.v) extends the single-worker scheduler with a view
+of live I/O tickets. Each ticket belongs to one parked task and
+identifies one descriptor, filter and generation. The descriptor and
+filter must be free at registration. The kernel sees the generation
+as event data. The dispatcher matches that number against live tickets
+without following a pointer from the event.
+
+`safe` preserves distinct descriptor/filter pairs and nonzero, unique
+64-bit generations across finite executions. Each attempt consumes the
+next generation. `rejected` spends it even when registration fails.
+Exhaustion permits no further attempt. `waiting_only` places every
+ticket owner on the waiting list exactly once and excludes it from
+the running, ready, finished and free records.
+
+`wake_once` covers one-shot delivery, cancellation and failure.
+The matching ticket retires and the task becomes runnable exactly
+once. `no_rewake` shows that any later event with the retired token
+leaves the entire state unchanged, even after reuse of both the record
+and descriptor. A wake does not perform the syscall. `running_clear`
+excludes a live ticket when the task runs, and `retry` requires a newer
+generation for any later wait on that task or descriptor/filter.
+After a permanent queue failure, `closed` proves that scanning the old
+waiting list leaves no live ticket.
+
+The model assumes a valid descriptor with exclusive use of its filter,
+a live stack ticket, correct token transport and an accurate `io_waiting`
+count. A successful add installs a one-shot interest. Cancellation
+deletes the interest or observes it already gone. On a failed delete,
+the dispatcher finishes its cancellation scan, closes the queue and
+wakes the remaining I/O waiters for failure. No task runs between
+unlink and enqueue or during this cleanup. Ordinary notifications
+leave I/O waiters parked. These are assumptions about the runtime
+and OS. The proof does not check the FFI layout, syscall results,
+cancellation policy, delivery or progress.

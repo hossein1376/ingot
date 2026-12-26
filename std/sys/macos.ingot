@@ -1117,3 +1117,129 @@ test "Darwin sockaddr_in layout and network byte order" {
     @assert(bytes[4] == 127 && bytes[7] == 1);
     @assert(bound_address(addr).port == 0x80ff);
 }
+
+// <sys/event.h> kevent64_s has natural alignment and a 64-bit opaque
+// udata field. Neither the kernel nor a delayed event sees a task pointer.
+copy struct Event64 {
+    ident: u64,
+    filter: i16,
+    flags: u16,
+    fflags: u32,
+    data: i64,
+    udata: u64,
+    ext: [2]u64,
+}
+
+const ev_add_oneshot: u16 = 0x0011;
+const ev_delete: u16 = 0x0002;
+const ev_error: u16 = 0x4000;
+
+extern "c" {
+    fn kqueue() -> i32;
+    fn kevent64(
+        queue: i32,
+        changes: *Event64,
+        nchanges: i32,
+        events: *mut Event64,
+        nevents: i32,
+        flags: u32,
+        timeout: *i64,
+    ) -> i32;
+}
+
+pub(pkg) fn os_poll_open() -> ?i32 {
+    unsafe("kqueue takes no arguments. Only the scheduler can access the new descriptor") {
+        let raw = kqueue();
+        if raw < 0 {
+            return .none;
+        }
+        let fd = file_descriptor(raw) catch _ => { return .none; };
+        if fcntl(fd, f_setfd, fd_cloexec) != 0 {
+            _ = os_close(fd);
+            return .none;
+        }
+        return .some(fd);
+    }
+}
+
+// One live waiter per (fd, filter). Registration checks existing readiness
+// immediately, including between the failed syscall and this change.
+// nevents=0 submits a change without waiting or draining other events.
+pub(pkg) fn os_poll_change(
+    queue: i32,
+    fd: i32,
+    writing: bool,
+    token: u64,
+    add: bool,
+) -> bool {
+    var change: Event64 = @zero;
+    change.ident = @narrow(u64, fd);
+    change.filter = if writing { -2 } else { -1 };
+    change.flags = if add { ev_add_oneshot } else { ev_delete };
+    change.udata = token;
+    unsafe("kevent64 reads one change, with no output buffer or timeout") {
+        loop {
+            let n = kevent64(
+                queue,
+                &change as *Event64,
+                1,
+                @wrap(u64, 0) as *mut Event64,
+                0,
+                0,
+                @wrap(u64, 0) as *i64,
+            );
+            if n == 0 {
+                return true;
+            }
+            let err = __error().*;
+            if err != eintr {
+                // ENOENT on delete: the one-shot was already retired.
+                return !add && err == 2;
+            }
+        }
+    }
+}
+
+// Negative delay waits indefinitely, zero polls. Token zero is reserved
+// for a timeout or interruption: the dispatcher recomputes its deadline.
+pub(pkg) fn os_poll_wait(queue: i32, delay: i64) -> ?u64 {
+    let ns = if delay > 86400000000000 { 86400000000000 } else { delay };
+    let ts = [2]i64.{ ns / 1000000000, ns % 1000000000 };
+    let timeout = if delay < 0 {
+        @wrap(u64, 0) as *i64
+    } else {
+        &ts[0] as *i64
+    };
+    var event: Event64 = @zero;
+    unsafe("kevent64 writes at most one event and the optional Darwin timespec lives throughout this call") {
+        let n = kevent64(
+            queue,
+            @wrap(u64, 0) as *Event64,
+            0,
+            &mut event as *mut Event64,
+            1,
+            0,
+            timeout,
+        );
+        if n == 0 || (n < 0 && __error().* == eintr) {
+            return .some(0);
+        }
+        // EOF and socket errors also mean retry the original operation.
+        if n != 1 || (event.flags & ev_error) != 0 {
+            return .none;
+        }
+        return .some(event.udata);
+    }
+}
+
+test "Darwin kevent64 layout preserves the opaque registration token" {
+    @assert(@sizeof(Event64) == 48 && @alignof(Event64) == 8);
+    var event: Event64 = @zero;
+    event.ident = 42;
+    event.filter = -1;
+    event.flags = ev_add_oneshot;
+    event.udata = 0xfedcba9876543210;
+    let words = @bits([6]u64, event);
+    @assert(words[0] == 42 && words[1] == 0x0011ffff);
+    @assert(words[3] == 0xfedcba9876543210);
+}

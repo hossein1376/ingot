@@ -221,8 +221,10 @@ fn capability_constructors_are_package_private() {
                     (Some("Net"), "init") => internal,
                     (Some("Net"), "listen")
                     | (Some("Ipv4Addr"), "loopback")
-                    | (Some("TcpListener"), "local_addr" | "try_accept" | "close")
-                    | (Some("TcpStream"), "try_read" | "try_write" | "close") => f.mods.public,
+                    | (Some("TcpListener"), "local_addr" | "try_accept" | "accept" | "close")
+                    | (Some("TcpStream"), "try_read" | "try_write" | "read" | "write" | "close") => {
+                        f.mods.public
+                    }
                     _ => !f.mods.pkg && !f.mods.public,
                 }
             } else if file == "io.ingot" {

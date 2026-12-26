@@ -1055,6 +1055,31 @@ Print Assumptions Scheduler.yield_peer.
 Check Scheduler.reuse_once.
 Print Assumptions Scheduler.reuse_once.
 
+(* One-shot I/O registration and stale event delivery. *)
+Require Kqueue.
+Check Kqueue.safe.
+Print Assumptions Kqueue.safe.
+Check Kqueue.waiting_only.
+Print Assumptions Kqueue.waiting_only.
+Check Kqueue.running_clear.
+Print Assumptions Kqueue.running_clear.
+Check Kqueue.single_match.
+Print Assumptions Kqueue.single_match.
+Check Kqueue.wake_once.
+Print Assumptions Kqueue.wake_once.
+Check Kqueue.rejected.
+Print Assumptions Kqueue.rejected.
+Check Kqueue.never_reused.
+Print Assumptions Kqueue.never_reused.
+Check Kqueue.stale.
+Print Assumptions Kqueue.stale.
+Check Kqueue.no_rewake.
+Print Assumptions Kqueue.no_rewake.
+Check Kqueue.retry.
+Print Assumptions Kqueue.retry.
+Check Kqueue.closed.
+Print Assumptions Kqueue.closed.
+
 (* Serialized parallel kernel jobs. *)
 Require KernelPool.
 Check KernelPool.participants.

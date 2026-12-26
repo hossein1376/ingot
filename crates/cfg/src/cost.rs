@@ -257,7 +257,15 @@ fn is_park_entry(decls: &Declarations, sema: &Sema, def: DefId) -> bool {
 }
 
 fn park_path(q: &str) -> bool {
-    q == "std.sys.rt.park" || q == "std.task.Task.join"
+    matches!(
+        q,
+        "std.sys.rt.park"
+            | "std.sys.rt.park_io"
+            | "std.net.TcpListener.accept"
+            | "std.net.TcpStream.read"
+            | "std.net.TcpStream.write"
+            | "std.task.Task.join"
+    )
 }
 
 fn item_in_module(sema: &Sema, module: &str, name: &str) -> Option<DefId> {
@@ -522,6 +530,14 @@ mod tests {
     fn park_entries_are_recognized_by_path() {
         assert!(park_path("std.sys.rt.park"));
         assert!(park_path("std.task.Task.join"));
+        assert!(park_path("std.sys.rt.park_io"));
+        assert!(park_path("std.net.TcpListener.accept"));
+        assert!(park_path("std.net.TcpStream.read"));
+        assert!(park_path("std.net.TcpStream.write"));
+        assert!(!park_path("std.net.TcpListener.try_accept"));
+        assert!(!park_path("std.net.TcpStream.try_read"));
+        assert!(!park_path("std.net.TcpStream.try_write"));
+        assert!(!park_path("std.io.Reader.read"));
         assert!(!park_path("std.sync.Mutex.lock"));
     }
 }

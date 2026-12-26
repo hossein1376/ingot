@@ -12,7 +12,7 @@ bodies, the foreign-thread rule, thread-local state and the stack switch.
 `std.sys.rt` is the only part of `std` the compiler calls by path. It is written in
 Ingot like the rest of the library; the entries below are its ABI, not a public API.
 Everything outside this module reaches the runtime through `std.task`, `std.sync`,
-`std.io` and `std.time`. The module is split into four link groups so that a program
+`std.io`, `std.net` and `std.time`. The module is split into link groups so that a program
 that never blocks or spawns does not link the scheduler:
 
 | Group | Contains | Linked when |
@@ -523,6 +523,7 @@ The following are the OS layer, declared in `std.sys.rt.os` under `when`:
 |---|---|
 | `openat`, `fcntl`, `close` (macOS) | opening files and directories, creating output files, keeping descriptors above 2 and closing them |
 | `socket`, `bind`, `listen`, `getsockname`, `accept`, `setsockopt` (macOS) | [nonblocking IPv4 TCP](net.md), including ephemeral ports |
+| `kqueue`, `kevent64` (macOS) | [readiness and wakeup of socket tasks](sched.md#tcp-readiness) |
 | `fstatat`, `fstat` (macOS) | checking the kind of a path and the resulting descriptor during traversal |
 | `fdopendir`, `readdir`, `closedir` (macOS) | enumerating directory names and releasing the stream and its descriptor |
 | `read(fd: i32, buf: *mut u8, len: i64) -> i64` | standard input and files |

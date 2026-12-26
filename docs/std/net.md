@@ -47,3 +47,23 @@ remaining bytes. A failure leaves the borrowed handle with its owner.
 
 The [sequential fixture](../../crates/driver/tests/data/tcp_echo/main.ingot)
 exercises the low-level operations against a real loopback client.
+
+## Task-aware operations
+
+`listener.accept()` returns one owned stream. `stream.read(buf)` and
+`stream.write(bytes)` return an `i64` count, with the same short-transfer
+and EOF rules as the nonblocking methods. All three return errors through
+`NetErr`. When a call would block, the [scheduler](sched.md#tcp-readiness)
+parks the calling task. Other tasks can run, including timers.
+
+Readiness only permits a retry. No socket operation consumes data on
+behalf of a parked task. The call checks cancellation before the first
+attempt and on retry and returns `.canceled` for a canceled scope. Bytes
+transferred by previous calls remain transferred. Close is unconditional
+and consumes the handle even in a canceled scope.
+
+These are ordinary calls. To race I/O against a deadline, put the I/O
+in a child task, then cancel the scope and join the child when the deadline
+wins. [Section 21](../03-concurrency.md#21-shared-state-and-communication) excludes direct I/O
+arms from `select`. The [cancellation test](../../crates/driver/tests/data/tcp_park.ingot)
+returns a stream from a canceled child and uses it in a fresh scope.

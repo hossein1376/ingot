@@ -15,6 +15,7 @@ import std.mem.FixedBuf;
 import std.mem.Heap;
 import std.mem.Vm;
 import std.net.Net;
+import std.net.NetErr;
 import std.par.Chunks;
 import std.par.Split;
 import std.par.map_reduce;
@@ -30,6 +31,9 @@ import std.sys.macos.os_main_thread;
 import std.sys.macos.os_map;
 import std.sys.macos.os_monotonic_ns;
 import std.sys.macos.os_open;
+import std.sys.macos.os_poll_change;
+import std.sys.macos.os_poll_open;
+import std.sys.macos.os_poll_wait;
 import std.sys.macos.os_select_seed;
 import std.sys.macos.os_set_active_stack;
 import std.sys.macos.os_sleep_ns;
@@ -292,12 +296,12 @@ pub(pkg) fn start(
     envp: *mut *mut u8,
     entry: fn(&Env) -> i32,
 ) -> never {
-    run_entry(argc, argv, entry);
+    os_exit(run_entry(argc, argv, entry));
 }
 
-/// What both process entries do once the runtime they need is ready: builds the `Env`,
-/// calls `entry` once and exits with its status.
-fn run_entry(argc: i32, argv: *mut *mut u8, entry: fn(&Env) -> i32) -> never {
+/// Build the `Env` and call `entry` once. The caller releases scheduler
+/// resources, if any, before exiting with the returned status.
+fn run_entry(argc: i32, argv: *mut *mut u8, entry: fn(&Env) -> i32) -> i32 {
     // Process-wide, including tests and foreign code. A broken stream should
     // return WriteErr instead of terminating the program.
     os_ignore_sigpipe();
@@ -326,8 +330,7 @@ fn run_entry(argc: i32, argv: *mut *mut u8, entry: fn(&Env) -> i32) -> never {
         stderr: &stderr,
         gpu: .none,
     };
-    let status = entry(&env);
-    os_exit(status);
+    return entry(&env);
 }
 
 /// The decimal number `text` spells, or -1 when it is empty, holds another byte, or is
@@ -497,6 +500,10 @@ struct Sched {
     skip_tail: bool,
     /// Minimum deadline among parked selects. Recomputed on removal.
     earliest: ?i64,
+    /// Lazily opened on the first blocking socket operation.
+    poll_queue: ?i32,
+    io_waiting: i64,
+    last_token: u64,
 }
 
 /// The address of the `Sched` of this process, or 0 before `start_tasks` has made it.
@@ -575,7 +582,7 @@ fn deadlock(waiting: i64) -> never {
                         write_bytes(": select\n");
                     }
                 }
-                .readable | .cancel => { @unreachable(); }
+                .io | .io_failed | .readable | .cancel => { @unreachable(); }
             }
             at = at.*.queued;
         }
@@ -690,7 +697,11 @@ pub(pkg) fn start_tasks(
         class: 0,
     };
     install(&mut state as *mut Sched, &mut root as *mut TaskRecord);
-    run_entry(argc, argv, entry);
+    let status = run_entry(argc, argv, entry);
+    if let .some(q) = state.poll_queue {
+        _ = os_close(q);
+    }
+    os_exit(status);
 }
 
 /// The smallest class whose block holds `total` bytes. `total` is at most `region_size`.
@@ -1070,6 +1081,8 @@ copy enum Event {
     joined,
     scope_done,
     select_wait,
+    io,
+    io_failed,
     cancel,
 }
 
@@ -1098,6 +1111,64 @@ fn include_deadline(s: *mut Sched, key: *u8) {
                 }
             }
             s.*.earliest = .some(deadline);
+        }
+    }
+}
+
+// The descriptor belongs to a linear !Sync handle borrowed by the
+// blocked call. It cannot be closed or used by a second task until
+// this registration has retired. Only the token goes to the OS.
+struct IoWait {
+    fd: i32,
+    writing: bool,
+    token: u64,
+}
+
+pub(pkg) fn park_io(fd: i32, writing: bool) -> void ! NetErr {
+    let task = require_task();
+    let s = sched();
+    unsafe("only this task is running, and no switch occurs before park links its stack ticket") {
+        if let .none = s.*.poll_queue {
+            s.*.poll_queue = os_poll_open();
+        }
+        let queue = s.*.poll_queue orelse { fail .failed; };
+        if s.*.last_token == 0xffff_ffff_ffff_ffff {
+            fail .failed;
+        }
+        s.*.last_token += 1;
+        let token = s.*.last_token;
+        if !os_poll_change(queue, fd, writing, token, true) {
+            fail .failed;
+        }
+        s.*.io_waiting += 1;
+        let ticket = IoWait.{ fd: fd, writing: writing, token: token };
+        park(.io, &ticket as *IoWait as *u8);
+        if task.*.event == .io_failed {
+            fail .failed;
+        }
+    }
+}
+
+// A broken queue cannot leave tasks asleep. Closing drops every
+// registration, then wake retires the tickets before another dispatch.
+fn fail_io(s: *mut Sched) {
+    unsafe("only the dispatcher or canceling task accesses this worker's queue") {
+        let queue = s.*.poll_queue orelse @unreachable();
+        s.*.poll_queue = .none;
+        _ = os_close(queue);
+        wake(.io_failed, null_bytes() as *u8);
+    }
+}
+
+fn poll_io(s: *mut Sched, delay: i64) {
+    unsafe("a positive waiter count implies a live queue on this worker") {
+        let queue = s.*.poll_queue orelse @unreachable();
+        let token = os_poll_wait(queue, delay) orelse {
+            fail_io(s);
+            return;
+        };
+        if token != 0 {
+            wake(.io, &token as *u64 as *u8);
         }
     }
 }
@@ -1136,6 +1207,7 @@ fn schedule(task: *mut TaskRecord) {
             // Yield already expired timers immediately before appending
             // itself, and must let a peer run before resuming.
             if !yielded {
+                var delay: i64 = -1;
                 if let .some(deadline) = s.*.earliest {
                     let now = monotonic_ns();
                     if now >= deadline {
@@ -1143,9 +1215,19 @@ fn schedule(task: *mut TaskRecord) {
                         continue;
                     }
                     if s.*.ready.len == 0 && manual_ns.load(.relaxed) < 0 {
-                        os_sleep_ns(deadline - now);
+                        delay = deadline - now;
+                    }
+                }
+                if s.*.io_waiting != 0 {
+                    // Poll once even with runnable peers. A timeout, signal
+                    // or stale token sends an idle worker back to its clocks.
+                    poll_io(s, if s.*.ready.len == 0 { delay } else { 0 });
+                    if s.*.ready.len == 0 {
                         continue;
                     }
+                } else if delay > 0 {
+                    os_sleep_ns(delay);
+                    continue;
                 }
             }
             let n = s.*.ready.len - if yielded { 1 } else { 0 };
@@ -1188,6 +1270,11 @@ pub(pkg) fn task_yield() {
                 wake(.select_wait, null_bytes() as *u8);
             }
         }
+        // Poll before requeueing: a yield excludes the tail (itself)
+        // from the next choice, so no wake may append after that tail.
+        if s.*.io_waiting != 0 {
+            poll_io(s, 0);
+        }
         if s.*.ready.len != 0 {
             requeue(task, true);
         }
@@ -1204,7 +1291,7 @@ fn canceled(task: *mut TaskRecord) -> bool {
 
 // Move every matching waiter to ready in arrival order. Retrying the
 // operation decides who commits: a waiter canceled after waking cannot
-// consume the sole notification. Cancellation wakes channels and selects;
+// consume the sole notification. Cancellation wakes channels, selects and I/O;
 // only operations which observe it commit a cancellation result.
 fn wake(event: Event, key: *u8) {
     let s = sched();
@@ -1214,12 +1301,21 @@ fn wake(event: Event, key: *u8) {
     unsafe("on this worker, the waiting list holds only live parked tasks and cannot change except through this loop") {
         let now = if event == .select_wait { monotonic_ns() } else { 0 };
         s.*.earliest = .none;
+        var delete_failed = false;
         let n = s.*.waiting.len;
         for _ in 0..n {
             let task = s.*.waiting.pop();
             let on = task.*.event;
             let ready = if event == .cancel {
-                (on == .writable || on == .select_wait) && canceled(task)
+                (on == .writable
+                    || on == .select_wait
+                    || on == .io) && canceled(task)
+            } else if on == .io {
+                // Never interpret the OS token as an address. A stale
+                // notification cannot match a later use of the fd.
+                event == .io_failed
+                    || (event == .io
+                        && (task.*.key as *IoWait).*.token == (key as *u64).*)
             } else if on == .select_wait {
                 (task.*.key as *WaitSet).*.matches(event, key, now)
             } else {
@@ -1232,6 +1328,23 @@ fn wake(event: Event, key: *u8) {
                 }
                 continue;
             }
+            if on == .io {
+                if event == .cancel {
+                    let ticket = task.*.key as *IoWait;
+                    let q = s.*.poll_queue orelse @unreachable();
+                    if !os_poll_change(
+                        q,
+                        ticket.*.fd,
+                        ticket.*.writing,
+                        ticket.*.token,
+                        false,
+                    ) {
+                        delete_failed = true;
+                    }
+                }
+                s.*.io_waiting -= 1;
+                task.*.event = event;
+            }
             // Removing the task retires all channels and its deadline
             // together, including repeated arms on the same channel.
             task.*.key = null_bytes() as *u8;
@@ -1243,6 +1356,9 @@ fn wake(event: Event, key: *u8) {
             } else {
                 s.*.ready.push(task);
             }
+        }
+        if delete_failed {
+            fail_io(s);
         }
     }
 }

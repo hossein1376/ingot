@@ -58,11 +58,11 @@ target triple = "arm64-apple-macosx14.0.0"
 @str.30 = private unnamed_addr constant [24 x i8] c"assertion failed: v == 3"
 @str.31 = private unnamed_addr constant [23 x i8] c"assertion failed: false"
 @str.32 = private unnamed_addr constant [34 x i8] c"index \01 out of bounds for length \02"
-@site.0 = private constant { i8, [7 x i8], { ptr, i64 }, i32, i32, { ptr, i64 } } { i8 9, [7 x i8] zeroinitializer, { ptr, i64 } { ptr @str.2, i64 16 }, i32 231, i32 5, { ptr, i64 } { ptr @str.3, i64 24 } }
-@site.1 = private constant { i8, [7 x i8], { ptr, i64 }, i32, i32, { ptr, i64 } } { i8 2, [7 x i8] zeroinitializer, { ptr, i64 } { ptr @str.2, i64 16 }, i32 228, i32 13, { ptr, i64 } { ptr @str.4, i64 21 } }
-@site.2 = private constant { i8, [7 x i8], { ptr, i64 }, i32, i32, { ptr, i64 } } { i8 2, [7 x i8] zeroinitializer, { ptr, i64 } { ptr @str.2, i64 16 }, i32 105, i32 10, { ptr, i64 } { ptr @str.4, i64 21 } }
-@site.3 = private constant { i8, [7 x i8], { ptr, i64 }, i32, i32, { ptr, i64 } } { i8 2, [7 x i8] zeroinitializer, { ptr, i64 } { ptr @str.2, i64 16 }, i32 252, i32 21, { ptr, i64 } { ptr @str.22, i64 21 } }
-@site.4 = private constant { i8, [7 x i8], { ptr, i64 }, i32, i32, { ptr, i64 } } { i8 2, [7 x i8] zeroinitializer, { ptr, i64 } { ptr @str.2, i64 16 }, i32 279, i32 13, { ptr, i64 } { ptr @str.4, i64 21 } }
+@site.0 = private constant { i8, [7 x i8], { ptr, i64 }, i32, i32, { ptr, i64 } } { i8 9, [7 x i8] zeroinitializer, { ptr, i64 } { ptr @str.2, i64 16 }, i32 235, i32 5, { ptr, i64 } { ptr @str.3, i64 24 } }
+@site.1 = private constant { i8, [7 x i8], { ptr, i64 }, i32, i32, { ptr, i64 } } { i8 2, [7 x i8] zeroinitializer, { ptr, i64 } { ptr @str.2, i64 16 }, i32 232, i32 13, { ptr, i64 } { ptr @str.4, i64 21 } }
+@site.2 = private constant { i8, [7 x i8], { ptr, i64 }, i32, i32, { ptr, i64 } } { i8 2, [7 x i8] zeroinitializer, { ptr, i64 } { ptr @str.2, i64 16 }, i32 109, i32 10, { ptr, i64 } { ptr @str.4, i64 21 } }
+@site.3 = private constant { i8, [7 x i8], { ptr, i64 }, i32, i32, { ptr, i64 } } { i8 2, [7 x i8] zeroinitializer, { ptr, i64 } { ptr @str.2, i64 16 }, i32 256, i32 21, { ptr, i64 } { ptr @str.22, i64 21 } }
+@site.4 = private constant { i8, [7 x i8], { ptr, i64 }, i32, i32, { ptr, i64 } } { i8 2, [7 x i8] zeroinitializer, { ptr, i64 } { ptr @str.2, i64 16 }, i32 283, i32 13, { ptr, i64 } { ptr @str.4, i64 21 } }
 @site.5 = private constant { i8, [7 x i8], { ptr, i64 }, i32, i32, { ptr, i64 } } { i8 2, [7 x i8] zeroinitializer, { ptr, i64 } { ptr @str.25, i64 11 }, i32 31, i32 13, { ptr, i64 } { ptr @str.4, i64 21 } }
 @site.6 = private constant { i8, [7 x i8], { ptr, i64 }, i32, i32, { ptr, i64 } } { i8 7, [7 x i8] zeroinitializer, { ptr, i64 } { ptr @str.25, i64 11 }, i32 31, i32 5, { ptr, i64 } { ptr @str.26, i64 32 } }
 @site.7 = private constant { i8, [7 x i8], { ptr, i64 }, i32, i32, { ptr, i64 } } { i8 7, [7 x i8] zeroinitializer, { ptr, i64 } { ptr @str.25, i64 11 }, i32 32, i32 5, { ptr, i64 } { ptr @str.27, i64 30 } }
@@ -376,6 +376,8 @@ bb0:
   %l4 = alloca i32, align 4
   %l5 = alloca ptr, align 8
   %l6 = alloca ptr, align 8
+  %l7 = alloca i32, align 4
+  %l8 = alloca i32, align 4
   store i32 %arg0, ptr %l0
   store ptr %arg1, ptr %l1
   store ptr %arg2, ptr %l2
@@ -389,9 +391,16 @@ bb0:
   %tmp3 = load i32, ptr %l4
   %tmp4 = load ptr, ptr %l5
   %tmp5 = load ptr, ptr %l6
-  call void @"_I3:std10:std.sys.rt20:std.sys.rt.run_entry"(i32 %tmp3, ptr %tmp4, ptr %tmp5)
+  %tmp6 = call i32 @"_I3:std10:std.sys.rt20:std.sys.rt.run_entry"(i32 %tmp3, ptr %tmp4, ptr %tmp5)
+  store i32 %tmp6, ptr %l7
   br label %bb1
 bb1:
+  %tmp7 = load i32, ptr %l7
+  store i32 %tmp7, ptr %l8
+  %tmp8 = load i32, ptr %l8
+  call void @"_I3:std13:std.sys.macos21:std.sys.macos.os_exit"(i32 %tmp8)
+  br label %bb2
+bb2:
   unreachable
 }
 
@@ -1250,7 +1259,7 @@ trap0:
   unreachable
 }
 
-define internal void @"_I3:std10:std.sys.rt20:std.sys.rt.run_entry"(i32 %arg0, ptr %arg1, ptr %arg2) nounwind cold noreturn #0 {
+define internal i32 @"_I3:std10:std.sys.rt20:std.sys.rt.run_entry"(i32 %arg0, ptr %arg1, ptr %arg2) nounwind #0 {
 bb0:
   %tmp37 = alloca %t16, align 1
   %tmp40 = alloca %t17, align 8
@@ -1316,7 +1325,6 @@ bb0:
   %l51 = alloca ptr, align 8
   %l52 = alloca i32, align 4
   %l53 = alloca i32, align 4
-  %l54 = alloca i32, align 4
   store i32 %arg0, ptr %l0
   store ptr %arg1, ptr %l1
   store ptr %arg2, ptr %l2
@@ -1484,12 +1492,7 @@ bb13:
   %tmp71 = load i32, ptr %l52
   store i32 %tmp71, ptr %l53
   %tmp72 = load i32, ptr %l53
-  store i32 %tmp72, ptr %l54
-  %tmp73 = load i32, ptr %l54
-  call void @"_I3:std13:std.sys.macos21:std.sys.macos.os_exit"(i32 %tmp73)
-  br label %bb14
-bb14:
-  unreachable
+  ret i32 %tmp72
 }
 
 define internal %t3 @"_I3:std10:std.sys.rt21:std.sys.rt.args_table"(i32 %arg0, ptr %arg1) nounwind #0 {

@@ -1,0 +1,21 @@
+//! expect: cost
+//! section: 23, 31, 35
+
+import std.net.NetErr;
+import std.net.TcpListener;
+import std.net.TcpStream;
+
+fn session(peer: &TcpStream, buf: []mut u8) -> void ! NetErr {
+    _ = try peer.try_read(buf);
+    _ = try peer.try_write("a");
+    _ = try peer.read(buf); //~ park_point
+    _ = try peer.write("b"); //~ park_point
+}
+
+fn serve(listener: &TcpListener, buf: []mut u8) -> void ! NetErr {
+    let peer = try listener.accept(); //~ park_point
+    defer {
+        peer.close() catch _ => {};
+    }
+    try session(&peer, buf); //~ park_point
+}

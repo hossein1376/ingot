@@ -33,8 +33,9 @@ workers](rt.md#indexed-worker-batches). Other `par for` loops and
   Joins, mutexes and scope waits ignore cancellation. A scope waits for
   its active count to reach zero before reclaiming unjoined results, since
   a sibling may hold the handle.
-* If no task can run or wake on a real deadline, T13 reports the
-  waiting tasks and their reasons. Standard streams still use synchronous
+* If no task can run and neither a real deadline nor socket readiness
+  can wake one, T13 reports the waiting tasks and their reasons.
+  Standard streams still use synchronous
   I/O, which can block the entire worker.
 
 ## Task stacks
@@ -120,8 +121,8 @@ If no task is ready, it can sleep until the earliest real deadline,
 including when a parent is [waiting to join a sleeping child](../../conformance/concurrency/timer.ingot).
 
 Tests start with a manual clock at zero. Only `@test_env().clock.step`
-advances it. A test with every task waiting and no task left to step
-time reaches T13. The [driver tests](../../crates/driver/tests/test_cmd.rs)
+advances it. A test waiting solely for manual time with no task left
+to step it reaches T13. The [driver tests](../../crates/driver/tests/test_cmd.rs)
 exercise both that case and repeated selection with a separate stepping task.
 
 ## Selecting on channels
@@ -142,6 +143,28 @@ The [Rocq model](../../proofs/core/channel.md) covers receive and timer
 rounds, ownership conservation and registration cleanup. It assumes one
 worker and nonblocking polls. It does not verify generated code or the
 stack switch.
+
+## TCP readiness
+
+A program reaching `std.sys.rt.park_io` uses `start_tasks` even when
+the only task is the root. The [cost report](../../conformance/cost/park_tcp.ingot)
+marks a potential park at `accept`, `read` and `write` and propagates it
+through callers. The `try_` variants run synchronously without registering.
+
+On macOS the scheduler opens a kqueue on first use. A task unable to
+make progress lends a ticket for one descriptor and direction to the
+waiting queue. Each one-shot registration carries a fresh numeric token.
+The kernel gets no pointer to a task or stack frame. The dispatcher
+matches notifications against live tickets and ignores retired tokens,
+including after a descriptor or task record has been reused.
+
+The dispatcher checks for readiness even while other tasks are runnable.
+When none can run it can sleep in the kernel until a socket event or
+the earliest real timer. An outstanding registration is a potential wake
+source for deadlock detection. Cancellation removes the registration
+before resuming the task. A wake retries the operation in task context.
+The [Rocq model](../../proofs/core/scheduler.md#one-shot-io-registrations)
+checks registration ownership and stale notifications after reuse.
 
 ## Kernel worker count
 
@@ -177,7 +200,7 @@ steps R2, R3 and R4).
    thread-local slot from the start, so stages 2 and 3 change no caller.
 2. **Parking** (R3). The single-worker implementation above covers stacks,
    the switch, blocking channels, wait queues, `select`, timers,
-   selectable receives, the test clock, T11 and T13.
+   selectable receives, TCP readiness, the test clock, T11 and T13.
    The [replay tests](../../crates/driver/tests/test_cmd.rs) check
    seeded task scheduling and `select` choices in both native modes.
 3. **Workers** (R4). A deque per worker with stealing; an unstolen spawn is run by its

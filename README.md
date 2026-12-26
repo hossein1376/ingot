@@ -166,7 +166,7 @@ over ranges and slices share the [native worker pool](docs/std/rt.md#indexed-wor
 Remaining work includes explicit vector stores
 and indexed memory builtins, the full C ABI, networking, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **853 cases**.
+contains all **854 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.

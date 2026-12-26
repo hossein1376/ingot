@@ -937,6 +937,16 @@ cases](conformance/ownership/tcp_handles.ingot) require consumption even
 on error paths. A [sequential echo program](crates/driver/tests/data/tcp_echo/main.ingot)
 handles two connections on a kernel-selected loopback port.
 
+## `iechod` phase 2. Parking for TCP readiness
+
+[Blocking socket operations](docs/std/net.md#task-aware-operations)
+park the current task on a one-shot kqueue registration. A [root-only
+program](crates/driver/tests/data/tcp_root.ingot) now starts the scheduler
+without a spawn. The [cancellation test](crates/driver/tests/data/tcp_park.ingot)
+reuses a listener and stream after interrupted operations. The [Rocq
+model](proofs/core/scheduler.md#one-shot-io-registrations) tracks tickets
+through wakeup, cancellation and record reuse.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
@@ -1037,7 +1047,8 @@ implemented.
 7. **R3 in progress.** The [scheduler](docs/std/sched.md) runs tasks on separate
    stacks on one worker. Channels, timers, `select` and cancellation can wake
    parked tasks. Parallel kernels and eligible range and slice loops use
-   native workers. Task workers and kqueue I/O remain open.
+   native workers. TCP operations use kqueue on macOS. General task
+   workers and task-aware file operations remain open.
 8. **Tools.** Packages, workspaces, dependencies, `check`, `fix`, `fmt`, reports,
    cost analysis, queries and the language server work. The server implements a
    subset of the [tool protocol](docs/impl/tools.md). Open work includes line
