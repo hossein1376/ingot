@@ -31,12 +31,12 @@ def counter_std(directory):
     # Count stdout and all named outputs, including any retries.
     std = directory / "std"
     shutil.copytree(ROOT / "std", std, ignore=shutil.ignore_patterns("target"))
-    path = std / "sys/macos.ingot"
+    path = std / "sys/posix.ingot"
     source = path.read_text()
     write = "let n = write(fd, buf, len);"
     exit_fn = "pub(pkg) fn os_exit(status: i32) -> never {"
     if source.count(write) != 1 or source.count(exit_fn) != 1:
-        raise SystemExit("update write instrumentation for std.sys.macos")
+        raise SystemExit("update write instrumentation for std.sys.posix")
     source = source.replace(write, "if fd != 2 { _ = writes.add(1, .relaxed); }\n" + write)
     source = source.replace(exit_fn, exit_fn + '\n@debug("writes={}\\n", writes.load(.relaxed));')
     path.write_text(

@@ -8,7 +8,8 @@ have different types.
 **Native status.** [`std.time`](../../std/time.ingot) implements `Duration`,
 `Instant`, `Clock.monotonic`, both waitable timers and manual monotonic time
 in tests. The [dispatcher](sched.md#timers) uses monotonic nanoseconds on
-macOS. A delay beyond the representable range saturates at the last tick.
+macOS and Linux. A delay beyond the representable range saturates at the
+last tick.
 `Timestamp`, `Clock.wall` and the wall-clock part of §4 remain planned.
 
 ## 1. `Duration`

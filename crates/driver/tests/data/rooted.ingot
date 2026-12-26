@@ -1,0 +1,76 @@
+import std.mem.eq;
+
+test "empty root" {
+    match @test_env().env.fs.open("outside") {
+        .err(.not_found) => {}
+        else => { @panic("opened the working directory's file"); }
+    }
+}
+
+test "populated root" {
+    let t = @test_env();
+    let fs = t.env.fs;
+    for path in [5][]u8.{
+        t.dir,
+        "sub/../../outside",
+        "leaf",
+        "via/outside",
+        "alias",
+    } {
+        match fs.open(path) {
+            .err(.denied) => {}
+            else => { @panic("unsafe test path"); }
+        }
+        match fs.open_node(path) {
+            .err(.denied) => {}
+            else => { @panic("unsafe test node"); }
+        }
+        match fs.create(path) {
+            .err(.denied) => {}
+            else => { @panic("unsafe test output"); }
+        }
+        match fs.append(path) {
+            .err(.denied) => {}
+            else => { @panic("unsafe test append"); }
+        }
+    }
+    let output = try fs.create("sub/output");
+    output.writer().write_all("rooted") catch _ => { @panic("write"); };
+    try output.close();
+    match try fs.open_node(".") {
+        .dir(root) => {
+            defer {
+                root.close() catch _ => { @panic("directory close"); };
+            }
+            for path in [3][]u8.{ t.dir, "../outside", "via/outside" } {
+                match root.open_node(path) {
+                    .err(.denied) => {}
+                    else => { @panic("escaped directory"); }
+                }
+            }
+            match try root.open_node("leaf") {
+                .other => {}
+                else => { @panic("followed final link"); }
+            }
+            match try root.open_node("sub/input") {
+                .file(child) => {
+                    defer {
+                        child.close() catch _ => { @panic("file close"); };
+                    }
+                    var bytes: [8]u8 = @zero;
+                    let size = try child.read(&mut bytes[..]);
+                    @assert(eq(&bytes[..size], "inside"));
+                }
+                else => { @panic("missing child"); }
+            }
+        }
+        else => { @panic("missing test root"); }
+    }
+    let file = try fs.open("sub/./input");
+    defer {
+        file.close() catch _ => { @panic("close"); };
+    }
+    var buf: [8]u8 = @zero;
+    let n = try file.read(&mut buf[..]);
+    @assert(eq(&buf[..n], "inside"));
+}

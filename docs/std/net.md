@@ -56,7 +56,7 @@ exercises the low-level operations against a real loopback client.
 ## Task-aware operations
 
 `env.net.connect(addr)` starts one nonblocking connection. It can
-finish immediately or park for write readiness. On macOS the runtime
+finish immediately or park for write readiness. On macOS and Linux the runtime
 then checks `SO_ERROR` to distinguish success from a pending error
 such as `.refused`. A pending connection stays private to the call.
 Failure or cancellation closes its descriptor. A caller that needs a

@@ -47,10 +47,10 @@ the compiler can have different capabilities.
 | C ABI for `extern` and `export` | Apple arm64 | System V AMD64 | Microsoft x64 |
 | `@target.page_size` | 16384 | 4096 | 4096, with address space reserved in 64 KiB units |
 | Committing memory | on first touch | on first touch | explicit, and counted against the system commit limit |
-| Event I/O | kqueue | io_uring | I/O completion ports |
+| Event I/O | kqueue | epoll and eventfd | I/O completion ports |
 | Core placement | quality-of-service classes only | per-thread affinity | per-thread affinity |
 | GPU API | Metal | Vulkan | Vulkan |
-| System interface | libSystem, because macOS has no stable system-call ABI | direct system calls | imports from `kernel32` and `ntdll` |
+| System interface | libSystem, because macOS has no stable system-call ABI | glibc and pthreads | imports from `kernel32` and `ntdll` |
 | Text at the system boundary | UTF-8 | bytes | UTF-16, converted by `std` |
 
 The table describes the initial architecture/OS combinations. Page size and C ABI

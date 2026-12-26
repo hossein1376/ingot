@@ -101,13 +101,16 @@ fn emit(cg: Codegen<'_>) -> Result<String, BuildError> {
 }
 
 fn extract(text: &str, symbols: &BTreeMap<String, String>) -> String {
-    // LLVM 22's verbose Mach-O output brackets each function and its
-    // literal pool. Linkage names here are unmangled by Mach-O (no
+    // LLVM 22's verbose assembly output brackets each function and its
+    // literal pool. Linkage names here are independent of platform mangling (no
     // platform underscore or quoted label to strip).
     let mut bodies = BTreeMap::<&str, String>::new();
     let mut current = None;
     for line in text.lines() {
-        if let Some((_, symbol)) = line.split_once("; -- Begin function ") {
+        if let Some((_, symbol)) = line
+            .split_once("; -- Begin function ")
+            .or_else(|| line.split_once("# -- Begin function "))
+        {
             current = symbols.get_key_value(symbol).map(|(key, _)| key.as_str());
         }
         if let Some(key) = current {
@@ -115,7 +118,7 @@ fn extract(text: &str, symbols: &BTreeMap<String, String>) -> String {
             body.push_str(line);
             body.push('\n');
         }
-        if line.trim() == "; -- End function" {
+        if matches!(line.trim(), "; -- End function" | "# -- End function") {
             current = None;
         }
     }

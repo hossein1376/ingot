@@ -1147,75 +1147,7 @@ fn fs_uses_the_test_directory_and_rejects_symlinks_at_any_depth() {
     symlink("../outside", root.join("leaf")).unwrap();
     symlink("..", root.join("via")).unwrap();
     symlink("sub/input", root.join("alias")).unwrap();
-    write(
-        &dir,
-        "main.ingot",
-        r#"import std.mem.eq;
-
-test "empty root" {
-    match @test_env().env.fs.open("outside") {
-        .err(.not_found) => {}
-        else => { @panic("opened the working directory's file"); }
-    }
-}
-
-test "populated root" {
-    let t = @test_env();
-    let fs = t.env.fs;
-    for path in [5][]u8.{ t.dir, "sub/../../outside", "leaf", "via/outside", "alias" } {
-        match fs.open(path) {
-            .err(.denied) => {}
-            else => { @panic("unsafe test path"); }
-        }
-        match fs.open_node(path) {
-            .err(.denied) => {}
-            else => { @panic("unsafe test node"); }
-        }
-        match fs.create(path) {
-            .err(.denied) => {}
-            else => { @panic("unsafe test output"); }
-        }
-        match fs.append(path) {
-            .err(.denied) => {}
-            else => { @panic("unsafe test append"); }
-        }
-    }
-    let output = try fs.create("sub/output");
-    output.writer().write_all("rooted") catch _ => { @panic("write"); };
-    try output.close();
-    match try fs.open_node(".") {
-        .dir(root) => {
-            defer { root.close() catch _ => { @panic("directory close"); }; }
-            for path in [3][]u8.{ t.dir, "../outside", "via/outside" } {
-                match root.open_node(path) {
-                    .err(.denied) => {}
-                    else => { @panic("escaped directory"); }
-                }
-            }
-            match try root.open_node("leaf") {
-                .other => {}
-                else => { @panic("followed final link"); }
-            }
-            match try root.open_node("sub/input") {
-                .file(child) => {
-                    defer { child.close() catch _ => { @panic("file close"); }; }
-                    var bytes: [8]u8 = @zero;
-                    let size = try child.read(&mut bytes[..]);
-                    @assert(eq(&bytes[..size], "inside"));
-                }
-                else => { @panic("missing child"); }
-            }
-        }
-        else => { @panic("missing test root"); }
-    }
-    let file = try fs.open("sub/./input");
-    defer { file.close() catch _ => { @panic("close"); }; }
-    var buf: [8]u8 = @zero;
-    let n = try file.read(&mut buf[..]);
-    @assert(eq(&buf[..n], "inside"));
-}
-"#,
-    );
+    write(&dir, "main.ingot", include_str!("data/rooted.ingot"));
     for opt in BOTH {
         let run = ingot_test(&dir, &["--filter", "empty root"], opt);
         assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
@@ -2061,7 +1993,7 @@ fn isolated_std(label: &str) -> (PathBuf, PathBuf) {
 // and zero progress are otherwise timing- and OS-dependent.
 fn scripted_io(sites: &[(&str, &str)], script: &str) -> (PathBuf, PathBuf) {
     let (std, app) = isolated_std(sites[0].1);
-    let os = std.join("sys/macos.ingot");
+    let os = std.join("sys/posix.ingot");
     let mut calls = fs::read_to_string(&os).unwrap();
     for (prefix, op) in sites {
         let site = format!("{prefix}{op}(");
@@ -2177,7 +2109,7 @@ fn positional_read_pool_is_lazy_bounded_and_recovers_notification_failures() {
             ("let n = ", "kevent64"),
             ("let n = ", "pread"),
             ("let result = ", "pthread_create"),
-            ("must_succeed(", "pthread_join"),
+            ("let result = ", "pthread_join"),
         ],
         r#"
 static polling: Atomic[bool] = Atomic[bool].init(false);
@@ -2351,7 +2283,7 @@ test "scripted positional read" {
             cmd.arg("--opt");
         }
         let output = cmd
-            .arg(std.join("sys/macos.ingot"))
+            .arg(std.join("sys/posix.ingot"))
             .env("INGOT_STD", &std)
             .output()
             .unwrap();
@@ -2397,11 +2329,11 @@ pub(pkg) fn has_retired() -> bool { return retired.load(.acquire); }
     fs::write(
         &fs_src,
         format!(
-            r#"import std.sys.macos;
+            r#"import std.sys.posix;
 {source}
-pub fn entered() -> bool {{ return macos.was_started(); }}
-pub fn resume_read() {{ macos.release_job(); }}
-pub fn returned() -> bool {{ return macos.has_retired(); }}
+pub fn entered() -> bool {{ return posix.was_started(); }}
+pub fn resume_read() {{ posix.release_job(); }}
+pub fn returned() -> bool {{ return posix.has_retired(); }}
 "#
         ),
     )
@@ -2601,7 +2533,7 @@ test "scripted connect lifecycle" {
 }
 "#,
     );
-    let os = std.join("sys/macos.ingot");
+    let os = std.join("sys/posix.ingot");
     let src = fs::read_to_string(&os).unwrap();
     fs::write(&os, format!("import std.task;\nimport std.net.Net;\n{src}")).unwrap();
     for opt in BOTH {
@@ -2665,7 +2597,7 @@ unsafe fn scripted_kevent64(
 "#,
     );
     let rt = std.join("sys/rt.ingot");
-    let mut src = String::from("import std.sys.macos.poll_count;\n");
+    let mut src = String::from("import std.sys.posix.poll_count;\n");
     src.push_str(&fs::read_to_string(&rt).unwrap());
     src.push_str(
         r#"
@@ -2740,7 +2672,7 @@ fn kernel_workers_reuse_threads_and_join_on_success_and_partial_failure() {
     let (std, dir) = scripted_io(
         &[
             ("let result = ", "pthread_create"),
-            ("must_succeed(", "pthread_join"),
+            ("let result = ", "pthread_join"),
             ("return ", "pthread_main_np"),
             ("return ", "atexit"),
         ],

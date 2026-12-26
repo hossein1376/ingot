@@ -98,10 +98,11 @@ timing. An unavailable or non-increasing counter has no usable delta.
 The harness writes the result file outside the block's temporary root,
 using the process filesystem. On success it writes elapsed
 nanoseconds, cycles and instructions as three decimal totals, with zero
-for unavailable counters. Neither standard stream carries measurements.
+for unavailable counters. Linux currently reports elapsed time only.
+Neither standard stream carries measurements.
 
 `start` builds the process's `Env` from `argc`, `argv` and `envp` and calls
-`entry` once. On M4 only `start_tasks` installs the [child stack guard
+`entry` once. Only `start_tasks` installs the [child stack guard
 handler](sched.md#task-stacks). LLVM emits the inline probes in place of
 the `stack_probe` call shown above. The process exits with status 101 after `trap` and
 with the status `entry` returns otherwise. The generated `entry` prints
@@ -114,7 +115,7 @@ filled once and never freed. If the operating system refuses that region, `start
 T12 at `<runtime>:0:0` (diagnostics.md §18) before `entry` runs. The capability values
 of `Env` are built by their modules' `pub(pkg)` constructors (`env.md`).
 
-On macOS both entry paths initialize the reader for standard input (0)
+On macOS and Linux both entry paths initialize the reader for standard input (0)
 and separate writers for standard output (1) and standard error (2).
 Each system call requests at most `INT_MAX` bytes. On `EINTR` the runtime
 retries a failed call. A positive short read returns to the caller
@@ -210,10 +211,8 @@ reads the command line and environment from the system (05-tooling §33.2, revie
 U3). On macOS and Linux the system's start code calls the entry with `argc`, `argv`
 and `envp`.
 
-`stack_probe` is `noinline` and is never optimized away. If the back end emits probes
-inline in the prologue on every target (to be confirmed in step B1), it is not needed. On Windows it may be an
-`extern` alias for `__chkstk`; on macOS and Linux it is an Ingot loop that writes one
-byte per page. `stack_overflow` is called from the fault handler and must not allocate.
+LLVM emits inline stack probes at the target page size on macOS and
+Linux. The fault handler reports guard-page faults without allocating.
 
 ## 2. Tasks and scopes
 
@@ -333,7 +332,7 @@ The scheduler owns per-worker caches for task records and stacks. `task_spawn` a
 must not call the general heap. A `scope` whose state is left without `scope_wait` is a
 compiler bug, not a user-visible condition.
 
-On M4 the compiler selects `start_tasks` for a reachable `park_channel`,
+The compiler selects `start_tasks` for a reachable `park_channel`,
 `park_io`, `park_read`, `task_yield` or `run_select`
 even in a program without a `scope`. Its final argument is an optional
 stream routing function. The compiler supplies it if stream operations
@@ -486,7 +485,7 @@ callback can use the scheduler, so it stays on the calling task.
 
 ### Indexed worker batches
 
-The M4 runtime checks for a current task even on an empty loop. A zero
+The runtime checks for a current task even on an empty loop. A zero
 count returns without starting workers or freezing the configuration.
 Otherwise let `g` be the positive grain, or one for an omitted or
 nonpositive grain. For `n` items, compute
@@ -522,7 +521,7 @@ tries to join itself.
 At a [worker-eligible call](../impl/pipeline.md#worker-eligibility-for-map_reduce)
 the compiler passes the original arguments to `pool_map_reduce`.
 The caller retains its `Chunks[T]` and the callback pointers until
-the barrier. On macOS a foreign thread takes the ordinary inline path.
+the barrier. On macOS and Linux a foreign thread takes the ordinary inline path.
 Empty input returns the identity without touching the pool.
 
 For `n > 0` remaining chunks, let `k` be the largest power of two at
@@ -545,7 +544,7 @@ checks tree reconstruction and unique coverage at normal return.
 
 ### 4.1 Parallel kernel workers
 
-The M4 [kernel pool](../../std/sys/workers.ingot) runs synchronous
+The [kernel pool](../../std/sys/workers.ingot) runs synchronous
 batches on the submitting thread and a team of native helpers. These
 helpers execute compiler-generated kernel chunks, eligible range and
 slice loops and eligible `map_reduce` subtrees. They have their own
@@ -585,24 +584,25 @@ It assumes the documented synchronization and callback behavior.
 
 ## 5. What is `extern`
 
-The following are the OS layer, declared in `std.sys.rt.os` under `when`:
+The [POSIX layer](../../std/sys/posix.ingot) selects platform declarations
+with `when`. Windows entries are planned.
 
 | Declaration | Used by |
 |---|---|
-| `openat`, `fcntl`, `close` (macOS) | opening files and directories, creating output files, keeping descriptors above 2 and closing them |
-| `socket`, `bind`, `listen`, `getsockname`, `accept`, `connect`, `getsockopt`, `setsockopt` (macOS) | [nonblocking IPv4 TCP](net.md), including ephemeral ports |
-| `kqueue`, `kevent64` (macOS) | [readiness and wakeup of socket tasks](sched.md#tcp-readiness) |
-| `fstatat`, `fstat` (macOS) | checking the kind of a path and the resulting descriptor during traversal |
-| `fdopendir`, `readdir`, `closedir` (macOS) | enumerating directory names and releasing the stream and its descriptor |
+| `openat`, `fcntl`, `close` | opening files and directories, creating output files, keeping descriptors above 2 and closing them |
+| `socket`, `bind`, `listen`, `getsockname`, `accept`, `connect`, `getsockopt`, `setsockopt`, `accept4` (Linux) | [nonblocking IPv4 TCP](net.md), including ephemeral ports |
+| `kqueue`, `kevent64` (macOS) or `epoll_*`, `eventfd` (Linux) | [readiness and wakeup of socket tasks](sched.md#tcp-readiness) |
+| `fstatat`, `fstat` | checking the kind of a path and the resulting descriptor during traversal |
+| `fdopendir`, `readdir`, `closedir` | enumerating directory names and releasing the stream and its descriptor |
 | `read(fd: i32, buf: *mut u8, len: i64) -> i64` | standard input and files |
 | `pread(fd: i32, buf: *mut u8, len: i64, offset: i64) -> i64` | absolute byte offsets in regular files |
 | `write(fd: i32, buf: *u8, len: i64) -> i64` | `trap`, `entry` error line, standard output and error |
-| `__error`, `signal` (macOS) | retry interrupted reads and writes and ignore `SIGPIPE` at startup |
+| `signal` and either `__error` (macOS) or `__errno_location` (Linux) | retry interrupted reads and writes and ignore `SIGPIPE` at startup |
 | `exit(status: i32) -> never` | `start`, `start_tasks` |
-| `mmap` / `munmap` / `mprotect` (three spellings) | stacks, `Vm`, `Arena` |
+| `mmap` / `munmap` / `mprotect` | stacks, `Vm`, `Arena` |
 | `VirtualAlloc` / `VirtualFree` / `VirtualProtect` | Windows stacks, `Vm` |
 | `pthread_create` / `pthread_join` / `pthread_attr_*` | worker threads, `thread` |
-| `pthread_main_np` (macOS) | keep reductions called from other threads inline |
+| `pthread_main_np` (macOS) or `gettid` and `getpid` (Linux) | keep reductions called from other threads inline |
 | `CreateThread` / `WaitForSingleObject` | Windows workers, `thread` |
 | futex, `os_unfair_lock`, `WaitOnAddress` | `park`/`wake` |
 | `clock_gettime` / `mach_absolute_time` / `QueryPerformanceCounter` | deadlines, `Clock` |

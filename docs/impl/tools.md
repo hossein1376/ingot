@@ -142,6 +142,11 @@ source types, parameters and scoped locals. Use `--fast` to inspect values
 that optimization can remove. See [M4 source debugging](pipeline.md#m4-source-debugging)
 for how LLDB displays slices, enum payloads and generic records.
 
+For both Linux profiles, `ingot build` links a dynamically loaded ELF
+executable and writes the LLVM input beside it. See the
+[Linux toolchain instructions](../../COMPILER.md#local-linux-tests)
+for native and cross builds. `run`, `test` and `bench` use the host profile.
+
 For either x86-64 Linux profile, `--emit=obj` writes a relocatable ELF
 object and its LLVM input. The default paths are `target/ingot/NAME.o`
 and `target/ingot/NAME.ll`. With `-o dir/name.o` they become `dir/name.o`
@@ -188,7 +193,7 @@ test, in source order (modules by path, then tests by position):
   its position.
 * `seed` is present on a test that did not pass, so the run can be repeated with
   `--seed`. Without `--seed`, the seed is drawn from the operating system's entropy once
-  per run. The [M4 scheduler](../std/sched.md#scheduling-and-replay) uses
+  per run. The [scheduler](../std/sched.md#scheduling-and-replay) uses
   separate streams from that seed for task dispatch and `select` poll
   order. A generated seed and an explicit seed follow the same rules.
 * Summary fields: `passed`, `failed` (every test that did not pass), `seed`. `ok` is
@@ -453,7 +458,7 @@ One `{"type":"target","name":N,"host":B,"build":K,"object":O,"missing":[...]}`
 per target. `build` indicates executable support and `missing` lists
 the outstanding executable requirements. `object` indicates whether
 `build --emit=obj` is available on this host. A Linux profile can have
-`object` true while its executable runtime and linker are still missing.
+`object` true while a sysroot or ELF linker is missing.
 The `host` flag identifies the profile selected by default on a recognized
 host, even when native builds are unavailable. On x86-64 Linux that profile
 is `x86_64-linux-baseline`. If no host profile matches, all `host` flags are

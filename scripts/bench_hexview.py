@@ -40,12 +40,12 @@ def build_counter(directory):
     # Count attempts at write(2), including retries, on stdout only.
     std = directory / "std"
     shutil.copytree(ROOT / "std", std, ignore=shutil.ignore_patterns("target"))
-    path = std / "sys/macos.ingot"
+    path = std / "sys/posix.ingot"
     src = path.read_text()
     write = "let n = write(fd, buf, len);"
     exit_fn = "pub(pkg) fn os_exit(status: i32) -> never {"
     if src.count(write) != 1 or src.count(exit_fn) != 1:
-        raise SystemExit("update benchmark instrumentation for std.sys.macos")
+        raise SystemExit("update benchmark instrumentation for std.sys.posix")
     src = src.replace(write, "if fd == 1 { _ = writes.add(1, .relaxed); }\n" + write)
     src = src.replace(exit_fn, exit_fn + '\n@debug("writes={}\\n", writes.load(.relaxed));')
     path.write_text(

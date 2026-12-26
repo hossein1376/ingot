@@ -1,6 +1,6 @@
-# The M4 scheduler
+# The native scheduler
 
-The M4 [runtime](../../std/sys/rt.ingot) supports cooperative parking
+The [runtime](../../std/sys/rt.ingot) supports cooperative parking
 on one dispatcher and optional [CPU helpers](#spawn-workers) for
 nonparking tasks. [The language rules](../03-concurrency.md)
 describe the full design. [The runtime boundary](rt.md) describes the
@@ -20,8 +20,9 @@ workers](rt.md#indexed-worker-batches). Other `par for` loops and
 
 * Each child gets a [stack](#task-stacks) with a guard page on first dispatch. The
   worker keeps up to 32 idle stacks and releases the excess. The
-  [Darwin arm64 switch](../../std/sys/switch.s) saves the callee-saved
-  registers, stack pointer and floating-point environment.
+  [Darwin arm64](../../std/sys/switch.s) and
+  [Linux x86-64](../../std/sys/switch_linux.s) switches save callee-saved
+  registers, stack pointer and floating-point control state.
 * A parked task records the object address and wait reason. Its suspended
   call keeps the object alive. Neither preemption nor a switch can occur
   between testing a condition and joining the wait queue. The queues
@@ -43,13 +44,14 @@ workers](rt.md#indexed-worker-batches). Other `par for` loops and
 The root package's [`task_stack` setting](../05-tooling.md#33-packages-and-builds)
 controls the reservation for every cooperative child, including those in
 dependencies. A cached stack stays with the scheduler that allocated it.
-The default is 1 MiB of usable space plus one 16 KiB guard page on M4.
+The default is 1 MiB of usable space plus one guard page
+(16 KiB on M4, 4 KiB on Linux).
 The root itself runs on the process stack. CPU helpers run on native
 thread stacks with a separate [eligibility budget](../impl/pipeline.md#worker-eligibility-for-spawn).
 
 LLVM probes large frames at each page. A [frame larger than the
 reservation](../../conformance/concurrency/stack_exhausted.ingot)
-must therefore hit the guard. The macOS runtime handles that fault
+must therefore hit the guard. Both runtimes handle that fault
 on an alternate signal stack, writes T11 and exits with status 101.
 Failure to obtain task memory is T12. The [driver tests](../../crates/driver/tests/test_cmd.rs)
 exercise both traps and recursion on a reused stack. Optimized and fast
@@ -171,7 +173,9 @@ the only task is the root. The [cost report](../../conformance/cost/park_tcp.ing
 marks a potential park at `connect`, `accept`, `read` and `write` and propagates it
 through callers. The `try_` variants run synchronously without registering.
 
-On macOS the scheduler opens a kqueue on first use. A task unable to
+On first use the scheduler opens a kqueue on macOS or an epoll instance
+on Linux. Linux rearms a delivered [one-shot event](https://man7.org/linux/man-pages/man2/epoll_ctl.2.html)
+with `EPOLL_CTL_MOD` and removes canceled registrations. A task unable to
 make progress lends a ticket for one descriptor and direction to the
 waiting queue. Each one-shot registration carries a fresh numeric token.
 The kernel gets no pointer to a task or stack frame. The dispatcher
@@ -226,8 +230,9 @@ capacity and makes the corresponding tasks runnable. A delayed or
 duplicate hint cannot identify a task or reawaken it. Shutdown joins
 the helpers before releasing their storage.
 
-On macOS the first completion in an empty queue triggers an
-`EVFILT_USER` event with token zero. Socket events use nonzero tokens.
+The first completion in an empty queue triggers an `EVFILT_USER` event
+on macOS or increments a nonblocking [eventfd](https://man7.org/linux/man-pages/man2/eventfd.2.html)
+on Linux. These hints use token zero. Socket events use nonzero tokens.
 While transfers are outstanding, the dispatcher checks the queue before
 sleeping and limits each sleep to 50 ms, or less for an earlier
 timer. This also covers lost hints. After a failed trigger or a broken
@@ -289,7 +294,7 @@ task locally and cancel the scope before releasing either helper.
 
 ## Kernel worker count
 
-The [M4 kernel pool](rt.md#41-parallel-kernel-workers) counts the
+The [kernel pool](rt.md#41-parallel-kernel-workers) counts the
 submitting thread as one worker. The default is the online logical CPU
 count capped at 64, or one if unavailable. Set `INGOT_KERNEL_WORKERS`
 to a decimal integer from 1 to 64. An invalid setting traps T09 at the

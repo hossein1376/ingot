@@ -105,8 +105,8 @@ pub struct Manifest {
     pub link: BTreeMap<String, Link>,
 }
 
-/// All targets must accept a manifest for the native runtime. Its 16 KiB
-/// page must fit once more below the stack within Vm.reserve's 2^62 limit.
+/// Use the largest supported page size for every target. One additional
+/// guard page must fit below the stack within Vm.reserve's 2^62 limit.
 fn task_stack_bytes(text: &str) -> Option<u64> {
     const PAGE: u64 = 16 << 10;
     let (digits, unit) = text.split_at(text.bytes().take_while(u8::is_ascii_digit).count());

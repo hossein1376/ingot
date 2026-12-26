@@ -205,17 +205,8 @@ pub fn build_object(
     let cg = lower(program, None, OutputKind::Object)?;
     let target = cg.target;
     let ir = cg.finish()?;
-    prepare_output(&output)?;
     llvm::emit_object(ir.as_bytes(), &output, fast, target)?;
     Ok(Artifact { ir, path: output })
-}
-
-fn prepare_output(output: &std::path::Path) -> Result<(), BuildError> {
-    if let Some(parent) = output.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| BuildError::Io(format!("could not create {}: {e}", parent.display())))?;
-    }
-    Ok(())
 }
 
 /// Emit, write the IR next to the artifact, and link it with the pinned `clang`.
@@ -235,7 +226,6 @@ pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, B
         &[]
     };
     let ir = cg.finish()?;
-    prepare_output(&options.output)?;
     llvm::link_module(
         ir.as_bytes(),
         &options.output,
@@ -725,7 +715,7 @@ impl<'p> Codegen<'p> {
             let key = queue[at].clone();
             at += 1;
             // Reject platform hooks even for an external function used only
-            // as a value. No Darwin runtime dependencies may leak into ELF.
+            // as a value. Freestanding objects have no std runtime.
             if self.output == OutputKind::Object {
                 let sema = self.program.sema;
                 let module = &sema.module(sema.def(key.owner).module).path;

@@ -717,9 +717,16 @@ override it to verify a bounds failure and link independent
 [C](../../crates/driver/tests/ir/sysv.c) and
 [Ingot](../../crates/driver/tests/ir/sysv.ingot) callers in both modes.
 
+**Linux executables.** The [linker](../../crates/codegen/src/llvm/linux.rs)
+asks Clang to link a PIE with glibc startup, pthreads and libm. The
+generated C `main` passes process arguments to the [runtime](../std/rt.md#1-core).
+The executable uses the normal source-located traps, inline stack probes,
+and [System V stack switch](../../std/sys/switch_linux.s). The runtime
+targets glibc on x86-64 with 4096-byte pages. Windows remains check-only.
+
 ### Worker eligibility for `par for`
 
-For an ordinary range or slice, the M4 back end inspects the checked
+For an ordinary range or slice, the native back end inspects the checked
 item body and its direct callees. The LLVM comment `par_for: pool-eligible`
 identifies a loop that can use synchronous workers. `par_for: inline`
 identifies a loop that stays on the caller. Both paths use the usual

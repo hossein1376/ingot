@@ -62,12 +62,12 @@ unsafe fn scripted_write(fd: i32, buf: *u8, len: i64) -> i64 {
     fs::write(
         io,
         format!(
-            r#"import std.sys.macos;
+            r#"import std.sys.posix;
 {src}
-pub fn stage() -> i64 {{ return macos.stage(); }}
-pub fn release(step: i64) {{ macos.release(step); }}
-pub fn finished() -> i64 {{ return macos.finished(); }}
-pub fn counts() -> (i64, i64) {{ return macos.counts(); }}
+pub fn stage() -> i64 {{ return posix.stage(); }}
+pub fn release(step: i64) {{ posix.release(step); }}
+pub fn finished() -> i64 {{ return posix.finished(); }}
+pub fn counts() -> (i64, i64) {{ return posix.counts(); }}
 "#
         ),
     )
@@ -212,7 +212,7 @@ test "seeded file pool" {
 }
 "#,
     );
-    let os = std.join("sys/macos.ingot");
+    let os = std.join("sys/posix.ingot");
     let src = fs::read_to_string(&os).unwrap();
     fs::write(&os, format!("import std.fs.Fs;\n{src}")).unwrap();
     for opt in BOTH {

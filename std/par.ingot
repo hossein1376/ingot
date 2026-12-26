@@ -1,6 +1,6 @@
 // Parallel iteration (section 19).
 import std.sync.Atomic;
-import std.sys.macos;
+import std.sys.posix;
 import std.sys.rt;
 import std.sys.workers;
 
@@ -191,9 +191,9 @@ fn rendezvous(ctx: *mut u8, id: i64) {
         &((ctx as *Atomic[i64]).*)
     };
     _ = entered.add(1, .release);
-    let start = macos.os_monotonic_ns();
+    let start = posix.os_monotonic_ns();
     while entered.load(.acquire) < 2 {
-        if macos.os_monotonic_ns() - start > 3000000000 {
+        if posix.os_monotonic_ns() - start > 3000000000 {
             @panic("kernel workers did not overlap");
         }
     }

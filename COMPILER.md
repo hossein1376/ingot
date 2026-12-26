@@ -120,9 +120,19 @@ entry points in agreement.
 
 ### Local Linux tests
 
+On x86-64 Linux, install `clang-22`, GNU ld, glibc development files and
+the GCC runtime and startup objects. On other hosts, set two absolute paths
+for `ingot build --target x86_64-linux-baseline` or `x86_64-linux-znver4`.
+
+- `INGOT_LINUX_SYSROOT` points to an x86-64 glibc sysroot. Include PIE
+  startup objects, the dynamic loader, libc, libm, pthread and libgcc.
+- `INGOT_LINUX_LD` points to an ELF linker such as `ld.lld`.
+
+`ingot targets --json` reports missing prerequisites. Object-only builds
+need only LLVM. The local test script sets up a temporary Debian 12
+sysroot from its cached image and defaults to Homebrew's `lld@22`.
 On Apple silicon with [Apple container](https://github.com/apple/container),
-Rosetta and Homebrew's `llvm@22` installed, run the following from the
-repository root.
+Rosetta, `llvm@22` and `lld@22`, run the following from the repository root.
 
 ```sh
 container system start
@@ -132,9 +142,12 @@ scripts/test_linux.sh
 The script uses the Mac's LLVM to emit Linux ELF objects for both CPU
 profiles in both modes. In a disposable `linux/amd64` container, GNU
 `readelf` inspects the objects and GCC compiles the C side independently.
-It links shared objects and position-independent executables for both
-profiles. Rosetta runs only the baseline tests. Use matching hardware for
-Zen 4 execution and performance measurements.
+The script checks both profiles for position-independent executables
+and non-executable stacks. Rosetta runs the baseline only. The checks cover
+traps, task switching, workers, heap and virtual memory, file and stream
+I/O, and TCP cancellation on loopback. The [test helper](crates/driver/examples/linux_tests.rs)
+cross-builds selected test tables so each case can run with a fresh Linux
+filesystem root. Use matching hardware for Zen 4 execution and measurements.
 
 The container also builds the Rust compiler and tests host selection,
 package checking and diagnostics without LLVM installed. The first image

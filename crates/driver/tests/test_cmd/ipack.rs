@@ -387,8 +387,8 @@ unsafe fn scripted_pread(fd: i32, buf: *mut u8, len: i64, offset: i64) -> i64 {
     let source = fs::read_to_string(&sync).unwrap();
     let wake = "rt.wake_channel(self as *Chan[T, A] as *u8, false);";
     assert!(source.contains(wake));
-    let patched = source.replace(wake, &format!("{wake} macos.posted();"));
-    fs::write(sync, format!("import std.sys.macos;\n{patched}")).unwrap();
+    let patched = source.replace(wake, &format!("{wake} posix.posted();"));
+    fs::write(sync, format!("import std.sys.posix;\n{patched}")).unwrap();
     let data: Vec<_> = (1..=7).flat_map(|b| vec![b; 1 << 18]).collect();
     let file = dir.join("raw");
     let packed = dir.join("packed");

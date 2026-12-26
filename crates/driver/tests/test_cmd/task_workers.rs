@@ -40,7 +40,7 @@ static claims: Atomic[i64] = Atomic[i64].init(0);
 static opened: Atomic[bool] = Atomic[bool].init(false);
 fn gate() {{
     _ = claims.add(1, .acq_rel);
-    while !opened.load(.acquire) {{ macos.os_sleep_ns(100000); }}
+    while !opened.load(.acquire) {{ posix.os_sleep_ns(100000); }}
 }}
 pub(pkg) fn arrived() -> i64 {{ return claims.load(.acquire); }}
 pub(pkg) fn resume() {{ opened.store(true, .release); }}
@@ -151,7 +151,7 @@ fn task_workers_roll_back_partial_startup_and_preserve_replay_and_small_stacks()
     let (std, dir) = scripted_io(
         &[
             ("let result = ", "pthread_create"),
-            ("must_succeed(", "pthread_join"),
+            ("let result = ", "pthread_join"),
         ],
         r#"
 static attempts: Atomic[i64] = Atomic[i64].init(0);
@@ -182,9 +182,9 @@ unsafe fn scripted_pthread_join(handle: *mut u8, result: *mut *mut u8) -> i32 {
     fs::write(
         &task,
         format!(
-            r#"import std.sys.macos;
+            r#"import std.sys.posix;
 {source}
-pub fn attempted() -> i64 {{ return macos.attempted(); }}
+pub fn attempted() -> i64 {{ return posix.attempted(); }}
 "#
         ),
     )
@@ -386,7 +386,7 @@ pub fn canceled() -> bool {
     let result = rt.task_canceled();
     if result {
         _ = stopped.add(1, .release);
-        while blocked.load(.acquire) { macos.os_sleep_ns(100000); }
+        while blocked.load(.acquire) { posix.os_sleep_ns(100000); }
     } else {
         _ = started.add(1, .release);
     }
@@ -398,7 +398,7 @@ pub fn resume() { blocked.store(false, .release); }
 "#;
     fs::write(
         &path,
-        format!("import std.sys.macos;\n{}", src.replace(site, shim)),
+        format!("import std.sys.posix;\n{}", src.replace(site, shim)),
     )
     .unwrap();
     write(
@@ -481,7 +481,7 @@ fn traced_workers(label: &str) -> (PathBuf, PathBuf) {
             site,
             &format!(
                 r#"
-        if !macos.os_main_thread() {{ _ = macos.os_write_bytes(2, "j"); }}
+        if !posix.os_main_thread() {{ _ = posix.os_write_bytes(2, "j"); }}
         {site}"#
             ),
         ),

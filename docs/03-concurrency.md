@@ -153,7 +153,7 @@ fn histogram(data: []u8, bins: &[256]Atomic[i64]) {
   performance and efficiency cores running at different speeds. The default grain aims for at least eight
   chunks per worker. `par(grain: n) for ...` sets the smallest chunk in items.
 
-  The current [M4 implementation](std/rt.md#indexed-worker-batches)
+  The current [implementation](std/rt.md#indexed-worker-batches)
   distributes eligible range and slice loops using a shared ticket
   counter. Other bodies and `Split` iterators execute on the caller.
   Recursive work stealing remains planned.
@@ -180,7 +180,7 @@ consumes `S.Item` where it is produced. The accumulator `A` must implement
 `Owned + Send + Discard`. Both callbacks are shared. The mapper requires
 `Sync + Fn(S.Item) -> A` and the combiner requires `Sync + Fn(A, A) -> A`.
 
-On M4 the compiler can distribute [eligible reductions over read-only
+On macOS and Linux the compiler can distribute [eligible reductions over read-only
 chunks](impl/pipeline.md#worker-eligibility-for-map_reduce) across the
 [worker pool](std/rt.md#deterministic-reduction-batches). Other reductions,
 including all user-defined `Split` iterators, run inline.
@@ -381,15 +381,16 @@ This section is normative only where it says "must".
   needs for exception dispatch. Stacks never move, so borrows into a stack stay valid.
   The default reservation is 1 MiB and the root package can change it with
   [`[runtime] task_stack`](05-tooling.md#33-packages-and-builds). The current
-  [M4 scheduler](std/sched.md#task-stacks) uses this budget for every
+  [scheduler](std/sched.md#task-stacks) uses this budget for every
   cooperative child. With [spawn workers](std/sched.md#spawn-workers)
   enabled, eligible numeric computations may run to completion on a
   helper's native stack. Only the dispatcher schedules parking tasks.
   A future whole-program analysis could infer a smaller bound when the
   call graph has no recursion or indirect calls.
-* **Blocking.** Parking a task switches stacks in user space and saves only callee-saved
-  registers. I/O uses kqueue on macOS, io_uring on Linux and I/O completion ports on
-  Windows, behind one `std.io` API: a call that parks the task and returns the result.
+* **Blocking.** Parking a task switches stacks in user space and saves callee-saved
+  registers and floating-point control state. Socket readiness uses kqueue on macOS
+  and epoll on Linux. [File and stream transfers](std/sched.md#file-and-stream-io)
+  can run on bounded helper pools. Windows support will use I/O completion ports.
 * **Foreign calls** run on the calling task's stack unless the declaration is marked
   `extern "c-bigstack"`, which switches to the worker's own stack first. A foreign call
   that blocks in the kernel blocks its worker. Declaring it `extern "c-blocking"` tells

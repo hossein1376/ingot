@@ -256,9 +256,10 @@ both process streams and buffered streams. See the [`hexview` example](../../pac
 and `select`. The [scheduler](sched.md#timers) handles deadlines,
 cancellation and manually stepped test time.
 
-**`std.sys`.** The [macOS interface](../../std/sys/macos.ingot) and
-[stack switch](../../std/sys/switch.s) serve the M4 backend. Linux and
-Windows need their own OS interfaces. Keep system handles, readiness
+**`std.sys`.** The [POSIX interface](../../std/sys/posix.ingot) selects
+Darwin or glibc layouts at compile time. Stack switches are specific to
+[Apple arm64](../../std/sys/switch.s) and [System V AMD64](../../std/sys/switch_linux.s).
+Windows needs its own OS interface. Keep system handles, readiness
 queues and completion ports behind package-private APIs.
 
 **`std.sync`.** The [implementation](../../std/sync.ingot) includes
@@ -288,7 +289,7 @@ Every one is linear, carries its allocator, and uses `deinit` for `Discard` elem
 `deinit_with` for linear elements. The linear-argument failure shape of mem.md L2
 applies to `push`, `insert` and `reserve`.
 
-**`std.par`.** Eligible range and slice loops use the [M4 worker pool](rt.md#indexed-worker-batches).
+**`std.par`.** Eligible range and slice loops use the [native worker pool](rt.md#indexed-worker-batches).
 Loops over a [`Split`](rt.md#4-par-for) run inline.
 The compiler can check `par for` over `Chunks[T]` with `T: Sync`
 and over user-defined iterators with a known `Send` item. The language

@@ -2,3 +2,9 @@ name = "std"
 
 [link.aarch64-macos-m4]
 asm = ["sys/switch.s"]
+
+[link.x86_64-linux-baseline]
+asm = ["sys/switch_linux.s"]
+
+[link.x86_64-linux-znver4]
+asm = ["sys/switch_linux.s"]

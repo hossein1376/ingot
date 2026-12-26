@@ -1,0 +1,1935 @@
+// POSIX runtime primitives for Linux and macOS. ABI constants
+// and layouts come from glibc x86-64 or the Darwin arm64 SDK.
+import std.fs.CreateErr;
+import std.fs.OpenErr;
+import std.io.ReadErr;
+import std.net.Ipv4Addr;
+import std.net.NetErr;
+import std.sync;
+
+extern "c" {
+    fn nanosleep(request: *i64, remaining: *mut i64) -> i32;
+    fn write(fd: i32, buf: *u8, len: i64) -> i64;
+    fn signal(sig: i32, handler: *u8) -> *u8;
+    fn sigaltstack(stack: *SignalStack, old: *mut SignalStack) -> i32;
+    fn sigaction(sig: i32, action: *u8, old: *mut u8) -> i32;
+    fn raise(sig: i32) -> i32;
+    fn _exit(status: i32) -> never;
+    fn exit(status: i32) -> never;
+    fn mmap(
+        addr: *mut u8,
+        len: i64,
+        prot: i32,
+        flags: i32,
+        fd: i32,
+        offset: i64,
+    ) -> *mut u8;
+    fn munmap(addr: *mut u8, len: i64) -> i32;
+    fn mprotect(addr: *mut u8, len: i64, prot: i32) -> i32;
+    fn madvise(addr: *mut u8, len: i64, advice: i32) -> i32;
+    fn malloc(size: i64) -> *mut u8;
+    fn posix_memalign(out: *mut *mut u8, align: i64, size: i64) -> i32;
+    fn free(ptr: *mut u8) -> void;
+    fn sysconf(name: i32) -> i64;
+    fn pthread_key_create(key: *mut TlsKey, destructor: *mut u8) -> i32;
+    fn pthread_getspecific(key: TlsKey) -> *mut u8;
+    fn pthread_setspecific(key: TlsKey, value: *mut u8) -> i32;
+}
+
+// sys/mman.h: PROT_NONE, PROT_READ | PROT_WRITE. sysconf selectors
+// are _SC_PAGESIZE and _SC_NPROCESSORS_ONLN.
+const prot_none: i32 = 0;
+const prot_read_write: i32 = 3;
+const eintr: i32 = 4;
+const sigsegv: i32 = 11;
+const sigstksz: i64 = 131072;
+
+when @target.os == .linux {
+    const map_private_anon: i32 = 0x22;
+    const discard_advice: i32 = 4; // MADV_DONTNEED
+    const sc_pagesize: i32 = 30;
+    const sc_processors: i32 = 84;
+    const sigbus: i32 = 7;
+
+    type TlsKey = u32;
+    type NativeThread = u64;
+    type NativeMutex = [5]u64;
+
+    extern "c" {
+        fn clock_gettime(clock: i32, time: *mut i64) -> i32;
+        fn getentropy(buf: *mut u8, len: i64) -> i32;
+        fn getpid() -> i32;
+        fn gettid() -> i32;
+        fn __errno_location() -> *i32;
+        fn malloc_usable_size(ptr: *u8) -> i64;
+    }
+
+    pub(pkg) fn os_select_seed() -> u64 {
+        var seed: u64 = 0;
+        unsafe("getentropy writes exactly eight bytes on success and retains no pointer") {
+            if getentropy(&mut seed as *mut u64 as *mut u8, 8) == 0 {
+                return seed;
+            }
+        }
+        return @wrap(u64, os_monotonic_ns());
+    }
+
+    pub(pkg) fn os_main_thread() -> bool {
+        unsafe("Linux identifies the initial thread by the process ID") {
+            return getpid() == gettid();
+        }
+    }
+
+    pub(pkg) fn os_monotonic_ns() -> i64 {
+        var ts: [2]i64 = @zero;
+        unsafe("CLOCK_MONOTONIC is 1 and struct timespec holds two signed 64-bit fields") {
+            if clock_gettime(1, &mut ts[0] as *mut i64) != 0 {
+                @panic("clock_gettime failed");
+            }
+        }
+        return ts[0] *| 1000000000 +| ts[1];
+    }
+
+    // No hardware counters are sampled by this backend.
+    pub(pkg) fn os_bench_counts() -> (u64, u64) {
+        return (0, 0);
+    }
+
+    // glibc stack_t and struct sigaction. sigset_t occupies 128
+    // bytes. The handler and restorer are pointer-sized fields.
+    struct SignalStack {
+        base: *mut u8,
+        flags: i32,
+        size: i64,
+    }
+
+    struct SignalAction {
+        handler: fn(i32, *u8, *u8) -> void,
+        mask: [16]u64,
+        flags: i32,
+        restorer: *u8,
+    }
+} else {
+    const map_private_anon: i32 = 0x1002;
+    const discard_advice: i32 = 5; // MADV_FREE
+    const sc_pagesize: i32 = 29;
+    const sc_processors: i32 = 58;
+    const sigbus: i32 = 10;
+
+    type TlsKey = u64;
+    type NativeThread = *mut u8;
+    type NativeMutex = [8]u64;
+
+    extern "c" {
+        fn clock_gettime_nsec_np(clock: i32) -> u64;
+        fn arc4random() -> u32;
+        fn __error() -> *i32;
+        fn malloc_size(ptr: *u8) -> i64;
+    }
+    pub(pkg) fn os_select_seed() -> u64 {
+        unsafe("arc4random takes no arguments and has no preconditions") {
+            let high = arc4random() as u64;
+            return (high << 32) | (arc4random() as u64);
+        }
+    }
+    pub(pkg) fn os_monotonic_ns() -> i64 {
+        unsafe("Darwin time.h defines CLOCK_MONOTONIC as 6, with time in nanoseconds") {
+            return @sat(i64, clock_gettime_nsec_np(6));
+        }
+    }
+
+    // Darwin <pthread.h>. A foreign thread entering an exported function
+    // must not compete with the main thread for the shared worker pool.
+    extern "c" {
+        fn pthread_main_np() -> i32;
+    }
+
+    pub(pkg) fn os_main_thread() -> bool {
+        unsafe("pthread_main_np takes no arguments and reports the calling thread") {
+            return pthread_main_np() == 1;
+        }
+    }
+
+    // Darwin arm64, sys/signal.h: stack_t (24 bytes) and struct sigaction
+    // (16 bytes). The SA_SIGINFO callback has the scalar Darwin C ABI.
+    struct SignalStack {
+        base: *mut u8,
+        size: i64,
+        flags: i32,
+    }
+
+    struct SignalAction {
+        handler: fn(i32, *u8, *u8) -> void,
+        mask: u32,
+        flags: i32,
+    }
+
+    // Darwin sys/resource.h, RUSAGE_INFO_V4. The prefix is a 16-byte UUID
+    // followed by 29 u64 fields. Request this exact version even on newer SDKs.
+    struct UsageV4 {
+        prefix: [31]u64,
+        instructions: u64,
+        cycles: u64,
+        suffix: [4]u64,
+    }
+
+    extern "c" {
+        fn getpid() -> i32;
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut UsageV4) -> i32;
+    }
+
+    /// Cumulative cycles and instructions for all threads in this process.
+    /// Zero means the corresponding counter is unavailable.
+    pub(pkg) fn os_bench_counts() -> (u64, u64) {
+        @static_assert(@sizeof(UsageV4) == 296, "rusage_info_v4 buffer size");
+        @static_assert(
+            @offsetof(UsageV4, instructions) == 248,
+            "ri_instructions offset",
+        );
+        @static_assert(@offsetof(UsageV4, cycles) == 256, "ri_cycles offset");
+        var usage: UsageV4 = @zero;
+        unsafe("RUSAGE_INFO_V4 writes one aligned UsageV4 during the call and retains no pointer") {
+            if proc_pid_rusage(getpid(), 4, &mut usage as *mut UsageV4) != 0 {
+                return (0, 0);
+            }
+        }
+        return (usage.cycles, usage.instructions);
+    }
+}
+
+// sys/signal.h: SIGPIPE = 13, SIG_IGN is the handler sentinel 1.
+// Ignore SIGPIPE at process entry so broken pipes return a write error.
+pub(pkg) fn os_ignore_sigpipe() {
+    unsafe("SIG_IGN uses no callback and installs the process-wide disposition") {
+        _ = signal(13, @wrap(u64, 1) as *u8);
+    }
+}
+
+// The single worker publishes the low writable address only around a
+// switch into a child. Aligned atomic u64 loads are lock-free on both targets.
+static active_stack: sync.Atomic[u64] = sync.Atomic[u64].init(0);
+static old_actions: sync.Atomic[u64] = sync.Atomic[u64].init(0);
+
+pub(pkg) fn os_set_active_stack(low: *mut u8) {
+    active_stack.store(low as u64, .release);
+}
+
+fn signal_action() -> SignalAction {
+    when @target.os == .linux {
+        return SignalAction.{
+            handler: stack_fault,
+            mask: @zero,
+            flags: 0x08000004, // SA_ONSTACK | SA_SIGINFO
+            restorer: @wrap(u64, 0) as *u8,
+        };
+    } else {
+        return SignalAction.{
+            handler: stack_fault,
+            mask: 0,
+            flags: 0x0041, // SA_ONSTACK | SA_SIGINFO
+        };
+    }
+}
+
+// Keep both previous dispositions above the alternate stack in one
+// process-lifetime mapping. The scheduler is installed exactly once.
+pub(pkg) fn os_install_stack_guard() -> bool {
+    @static_assert(@sizeof(SignalStack) == 24, "stack_t size");
+    when @target.os == .linux {
+        @static_assert(@offsetof(SignalStack, size) == 16, "stack_t.ss_size");
+        @static_assert(@sizeof(SignalAction) == 152, "glibc sigaction size");
+        @static_assert(@offsetof(SignalAction, flags) == 136, "glibc sa_flags");
+    } else {
+        @static_assert(@offsetof(SignalStack, size) == 8, "stack_t.ss_size");
+        @static_assert(@sizeof(SignalAction) == 16, "Darwin sigaction size");
+    }
+    let base = os_map(sigstksz + 2 * @sizeof(SignalAction));
+    if base as u64 == @wrap(u64, -1) {
+        return false;
+    }
+    let stack = SignalStack.{ base: base, size: sigstksz, flags: 0 };
+    let action = signal_action();
+    let old = @offset(base, sigstksz);
+    old_actions.store(old as u64, .release);
+    unsafe("the alternate stack and saved sigaction records outlive every task; the kernel copies each descriptor before returning") {
+        let act = &action as *SignalAction as *u8;
+        return sigaltstack(
+            &stack as *SignalStack,
+            @wrap(u64, 0) as *mut SignalStack,
+        )
+            == 0
+            && sigaction(sigbus, act, old) == 0
+            && sigaction(sigsegv, act, @offset(old, @sizeof(SignalAction)))
+                == 0;
+    }
+}
+
+// Runs on the alternate stack. Do not use the ordinary trap machinery,
+// allocation, task state, locks or exit handlers here. A guard fault
+// needs BOTH an address in the active guard and the interrupted sp at
+// that guard. Allow a pre-indexed save before sp has been decremented.
+fn stack_fault(sig: i32, info: *u8, context: *u8) {
+    let low = active_stack.load(.acquire);
+    unsafe("the SA_SIGINFO callback receives siginfo_t and ucontext_t for this target; read the fault address and interrupted stack pointer only") {
+        var addr: u64 = 0;
+        var sp: u64 = 0;
+        when @target.os == .linux {
+            // glibc x86-64: si_addr at 16, uc_mcontext at 40,
+            // REG_RSP = 15 in gregset_t.
+            addr = (@offset(info, 16) as *u64).*;
+            sp = (@offset(context, 160) as *u64).*;
+        } else {
+            // Darwin arm64: si_addr at 24, uc_mcontext at 48,
+            // saved __ss.__sp at 264 in the machine context.
+            addr = (@offset(info, 24) as *u64).*;
+            let machine = (@offset(context, 48) as **u8).*;
+            sp = (@offset(machine, 264) as *u64).*;
+        }
+        let floor = low -% @wrap(u64, @target.page_size);
+        if low != 0 && addr < low && addr >= floor {
+            if sp >= floor && sp <= low +% 512 {
+                let line = "<runtime>:0:0: trap T11: stack exhausted\n";
+                _ = write(2, line.ptr, line.len);
+                _exit(101);
+            }
+        }
+        // Deliver unrelated signals under the disposition they had on
+        // entry. The current signal remains blocked until this returns.
+        let old = old_actions.load(.acquire) as *u8;
+        let prior = if sig == sigbus {
+            old
+        } else {
+            @offset(old, @sizeof(SignalAction))
+        };
+        // SIG_IGN survives exec. Ignoring a user signal must not
+        // uninstall the guard handler for the next synchronous fault.
+        if (prior as *u64).* == 1 {
+            return;
+        }
+        if sigaction(sig, prior, @wrap(u64, 0) as *mut u8) != 0
+            || raise(sig) != 0 {
+            _exit(128 +% sig);
+        }
+    }
+}
+
+/// Sleep for at most one day at a time. After either an interruption or
+/// a normal wake the dispatcher checks the absolute monotonic deadline.
+pub(pkg) fn os_sleep_ns(delay: i64) {
+    let ns = if delay > 86400000000000 { 86400000000000 } else { delay };
+    let ts = [2]i64.{ ns / 1000000000, ns % 1000000000 };
+    unsafe("LP64 timespec is two i64 fields. ts lives for this call and the remaining-time output is optional") {
+        if nanosleep(&ts[0] as *i64, @wrap(u64, 0) as *mut i64) != 0 {
+            if errno_ptr().* != eintr {
+                @panic("nanosleep failed");
+            }
+        }
+    }
+}
+
+pub(pkg) fn os_exit(status: i32) -> never {
+    unsafe("the runtime leaves the process with the trap status") {
+        exit(status);
+    }
+}
+
+// Even with five-level paging x86-64 Linux has at most 56 user address
+// bits. Reject impossible ranges before calling libc. Some translation
+// layers abort the process instead of reporting ENOMEM for these requests.
+fn exceeds_address_space(size: i64) -> bool {
+    when @target.os == .linux {
+        return size >= (1 << 56);
+    } else {
+        return false;
+    }
+}
+
+/// An anonymous read/write mapping. MAP_FAILED is the all-ones address.
+pub(pkg) fn os_map(len: i64) -> *mut u8 {
+    if exceeds_address_space(len) {
+        return @wrap(u64, -1) as *mut u8;
+    }
+    unsafe("the runtime requests fresh private storage from the operating system") {
+        return mmap(
+            @wrap(u64, 0) as *mut u8,
+            len,
+            prot_read_write,
+            map_private_anon,
+            -1,
+            0,
+        );
+    }
+}
+
+/// An address-space reservation: `len` bytes, no access, private and anonymous.
+/// `MAP_FAILED` is `.none`.
+pub(pkg) fn os_reserve(len: i64) -> ?*mut u8 {
+    if exceeds_address_space(len) {
+        return .none;
+    }
+    var p: *mut u8 = @wrap(u64, 0) as *mut u8;
+    unsafe("an anonymous PROT_NONE mapping of a fresh address range touches no memory") {
+        p = mmap(
+            @wrap(u64, 0) as *mut u8,
+            len,
+            prot_none,
+            map_private_anon,
+            -1,
+            0,
+        );
+    }
+    // MAP_FAILED is the all-ones address (sys/mman.h).
+    if p as u64 == @wrap(u64, -1) {
+        return .none;
+    }
+    return .some(p);
+}
+
+/// Unmaps a range that `os_reserve` or `os_map` returned.
+///
+/// Precondition: `base` and `len` are the original range, still mapped, and
+/// nothing refers into it any more.
+pub(pkg) unsafe fn os_unmap(base: *mut u8, len: i64) -> void {
+    unsafe("the caller guarantees the original range is still mapped and unreferenced") {
+        _ = munmap(base, len);
+    }
+}
+
+/// Makes a page-aligned range readable and writable. True when the system agreed.
+///
+/// Precondition: `base` is page-aligned and `base..base + len` lies inside a reservation
+/// the caller owns; the call changes the protection of those pages.
+pub(pkg) unsafe fn os_commit(base: *mut u8, len: i64) -> bool {
+    unsafe("the caller guarantees a page-aligned range inside a reservation it owns") {
+        return mprotect(base, len, prot_read_write) == 0;
+    }
+}
+
+/// Tells the system the pages' contents are not needed, then removes access.
+///
+/// Precondition: `base` is page-aligned, `base..base + len` lies inside a reservation the
+/// caller owns, and nothing reads the pages' contents afterwards.
+pub(pkg) unsafe fn os_decommit(base: *mut u8, len: i64) -> void {
+    unsafe("the caller guarantees a page-aligned range inside a reservation it owns, no longer read") {
+        _ = madvise(base, len, discard_advice);
+        _ = mprotect(base, len, prot_none);
+    }
+}
+
+pub(pkg) fn os_page_size() -> i64 {
+    unsafe("sysconf with _sc_pagesize reads a constant of the system") {
+        return sysconf(sc_pagesize);
+    }
+}
+
+/// `malloc`; a null result is `.none`.
+pub(pkg) fn os_malloc(size: i64) -> ?*mut u8 {
+    if exceeds_address_space(size) {
+        return .none;
+    }
+    var p: *mut u8 = @wrap(u64, 0) as *mut u8;
+    unsafe("malloc of a non-negative size has no precondition") {
+        p = malloc(size);
+    }
+    if p as u64 == 0 {
+        return .none;
+    }
+    return .some(p);
+}
+
+/// `posix_memalign`; the alignment is a power of two and a multiple of the pointer size.
+/// Any failure is `.none`.
+pub(pkg) fn os_memalign(align: i64, size: i64) -> ?*mut u8 {
+    if exceeds_address_space(size) || exceeds_address_space(align) {
+        return .none;
+    }
+    var p: *mut u8 = @wrap(u64, 0) as *mut u8;
+    var status: i32 = 0;
+    unsafe("the out-pointer is a live local and the caller checked the alignment") {
+        status = posix_memalign(&mut p as *mut *mut u8, align, size);
+    }
+    if status != 0 || p as u64 == 0 {
+        return .none;
+    }
+    return .some(p);
+}
+
+/// Frees a block of `os_malloc` or `os_memalign`.
+///
+/// Precondition: `ptr` is such a block and has not been freed; nothing uses it afterwards.
+pub(pkg) unsafe fn os_free(ptr: *mut u8) -> void {
+    unsafe("the caller guarantees a live block from malloc or posix_memalign, freed once") {
+        free(ptr);
+    }
+}
+
+/// The usable size of a block that `os_malloc` or `os_memalign` returned.
+///
+/// Precondition: `ptr` is such a block and has not been freed.
+pub(pkg) unsafe fn os_malloc_size(ptr: *mut u8) -> i64 {
+    unsafe("the caller guarantees a live block from malloc or posix_memalign") {
+        when @target.os == .linux {
+            return malloc_usable_size(ptr as *u8);
+        } else {
+            return malloc_size(ptr as *u8);
+        }
+    }
+}
+
+/// A new thread-local slot: every thread reads null from it until it sets a value. `.none`
+/// when the system has no slot left.
+pub(pkg) fn os_tls_create() -> ?u64 {
+    var key: TlsKey = 0;
+    var status: i32 = 0;
+    unsafe("the out-pointer is a live local, and a null destructor means the slot has none") {
+        status = pthread_key_create(
+            &mut key as *mut TlsKey,
+            @wrap(u64, 0) as *mut u8,
+        );
+    }
+    if status != 0 {
+        return .none;
+    }
+    return .some(key as u64);
+}
+
+/// The calling thread's value in a slot that `os_tls_create` returned, or null.
+pub(pkg) fn os_tls_get(key: u64) -> *mut u8 {
+    unsafe("pthread_getspecific reads the calling thread's own value; an unknown key gives null") {
+        return pthread_getspecific(@wrap(TlsKey, key));
+    }
+}
+
+/// Sets the calling thread's value in a slot that `os_tls_create` returned. False when the
+/// system refused.
+pub(pkg) fn os_tls_set(key: u64, value: *mut u8) -> bool {
+    unsafe("pthread_setspecific stores the pointer for the calling thread only") {
+        return pthread_setspecific(@wrap(TlsKey, key), value) == 0;
+    }
+}
+
+// pthread_cond_t is 48 bytes aligned to 8 on both targets.
+type NativeCond = [6]u64;
+
+extern "c" {
+    fn pthread_mutex_init(m: *mut NativeMutex, attr: *u8) -> i32;
+    fn pthread_mutex_lock(m: *mut NativeMutex) -> i32;
+    fn pthread_mutex_unlock(m: *mut NativeMutex) -> i32;
+    fn pthread_mutex_destroy(m: *mut NativeMutex) -> i32;
+    fn pthread_cond_init(c: *mut NativeCond, attr: *u8) -> i32;
+    fn pthread_cond_wait(c: *mut NativeCond, m: *mut NativeMutex) -> i32;
+    fn pthread_cond_broadcast(c: *mut NativeCond) -> i32;
+    fn pthread_cond_signal(c: *mut NativeCond) -> i32;
+    fn pthread_cond_destroy(c: *mut NativeCond) -> i32;
+    fn pthread_create(
+        out: *mut NativeThread,
+        attr: *u8,
+        start: extern fn(*mut u8) -> *mut u8,
+        data: *mut u8,
+    ) -> i32;
+    fn pthread_join(handle: NativeThread, result: *mut *mut u8) -> i32;
+    fn atexit(f: extern fn() -> void) -> i32;
+    fn getenv(name: *u8) -> *u8;
+}
+
+pub(pkg) struct WorkerSync {
+    lock: sync.Cell[NativeMutex],
+    work: sync.Cell[NativeCond],
+    done: sync.Cell[NativeCond],
+}
+
+pub(pkg) fn os_worker_sync() -> WorkerSync {
+    return WorkerSync.{
+        lock: sync.Cell[NativeMutex].init(@zero),
+        work: sync.Cell[NativeCond].init(@zero),
+        done: sync.Cell[NativeCond].init(@zero),
+    };
+}
+
+pub(pkg) fn os_worker_count() -> i64 {
+    if let .some(n) = configured_workers("INGOT_KERNEL_WORKERS\0", 64) {
+        return n;
+    }
+    // unistd.h: _SC_NPROCESSORS_ONLN
+    let online = unsafe("sysconf takes a constant selector") {
+        sysconf(sc_processors)
+    };
+    return if online <= 0 { 1 } else if online > 64 { 64 } else { online };
+}
+
+pub(pkg) fn os_io_workers() -> i64 {
+    return configured_workers("INGOT_IO_WORKERS\0", 16) orelse 4;
+}
+
+pub(pkg) fn os_task_workers() -> i64 {
+    let n = configured_workers("INGOT_TASK_WORKERS\0", 16) orelse 1;
+    return if n == 0 { 1 } else { n };
+}
+
+// Missing selects the default. Zero denotes invalid configuration.
+fn configured_workers(name: []u8, limit: i64) -> ?i64 {
+    unsafe("getenv borrows a NUL-terminated name. Read its result before starting helpers; the runtime never modifies the environment") {
+        let value = getenv(name.ptr);
+        if value as u64 == 0 {
+            return .none;
+        }
+        var n: i64 = 0;
+        var at = value;
+        while at.* != 0 {
+            let b = at.*;
+            if b < '0' || b > '9' {
+                return .some(0);
+            }
+            n = n * 10 + (b - '0') as i64;
+            if n > limit {
+                return .some(0);
+            }
+            at = @offset(at, 1);
+        }
+        return .some(n);
+    }
+}
+
+// A synchronization error invalidates the barrier. Do not unwind or
+// run exit handlers that might try to acquire a lock held here.
+fn must_succeed(status: i32) {
+    if status != 0 {
+        let msg = "<runtime>:0:0: trap T09: kernel worker synchronization failed\n";
+        unsafe("the literal is readable and the process must exit immediately") {
+            _ = write(2, msg.ptr, msg.len);
+            _exit(101);
+        }
+    }
+}
+
+pub(pkg) unsafe fn os_workers_init(p: &WorkerSync) -> bool {
+    unsafe("the caller owns fresh stable storage; destroy only the successfully initialized prefix on failure") {
+        let nil = @wrap(u64, 0) as *u8;
+        let lock = p.lock.get();
+        let work = p.work.get();
+        let done = p.done.get();
+        if pthread_mutex_init(lock, nil) != 0 {
+            return false;
+        }
+        if pthread_cond_init(work, nil) != 0 {
+            must_succeed(pthread_mutex_destroy(lock));
+            return false;
+        }
+        if pthread_cond_init(done, nil) != 0 {
+            must_succeed(pthread_cond_destroy(work));
+            must_succeed(pthread_mutex_destroy(lock));
+            return false;
+        }
+        return true;
+    }
+}
+
+pub(pkg) unsafe fn os_workers_destroy(p: &WorkerSync) {
+    unsafe("all workers have joined and the initialized primitives are idle") {
+        must_succeed(pthread_cond_destroy(p.done.get()));
+        must_succeed(pthread_cond_destroy(p.work.get()));
+        must_succeed(pthread_mutex_destroy(p.lock.get()));
+    }
+}
+
+pub(pkg) unsafe fn os_workers_lock(p: &WorkerSync) {
+    unsafe("the caller provides a live mutex it does not own") {
+        must_succeed(pthread_mutex_lock(p.lock.get()));
+    }
+}
+
+pub(pkg) unsafe fn os_workers_unlock(p: &WorkerSync) {
+    unsafe("the caller owns this mutex") {
+        must_succeed(pthread_mutex_unlock(p.lock.get()));
+    }
+}
+
+pub(pkg) unsafe fn os_workers_wait(p: &WorkerSync, done: bool) {
+    unsafe("the caller holds the mutex associated with both conditions") {
+        let cond = if done { p.done.get() } else { p.work.get() };
+        must_succeed(pthread_cond_wait(cond, p.lock.get()));
+    }
+}
+
+pub(pkg) unsafe fn os_signal_worker(p: &WorkerSync) {
+    unsafe("the caller holds the mutex and one new job is available") {
+        must_succeed(pthread_cond_signal(p.work.get()));
+    }
+}
+
+pub(pkg) unsafe fn os_workers_notify(p: &WorkerSync, done: bool) {
+    unsafe("the caller holds the mutex. Only the submitter waits on done") {
+        if done {
+            must_succeed(pthread_cond_signal(p.done.get()));
+        } else {
+            must_succeed(pthread_cond_broadcast(p.work.get()));
+        }
+    }
+}
+
+pub(pkg) unsafe fn os_start_worker(
+    start: extern fn(*mut u8) -> *mut u8,
+    data: *mut u8,
+) -> ?*mut u8 {
+    unsafe("the caller keeps data live through join. A null attribute pointer creates a joinable thread") {
+        var handle: NativeThread = @zero;
+        let result = pthread_create(
+            &mut handle as *mut NativeThread,
+            @wrap(u64, 0) as *u8,
+            start,
+            data,
+        );
+        return if result == 0 { .some(handle as *mut u8) } else { .none };
+    }
+}
+
+pub(pkg) unsafe fn os_join_worker(handle: *mut u8) {
+    unsafe("the caller holds a distinct, joinable worker handle, consumed exactly once") {
+        let result = pthread_join(
+            handle as NativeThread,
+            @wrap(u64, 0) as *mut *mut u8,
+        );
+        must_succeed(result);
+    }
+}
+
+pub(pkg) unsafe fn os_at_exit(f: extern fn() -> void) -> bool {
+    unsafe("the caller supplies a process-lifetime C callback safe to run at exit") {
+        return atexit(f) == 0;
+    }
+}
+
+// Files, streams and directory traversal.
+extern "c" {
+    fn openat(dir: i32, path: *u8, flags: i32, ...) -> i32;
+    fn fcntl(fd: i32, op: i32, ...) -> i32;
+    fn fstatat(dir: i32, path: *u8, dst: *mut u64, flags: i32) -> i32;
+    fn fstat(fd: i32, dst: *mut u64) -> i32;
+    fn ftruncate(fd: i32, length: i64) -> i32;
+    fn fdopendir(fd: i32) -> *mut u8;
+    fn readdir(stream: *mut u8) -> *u8;
+    fn closedir(stream: *mut u8) -> i32;
+    fn close(fd: i32) -> i32;
+    fn read(fd: i32, buf: *mut u8, len: i64) -> i64;
+    fn pread(fd: i32, buf: *mut u8, len: i64, offset: i64) -> i64;
+}
+
+const o_wronly: i32 = 1;
+
+when @target.os == .linux {
+    const path_max: i64 = 4096;
+    const at_fdcwd: i32 = -100;
+    const o_append: i32 = 0x400;
+    const o_creat: i32 = 0x40;
+    const o_trunc: i32 = 0x200;
+    const o_excl: i32 = 0x80;
+    const o_cloexec: i32 = 0x80000;
+    const o_directory: i32 = 0x10000;
+    const o_nofollow: i32 = 0x20000;
+    const o_path: i32 = 0x200000;
+    const f_dupfd_cloexec: i32 = 1030;
+    const at_symlink_nofollow: i32 = 0x100;
+    const o_nonblock: i32 = 0x800;
+    const o_noctty: i32 = 0x100;
+    const eloop: i32 = 40;
+    const enametoolong: i32 = 36;
+} else {
+    const eloop: i32 = 62;
+    const enametoolong: i32 = 63;
+    const path_max: i64 = 1024;
+    const at_fdcwd: i32 = -2;
+    const o_append: i32 = 0x0008;
+    const o_creat: i32 = 0x0200;
+    const o_trunc: i32 = 0x0400;
+    const o_excl: i32 = 0x0800;
+    const o_cloexec: i32 = 0x01000000;
+    const o_directory: i32 = 0x00100000;
+    const o_nofollow: i32 = 0x00000100;
+    const o_nofollow_any: i32 = 0x20000000;
+    const o_resolve_beneath: i32 = 0x00001000;
+    const f_dupfd_cloexec: i32 = 67;
+    const at_symlink_nofollow: i32 = 0x20;
+    const o_nonblock: i32 = 4;
+    const o_noctty: i32 = 0x20000;
+}
+
+unsafe fn errno_ptr() -> *i32 {
+    unsafe("errno is local to the calling thread") {
+        when @target.os == .linux {
+            return __errno_location();
+        } else {
+            return __error();
+        }
+    }
+}
+
+// The harness passes a trusted directory path. All subsequent test opens
+// resolve from its descriptor. Reject parent components even when they
+// could resolve within the tree. The kernel rejects symlinks at any depth.
+fn confined(path: []u8) -> bool {
+    if path[0] == '/' {
+        return false;
+    }
+    var start: i64 = 0;
+    for i in 0..=path.len {
+        if i == path.len || path[i] == '/' {
+            if i - start == 2 && path[start] == '.' && path[start + 1] == '.' {
+                return false;
+            }
+            start = i + 1;
+        }
+    }
+    return true;
+}
+
+fn open_error(errno: i32) -> OpenErr {
+    if errno == enametoolong {
+        return .too_long;
+    }
+    if errno == eloop {
+        return .denied;
+    }
+    when @target.os != .linux {
+        if errno == 107 {
+            return .denied; // ENOTCAPABLE
+        }
+    }
+    match errno {
+        2 | 20 => { return .not_found; }
+        1 | 13 => { return .denied; }
+        else => { return .failed; }
+    }
+}
+
+// A closed standard stream can leave a free slot below 3. A file must
+// never become visible through a borrowed stream like env.stdin.
+fn file_descriptor(fd: i32) -> i32 ! OpenErr {
+    let first_file: i32 = 3;
+    if fd >= first_file {
+        return fd;
+    }
+    defer { _ = os_close(fd); }
+    unsafe("duplicate our live fd into an unused slot above the standard streams") {
+        loop {
+            let duplicate = fcntl(fd, f_dupfd_cloexec, first_file);
+            if duplicate >= 0 {
+                return duplicate;
+            }
+            let err = errno_ptr().*;
+            if err != eintr {
+                fail open_error(err);
+            }
+        }
+    }
+}
+
+// No syscall until the entire path is known to fit and contain no NUL.
+fn path_name(path: []u8, root: ?i32, dst: []mut u8) -> void ! OpenErr {
+    if path.len == 0 {
+        fail .invalid_path;
+    }
+    if path.len >= dst.len {
+        fail .too_long;
+    }
+    for i in 0..path.len {
+        if path[i] == 0 {
+            fail .invalid_path;
+        }
+        dst[i] = path[i];
+    }
+    dst[path.len] = 0;
+    if let .some(_) = root {
+        if !confined(path) {
+            fail .denied;
+        }
+    }
+}
+
+fn open_fd(dir: i32, name: []u8, flags: i32) -> i32 ! OpenErr {
+    unsafe("name is NUL terminated, flags never create a file, and errno belongs to this thread") {
+        loop {
+            let fd = openat(dir, name.ptr, flags);
+            if fd >= 0 {
+                return try file_descriptor(fd);
+            }
+            let err = errno_ptr().*;
+            if err != eintr {
+                fail open_error(err);
+            }
+        }
+    }
+}
+
+// Resolve each intermediate component against its already-open parent.
+// O_PATH | O_NOFOLLOW pins the entry itself, including a symlink, so
+// fstat examines the exact object we would use for the next lookup.
+// The final open also has O_NOFOLLOW. No path component is re-resolved.
+when @target.os == .linux {
+    fn parent_fd(root: i32, name: []mut u8, len: i64) -> (i32, i64) ! OpenErr {
+        var dir = root;
+        errdefer {
+            if dir != root {
+                _ = os_close(dir);
+            }
+        }
+        var start: i64 = 0;
+        for i in 0..len {
+            if name[i] != '/' {
+                continue;
+            }
+            if i != start {
+                name[i] = 0;
+                let next = try open_fd(
+                    dir,
+                    name[start..].shared(),
+                    o_path | o_nofollow | o_cloexec,
+                );
+                if dir != root {
+                    _ = os_close(dir);
+                }
+                dir = next;
+                let ty = try kind(dir, .none);
+                if ty == symlink {
+                    fail .denied;
+                }
+                if ty != folder {
+                    fail .not_found;
+                }
+            }
+            start = i + 1;
+        }
+        return (dir, start);
+    }
+}
+
+pub(pkg) fn os_open(path: []u8, root: ?i32, directory: bool) -> i32 ! OpenErr {
+    var name: [path_max]u8 = @zero;
+    try path_name(path, root, &mut name[..]);
+    var flags = o_cloexec;
+    if directory {
+        flags |= o_directory;
+    }
+    if let .some(fd) = root {
+        when @target.os == .linux {
+            var end = path.len;
+            while end > 1 && name[end - 1] == '/' {
+                end -= 1;
+            }
+            name[end] = 0;
+            let (dir, start) = try parent_fd(fd, &mut name[..], end);
+            defer {
+                if dir != fd {
+                    _ = os_close(dir);
+                }
+            }
+            let leaf = &name[start..];
+            if directory || end != path.len {
+                // O_DIRECTORY on a link gives ENOTDIR instead of ELOOP.
+                if try kind(dir, .some(leaf)) == symlink {
+                    fail .denied;
+                }
+                flags |= o_directory;
+            }
+            return try open_fd(dir, leaf, flags | o_nofollow);
+        } else {
+            return try open_fd(
+                fd,
+                &name[..],
+                flags | o_nofollow_any | o_resolve_beneath,
+            );
+        }
+    } else if directory {
+        flags |= o_nofollow;
+    }
+    return try open_fd(root orelse at_fdcwd, &name[..], flags);
+}
+
+pub(pkg) enum CreateMode {
+    exclusive,
+    overwrite,
+    truncate,
+    append,
+}
+
+fn create_error(e: OpenErr) -> CreateErr {
+    match e {
+        .invalid_path => { return .invalid_path; }
+        .too_long => { return .too_long; }
+        .not_found => { return .not_found; }
+        .denied => { return .denied; }
+        .failed => { return .failed; }
+    }
+}
+
+fn create_parent(
+    root: ?i32,
+    name: []mut u8,
+    len: i64,
+) -> (i32, i64, i32) ! CreateErr {
+    let fd = root orelse { return (at_fdcwd, 0, 0); };
+    when @target.os == .linux {
+        if name[len - 1] == '/' {
+            fail .is_dir;
+        }
+        let (dir, start) = parent_fd(fd, name, len) catch e => {
+            fail create_error(e);
+        };
+        return (dir, start, o_nofollow);
+    } else {
+        return (fd, 0, o_nofollow_any | o_resolve_beneath);
+    }
+}
+
+pub(pkg) fn os_create(
+    path: []u8,
+    root: ?i32,
+    mode: CreateMode,
+) -> i32 ! CreateErr {
+    var storage: [path_max]u8 = @zero;
+    path_name(path, root, &mut storage[..]) catch e => {
+        fail create_error(e);
+    };
+    let base = root orelse at_fdcwd;
+    let (dir, start, resolve) = try create_parent(
+        root,
+        &mut storage[..],
+        path.len,
+    );
+    defer {
+        if dir != base {
+            _ = os_close(dir);
+        }
+    }
+    var flags = resolve | o_wronly | o_creat | o_cloexec | o_noctty;
+    flags |= match mode {
+        .exclusive => o_excl,
+        .overwrite => 0,
+        .truncate => o_trunc,
+        .append => o_append,
+    };
+    let name = &storage[start..];
+    // Request 0666, leaving umask and exclusive creation to openat.
+    let permissions: i32 = 0x1b6;
+    unsafe("name is NUL terminated, O_CREAT takes a promoted mode, and errno belongs to this thread") {
+        loop {
+            let opened = openat(dir, name.ptr, flags, permissions);
+            if opened >= 0 {
+                return file_descriptor(opened) catch e => {
+                    fail create_error(e);
+                };
+            }
+            let err = errno_ptr().*;
+            if err == eintr {
+                continue;
+            }
+            match err {
+                17 => { fail .exists; } // EEXIST
+                21 => { fail .is_dir; } // EISDIR
+                30 => { fail .denied; } // EROFS
+                else => { fail create_error(open_error(err)); }
+            }
+        }
+    }
+}
+
+const regular: u16 = 0x8000;
+const folder: u16 = 0x4000;
+const symlink: u16 = 0xa000;
+
+copy struct Metadata {
+    kind: u16,
+    device: u64,
+    inode: u64,
+    size: i64,
+}
+
+fn metadata(fd: i32, name: ?[]u8) -> Metadata ! OpenErr {
+    var buf: [18]u64 = @zero;
+    unsafe("buf fits struct stat with the required alignment and any name is NUL terminated") {
+        let dst = &mut buf[0] as *mut u64;
+        loop {
+            var status: i32 = 0;
+            if let .some(path) = name {
+                status = fstatat(fd, path.ptr, dst, at_symlink_nofollow);
+            } else {
+                status = fstat(fd, dst);
+            }
+            if status == 0 {
+                when @target.os == .linux {
+                    // glibc x86-64 stat: dev, ino, mode, size at 0, 8, 24, 48.
+                    return Metadata.{
+                        kind: @wrap(u16, buf[3]) & 0xf000,
+                        device: buf[0],
+                        inode: buf[1],
+                        size: @wrap(i64, buf[6]),
+                    };
+                } else {
+                    // Darwin arm64 stat: dev, mode, ino, size at 0, 4, 8, 96.
+                    return Metadata.{
+                        kind: @wrap(u16, buf[0] >> 32) & 0xf000,
+                        device: buf[0] & 0xffffffff,
+                        inode: buf[1],
+                        size: @wrap(i64, buf[12]),
+                    };
+                }
+            }
+            let err = errno_ptr().*;
+            if err != eintr {
+                fail open_error(err);
+            }
+        }
+    }
+}
+
+fn kind(fd: i32, name: ?[]u8) -> u16 ! OpenErr {
+    let info = try metadata(fd, name);
+    return info.kind;
+}
+
+pub(pkg) fn os_regular_file(fd: i32) -> ?(u64, u64) ! OpenErr {
+    let info = try metadata(fd, .none);
+    if info.kind != regular {
+        return .none;
+    }
+    return .some((info.device, info.inode));
+}
+
+pub(pkg) fn os_file_size(fd: i32) -> i64 ! ReadErr {
+    let info = metadata(fd, .none) catch _ => { fail .failed; };
+    if info.size < 0 {
+        fail .failed;
+    }
+    return info.size;
+}
+
+pub(pkg) fn os_truncate_regular(fd: i32) -> bool {
+    let ty = kind(fd, .none) catch _ => { return false; };
+    if ty != regular {
+        return true;
+    }
+    unsafe("the caller holds a live writable descriptor and off_t is i64") {
+        loop {
+            if ftruncate(fd, 0) == 0 {
+                return true;
+            }
+            if errno_ptr().* != eintr {
+                return false;
+            }
+        }
+    }
+}
+
+// Filter special files before opening. The entry can still change, so
+// refuse links at open time, never wait on a FIFO, and check the actual
+// descriptor before giving it to the caller. True means a directory.
+fn open_checked(
+    dir: i32,
+    name: []u8,
+    require_dir: bool,
+    deny_links: bool,
+) -> ?(i32, bool) ! OpenErr {
+    let before = try kind(dir, .some(name));
+    if before == symlink && deny_links {
+        fail .denied;
+    }
+    if before != regular && before != folder {
+        return .none;
+    }
+    var flags = o_cloexec | o_nofollow | o_nonblock | o_noctty;
+    if require_dir {
+        flags |= o_directory;
+    }
+    let fd = try open_fd(dir, name, flags);
+    let actual = kind(fd, .none) catch e => {
+        _ = os_close(fd);
+        fail e;
+    };
+    if actual != regular && actual != folder {
+        if !os_close(fd) {
+            fail .failed;
+        }
+        return .none;
+    }
+    return .some((fd, actual == folder));
+}
+
+pub(pkg) fn os_open_node(
+    path: []u8,
+    root: ?i32,
+    deny_links: bool,
+) -> ?(i32, bool) ! OpenErr {
+    var name: [path_max]u8 = @zero;
+    try path_name(path, root, &mut name[..]);
+    // A trailing slash must not force traversal through a final symlink.
+    var end = path.len;
+    while end > 1 && path[end - 1] == '/' {
+        end -= 1;
+    }
+    name[end] = 0;
+    let require_dir = end != path.len;
+    if let .some(fd) = root {
+        // fstatat's NOFOLLOW protects only the last component. Resolve
+        // any parent first, refusing symlinks throughout the rooted path.
+        var at = end;
+        while at > 0 && name[at - 1] != '/' {
+            at -= 1;
+        }
+        if at > 0 {
+            let parent = try os_open(path[..at], root, true);
+            let child = open_checked(
+                parent,
+                &name[at..],
+                require_dir,
+                deny_links,
+            ) catch e => {
+                _ = os_close(parent);
+                fail e;
+            };
+            if !os_close(parent) {
+                if let .some((opened, _)) = child {
+                    _ = os_close(opened);
+                }
+                fail .failed;
+            }
+            return child;
+        }
+        return try open_checked(fd, &name[..], require_dir, deny_links);
+    }
+    return try open_checked(at_fdcwd, &name[..], require_dir, false);
+}
+
+// fdopendir takes ownership only on success. No pointer to the stream
+// leaves this module, and the descriptor remains valid until closedir.
+pub(pkg) struct DirStream {
+    handle: *mut u8,
+}
+
+impl DirStream {
+    pub(pkg) fn init(fd: i32) -> DirStream ! OpenErr {
+        unsafe("fd is an owned open directory and becomes exclusively owned by this stream") {
+            let stream = fdopendir(fd);
+            if stream as u64 == 0 {
+                let err = errno_ptr().*;
+                _ = os_close(fd);
+                fail open_error(err);
+            }
+            return DirStream.{ handle: stream };
+        }
+    }
+
+    pub(pkg) fn next(self: &mut DirStream) -> ?[]u8 ! ReadErr from self {
+        unsafe("the exclusive borrow keeps the DIR live and prevents another readdir until the name expires") {
+            loop {
+                // A null return with unchanged errno denotes EOF.
+                let err = errno_ptr() as *mut i32;
+                err.* = 0;
+                let entry = readdir(self.handle);
+                if entry as u64 == 0 {
+                    if err.* == 0 {
+                        return .none;
+                    }
+                    if err.* == eintr {
+                        continue;
+                    }
+                    fail .failed;
+                }
+                let record = (@offset(entry, 16) as *u16).* as i64;
+                var n: i64 = 0;
+                var start: i64 = 0;
+                when @target.os == .linux {
+                    // Linux dirent64 has no name length. Stay inside d_reclen.
+                    start = 19;
+                    while start + n < record
+                        && @offset(entry, start + n).* != 0 {
+                        n += 1;
+                    }
+                } else {
+                    start = 21;
+                    n = (@offset(entry, 18) as *u16).* as i64;
+                }
+                if n == 0 || n >= path_max || start + n >= record {
+                    fail .failed;
+                }
+                let name: []u8 = @slice_from_raw(@offset(entry, start), n);
+                if name[0] == '.' && (n == 1 || (n == 2 && name[1] == '.')) {
+                    continue;
+                }
+                return .some(name);
+            }
+        }
+    }
+
+    pub(pkg) fn close(self: DirStream) -> bool {
+        unsafe("this is the unique stream returned by fdopendir and all name borrows have ended") {
+            return closedir(self.handle) == 0;
+        }
+    }
+}
+
+// Never retry close: on error the descriptor number may already be free.
+pub(pkg) fn os_close(fd: i32) -> bool {
+    unsafe("the caller relinquishes this descriptor exactly once") {
+        return close(fd) == 0;
+    }
+}
+
+// Darwin rejects counts larger than INT_MAX.
+fn io_count(len: i64) -> i64 {
+    return if len > 2147483647 { 2147483647 } else { len };
+}
+
+pub(pkg) fn os_read_bytes(fd: i32, buf: []mut u8) -> i64 {
+    let count = io_count(buf.len);
+    unsafe("buf exclusively borrows at least count writable bytes and errno_ptr returns this thread's errno") {
+        loop {
+            let n = read(fd, buf.ptr, count);
+            if n >= 0 || errno_ptr().* != eintr {
+                return n;
+            }
+        }
+    }
+}
+
+pub(pkg) fn os_pread(fd: i32, offset: i64, buf: []mut u8) -> i64 ! ReadErr {
+    let n = unsafe("the file stays open and buf exclusively lends its bytes for this call") {
+        os_pread_raw(fd, offset, buf.ptr, buf.len)
+    };
+    if n < 0 {
+        fail .failed;
+    }
+    return n;
+}
+
+// The submitter must retain the file and exclusively lend the destination
+// until the operation has finished. No task-local state on pool threads.
+pub(pkg) unsafe fn os_pread_raw(
+    fd: i32,
+    offset: i64,
+    buf: *mut u8,
+    len: i64,
+) -> i64 {
+    let count = io_count(len);
+    unsafe("buf has count writable bytes, off_t is i64, and errno belongs to this thread") {
+        loop {
+            let n = pread(fd, buf, count, offset);
+            if n >= 0 || errno_ptr().* != eintr {
+                return n;
+            }
+        }
+    }
+}
+
+pub(pkg) fn os_write_bytes(fd: i32, bytes: []u8) -> i64 {
+    return os_write(fd, bytes.ptr, io_count(bytes.len));
+}
+
+pub(pkg) fn os_write(fd: i32, buf: *u8, len: i64) -> i64 {
+    unsafe("the caller keeps len readable bytes alive and errno_ptr returns this thread's errno") {
+        loop {
+            let n = write(fd, buf, len);
+            if n >= 0 || errno_ptr().* != eintr {
+                return n;
+            }
+        }
+    }
+}
+
+// Linux stores AF_INET as a native u16. Darwin stores the length and
+// family as separate bytes. Both store port and address in network order.
+copy struct SockAddr align(4) {
+    header: [2]u8,
+    port: [2]u8,
+    ip: [4]u8,
+    zero: [8]u8,
+}
+
+when @target.os == .linux {
+    const inet_header: [2]u8 = [2]u8.{ 2, 0 };
+    const sol_socket: i32 = 1;
+    const so_error: i32 = 4;
+    const would_block: i32 = 11;
+    const in_progress: i32 = 115;
+    const sock_stream: i32 = 1 | o_nonblock | o_cloexec;
+
+    extern "c" {
+        fn accept4(
+            fd: i32,
+            addr: *mut SockAddr,
+            len: *mut u32,
+            flags: i32,
+        ) -> i32;
+    }
+} else {
+    const inet_header: [2]u8 = [2]u8.{ 16, 2 };
+    const sock_stream: i32 = 1;
+    const sol_socket: i32 = 0xffff;
+    const so_error: i32 = 0x1007;
+    const so_nosigpipe: i32 = 0x1022;
+    const f_setfd: i32 = 2;
+    const fd_cloexec: i32 = 1;
+    const f_getfl: i32 = 3;
+    const f_setfl: i32 = 4;
+    const would_block: i32 = 35;
+    const in_progress: i32 = 36;
+}
+const af_inet: i32 = 2;
+const somaxconn: i32 = 128;
+
+extern "c" {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
+    fn bind(fd: i32, addr: *SockAddr, len: u32) -> i32;
+    fn connect(fd: i32, addr: *SockAddr, len: u32) -> i32;
+    fn listen(fd: i32, backlog: i32) -> i32;
+    fn getsockname(fd: i32, addr: *mut SockAddr, len: *mut u32) -> i32;
+    fn accept(fd: i32, addr: *mut SockAddr, len: *mut u32) -> i32;
+    fn setsockopt(fd: i32, level: i32, opt: i32, value: *i32, len: u32) -> i32;
+    fn getsockopt(
+        fd: i32,
+        level: i32,
+        opt: i32,
+        value: *mut i32,
+        len: *mut u32,
+    ) -> i32;
+}
+
+fn socket_address(addr: Ipv4Addr) -> SockAddr {
+    return SockAddr.{
+        header: inet_header,
+        port: [2]u8.{ @wrap(u8, addr.port >> 8), @wrap(u8, addr.port) },
+        ip: addr.ip,
+        zero: @zero,
+    };
+}
+
+fn bound_address(addr: SockAddr) -> Ipv4Addr {
+    return Ipv4Addr.{
+        ip: addr.ip,
+        port: ((addr.port[0] as u16) << 8) | (addr.port[1] as u16),
+    };
+}
+
+// EPERM/EACCES, EADDRINUSE, EPIPE/ECONNABORTED/ECONNRESET.
+fn socket_error(err: i32) -> NetErr {
+    if err == 1 || err == 13 {
+        return .denied;
+    }
+    when @target.os == .linux {
+        match err {
+            98 => { return .address_in_use; }
+            32 | 103 | 104 => { return .reset; }
+            111 => { return .refused; }
+            else => { return .failed; }
+        }
+    } else {
+        match err {
+            48 => { return .address_in_use; }
+            32 | 53 | 54 => { return .reset; }
+            61 => { return .refused; }
+            else => { return .failed; }
+        }
+    }
+}
+
+when @target.os == .linux {
+    fn socket_descriptor(raw: i32) -> i32 ! NetErr {
+        return file_descriptor(raw) catch _ => { fail .failed; };
+    }
+} else {
+    // macOS lacks accept4. Set the required flags explicitly for both
+    // listeners and streams, before publishing the handle.
+    fn socket_descriptor(raw: i32) -> i32 ! NetErr {
+        let fd = file_descriptor(raw) catch _ => { fail .failed; };
+        errdefer { _ = os_close(fd); }
+        unsafe("we exclusively own this newly opened socket and preserve its status flags") {
+            loop {
+                let flags = fcntl(fd, f_getfl);
+                if flags >= 0
+                    && fcntl(fd, f_setfd, fd_cloexec) == 0
+                    && fcntl(fd, f_setfl, flags | o_nonblock) == 0 {
+                    return fd;
+                }
+                let err = errno_ptr().*;
+                if err != eintr {
+                    fail socket_error(err);
+                }
+            }
+        }
+    }
+}
+
+pub(pkg) fn os_tcp_listen(addr: Ipv4Addr) -> (i32, Ipv4Addr) ! NetErr {
+    var address = socket_address(addr);
+    var len: u32 = 16;
+    unsafe("POSIX sockaddr_in is 16 bytes, aligned to 4, and remains live for each synchronous call") {
+        let raw = socket(af_inet, sock_stream, 0);
+        if raw < 0 {
+            fail socket_error(errno_ptr().*);
+        }
+        let fd = try socket_descriptor(raw);
+        errdefer { _ = os_close(fd); }
+        if bind(fd, &address as *SockAddr, len) != 0
+            || listen(fd, somaxconn) != 0
+            || getsockname(
+                fd,
+                &mut address as *mut SockAddr,
+                &mut len as *mut u32,
+            )
+                != 0 {
+            fail socket_error(errno_ptr().*);
+        }
+        if len != 16 || !address.header.eq(&inet_header) {
+            fail .failed;
+        }
+        return (fd, bound_address(address));
+    }
+}
+
+fn stream_descriptor(raw: i32) -> i32 ! NetErr {
+    let fd = try socket_descriptor(raw);
+    errdefer { _ = os_close(fd); }
+    when @target.os != .linux {
+        let on: i32 = 1;
+        unsafe("setsockopt copies the 4-byte option while it is live") {
+            if setsockopt(fd, sol_socket, so_nosigpipe, &on as *i32, 4) != 0 {
+                fail socket_error(errno_ptr().*);
+            }
+        }
+    }
+    return fd;
+}
+
+// A successful return transfers the descriptor and a pending flag.
+pub(pkg) fn os_tcp_connect(addr: Ipv4Addr) -> (i32, bool) ! NetErr {
+    let address = socket_address(addr);
+    unsafe("connect takes a live 16-byte sockaddr_in and does not retain its address") {
+        let raw = socket(af_inet, sock_stream, 0);
+        if raw < 0 {
+            fail socket_error(errno_ptr().*);
+        }
+        let fd = try stream_descriptor(raw);
+        errdefer { _ = os_close(fd); }
+        if connect(fd, &address as *SockAddr, 16) == 0 {
+            return (fd, false);
+        }
+        // EINTR can leave the attempt running asynchronously. Never
+        // repeat connect on this descriptor, even after interruption.
+        let err = errno_ptr().*;
+        if err == in_progress || err == eintr {
+            return (fd, true);
+        }
+        fail socket_error(err);
+    }
+}
+
+// Writable after connect can mean success or failure. SO_ERROR reports
+// and clears the pending socket error.
+pub(pkg) fn os_tcp_connect_error(fd: i32) -> void ! NetErr {
+    unsafe("getsockopt can fill one i32 and update its length during the synchronous call") {
+        loop {
+            var err: i32 = 0;
+            var len: u32 = 4;
+            if getsockopt(
+                fd,
+                sol_socket,
+                so_error,
+                &mut err as *mut i32,
+                &mut len as *mut u32,
+            )
+                == 0 {
+                if len != 4 {
+                    fail .failed;
+                }
+                if err != 0 {
+                    fail socket_error(err);
+                }
+                return;
+            }
+            let failure = errno_ptr().*;
+            if failure != eintr {
+                fail socket_error(failure);
+            }
+        }
+    }
+}
+
+pub(pkg) fn os_tcp_accept(listener: i32) -> ?i32 ! NetErr {
+    unsafe("the nonblocking listener stays open and no peer address is requested") {
+        loop {
+            var raw: i32 = -1;
+            when @target.os == .linux {
+                raw = accept4(
+                    listener,
+                    @wrap(u64, 0) as *mut SockAddr,
+                    @wrap(u64, 0) as *mut u32,
+                    o_cloexec | o_nonblock,
+                );
+            } else {
+                raw = accept(
+                    listener,
+                    @wrap(u64, 0) as *mut SockAddr,
+                    @wrap(u64, 0) as *mut u32,
+                );
+            }
+            if raw >= 0 {
+                return .some(try stream_descriptor(raw));
+            }
+            let err = errno_ptr().*;
+            if err == would_block {
+                return .none;
+            }
+            if err != eintr {
+                fail socket_error(err);
+            }
+        }
+    }
+}
+
+// The byte I/O wrappers already bound the count and retry EINTR.
+// Inspect errno only after a failed operation, before another OS call.
+fn socket_progress(n: i64) -> ?i64 ! NetErr {
+    if n >= 0 {
+        return .some(n);
+    }
+    let err = unsafe("read this thread's errno") { errno_ptr().* };
+    if err == would_block {
+        return .none;
+    }
+    fail socket_error(err);
+}
+
+pub(pkg) fn os_tcp_read(fd: i32, buf: []mut u8) -> ?i64 ! NetErr {
+    return try socket_progress(os_read_bytes(fd, buf));
+}
+
+pub(pkg) fn os_tcp_write(fd: i32, buf: []u8) -> ?i64 ! NetErr {
+    let n = os_write_bytes(fd, buf);
+    if n == 0 {
+        fail .failed;
+    }
+    return try socket_progress(n);
+}
+
+test "POSIX sockaddr_in layout and network byte order" {
+    @assert(@sizeof(SockAddr) == 16 && @alignof(SockAddr) == 4);
+    let addr = socket_address(Ipv4Addr.loopback(0x80ff));
+    @assert(addr.header.eq(&inet_header));
+    let bytes = @bits([16]u8, addr);
+    @assert(bytes[2] == 0x80 && bytes[3] == 0xff);
+    @assert(bytes[4] == 127 && bytes[7] == 1);
+    @assert(bound_address(addr).port == 0x80ff);
+}
+
+when @target.os != .linux {
+    pub(pkg) type PollQueue = i32;
+
+    pub(pkg) fn os_poll_close(queue: PollQueue) -> bool {
+        return os_close(queue);
+    }
+    // <sys/event.h> kevent64_s has natural alignment and a 64-bit opaque
+    // udata field. Neither the kernel nor a delayed event sees a task pointer.
+    copy struct Event64 {
+        ident: u64,
+        filter: i16,
+        flags: u16,
+        fflags: u32,
+        data: i64,
+        udata: u64,
+        ext: [2]u64,
+    }
+
+    const ev_add_oneshot: u16 = 0x0011;
+    const ev_delete: u16 = 0x0002;
+    const ev_error: u16 = 0x4000;
+
+    extern "c" {
+        fn kqueue() -> i32;
+        fn kevent64(
+            queue: i32,
+            changes: *Event64,
+            nchanges: i32,
+            events: *mut Event64,
+            nevents: i32,
+            flags: u32,
+            timeout: *i64,
+        ) -> i32;
+    }
+
+    pub(pkg) fn os_poll_open() -> ?i32 {
+        unsafe("kqueue takes no arguments. Only the scheduler can access the new descriptor") {
+            let raw = kqueue();
+            if raw < 0 {
+                return .none;
+            }
+            let fd = file_descriptor(raw) catch _ => { return .none; };
+            if fcntl(fd, f_setfd, fd_cloexec) != 0 {
+                _ = os_close(fd);
+                return .none;
+            }
+            return .some(fd);
+        }
+    }
+
+    // One live waiter per (fd, filter). Registration checks existing readiness
+    // immediately, including between the failed syscall and this change.
+    // nevents=0 submits a change without waiting or draining other events.
+    pub(pkg) fn os_poll_change(
+        queue: i32,
+        fd: i32,
+        writing: bool,
+        token: u64,
+        add: bool,
+    ) -> bool {
+        var change: Event64 = @zero;
+        change.ident = @narrow(u64, fd);
+        change.filter = if writing { -2 } else { -1 };
+        change.flags = if add { ev_add_oneshot } else { ev_delete };
+        change.udata = token;
+        return submit_event(queue, change);
+    }
+
+    // EVFILT_USER with udata zero is a coalescing hint, never a pointer or
+    // socket token. EV_CLEAR retains the registration across notifications.
+    pub(pkg) fn os_poll_jobs(queue: i32, trigger: bool) -> bool {
+        var change: Event64 = @zero;
+        change.filter = -10; // EVFILT_USER
+        if trigger {
+            change.fflags = 0x01000000; // NOTE_TRIGGER
+        } else {
+            change.flags = 0x0021; // EV_ADD | EV_CLEAR
+        }
+        return submit_event(queue, change);
+    }
+
+    fn submit_event(queue: i32, change: Event64) -> bool {
+        unsafe("kevent64 reads one change, with no output buffer or timeout") {
+            loop {
+                let n = kevent64(
+                    queue,
+                    &change as *Event64,
+                    1,
+                    @wrap(u64, 0) as *mut Event64,
+                    0,
+                    0,
+                    @wrap(u64, 0) as *i64,
+                );
+                if n == 0 {
+                    return true;
+                }
+                let err = __error().*;
+                if err != eintr {
+                    // ENOENT on delete: the one-shot was already retired.
+                    return change.flags == ev_delete && err == 2;
+                }
+            }
+        }
+    }
+
+    // Negative delay waits indefinitely, zero polls. Token zero is reserved
+    // for a timeout or interruption: the dispatcher recomputes its deadline.
+    pub(pkg) fn os_poll_wait(queue: i32, delay: i64) -> ?u64 {
+        let ns = if delay > 86400000000000 { 86400000000000 } else { delay };
+        let ts = [2]i64.{ ns / 1000000000, ns % 1000000000 };
+        let timeout = if delay < 0 {
+            @wrap(u64, 0) as *i64
+        } else {
+            &ts[0] as *i64
+        };
+        var event: Event64 = @zero;
+        unsafe("kevent64 writes at most one event and the optional Darwin timespec lives throughout this call") {
+            let n = kevent64(
+                queue,
+                @wrap(u64, 0) as *Event64,
+                0,
+                &mut event as *mut Event64,
+                1,
+                0,
+                timeout,
+            );
+            if n == 0 || (n < 0 && __error().* == eintr) {
+                return .some(0);
+            }
+            // EOF and socket errors also mean retry the original operation.
+            if n != 1 || (event.flags & ev_error) != 0 {
+                return .none;
+            }
+            return .some(event.udata);
+        }
+    }
+
+    test "Darwin kevent64 layout preserves the opaque registration token" {
+        @assert(@sizeof(Event64) == 48 && @alignof(Event64) == 8);
+        var event: Event64 = @zero;
+        event.ident = 42;
+        event.filter = -1;
+        event.flags = ev_add_oneshot;
+        event.udata = 0xfedcba9876543210;
+        let words = @bits([6]u64, event);
+        @assert(words[0] == 42 && words[1] == 0x0011ffff);
+        @assert(words[3] == 0xfedcba9876543210);
+    }
+}
+
+when @target.os == .linux {
+    // epoll_event on x86-64 is packed: 4 bytes of flags followed by 8
+    // bytes of user data. Keep both halves of the token naturally aligned.
+    copy struct Event {
+        flags: u32,
+        low: u32,
+        high: u32,
+    }
+
+    pub(pkg) copy struct PollQueue {
+        poll: i32,
+        notify: i32,
+    }
+
+    const epoll_in: u32 = 1;
+    const epoll_out: u32 = 4;
+    const epoll_oneshot: u32 = 1 << 30;
+    const ctl_add: i32 = 1;
+    const ctl_del: i32 = 2;
+    const ctl_mod: i32 = 3;
+
+    extern "c" {
+        fn epoll_create1(flags: i32) -> i32;
+        fn epoll_ctl(q: i32, op: i32, fd: i32, event: *Event) -> i32;
+        fn epoll_wait(q: i32, event: *mut Event, count: i32, ms: i32) -> i32;
+        fn eventfd(init: u32, flags: i32) -> i32;
+        fn eventfd_read(fd: i32, value: *mut u64) -> i32;
+        fn eventfd_write(fd: i32, value: u64) -> i32;
+    }
+
+    fn event_token(event: Event) -> u64 {
+        return (event.low as u64) | ((event.high as u64) << 32);
+    }
+
+    pub(pkg) fn os_poll_open() -> ?PollQueue {
+        unsafe("each descriptor is private until both have been acquired and registered") {
+            let ep = epoll_create1(o_cloexec);
+            if ep < 0 {
+                return .none;
+            }
+            let poll = file_descriptor(ep) catch _ => { return .none; };
+            let raw = eventfd(0, o_nonblock | o_cloexec);
+            if raw < 0 {
+                _ = os_close(poll);
+                return .none;
+            }
+            let notify = file_descriptor(raw) catch _ => {
+                _ = os_close(poll);
+                return .none;
+            };
+            let q = PollQueue.{ poll: poll, notify: notify };
+            let hint = Event.{ flags: epoll_in, low: 0, high: 0 };
+            if epoll_ctl(poll, ctl_add, notify, &hint as *Event) != 0 {
+                _ = os_poll_close(q);
+                return .none;
+            }
+            return .some(q);
+        }
+    }
+
+    pub(pkg) fn os_poll_close(queue: PollQueue) -> bool {
+        // Both services have detached or joined. Close both even on failure.
+        let ok = os_close(queue.poll);
+        return os_close(queue.notify) && ok;
+    }
+
+    // TcpStream and TcpListener are !Sync. Exactly one task can arm this
+    // fd. A delivered one-shot stays disabled until rearmed with MOD.
+    pub(pkg) fn os_poll_change(
+        queue: PollQueue,
+        fd: i32,
+        writing: bool,
+        token: u64,
+        add: bool,
+    ) -> bool {
+        let ready = if writing { epoll_out } else { epoll_in };
+        let event = Event.{
+            flags: epoll_oneshot | ready,
+            low: @wrap(u32, token),
+            high: @wrap(u32, token >> 32),
+        };
+        var op = if add { ctl_mod } else { ctl_del };
+        unsafe("epoll copies the registration synchronously and only retains the opaque token") {
+            loop {
+                if epoll_ctl(queue.poll, op, fd, &event as *Event) == 0 {
+                    return true;
+                }
+                let err = errno_ptr().*;
+                if err == 2 && op == ctl_mod {
+                    op = ctl_add;
+                } else if err != eintr {
+                    return err == 2 && op == ctl_del;
+                }
+            }
+        }
+    }
+
+    // Completion hints use token zero. The worker publishes under the pool
+    // lock before adding to the coalescing counter. A full counter is ready.
+    pub(pkg) fn os_poll_jobs(queue: PollQueue, trigger: bool) -> bool {
+        if !trigger {
+            return true;
+        }
+        unsafe("the worker holds the lock that protects queue detachment") {
+            loop {
+                if eventfd_write(queue.notify, 1) == 0 {
+                    return true;
+                }
+                let err = errno_ptr().*;
+                if err != eintr {
+                    return err == would_block;
+                }
+            }
+        }
+    }
+
+    pub(pkg) fn os_poll_wait(queue: PollQueue, delay: i64) -> ?u64 {
+        // Round up to avoid a busy loop. The dispatcher checks the actual
+        // monotonic deadline after every wake, timeout or interruption.
+        let ns = if delay > 86400000000000 { 86400000000000 } else { delay };
+        let ms: i32 = if delay < 0 {
+            -1
+        } else {
+            @narrow(i32, (ns + 999999) / 1000000)
+        };
+        var event: Event = @zero;
+        unsafe("the single dispatcher lends a 12-byte event and drains only its own nonblocking counter") {
+            let n = epoll_wait(queue.poll, &mut event as *mut Event, 1, ms);
+            if n == 0 || (n < 0 && errno_ptr().* == eintr) {
+                return .some(0);
+            }
+            if n != 1 {
+                return .none;
+            }
+            let token = event_token(event);
+            // Socket errors and EOF wake the operation to observe the result.
+            if token != 0 {
+                return .some(token);
+            }
+            var value: u64 = 0;
+            if eventfd_read(queue.notify, &mut value as *mut u64) != 0 {
+                let err = errno_ptr().*;
+                if err != eintr && err != would_block {
+                    return .none;
+                }
+            }
+            return .some(0);
+        }
+    }
+
+    test "Linux epoll preserves all 64 token bits and coalesces job hints" {
+        @assert(@sizeof(Event) == 12 && @alignof(Event) == 4);
+        let event = Event.{
+            flags: epoll_in,
+            low: 0x76543210,
+            high: 0xfedcba98,
+        };
+        @assert(event_token(event) == 0xfedcba9876543210);
+        let q = os_poll_open() orelse @panic("poll creation");
+        @assert(os_poll_jobs(q, true) && os_poll_jobs(q, true));
+        @assert((os_poll_wait(q, 0) orelse @panic("hint")) == 0);
+        @assert(os_poll_close(q));
+    }
+}

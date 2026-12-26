@@ -39,8 +39,8 @@ descriptor that the OS has already reused.
 
 ## Paths
 
-Paths are borrowed `[]u8`. On the native macOS target, `open` copies the
-bytes into a 1024-byte stack buffer and adds the terminating NUL. It does
+Paths are borrowed `[]u8`. `open` copies the bytes into a stack buffer
+(1024 bytes on macOS, 4096 on Linux) and adds the terminating NUL. It does
 no UTF-8 decoding and retains no borrow of the path. The process capability
 accepts absolute paths and paths relative to the working directory. It
 follows ordinary symlinks and opens read-only, without creating a file.
@@ -48,7 +48,7 @@ follows ordinary symlinks and opens read-only, without creating a file.
 | `OpenErr` | Meaning |
 |---|---|
 | `.invalid_path` | Empty path or embedded NUL |
-| `.too_long` | More than 1023 bytes on macOS, or the OS reported a name length limit |
+| `.too_long` | More than 1023 bytes on macOS or 4095 on Linux, or the OS reported a name length limit |
 | `.not_found` | Missing file or a prefix that is not a directory |
 | `.denied` | Permission error, symlink loop or violation of the test directory restrictions |
 | `.failed` | Other open or descriptor setup failure |
@@ -65,11 +65,11 @@ access to the process.
 `file.read(buf)` and `file.reader().read(buf)` use the same position and
 return `i64 ! std.io.ReadErr`. Only `buf[..n]` holds new input. A positive
 count can be short. Zero means EOF for a nonempty buffer. An empty buffer
-always returns zero. Reading a directory into a nonempty buffer on macOS
+always returns zero. Reading a directory into a nonempty buffer on macOS or Linux
 fails with `.failed`. A borrowed reader cannot outlive the file or be used
 after close.
 
-The [macOS implementation](../../std/sys/macos.ingot) retries interrupted
+The [POSIX implementation](../../std/sys/posix.ingot) retries interrupted
 opens and reads. Open runs on the calling worker. Reads with other tasks
 present [park the caller](sched.md#file-and-stream-io). A `.canceled`
 result can leave the position advanced and a prefix of the buffer changed.
@@ -111,7 +111,7 @@ cursor stays task-local.
   If a caller promised a specific byte count, early EOF is truncation.
 
 `read_at` returns `i64 ! std.fs.ReadAtErr`. It can fail with `.failed`
-or `.canceled`. On macOS, [I/O workers](sched.md#file-and-stream-io)
+or `.canceled`. On both platforms, [I/O workers](sched.md#file-and-stream-io)
 run `pread` and retry interruptions. If the queue fills, the calling task
 parks until there is space or its scope is canceled.
 
@@ -138,8 +138,8 @@ The handle is linear and task-local. It retains neither the path nor `Fs`.
 | `fs.create(path)` | Truncate at open | Create |
 | `fs.append(path)` | Append at the end on each OS write | Create |
 
-The same path limits and test roots apply as for reading. On macOS a
-single `openat` requests permissions `0666` subject to the process umask
+The same path limits and test roots apply as for reading. The final
+`openat` requests permissions `0666` subject to the process umask
 for new files. Exclusive creation does not follow a final symlink.
 Process `create` and `append` follow ordinary symlinks. Test roots
 prohibit traversal through symlinks. No operation creates parent
@@ -188,7 +188,7 @@ once. Keep the input open during comparisons. Open the destination with
 `fs.open_write`, then call `file.writer().same_file(id)`. This works
 through buffered writers without flushing them. It returns `false` for
 non-regular streams and reports inspection failures through `WriteErr`.
-On macOS it compares the device and inode of the open descriptors, so
+On both platforms it compares the device and inode of the open descriptors, so
 hard links and paths resolved through symlinks work too.
 
 `writer.is_regular_file()` returns `bool ! WriteErr` and looks through
@@ -232,10 +232,13 @@ of its parent. [`igrep`](../../examples/igrep/main.ingot) uses this to
 resolve queued paths beneath one open root. A listing is not a snapshot.
 Entries can disappear or change between listing and opening.
 
-On macOS arm64, [`std.sys.macos`](../../std/sys/macos.ingot) checks the
+[`std.sys.posix`](../../std/sys/posix.ingot) checks the
 kind with `fstatat` before opening, uses a nonblocking open that refuses a
 final symlink and checks the descriptor with `fstat`. Parent paths under
-a directory use `O_NOFOLLOW_ANY` and `O_RESOLVE_BENEATH`. `fdopendir`
+a directory use `O_NOFOLLOW_ANY` and `O_RESOLVE_BENEATH` on macOS. Linux
+opens each intermediate component with `O_PATH | O_NOFOLLOW`, checks that
+the descriptor names a directory and resolves the next component relative
+to that descriptor. The last open uses `O_NOFOLLOW`. `fdopendir`
 takes ownership on success. `readdir` lends its buffer to `next` and
 `closedir` consumes the stream even on error. This code depends on the
 native `stat` and `dirent` layouts. All operations run on the calling worker.

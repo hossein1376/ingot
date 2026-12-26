@@ -1,7 +1,7 @@
 // A synchronous, single-submitter pool for kernels, numeric par for loops and reductions.
 // Helpers never enter the task scheduler or retain a caller's captures.
 import std.sync.Atomic;
-import std.sys.macos;
+import std.sys.posix;
 
 type Run = fn(*mut u8, i64) -> void;
 
@@ -12,7 +12,7 @@ copy struct Batch {
 }
 
 struct Pool {
-    sync: macos.WorkerSync,
+    sync: posix.WorkerSync,
     handles: [63]*mut u8,
     next: Atomic[i64],
     // The remaining fields are protected by sync's mutex.
@@ -56,7 +56,7 @@ fn workers() -> i64 ! Failure {
         if old < 0 {
             return -old;
         }
-        let count = if old == 0 { macos.os_worker_count() } else { old };
+        let count = if old == 0 { posix.os_worker_count() } else { old };
         if count == 0 {
             fail .config;
         }
@@ -81,7 +81,7 @@ fn claim(p: *mut Pool, batch: Batch) {
     }
 }
 
-// Darwin pthread entry. The parent passes the address of a fully
+// POSIX thread entry. The parent passes the address of a fully
 // initialized pool and keeps it alive through this worker's join.
 export fn ingot_rt_kernel_thread(data: *mut u8) -> *mut u8 {
     let p = data as *mut Pool;
@@ -90,23 +90,23 @@ export fn ingot_rt_kernel_thread(data: *mut u8) -> *mut u8 {
     var seen: u64 = 0;
     unsafe("only a pool helper enters here; each generation is copied and acknowledged once, under the same mutex") {
         let sync = &p.*.sync;
-        macos.os_workers_lock(sync);
+        posix.os_workers_lock(sync);
         loop {
             while !p.*.stopping && p.*.generation == seen {
-                macos.os_workers_wait(sync, false);
+                posix.os_workers_wait(sync, false);
             }
             if p.*.stopping {
-                macos.os_workers_unlock(sync);
+                posix.os_workers_unlock(sync);
                 return @wrap(u64, 0) as *mut u8;
             }
             seen = p.*.generation;
             let batch = p.*.batch.*;
-            macos.os_workers_unlock(sync);
+            posix.os_workers_unlock(sync);
             claim(p, batch);
-            macos.os_workers_lock(sync);
+            posix.os_workers_lock(sync);
             p.*.pending -= 1;
             if p.*.pending == 0 {
-                macos.os_workers_notify(sync, true);
+                posix.os_workers_notify(sync, true);
             }
         }
     }
@@ -116,15 +116,15 @@ export fn ingot_rt_kernel_thread(data: *mut u8) -> *mut u8 {
 // that have been created but have not yet acquired the mutex.
 fn stop(p: *mut Pool, helpers: i64) {
     unsafe("no dispatch is active. Wake the initialized prefix, join once each, then release their shared storage") {
-        macos.os_workers_lock(&p.*.sync);
+        posix.os_workers_lock(&p.*.sync);
         p.*.stopping = true;
-        macos.os_workers_notify(&p.*.sync, false);
-        macos.os_workers_unlock(&p.*.sync);
+        posix.os_workers_notify(&p.*.sync, false);
+        posix.os_workers_unlock(&p.*.sync);
         for i in 0..helpers {
-            macos.os_join_worker(p.*.handles[i]);
+            posix.os_join_worker(p.*.handles[i]);
         }
-        macos.os_workers_destroy(&p.*.sync);
-        macos.os_free(p as *mut u8);
+        posix.os_workers_destroy(&p.*.sync);
+        posix.os_free(p as *mut u8);
     }
 }
 
@@ -145,11 +145,11 @@ fn obtain(helpers: i64) -> *mut Pool ! Failure {
     if address != 0 {
         return address as *mut Pool;
     }
-    let data = macos.os_malloc(@sizeof(Pool)) orelse { fail .init; };
+    let data = posix.os_malloc(@sizeof(Pool)) orelse { fail .init; };
     let p = data as *mut Pool;
     unsafe("malloc gives suitably aligned, stable storage for Pool until stop. Only the submitter uses the handles") {
         p.* = Pool.{
-            sync: macos.os_worker_sync(),
+            sync: posix.os_worker_sync(),
             handles: @zero,
             next: Atomic[i64].init(0),
             generation: 0,
@@ -157,12 +157,12 @@ fn obtain(helpers: i64) -> *mut Pool ! Failure {
             batch: @wrap(u64, 0) as *Batch,
             pending: 0,
         };
-        if !macos.os_workers_init(&p.*.sync) {
-            macos.os_free(data);
+        if !posix.os_workers_init(&p.*.sync) {
+            posix.os_free(data);
             fail .init;
         }
         for i in 0..helpers {
-            p.*.handles[i] = macos.os_start_worker(
+            p.*.handles[i] = posix.os_start_worker(
                 ingot_rt_kernel_thread,
                 data,
             ) orelse {
@@ -170,7 +170,7 @@ fn obtain(helpers: i64) -> *mut Pool ! Failure {
                 fail .init;
             };
         }
-        if !macos.os_at_exit(ingot_rt_kernel_shutdown) {
+        if !posix.os_at_exit(ingot_rt_kernel_shutdown) {
             stop(p, helpers);
             fail .init;
         }
@@ -203,7 +203,7 @@ pub(pkg) unsafe fn dispatch_chunks(
     let batch = Batch.{ ctx: ctx, chunks: chunks, run: run };
     unsafe("the submitter keeps batch alive until every worker has finished. The mutex publishes the batch and acquires all worker writes at the barrier") {
         let sync = &p.*.sync;
-        macos.os_workers_lock(sync);
+        posix.os_workers_lock(sync);
         p.*.next.store(0, .relaxed);
         // All participants, including this caller, read through the
         // published pointer. Another named use of batch ends its validity.
@@ -211,14 +211,14 @@ pub(pkg) unsafe fn dispatch_chunks(
         p.*.batch = published;
         p.*.pending = count - 1;
         p.*.generation +%= 1;
-        macos.os_workers_notify(sync, false);
-        macos.os_workers_unlock(sync);
+        posix.os_workers_notify(sync, false);
+        posix.os_workers_unlock(sync);
         claim(p, published.*);
-        macos.os_workers_lock(sync);
+        posix.os_workers_lock(sync);
         while p.*.pending != 0 {
-            macos.os_workers_wait(sync, true);
+            posix.os_workers_wait(sync, true);
         }
         p.*.batch = @wrap(u64, 0) as *Batch;
-        macos.os_workers_unlock(sync);
+        posix.os_workers_unlock(sync);
     }
 }

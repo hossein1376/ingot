@@ -65,15 +65,15 @@ pub(pkg) fn count_cmp() { _ = comparisons.add(1, .relaxed); }
 pub(pkg) fn count_alloc() { _ = allocations.add(1, .relaxed); }
 """
     patch(
-        "sys/macos.ingot", exit_fn,
+        "sys/posix.ingot", exit_fn,
         counters + exit_fn + '\n@debug("comparisons={} allocations={}\\n", '
         'comparisons.load(.relaxed), allocations.load(.relaxed));',
         "import std.sync.Atomic;\n",
     )
     cmp_fn = "fn cmp(self: &Str[A], other: &Str[A]) -> Ordering {"
-    patch("str.ingot", cmp_fn, cmp_fn + "\ncount_cmp();", "import std.sys.macos.count_cmp;\n")
+    patch("str.ingot", cmp_fn, cmp_fn + "\ncount_cmp();", "import std.sys.posix.count_cmp;\n")
     alloc = "if align <= 16 {"
-    patch("mem.ingot", alloc, "count_alloc();\n" + alloc, "import std.sys.macos.count_alloc;\n")
+    patch("mem.ingot", alloc, "count_alloc();\n" + alloc, "import std.sys.posix.count_alloc;\n")
     return std
 
 

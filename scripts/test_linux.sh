@@ -9,7 +9,9 @@ cd "$(dirname "$0")/.."
 cargo build --release --locked --offline -p ingot-driver --bin ingot
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir "$work/objects"
+image=docker.io/library/rust:1.100.1-slim-bookworm
+linux=(container run --rm --platform linux/amd64 --rosetta --network none)
+mkdir "$work/objects" "$work/bin" "$work/sysroot"
 for cpu in baseline znver4; do
     for mode in fast opt; do
         flags=(--emit=obj --target "x86_64-linux-$cpu")
@@ -21,13 +23,45 @@ for cpu in baseline znver4; do
     done
 done
 
+# Copy only the glibc and GCC link inputs from the same image that will
+# execute the programs. Dereference library symlinks inside the VM.
+"${linux[@]}" "$image" sh -ec '
+    lib=usr/lib/x86_64-linux-gnu
+    gcc=usr/lib/gcc/x86_64-linux-gnu/12
+    tar -chf - "$lib"/Scrt1.o "$lib"/crti.o "$lib"/crtn.o "$lib"/libc.so* \
+        "$lib"/libc_nonshared.a "$lib"/libm.so* "$lib"/libmvec.so* "$lib"/libpthread.* \
+        "$lib"/libgcc_s.so.1 "$lib"/ld-linux-x86-64.so.2 usr/lib64/ld-linux-x86-64.so.2 \
+        "$gcc"/crtbegin*.o "$gcc"/crtend*.o "$gcc"/libgcc*
+' | tar -xf - -C "$work/sysroot"
+ln -s usr/lib "$work/sysroot/lib"
+ln -s usr/lib64 "$work/sysroot/lib64"
+export INGOT_LINUX_SYSROOT="$work/sysroot"
+export INGOT_LINUX_LD="${INGOT_LINUX_LD:-/opt/homebrew/opt/lld@22/bin/ld.lld}"
+
+for mode in fast opt; do
+    flags=(build)
+    if [[ $mode == fast ]]; then flags+=(--fast); fi
+    for cpu in baseline znver4; do
+        target/release/ingot "${flags[@]}" --target "x86_64-linux-$cpu" \
+            conformance/concurrency/spawn_join.ingot -o "$work/bin/$cpu-$mode"
+    done
+    for source in conformance/concurrency/{stack_exhausted,channel_waiters,map_reduce_workers}.ingot \
+        conformance/arith/overflow_traps.ingot conformance/programs/arena_list.ingot \
+        crates/driver/tests/data/{tcp_park,tcp_connect}.ingot examples/{itee,igrep}; do
+        target/release/ingot "${flags[@]}" --target x86_64-linux-baseline \
+            "$source" -o "$work/bin/$(basename "$source" .ingot)-$mode"
+    done
+done
+
+cargo run --release --locked --offline -p ingot-driver --example linux_tests -- \
+    "$work/bin" >"$work/bin/cases"
+
 # Send source files over stdin. Keep Cargo output in the disposable Linux VM,
 # separate from the host's binaries. No host directory is mounted.
-COPYFILE_DISABLE=1 tar --no-xattrs --exclude=target -cf - \
+COPYFILE_DISABLE=1 tar --no-xattrs --exclude=target --exclude="*.ll" -cf - \
     Cargo.toml Cargo.lock crates std conformance docs/impl/diagnostics.md \
-    -C "$work" objects |
-    container run --rm -i --platform linux/amd64 --rosetta --network none \
-        --cpus 4 --memory 4G docker.io/library/rust:1.100.1-slim-bookworm sh -ec '
+    scripts/linux_runtime.sh -C "$work" objects bin |
+    "${linux[@]}" -i --cpus 4 --memory 4G "$image" sh -ec '
         mkdir /ingot
         cd /ingot
         tar -xf -
@@ -65,9 +99,11 @@ COPYFILE_DISABLE=1 tar --no-xattrs --exclude=target -cf - \
             done
         done
 
+        timeout 60 bash scripts/linux_runtime.sh
+
         export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
         cargo test --locked --offline -p ingot-targets --lib
-        cargo test --locked --offline -p ingot-codegen --lib -- c_abi:: llvm::tests
+        cargo test --locked --offline -p ingot-codegen --lib -- c_abi:: llvm::tests llvm::linux::tests
         cargo test --locked --offline -p ingot-driver --test cli --test reports \
             --test packages --test runner_self_test -- \
             the_target_selects simd_aliases_and_scalar_target_fields an_unknown_target \

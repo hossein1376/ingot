@@ -3,7 +3,7 @@
 // Each job moves from pending to a worker, then to completed and
 // finally back to the dispatcher for retirement.
 import std.sync;
-import std.sys.macos;
+import std.sys.posix;
 
 pub(pkg) const capacity: i64 = 16;
 
@@ -38,7 +38,7 @@ pub(pkg) copy struct Job {
 static cancel_key: sync.Atomic[u64] = sync.Atomic[u64].init(0);
 
 pub(pkg) fn init_cancel_key() -> bool {
-    let key = macos.os_tls_create() orelse { return false; };
+    let key = posix.os_tls_create() orelse { return false; };
     cancel_key.store(key + 1, .release);
     return true;
 }
@@ -48,7 +48,7 @@ pub(pkg) fn worker_canceled() -> ?bool {
     if key == 0 {
         return .none;
     }
-    let flag = macos.os_tls_get(key - 1) as *sync.Atomic[bool];
+    let flag = posix.os_tls_get(key - 1) as *sync.Atomic[bool];
     if flag as u64 == 0 {
         return .none;
     }
@@ -65,9 +65,9 @@ pub(pkg) fn transfer(args: *mut u8) {
         let fd = t.*.fd;
         let len = t.*.len;
         t.*.result = match t.*.operation {
-            .pread(pair) => macos.os_pread_raw(fd, pair.1, pair.0, len),
-            .read(dst) => macos.os_read_bytes(fd, @slice_from_raw(dst, len)),
-            .write(src) => macos.os_write_bytes(fd, src),
+            .pread(pair) => posix.os_pread_raw(fd, pair.1, pair.0, len),
+            .read(dst) => posix.os_read_bytes(fd, @slice_from_raw(dst, len)),
+            .write(src) => posix.os_write_bytes(fd, src),
         };
     }
 }
@@ -97,11 +97,11 @@ impl Ring {
 }
 
 struct Pool {
-    sync: macos.WorkerSync,
+    sync: posix.WorkerSync,
     handles: [capacity]*mut u8,
     workers: i64,
     // Protected by sync's mutex from here down.
-    queue: ?i32,
+    queue: ?posix.PollQueue,
     stopping: bool,
     pending: Ring,
     completed: Ring,
@@ -122,22 +122,22 @@ pub(pkg) copy enum Action {
 
 impl Service {
     // A successful post lends the arguments and result storage until collection.
-    pub(pkg) unsafe fn post(self: Service, job: Job, queue: ?i32) {
+    pub(pkg) unsafe fn post(self: Service, job: Job, queue: ?posix.PollQueue) {
         let p = self.pool;
         unsafe("the dispatcher reserved capacity and retains all job storage until collection") {
-            macos.os_workers_lock(&p.*.sync);
+            posix.os_workers_lock(&p.*.sync);
             // Try again after failed registration, a dropped trigger or
             // detachment from a broken queue. Never keep a closed fd.
             if let .none = p.*.queue {
                 if let .some(q) = queue {
-                    if macos.os_poll_jobs(q, false) {
+                    if posix.os_poll_jobs(q, false) {
                         p.*.queue = .some(q);
                     }
                 }
             }
             p.*.pending.put(job);
-            macos.os_signal_worker(&p.*.sync);
-            macos.os_workers_unlock(&p.*.sync);
+            posix.os_signal_worker(&p.*.sync);
+            posix.os_workers_unlock(&p.*.sync);
         }
     }
 
@@ -150,21 +150,21 @@ export fn ingot_rt_service_thread(data: *mut u8) -> *mut u8 {
     let p = data as *mut Pool;
     unsafe("pool storage lives through join. Claim and publish under the lock; the submitting task lent the arguments and destination until collection") {
         let sync = &p.*.sync;
-        macos.os_workers_lock(sync);
+        posix.os_workers_lock(sync);
         loop {
             while p.*.pending.count == 0 && !p.*.stopping {
-                macos.os_workers_wait(sync, false);
+                posix.os_workers_wait(sync, false);
             }
             if p.*.stopping {
-                macos.os_workers_unlock(sync);
+                posix.os_workers_unlock(sync);
                 return @wrap(u64, 0) as *mut u8;
             }
             let job = p.*.pending.take();
-            macos.os_workers_unlock(sync);
+            posix.os_workers_unlock(sync);
             // Never start a posted thunk without its binding, or let a
             // stale flag survive publication. Neither failure can retry.
             if job.cancel as u64 != 0 {
-                if !macos.os_tls_set(
+                if !posix.os_tls_set(
                     cancel_key.load(.acquire) - 1,
                     job.cancel,
                 ) {
@@ -173,21 +173,21 @@ export fn ingot_rt_service_thread(data: *mut u8) -> *mut u8 {
             }
             (job.start)(job.args);
             if job.cancel as u64 != 0 {
-                if !macos.os_tls_set(
+                if !posix.os_tls_set(
                     cancel_key.load(.acquire) - 1,
                     @wrap(u64, 0) as *mut u8,
                 ) {
                     @panic("failed to clear worker cancellation");
                 }
             }
-            macos.os_workers_lock(sync);
+            posix.os_workers_lock(sync);
             let signal = p.*.completed.count == 0;
             p.*.completed.put(job);
             // Never access the arguments again after publication. A lost hint only
             // delays discovery until the dispatcher's next bounded poll.
             if signal {
                 if let .some(q) = p.*.queue {
-                    if !macos.os_poll_jobs(q, true) {
+                    if !posix.os_poll_jobs(q, true) {
                         p.*.queue = .none;
                     }
                 }
@@ -198,15 +198,15 @@ export fn ingot_rt_service_thread(data: *mut u8) -> *mut u8 {
 
 fn stop(p: *mut Pool) {
     unsafe("initialization rolled back or every posted job retired before shutdown. Join the started prefix before freeing the pool") {
-        macos.os_workers_lock(&p.*.sync);
+        posix.os_workers_lock(&p.*.sync);
         p.*.stopping = true;
-        macos.os_workers_notify(&p.*.sync, false);
-        macos.os_workers_unlock(&p.*.sync);
+        posix.os_workers_notify(&p.*.sync, false);
+        posix.os_workers_unlock(&p.*.sync);
         for i in 0..p.*.workers {
-            macos.os_join_worker(p.*.handles[i]);
+            posix.os_join_worker(p.*.handles[i]);
         }
-        macos.os_workers_destroy(&p.*.sync);
-        macos.os_unmap(p as *mut u8, @sizeof(Pool));
+        posix.os_workers_destroy(&p.*.sync);
+        posix.os_unmap(p as *mut u8, @sizeof(Pool));
     }
 }
 
@@ -217,8 +217,8 @@ fn drive(p: *mut Pool, action: Action) -> *u8 {
         return none;
     }
     unsafe("only the dispatcher invokes this hook and the pool stays live until shutdown") {
-        macos.os_workers_lock(&p.*.sync);
-        defer { macos.os_workers_unlock(&p.*.sync); }
+        posix.os_workers_lock(&p.*.sync);
+        defer { posix.os_workers_unlock(&p.*.sync); }
         if action == .detach {
             // Exclude in-flight notifications before closing a broken queue.
             p.*.queue = .none;
@@ -235,14 +235,14 @@ pub(pkg) fn start(count: i64) -> ?Service {
     }
     // An eligible spawn may be the first submission. Keep even the
     // service's fixed storage independent of the general heap.
-    let data = macos.os_map(@sizeof(Pool));
+    let data = posix.os_map(@sizeof(Pool));
     if data as u64 == @wrap(u64, -1) {
         return .none;
     }
     let p = data as *mut Pool;
     unsafe("the private mapping is page aligned and stays live through the last helper join. Only the dispatcher uses the handles and worker count") {
         p.* = Pool.{
-            sync: macos.os_worker_sync(),
+            sync: posix.os_worker_sync(),
             handles: @zero,
             workers: 0,
             queue: .none,
@@ -250,12 +250,12 @@ pub(pkg) fn start(count: i64) -> ?Service {
             pending: @zero,
             completed: @zero,
         };
-        if !macos.os_workers_init(&p.*.sync) {
-            macos.os_unmap(data, @sizeof(Pool));
+        if !posix.os_workers_init(&p.*.sync) {
+            posix.os_unmap(data, @sizeof(Pool));
             return .none;
         }
         for i in 0..count {
-            let handle = macos.os_start_worker(
+            let handle = posix.os_start_worker(
                 ingot_rt_service_thread,
                 data,
             ) orelse {

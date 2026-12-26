@@ -312,7 +312,7 @@ import std.Env;
 import std.fmt.Formatter;
 import std.io.WriteErr;
 import std.sync.Atomic;
-import std.sys.macos.pending;
+import std.sys.posix.pending;
 
 static visits: Atomic[i64] = Atomic[i64].init(0);
 struct Chunks {}

@@ -1,6 +1,6 @@
 // TCP over IPv4. Only the runtime can grant network access.
 import std.sync.Cell;
-import std.sys.macos;
+import std.sys.posix;
 import std.sys.rt;
 
 pub copy enum NetErr {
@@ -74,7 +74,7 @@ impl Net {
         if self.loopback_only && addr.ip[0] != 127 {
             fail .denied;
         }
-        let (fd, bound) = try macos.os_tcp_listen(addr);
+        let (fd, bound) = try posix.os_tcp_listen(addr);
         return TcpListener.{ fd: fd, bound: bound, not_sync: [0]Cell[u8].{} };
     }
 
@@ -87,14 +87,14 @@ impl Net {
         if rt.task_canceled() {
             fail .canceled;
         }
-        let (fd, pending) = try macos.os_tcp_connect(addr);
-        errdefer { _ = macos.os_close(fd); }
+        let (fd, pending) = try posix.os_tcp_connect(addr);
+        errdefer { _ = posix.os_close(fd); }
         if pending {
             try rt.park_io(fd, true);
             if rt.task_canceled() {
                 fail .canceled;
             }
-            try macos.os_tcp_connect_error(fd);
+            try posix.os_tcp_connect_error(fd);
         }
         return TcpStream.{ fd: fd, not_sync: [0]Cell[u8].{} };
     }
@@ -114,7 +114,7 @@ impl TcpListener {
 
     /// Accept one connection or return .none if none is waiting.
     pub fn try_accept(self: &TcpListener) -> ?TcpStream ! NetErr {
-        let fd = try macos.os_tcp_accept(self.fd) orelse { return .none; };
+        let fd = try posix.os_tcp_accept(self.fd) orelse { return .none; };
         return .some(TcpStream.{ fd: fd, not_sync: [0]Cell[u8].{} });
     }
 
@@ -134,7 +134,7 @@ impl TcpListener {
     /// Closing consumes the listener even on failure.
     pub fn close(self: TcpListener) -> void ! NetErr {
         let TcpListener.{ fd, bound: _, not_sync: _ } = self;
-        if !macos.os_close(fd) {
+        if !posix.os_close(fd) {
             fail .failed;
         }
     }
@@ -152,7 +152,7 @@ impl TcpStream {
         if buf.len == 0 {
             return .some(0);
         }
-        return try macos.os_tcp_read(self.fd, buf);
+        return try posix.os_tcp_read(self.fd, buf);
     }
 
     /// Return .none if the write would block. Only an empty request can
@@ -161,7 +161,7 @@ impl TcpStream {
         if buf.len == 0 {
             return .some(0);
         }
-        return try macos.os_tcp_write(self.fd, buf);
+        return try posix.os_tcp_write(self.fd, buf);
     }
 
     /// Park until a read can make progress. A short read is success.
@@ -195,7 +195,7 @@ impl TcpStream {
     /// Closing consumes the stream even on failure.
     pub fn close(self: TcpStream) -> void ! NetErr {
         let TcpStream.{ fd, not_sync: _ } = self;
-        if !macos.os_close(fd) {
+        if !posix.os_close(fd) {
             fail .failed;
         }
     }

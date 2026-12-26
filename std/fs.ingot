@@ -7,13 +7,13 @@ import std.io.Reader;
 import std.io.WriteErr;
 import std.io.Writer;
 import std.mem;
-import std.sys.macos.DirStream;
-import std.sys.macos.os_close;
-import std.sys.macos.os_create;
-import std.sys.macos.os_file_size;
-import std.sys.macos.os_open;
-import std.sys.macos.os_open_node;
-import std.sys.macos.os_pread;
+import std.sys.posix.DirStream;
+import std.sys.posix.os_close;
+import std.sys.posix.os_create;
+import std.sys.posix.os_file_size;
+import std.sys.posix.os_open;
+import std.sys.posix.os_open_node;
+import std.sys.posix.os_pread;
 import std.sys.rt;
 
 pub copy enum OpenErr {
@@ -283,7 +283,7 @@ test "fs distinguishes missing, invalid and overlong byte paths" {
         .err(.invalid_path) => {}
         else => { @panic("embedded NUL"); }
     }
-    var long: [1024]u8 = @zero;
+    var long: [4096]u8 = @zero;
     for i in 0..long.len {
         long[i] = '.';
     }
@@ -428,7 +428,7 @@ test "fs validates byte paths and confines all writable opens" {
         .err(.not_found) => {}
         else => { @panic("created truncated path"); }
     }
-    let long: [1024]u8 = @zero;
+    let long: [4096]u8 = @zero;
     match fs.create_new(&long[..]) {
         .err(.too_long) => {}
         else => { @panic("overlong name"); }

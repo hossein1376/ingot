@@ -35,7 +35,7 @@ def build(tmp, instrument):
     if instrument:
         # Isolate the two probes from both the production CLI and throughput runs.
         std = Path(shutil.copytree(std, tmp / "std"))
-        os_src = std / "sys/macos.ingot"
+        os_src = std / "sys/posix.ingot"
         src = os_src.read_text()
         call = "let n = pread(fd, buf, count, offset);"
         if src.count(call) != 1:

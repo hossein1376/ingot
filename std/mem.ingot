@@ -3,15 +3,15 @@
 // `std` cannot make one (spec section 4.2).
 
 import std.sync.Cell;
-import std.sys.macos.os_commit;
-import std.sys.macos.os_decommit;
-import std.sys.macos.os_free;
-import std.sys.macos.os_malloc;
-import std.sys.macos.os_malloc_size;
-import std.sys.macos.os_memalign;
-import std.sys.macos.os_page_size;
-import std.sys.macos.os_reserve;
-import std.sys.macos.os_unmap;
+import std.sys.posix.os_commit;
+import std.sys.posix.os_decommit;
+import std.sys.posix.os_free;
+import std.sys.posix.os_malloc;
+import std.sys.posix.os_malloc_size;
+import std.sys.posix.os_memalign;
+import std.sys.posix.os_page_size;
+import std.sys.posix.os_reserve;
+import std.sys.posix.os_unmap;
 
 /// Allocation failed, or the request was invalid.
 pub copy enum AllocErr: u8 {

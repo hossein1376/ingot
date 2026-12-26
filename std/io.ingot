@@ -7,13 +7,13 @@ import std.mem.FixedBuf;
 import std.mem.Heap;
 import std.str.Str;
 import std.sync.Cell;
-import std.sys.macos.os_close;
-import std.sys.macos.os_map;
-import std.sys.macos.os_read_bytes;
-import std.sys.macos.os_regular_file;
-import std.sys.macos.os_truncate_regular;
-import std.sys.macos.os_unmap;
-import std.sys.macos.os_write_bytes;
+import std.sys.posix.os_close;
+import std.sys.posix.os_map;
+import std.sys.posix.os_read_bytes;
+import std.sys.posix.os_regular_file;
+import std.sys.posix.os_truncate_regular;
+import std.sys.posix.os_unmap;
+import std.sys.posix.os_write_bytes;
 import std.sys.rt.format_padding;
 import std.sys.rt.stream_route;
 
@@ -25,7 +25,7 @@ pub copy enum ReadErr {
 /// Identity of an open regular file. Compare only while the source
 /// remains open, since the filesystem can reuse identifiers.
 pub copy struct FileId {
-    device: u32,
+    device: u64,
     inode: u64,
 }
 

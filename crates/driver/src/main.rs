@@ -493,6 +493,7 @@ fn run(args: &[String]) -> Result<u8, String> {
             })
         }
         "test" => {
+            validate_options(args, &["--filter", "--seed"], &["--json", "--opt"])?;
             let filter = flag_value(args, "--filter")?;
             let seed =
                 match flag_value(args, "--seed")? {

@@ -3043,22 +3043,61 @@ fn unsupported_executables_refuse_builds_without_writing_artifacts() {
         "name = \"app\"\n",
         "import std.Env;\n\npub fn main(env: &Env) -> u8 {\n    return 0;\n}\n",
     );
-    for name in [
-        "x86_64-linux-baseline",
-        "x86_64-linux-znver4",
-        "x86_64-windows-znver4",
-    ] {
-        let o = ingot(&["build", "--target", name], &dir);
-        assert_eq!(o.status.code(), Some(2), "{}{}", stdout(&o), stderr(&o));
-        assert!(
-            stderr(&o).contains(&format!("not implemented: building for {name}")),
-            "{}",
-            stderr(&o)
-        );
-        assert!(
-            !dir.join("target").exists(),
-            "a refused target wrote an artifact"
-        );
+    let name = "x86_64-windows-znver4";
+    let o = ingot(&["build", "--target", name], &dir);
+    assert_eq!(o.status.code(), Some(2), "{}{}", stdout(&o), stderr(&o));
+    assert!(
+        stderr(&o).contains(&format!("not implemented: building for {name}")),
+        "{}",
+        stderr(&o)
+    );
+    assert!(
+        !dir.join("target").exists(),
+        "a refused target wrote an artifact"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn execution_commands_reject_explicit_cross_targets() {
+    let dir = scratch("host-only");
+    for command in ["run", "test", "bench"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ingot"))
+            .args([command, "--target", "x86_64-linux-baseline"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(stderr(&out).contains("--target"), "{out:?}");
+        assert!(!dir.join("target").exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn linux_elf_rejects_incomplete_link_inputs_before_writing_artifacts() {
+    let dir = package(
+        "linux-tools",
+        "name = \"app\"\n",
+        "import std.Env;\npub fn main(env: &Env) {}\n",
+    );
+    for target in ["x86_64-linux-baseline", "x86_64-linux-znver4"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ingot"))
+            .args(["build", "--target", target])
+            .arg(&dir)
+            .env("INGOT_LINUX_SYSROOT", &dir)
+            .env("INGOT_LINUX_LD", dir.join("missing-ld"))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        if ingot_codegen::llvm::find().is_err() {
+            assert!(stderr(&out).contains("LLVM 22"), "{out:?}");
+        } else {
+            for name in ["INGOT_LINUX_SYSROOT", "INGOT_LINUX_LD"] {
+                assert!(stderr(&out).contains(name), "{out:?}");
+            }
+        }
+        assert!(!dir.join("target").exists());
     }
     fs::remove_dir_all(dir).unwrap();
 }
@@ -3092,7 +3131,7 @@ fn linux_elf_objects_are_reproducible_and_have_no_process_entry() {
         assert!(ir.contains("define hidden ") && ir.contains("call void @ingot.rt.trap("));
         assert!(ir.contains("define weak void @ingot.rt.trap("));
         assert!(ir.contains("\"stack-probe-size\"=\"4096\""));
-        for absent in ["@main(", "apple-m4", "llvm.aarch64", "std.sys.macos"] {
+        for absent in ["@main(", "apple-m4", "llvm.aarch64", "std.sys.posix"] {
             assert!(!ir.contains(absent), "unexpected {absent}");
         }
         let other = dir.join("different.o");

@@ -33,7 +33,7 @@ pub(super) const STD: &[(&str, &str)] = &[
     ("str", include_str!("../../../std/str.ingot")),
     ("sync", include_str!("../../../std/sync.ingot")),
     ("sys.jobs", include_str!("../../../std/sys/jobs.ingot")),
-    ("sys.macos", include_str!("../../../std/sys/macos.ingot")),
+    ("sys.posix", include_str!("../../../std/sys/posix.ingot")),
     ("sys.rt", include_str!("../../../std/sys/rt.ingot")),
     (
         "sys.workers",

@@ -19,7 +19,9 @@ overflow trap in both build modes.
 
 Build the Rust compiler from the repository root. Native builds and tests
 on Apple M4 require the macOS Command Line Tools and Homebrew's
-`llvm@22` (`brew install llvm@22`). Checking source requires no LLVM installation.
+`llvm@22` (`brew install llvm@22`). Linux builds need `clang-22`, glibc
+development files, GCC runtime libraries and an ELF linker.
+Checking source requires no LLVM installation.
 
 ```sh
 cargo build --release --locked --bin ingot
@@ -98,12 +100,18 @@ printf 'pear\nkiwi\n' | target/number
 | Target profile | Available commands |
 |---|---|
 | `aarch64-macos-m4` | Check, build, run, test, benchmark and inspect assembly |
-| `x86_64-linux-baseline` | Check and emit ELF objects, 128-bit SIMD (SSE2) |
-| `x86_64-linux-znver4` | Check and emit ELF objects for Zen 4 |
+| `x86_64-linux-baseline` | Check, build ELF executables and objects, run and test on x86-64 Linux (SSE2) |
+| `x86_64-linux-znver4` | Check and build ELF executables and objects for Zen 4 |
 | `x86_64-windows-znver4` | Check only |
 
-On x86-64 Linux the default profile is the baseline. With LLVM 22 installed,
-you can emit a [System V AMD64](docs/impl/pipeline.md#system-v-amd64-c-abi)
+On x86-64 Linux the default profile is the baseline. To build from macOS,
+configure a [Linux sysroot and linker](COMPILER.md#local-linux-tests).
+
+```sh
+target/release/ingot build --target x86_64-linux-baseline examples/itee -o target/itee
+```
+
+With LLVM 22 installed, you can also emit a [System V AMD64](docs/impl/pipeline.md#system-v-amd64-c-abi)
 object on Linux or macOS without a Linux SDK.
 
 ```sh
@@ -113,8 +121,7 @@ target/release/ingot build --emit=obj --target x86_64-linux-baseline \
 
 This example needs the [C test driver](crates/driver/tests/ir/sysv.c) and
 its companion objects to run. The [local Linux tests](COMPILER.md#local-linux-tests)
-build and link them on Apple silicon. Standalone Linux executables and
-programs that use the system runtime are still in development.
+exercise both C interop and standalone programs on Apple silicon.
 
 See the [target model](docs/04-hardware.md#24-targets) for CPU features and
 layout guarantees. The [specification](docs/README.md) also describes

@@ -103,19 +103,19 @@ pub(pkg) fn count_probe() { _ = probes.add(1, .relaxed); }
 pub(pkg) fn count_alloc() { _ = allocations.add(1, .relaxed); }
 """
     patch(
-        "sys/macos.ingot", exit_fn,
+        "sys/posix.ingot", exit_fn,
         counters + exit_fn + '\n@debug("probes={} allocations={}\\n", '
         'probes.load(.relaxed), allocations.load(.relaxed));',
         "import std.sync.Atomic;\n",
     )
     # Count every slot inspected, including vacancies and rehash placement.
     visit = "let index = slots[slot];"
-    patch("map.ingot", visit, "count_probe();\n" + visit, "import std.sys.macos.count_probe;\n")
+    patch("map.ingot", visit, "count_probe();\n" + visit, "import std.sys.posix.count_probe;\n")
     place = "while slots[slot] >= 0 {"
     patch("map.ingot", place, "count_probe();\n" + place + "\ncount_probe();")
     # Nonzero Heap.alloc requests only. An in-place resize does not count.
     alloc = "if align <= 16 {"
-    patch("mem.ingot", alloc, "count_alloc();\n" + alloc, "import std.sys.macos.count_alloc;\n")
+    patch("mem.ingot", alloc, "count_alloc();\n" + alloc, "import std.sys.posix.count_alloc;\n")
     return std
 
 

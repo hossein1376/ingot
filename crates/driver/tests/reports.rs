@@ -458,8 +458,9 @@ fn targets_reports_the_same_host_that_check_selects() {
         let linux = name.starts_with("x86_64-linux-");
         assert_eq!(object, linux && ingot_codegen::llvm::find().is_ok());
         if linux {
-            assert!(!build);
-            assert!(missing.iter().any(|s| s.contains("Linux runtime")));
+            let (_, requirements) = ingot_codegen::llvm::availability(&name, object);
+            assert_eq!(missing, requirements);
+            assert!(!build || object);
             assert_eq!(missing.iter().any(|s| s.contains("LLVM 22")), !object);
         } else if name != "aarch64-macos-m4" {
             assert!(!build);
@@ -468,7 +469,7 @@ fn targets_reports_the_same_host_that_check_selects() {
             assert_eq!(missing, ["the macOS arm64 host toolchain"]);
         }
         assert_eq!(build, missing.is_empty());
-        if expected != Some(name.as_str()) {
+        if !linux && expected != Some(name.as_str()) {
             assert!(!build, "unexpected native support for {name}");
         }
     }

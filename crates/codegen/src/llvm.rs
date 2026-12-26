@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod darwin;
+mod linux;
 
 /// The candidate paths of the pinned `clang`, in order. Apple's `/usr/bin/clang`
 /// reads a different textual IR and is never one of them.
@@ -89,7 +90,7 @@ impl From<std::io::Error> for LinkError {
     }
 }
 
-/// An implemented native backend, including its supported ABI, object
+/// An implemented native backend, including its supported ABI and object
 /// pipeline. An additional backend needs its own match
 /// arms for toolchain requirements and link/debug publication.
 #[derive(Clone, Copy)]
@@ -128,6 +129,7 @@ impl NativeTarget {
     pub(super) fn resolve(name: &str) -> Option<Self> {
         match Self::implemented(name)? {
             backend @ Self::DarwinArm64(t) if t.platform == HOST?.platform => Some(backend),
+            backend @ Self::LinuxAmd64(_) => Some(backend),
             _ => None,
         }
     }
@@ -160,13 +162,7 @@ pub fn availability(name: &str, has_llvm: bool) -> (bool, Vec<String>) {
     match NativeTarget::implemented(name) {
         None => (false, vec!["code generation for this target".into()]),
         Some(NativeTarget::DarwinArm64(t)) => (false, darwin::missing_requirements(t, has_llvm)),
-        Some(NativeTarget::LinuxAmd64(_)) => {
-            let mut missing = vec!["Linux runtime and executable linking".into()];
-            if !has_llvm {
-                missing.push("the pinned LLVM 22 clang".into());
-            }
-            (has_llvm, missing)
-        }
+        Some(NativeTarget::LinuxAmd64(_)) => (has_llvm, linux::missing_requirements(has_llvm)),
     }
 }
 
@@ -304,6 +300,7 @@ pub(super) fn emit_object(
 ) -> Result<(), LinkError> {
     let parent = artifact_parent(output);
     let clang = find().map_err(LinkError::Toolchain)?;
+    std::fs::create_dir_all(parent)?;
     let work = Work::new(parent)?;
     work.compile(&clang, ir, fast, target, false)?;
     let lock = std::fs::File::open(parent)?;
@@ -341,16 +338,25 @@ pub(super) fn link_module(
         .file_name()
         .ok_or_else(|| LinkError::Link("missing executable name".into()))?;
     let clang = find().map_err(LinkError::Toolchain)?;
+    // Check the cross toolchain before creating the output directory.
+    enum LinkPlan {
+        Darwin,
+        Linux(linux::Toolchain),
+    }
+    let plan = match target {
+        NativeTarget::DarwinArm64(_) => LinkPlan::Darwin,
+        NativeTarget::LinuxAmd64(_) => LinkPlan::Linux(linux::prepare(&inputs)?),
+    };
+    fs::create_dir_all(parent)?;
     let work = Work::new(parent)?;
     work.compile(&clang, ir, fast, target, false)?;
     fs::create_dir(work.0.join("bin"))?;
     let result = Path::new("bin").join(name);
-    let debug = match target {
-        NativeTarget::DarwinArm64(_) => darwin::link(&clang, &work, target, &result, inputs)?,
-        NativeTarget::LinuxAmd64(_) => {
-            return Err(LinkError::Toolchain(
-                "Linux executable linking is not implemented".into(),
-            ));
+    let debug = match plan {
+        LinkPlan::Darwin => darwin::link(&clang, &work, target, &result, inputs)?,
+        LinkPlan::Linux(tools) => {
+            linux::link(tools, &clang, &work, target, &result, inputs)?;
+            None
         }
     };
 
@@ -405,7 +411,8 @@ mod tests {
                 let triple = format!("--target={}", t.platform.triple);
                 assert!(command.get_args().eq([triple.as_str(), march]));
             }
-            let executable = t.platform.abi == Abi::AppleArm64 && HOST == Some(t);
+            let executable = t.platform.abi == Abi::SystemVAMD64
+                || (t.platform.abi == Abi::AppleArm64 && HOST == Some(t));
             assert_eq!(NativeTarget::resolve(t.name).is_some(), executable);
             if !executable {
                 // Even the standalone IR linker must refuse these targets

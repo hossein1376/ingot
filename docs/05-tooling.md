@@ -168,8 +168,9 @@ libs = ["vulkan-1"]
   and require a configured reservation of at least 256 KiB.
   The executable or test package supplies the setting for the whole program.
   The default is `"1MiB"`. Use decimal digits followed immediately by
-  `B`, `KiB`, `MiB` or `GiB`. The current M4 runtime requires a positive
-  multiple of 16 KiB below 2^62 bytes. Invalid settings give E1701.
+  `B`, `KiB`, `MiB` or `GiB`. The manifest requires a positive
+  multiple of 16 KiB below 2^62 bytes, valid on both macOS and Linux.
+  Invalid settings give E1701.
   The runtime reserves one extra guard page. See [task stacks](std/sched.md#task-stacks).
 * A build is deterministic: the same sources, compiler and target give the same bytes.
 * `--target NAME` selects one of the listed targets and defaults to the host.
@@ -506,7 +507,7 @@ Only the shape is specified here. Each module gets its own document as it is des
 | `std.exec`, `std.gpu` | executors, `Device`, `Queue`, `Buffer`, `Grid` |
 | `std.linalg` | dense vectors and matrices, `matmul` with target-specific implementations (such as SME and AVX-512) |
 | `std.math`, `std.hash`, `std.rand`, `std.sort` | correctly rounded elementary functions with the same results on every target; hashing; PRNGs; sorting |
-| `std.sys` | the `unsafe` OS layer everything above is built on, one implementation per operating system (`std.sys.macos`, `std.sys.linux`, `std.sys.windows`) behind a common internal interface. Its items are `pub(pkg)`, so programs cannot import it and `ingot api std` does not print it |
+| `std.sys` | the `unsafe` OS layer everything above is built on, with a shared [POSIX implementation](../std/sys/posix.ingot) for macOS and Linux. Its items are `pub(pkg)`, so programs cannot import it and `ingot api std` does not print it |
 | `arch.aarch64`, `arch.x86_64` | per-instruction intrinsics |
 
 **Standard input.** `env.stdin` is a shared borrow of a `std.io.Reader`.

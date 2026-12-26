@@ -106,7 +106,7 @@ source or a measurement on the machine before the value is frozen.
 
 **Linux on x86-64**
 
-* io_uring as the event interface, and which kernel version the runtime requires.
+* Minimum kernel and glibc versions for the [epoll and eventfd runtime](std/sched.md#tcp-readiness).
 * System V AMD64 calling convention details for variadic calls and struct
   classification.
 * Transparent and explicit 2 MiB huge pages.

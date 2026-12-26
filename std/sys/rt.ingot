@@ -24,27 +24,29 @@ import std.rand.Rand;
 import std.str.Str;
 import std.sync.Atomic;
 import std.sys.jobs;
-import std.sys.macos.os_bench_counts;
-import std.sys.macos.os_close;
-import std.sys.macos.os_exit;
-import std.sys.macos.os_ignore_sigpipe;
-import std.sys.macos.os_install_stack_guard;
-import std.sys.macos.os_io_workers;
-import std.sys.macos.os_main_thread;
-import std.sys.macos.os_map;
-import std.sys.macos.os_monotonic_ns;
-import std.sys.macos.os_open;
-import std.sys.macos.os_poll_change;
-import std.sys.macos.os_poll_open;
-import std.sys.macos.os_poll_wait;
-import std.sys.macos.os_select_seed;
-import std.sys.macos.os_set_active_stack;
-import std.sys.macos.os_sleep_ns;
-import std.sys.macos.os_task_workers;
-import std.sys.macos.os_tls_create;
-import std.sys.macos.os_tls_get;
-import std.sys.macos.os_tls_set;
-import std.sys.macos.os_write;
+import std.sys.posix.PollQueue;
+import std.sys.posix.os_bench_counts;
+import std.sys.posix.os_close;
+import std.sys.posix.os_exit;
+import std.sys.posix.os_ignore_sigpipe;
+import std.sys.posix.os_install_stack_guard;
+import std.sys.posix.os_io_workers;
+import std.sys.posix.os_main_thread;
+import std.sys.posix.os_map;
+import std.sys.posix.os_monotonic_ns;
+import std.sys.posix.os_open;
+import std.sys.posix.os_poll_change;
+import std.sys.posix.os_poll_close;
+import std.sys.posix.os_poll_open;
+import std.sys.posix.os_poll_wait;
+import std.sys.posix.os_select_seed;
+import std.sys.posix.os_set_active_stack;
+import std.sys.posix.os_sleep_ns;
+import std.sys.posix.os_task_workers;
+import std.sys.posix.os_tls_create;
+import std.sys.posix.os_tls_get;
+import std.sys.posix.os_tls_set;
+import std.sys.posix.os_write;
 import std.sys.workers;
 import std.task.Wait;
 import std.task.WaitCx;
@@ -586,7 +588,7 @@ struct Sched {
     /// Minimum deadline among parked selects. Recomputed on removal.
     earliest: ?i64,
     /// Lazily opened on the first blocking socket or worker submission.
-    poll_queue: ?i32,
+    poll_queue: ?PollQueue,
     io_waiting: i64,
     last_token: u64,
     stream: ?StreamRoute,
@@ -770,7 +772,7 @@ pub(pkg) fn start_tasks(
     // The guard and LLVM's probe stride must agree with this machine.
     // Validate here too before using the value supplied by generated code.
     let page = Vm.init().page_size();
-    if page != 16384
+    if page != @target.page_size
         || stack_size <= 0
         || stack_size > (1 << 62) - page
         || stack_size % page != 0
@@ -806,7 +808,7 @@ pub(pkg) fn start_tasks(
         _ = service.handle(.shutdown);
     }
     if let .some(q) = state.poll_queue {
-        _ = os_close(q);
+        _ = os_poll_close(q);
     }
     os_exit(status);
 }
@@ -1541,7 +1543,7 @@ fn fail_io(s: *mut Sched) {
             _ = service.handle(.detach);
         }
         s.*.poll_queue = .none;
-        _ = os_close(queue);
+        _ = os_poll_close(queue);
         wake(.io_failed, null_bytes() as *u8);
     }
 }
@@ -1620,7 +1622,7 @@ fn schedule(task: *mut TaskRecord) {
                     }
                 }
                 // User events are hints. Even with a lost notification or
-                // broken kqueue, rescan durable completions within 50 ms.
+                // broken event queue, rescan durable completions within 50 ms.
                 let pending = s.*.posted != 0 || s.*.computing != 0;
                 if pending && (delay < 0 || delay > 50000000) {
                     delay = 50000000;
