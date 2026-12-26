@@ -746,6 +746,15 @@ run. The [scheduler](docs/std/sched.md#timers) distinguishes a real
 deadline from a deadlock. Tests control time explicitly, including when
 several timers compete in a `select`.
 
+## `ifollow` phase 3. Selectable receives
+
+[`Chan.recv`](docs/std/sched.md#selecting-on-channels) competes with
+other receives and timers. One parked task has one registration for
+the entire round. The [ownership test](conformance/concurrency/select_channel.ingot)
+checks duplicate arms, competing queues and cancellation after a wake.
+The [Rocq model](proofs/core/ChannelSelect.v) covers the first winning
+poll, conservation across retries and removal of stale registrations.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
@@ -800,7 +809,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 | Area | What remains |
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
-| Runtime (R3–R4) | Add stack configuration, T11, selectable channels and seeded task scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
+| Runtime (R3–R4) | Add stack configuration, T11 and seeded task scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
 | Library (R5) | Finish §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 

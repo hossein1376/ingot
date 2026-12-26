@@ -255,8 +255,9 @@ the oldest value or, when empty, returns `.none` if open and fails with
 parks while empty and fails with `.closed` once a closed channel has drained.
 Both check cancellation before each attempt, including after a wake.
 Cancellation returns `.canceled(v)` or `.canceled` without changing the
-queue. Direct calls work on the [single-worker scheduler](std/sched.md).
-Runtime support for `select` remains open.
+queue. The [single-worker scheduler](std/sched.md#selecting-on-channels)
+supports direct calls and `select` over receives and timers. `Task.wait`
+and `Scope.canceled` below remain planned.
 
 **Waiting on several things.** A function declared `waitable fn` is an operation the
 scheduler can wait for without committing to it. `select` waits for the first of several:

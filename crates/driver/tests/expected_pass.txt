@@ -135,6 +135,8 @@ concurrency/raw_pointer_to_view_is_owned.ingot
 concurrency/scope_handle_escapes.ingot
 concurrency/scope_name_escapes.ingot
 concurrency/scope_stored_escapes.ingot
+concurrency/select_borrow.ingot
+concurrency/select_channel.ingot
 concurrency/select_not_waitable.ingot
 concurrency/select_ready.ingot
 concurrency/select_try.ingot

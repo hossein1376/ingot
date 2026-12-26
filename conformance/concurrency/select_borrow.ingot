@@ -1,0 +1,26 @@
+//! expect: reject
+//! section: 13, 21
+
+import std.mem.Heap;
+import std.sync.Chan;
+import std.time.Clock;
+
+type Queue = Chan[i64, Heap];
+
+fn consume(q: Queue) -> i64 {
+    q.deinit();
+    return 0;
+}
+
+fn invalid(q: Queue, clock: &Clock) {
+    // The first operation borrows q through polling, including while
+    // the later arm's arguments are evaluated.
+    select {
+        r = q.recv() => {
+            _ = r catch _ => { return; };
+        }
+        r = clock.after_ms(consume(q)) => { //~ E1104
+            _ = r catch _ => { return; };
+        }
+    }
+}

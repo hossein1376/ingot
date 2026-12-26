@@ -25,7 +25,7 @@ a finished stack. `par for` and `map_reduce` still run inline.
   queue in arrival order. A woken root resumes when the current child
   yields the worker. Each waiter rechecks its condition. A channel slot
   can be claimed by another task before the waiter runs.
-* Scope cancellation wakes channel waiters in that scope and its descendants.
+* Scope cancellation wakes channel and `select` waiters in that scope and its descendants.
   Joins, mutexes and scope waits ignore cancellation. A scope waits for
   its active count to reach zero before reclaiming unjoined results, since
   a sibling may hold the handle.
@@ -34,7 +34,7 @@ a finished stack. `par for` and `map_reduce` still run inline.
   I/O, which can block the entire worker.
 
 The guard page does not yet translate faults into T11. Package stack size
-overrides, selectable channels, seeded task scheduling and
+overrides, seeded task scheduling and
 parallel workers remain open.
 
 ## Native selection
@@ -78,6 +78,25 @@ advances it. A test with every task waiting and no task left to step
 time reaches T13. The [driver tests](../../crates/driver/tests/test_cmd.rs)
 exercise both that case and repeated selection with a separate stepping task.
 
+## Selecting on channels
+
+A [`Chan.recv`](sync.md#6-chant-a) poll checks cancellation before
+trying the FIFO. A miss records the channel key in the arm descriptor.
+The dispatcher sees the keys and minimum deadline only if every poll
+misses and there is no `else`. The parked task has one entry on the
+wait queue even if [two arms name the same channel](../../conformance/concurrency/select_channel.ingot).
+
+Sending, closing, cancellation or timer expiry can wake the task. The
+dispatcher removes the whole entry before retrying. A wake reserves
+no value. If a competing task emptied the queue, the next round can
+park again with a fresh set of registrations. A closed queue delivers
+its buffered items before reporting `.closed`.
+
+The [Rocq model](../../proofs/core/channel.md) covers receive and timer
+rounds, ownership conservation and registration cleanup. It assumes one
+worker and nonblocking polls. It does not verify generated code or the
+stack switch.
+
 ## Three stages
 
 Each stage runs real programs, so each is a step that ends with tests passing (COMPILER.md
@@ -97,8 +116,8 @@ steps R2, R3 and R4).
    thread-local slot from the start, so stages 2 and 3 change no caller.
 2. **Parking** (R3). The single-worker implementation above covers stacks,
    the switch, blocking channels, wait queues, `select`, timers,
-   the test clock and T13. Channel registrations and T11 (stack
-   exhaustion) remain open. The full **`--seed N`** design runs this stage with
+   selectable receives, the test clock and T13. T11 (stack
+   exhaustion) remains open. The full **`--seed N`** design runs this stage with
    every choice taken from a documented generator: which record runs at a spawn and at
    a park, and the order `select` polls its arms. New tests: a channel between two
    tasks, a `select` with a timer on the test clock, a deadlock trap, a

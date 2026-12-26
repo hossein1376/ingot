@@ -1014,3 +1014,26 @@ Check MapUpdate.remove_owners.
 Print Assumptions MapUpdate.remove_owners.
 Check MapUpdate.replace_owners.
 Print Assumptions MapUpdate.replace_owners.
+
+(* Single-worker selection over channel receives and timers. *)
+Require ChannelSelect.
+Check ChannelSelect.round_exact.
+Print Assumptions ChannelSelect.round_exact.
+Check ChannelSelect.winner_once.
+Print Assumptions ChannelSelect.winner_once.
+Check ChannelSelect.round_effect.
+Print Assumptions ChannelSelect.round_effect.
+Check ChannelSelect.select_conservation.
+Print Assumptions ChannelSelect.select_conservation.
+Check ChannelSelect.owners.
+Print Assumptions ChannelSelect.owners.
+Check ChannelSelect.waiting_exact.
+Print Assumptions ChannelSelect.waiting_exact.
+Check ChannelSelect.alarm_exact.
+Print Assumptions ChannelSelect.alarm_exact.
+Check ChannelSelect.completed_clean.
+Print Assumptions ChannelSelect.completed_clean.
+Check ChannelSelect.wake_once.
+Print Assumptions ChannelSelect.wake_once.
+Check ChannelSelect.retry_clean.
+Print Assumptions ChannelSelect.retry_clean.

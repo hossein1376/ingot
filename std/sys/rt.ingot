@@ -548,13 +548,20 @@ fn deadlock(waiting: i64) -> never {
                 print_i64(child);
             }
             match at.*.event {
-                .readable => { write_bytes(": channel receive\n"); }
                 .writable => { write_bytes(": channel send\n"); }
                 .joined => { write_bytes(": join\n"); }
                 .unlocked => { write_bytes(": mutex lock\n"); }
                 .scope_done => { write_bytes(": scope wait\n"); }
-                .select_wait => { write_bytes(": select\n"); }
-                .cancel => { @unreachable(); }
+                .select_wait => {
+                    let set = at.*.key as *WaitSet;
+                    if set.*.arms.len == 1
+                        && set.*.arms[0].channel as u64 != 0 {
+                        write_bytes(": channel receive\n");
+                    } else {
+                        write_bytes(": select\n");
+                    }
+                }
+                .readable | .cancel => { @unreachable(); }
             }
             at = at.*.queued;
         }
@@ -1011,9 +1018,9 @@ pub(pkg) fn step_time(ns: i64) {
     }
 }
 
-fn include_deadline(s: *mut Sched, cx: *u8) {
-    unsafe("s is the dispatcher, cx is the parked select's live WaitCx, frozen until that task resumes") {
-        if let .some(deadline) = (cx as *WaitCx).*.deadline_ns() {
+fn include_deadline(s: *mut Sched, key: *u8) {
+    unsafe("s is the dispatcher, key is the parked select's live WaitSet, frozen until that task resumes") {
+        if let .some(deadline) = (key as *WaitSet).*.deadline {
             if let .some(previous) = s.*.earliest {
                 if previous <= deadline {
                     return;
@@ -1090,14 +1097,9 @@ fn wake(event: Event, key: *u8) {
             let task = s.*.waiting.pop();
             let on = task.*.event;
             let ready = if event == .cancel {
-                (on == .readable
-                    || on == .writable
-                    || on == .select_wait) && canceled(task)
+                (on == .writable || on == .select_wait) && canceled(task)
             } else if on == .select_wait {
-                match (task.*.key as *WaitCx).*.deadline_ns() {
-                    .some(deadline) => event == .select_wait && deadline <= now,
-                    .none => false,
-                }
+                (task.*.key as *WaitSet).*.matches(event, key, now)
             } else {
                 on == event && task.*.key == key
             };
@@ -1106,7 +1108,12 @@ fn wake(event: Event, key: *u8) {
                 if on == .select_wait {
                     include_deadline(s, task.*.key);
                 }
-            } else if is_null(task.*.home) {
+                continue;
+            }
+            // Removing the task retires all channels and its deadline
+            // together, including repeated arms on the same channel.
+            task.*.key = null_bytes() as *u8;
+            if is_null(task.*.home) {
                 // The root is already on the dispatcher stack.
                 task.*.state = task_running;
             } else {
@@ -1117,8 +1124,8 @@ fn wake(event: Event, key: *u8) {
     }
 }
 
-pub(pkg) fn park_channel(key: *u8, sending: bool) {
-    park(if sending { .writable } else { .readable }, key);
+pub(pkg) fn park_channel(key: *u8) {
+    park(.writable, key);
 }
 
 pub(pkg) fn wake_channel(key: *u8, sending: bool) {
@@ -1594,6 +1601,30 @@ copy struct SelectArm {
     poll: fn(*mut u8, &mut WaitCx, *mut u8) -> bool,
     result: *mut u8,
     index: i64,
+    // Address identity only. Never dereferenced. Null for non-receives.
+    channel: *u8,
+}
+
+struct WaitSet {
+    arms: []SelectArm,
+    deadline: ?i64,
+}
+
+impl WaitSet {
+    fn matches(self: &WaitSet, event: Event, key: *u8, now: i64) -> bool {
+        if event == .readable {
+            for arm in self.arms {
+                if arm.channel == key {
+                    return true;
+                }
+            }
+        } else if event == .select_wait {
+            if let .some(deadline) = self.deadline {
+                return deadline <= now;
+            }
+        }
+        return false;
+    }
 }
 
 fn poll_arm[W: Wait](
@@ -1628,12 +1659,15 @@ fn run_select(arms: []mut SelectArm, has_else: bool) -> i64 {
             if poll(arm.op, &mut cx, arm.result) {
                 return arm.index;
             }
+            arms[n].channel = cx.take_channel();
         }
         if has_else {
             return -1;
         }
-        // The stack stays live while parked. Only the waiting queue can
-        // read this context, and removal retires the entire round.
-        park(.select_wait, &cx as *WaitCx as *u8);
+        // No peer can run between a nonblocking poll and park on this
+        // worker. All channel keys have been refreshed this round. The
+        // stack and its operation borrows stay live until removal.
+        let set = WaitSet.{ arms: arms.shared(), deadline: cx.deadline_ns() };
+        park(.select_wait, &set as *WaitSet as *u8);
     }
 }

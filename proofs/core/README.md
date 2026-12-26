@@ -34,6 +34,8 @@ The [map proof](map.md) checks scalar probing, rehashing, borrowed
 queries and ownership across reserve, insert, remove and replace.
 The [channel proof](channel.md) checks ownership and FIFO order across
 sends, retries, cancellation, receives, close and final cleanup.
+The [selection proof](channel.md#selecting-receives-and-timers) checks
+the first completing arm and retirement of the whole wait set.
 The [list borrowing proof](list-borrowing.md) shows how `get`, `get_mut`,
 `items` and `items_mut` exclude conflicting access and keep their
 projections valid until release.

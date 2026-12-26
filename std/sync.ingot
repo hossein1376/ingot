@@ -6,6 +6,9 @@ import std.mem.Allocator;
 import std.mem.FixedBuf;
 import std.mem.Heap;
 import std.sys.rt;
+import std.task.Wait;
+import std.task.WaitCx;
+import std.time.Duration;
 
 /// The cell of section 13.6: the one language item whose contents may be written
 /// through a shared borrow, in `unsafe` (section 15).
@@ -316,6 +319,30 @@ pub linear struct Chan[T: Owned, A: Allocator] {
     ring: Mutex[Ring],
 }
 
+// A preparation borrows the queue; only a successful poll moves an
+// element. An unsuccessful poll leaves no guard or element behind.
+struct Receive[T: Owned, A: Allocator] {
+    queue: &Chan[T, A],
+}
+
+impl[T: Owned, A: Allocator] Wait for Receive[T, A] {
+    type Output = Result[T, RecvErr];
+
+    fn poll(self: &mut Receive[T, A], cx: &mut WaitCx) -> ?Result[T, RecvErr] {
+        if cx.canceled() {
+            return .some(.err(.canceled));
+        }
+        match self.queue.try_recv() {
+            .ok(.some(value)) => { return .some(.ok(value)); }
+            .err(.closed) => { return .some(.err(.closed)); }
+            .ok(.none) => {
+                cx.on_receive(self.queue as *Chan[T, A] as *u8);
+                return .none;
+            }
+        }
+    }
+}
+
 impl[T: Owned, A: Allocator] Chan[T, A] {
     /// Allocate a fixed number of slots. Capacity must be positive.
     pub fn init(a: A, capacity: i64) -> Chan[T, A] ! ChanErr {
@@ -348,7 +375,7 @@ impl[T: Owned, A: Allocator] Chan[T, A] {
                 .err(.closed(v)) => { fail .closed(v); }
                 .err(.full(v)) => {
                     pending = v;
-                    rt.park_channel(self as *Chan[T, A] as *u8, true);
+                    rt.park_channel(self as *Chan[T, A] as *u8);
                 }
             }
         }
@@ -356,19 +383,8 @@ impl[T: Owned, A: Allocator] Chan[T, A] {
 
     /// Wait for a value, closure of the drained queue or cancellation.
     /// Parking retains the shared channel borrow but no lock.
-    pub fn recv(self: &Chan[T, A]) -> T ! RecvErr {
-        loop {
-            if rt.task_canceled() {
-                fail .canceled;
-            }
-            match self.try_recv() {
-                .ok(.some(v)) => { return v; }
-                .ok(.none) => {
-                    rt.park_channel(self as *Chan[T, A] as *u8, false);
-                }
-                .err(.closed) => { fail .closed; }
-            }
-        }
+    pub waitable fn recv(self: &Chan[T, A]) -> T ! RecvErr from self {
+        return Receive[T, A].{ queue: self };
     }
 
     /// Enqueue immediately or return the original value. Closed takes
@@ -939,4 +955,104 @@ test "parking on a mutex lets the holder run after a channel wake" {
         spawn signal(&q) in s;
     }
     @assert(m.into_inner() == 42);
+}
+
+test "Chan select on a borrowed allocator moves one linear item per round" {
+    var storage: [32]u8 = @zero;
+    let pool = FixedBuf.init(&mut storage[..]);
+    let q = try Chan[Ticket, &FixedBuf].init(&pool, 2);
+    defer {
+        q.deinit_with(fn [](ticket: Ticket) { _ = redeem(ticket); });
+    }
+    for id in 1..3 {
+        match q.try_send(Ticket.{ id: id }) {
+            .ok(_) => {}
+            else => { @panic("expected room"); }
+        }
+    }
+    q.close();
+    for id in 1..3 {
+        select {
+            a = try q.recv() => { @assert(redeem(a) == id); }
+            b = try q.recv() => { @assert(redeem(b) == id); }
+            else => { @panic("missing ticket"); }
+        }
+    }
+    match q.recv() {
+        .err(.closed) => {}
+        else => { @panic("expected drained"); }
+    }
+}
+
+test "Chan select retires the losing channels or manual deadline each round" {
+    let t = @test_env();
+    let a = try Inbox.init(t.env.heap, 1);
+    defer { a.deinit(); }
+    let b = try Inbox.init(t.env.heap, 1);
+    defer { b.deinit(); }
+    let start = t.env.clock.monotonic();
+    for _ in 0..8 {
+        scope s {
+            spawn t.clock.step(Duration.from_nanos(1000000)) in s;
+            select {
+                _ = try a.recv() => { @panic("unexpected item"); }
+                _ = try b.recv() => { @panic("unexpected item"); }
+                _ = try t.env.clock.after_ms(1) => {}
+            }
+        }
+        scope s {
+            spawn signal(&b) in s;
+            select {
+                _ = try a.recv() => { @panic("wrong channel"); }
+                x = try b.recv() => { @assert(x == 41); }
+                _ = try t.env.clock.after_ms(1) => { @panic("stale timer"); }
+            }
+        }
+    }
+    @assert(t.env.clock.monotonic().duration_since(start).as_millis() == 8);
+}
+
+fn competing(a: &Inbox, b: &Inbox) -> i64 {
+    select {
+        value = a.recv() => {
+            return value catch _ => { @panic("closed early"); };
+        }
+        value = b.recv() => {
+            return value catch _ => { @panic("wrong wake"); };
+        }
+    }
+}
+
+fn send_pair(q: &Inbox) {
+    for i in 1..3 {
+        q.send(i) catch _ => { @panic("send"); };
+    }
+}
+
+test "Chan select competitors retry and a close wakes the whole wait set" {
+    let heap = @test_env().env.heap;
+    let a = try Inbox.init(heap, 1);
+    defer { a.deinit(); }
+    let b = try Inbox.init(heap, 1);
+    defer { b.deinit(); }
+    scope s {
+        let x = spawn competing(&a, &b) in s;
+        let y = spawn competing(&a, &b) in s;
+        // Both wake for the first item. One must re-register and wait
+        // for the second, which cannot be sent until the first is taken.
+        spawn send_pair(&a) in s;
+        @assert(x.join() + y.join() == 3);
+    }
+    scope s {
+        spawn b.close() in s;
+        select {
+            _ = try a.recv() => { @panic("spurious item"); }
+            r = b.recv() => {
+                match r {
+                    .err(.closed) => {}
+                    else => { @panic("missing close"); }
+                }
+            }
+        }
+    }
 }

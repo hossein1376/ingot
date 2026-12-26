@@ -1,0 +1,125 @@
+//! expect: run
+//! section: 10, 18, 21, 22
+
+import std.Env;
+import std.mem.AllocErr;
+import std.mem.Box;
+import std.mem.Heap;
+import std.sync.Chan;
+import std.sync.ChanErr;
+import std.sync.RecvErr;
+import std.task.Scope;
+import std.time.Clock;
+
+type Item = Box[i64, Heap];
+type Queue = Chan[Item, Heap];
+enum Failure {
+    alloc: from AllocErr,
+    channel: from ChanErr,
+}
+
+fn release(item: Item) {
+    item.deinit();
+}
+
+fn give(q: &Queue, item: Item) {
+    q.send(item) catch e => {
+        match e {
+            .closed(v) => { v.deinit(); }
+            .canceled(v) => { v.deinit(); }
+        }
+        @panic("unexpected send failure");
+    };
+}
+
+fn give_then_cancel(q: &Queue, item: Item, s: &Scope) {
+    give(q, item);
+    s.cancel();
+}
+
+fn choose(a: &Queue, b: &Queue, clock: &Clock) -> i64 {
+    select {
+        r = a.recv() => {
+            let x = r catch _ => { @panic("first queue"); };
+            return x.into_inner();
+        }
+        r = b.recv() => {
+            let x = r catch _ => { @panic("second queue"); };
+            return x.into_inner();
+        }
+        timer = clock.after_ms(60000) => {
+            _ = timer catch _ => { @panic("canceled timer"); };
+            @panic("timeout");
+        }
+    }
+}
+
+pub fn main(env: &Env) -> void ! Failure {
+    let a = try Queue.init(env.heap, 1);
+    defer { a.deinit_with(release); }
+    let b = try Queue.init(env.heap, 1);
+    defer { b.deinit_with(release); }
+    select {
+        r = a.recv() => {
+            let x = r catch _ => { @panic("closed"); };
+            x.deinit();
+            @panic("empty receive");
+        }
+        else => {}
+    }
+    for i in 0..32 {
+        give(&a, try Item.init(env.heap, i));
+        give(&b, try Item.init(env.heap, i + 100));
+        let first = choose(&a, &b, env.clock);
+        @assert(a.len() + b.len() == 1);
+        let second = choose(&a, &b, env.clock);
+        @assert(first + second == 2 * i + 100);
+        @assert(a.len() + b.len() == 0);
+        // Multiple registrations for one queue. The winner receives
+        // exactly once even when the same task stack is reused.
+        let v = try Item.init(env.heap, i);
+        scope s {
+            spawn give(&b, v) in s;
+            @assert(choose(&b, &b, env.clock) == i);
+        }
+    }
+
+    // Cancellation after an item is made ready must leave it in the queue.
+    let item = try Item.init(env.heap, 300);
+    let address = item.get() as *i64;
+    scope s {
+        spawn give_then_cancel(&b, item, s) in s;
+        select {
+            r = a.recv() => { canceled(r); }
+            r = b.recv() => { canceled(r); }
+        }
+    }
+    let original = b.recv() catch _ => {
+        @panic("missing after cancellation");
+    };
+    @assert(original.get() as *i64 == address);
+    @assert(original.into_inner() == 300);
+
+    // The returned owner is independent of the preparation's borrow.
+    let detached = try Item.init(env.heap, 400);
+    let q = Queue.init(env.heap, 1) catch e => {
+        detached.deinit();
+        fail .channel(e);
+    };
+    give(&q, detached);
+    let received = q.recv();
+    q.deinit_with(release);
+    let result = received catch _ => { @panic("detached"); };
+    @assert(result.into_inner() == 400);
+}
+
+fn canceled(r: Result[Item, RecvErr]) {
+    match r {
+        .err(.canceled) => {}
+        .ok(item) => {
+            item.deinit();
+            @panic("canceled receive committed");
+        }
+        .err(.closed) => { @panic("unexpected close"); }
+    }
+}

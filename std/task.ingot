@@ -69,11 +69,12 @@ pub fn canceled() -> bool {
 /// The runtime fills it; safe code cannot make one.
 pub struct WaitCx {
     deadline: ?i64,
+    channel: *u8,
 }
 
 impl WaitCx {
     pub(pkg) fn init() -> WaitCx {
-        return WaitCx.{ deadline: .none };
+        return WaitCx.{ deadline: .none, channel: @wrap(u64, 0) as *u8 };
     }
 
     pub fn canceled(self: &WaitCx) -> bool {
@@ -93,6 +94,16 @@ impl WaitCx {
 
     pub(pkg) fn deadline_ns(self: &WaitCx) -> ?i64 {
         return self.deadline;
+    }
+
+    pub(pkg) fn on_receive(self: &mut WaitCx, channel: *u8) {
+        self.channel = channel;
+    }
+
+    pub(pkg) fn take_channel(self: &mut WaitCx) -> *u8 {
+        let channel = self.channel;
+        self.channel = @wrap(u64, 0) as *u8;
+        return channel;
     }
 }
 

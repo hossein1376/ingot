@@ -246,8 +246,9 @@ borrow data that is not live there. This is why the bound is `FnOnce`, not `Send
 The [bootstrap library](../../std/sync.ingot) implements direct calls to
 `send` and `recv` on the [single worker](sched.md#single-worker-parking),
 along with both nonblocking operations, queries, close and cleanup.
-`recv` currently has an ordinary function body. Its `waitable` form below
-is the design for use in `select`.
+`recv` also works in [`select`](sched.md#selecting-on-channels).
+Only the winning poll can remove an item. Sending a linear value remains
+a direct call, which returns that value on failure.
 
 ```ingot
 /// A bounded multi-producer, multi-consumer queue. Linear: it owns its buffer.
@@ -279,7 +280,7 @@ impl[T: Owned, A: Allocator] Chan[T, A] {
 
     /// Blocks while empty. A closed, drained channel fails with `.closed`; a canceled
     /// scope fails with `.canceled`.
-    pub waitable fn recv(self: &Chan[T, A]) -> T ! RecvErr
+    pub waitable fn recv(self: &Chan[T, A]) -> T ! RecvErr from self
 
     pub fn try_send(self: &Chan[T, A], value: T) -> void ! TrySendErr[T]
 

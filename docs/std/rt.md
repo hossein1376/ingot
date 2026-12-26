@@ -210,7 +210,8 @@ pub fn task_canceled() -> bool
 
 /// Single-worker waits used by std.sync. The suspended call keeps the
 /// keyed object live. A wake lets each matching task retry.
-pub(pkg) fn park_channel(key: *u8, sending: bool)
+/// Only senders use park_channel. Receivers use run_select.
+pub(pkg) fn park_channel(key: *u8)
 pub(pkg) fn wake_channel(key: *u8, sending: bool)
 pub(pkg) fn park_mutex(key: *u8)
 pub(pkg) fn wake_mutex(key: *u8)
@@ -274,7 +275,8 @@ directory and passes them to Clang when the module references `ingot_switch`.
 
 The [single-worker implementation](sched.md#native-selection) uses
 the package-private operations in §2 and a mutable array of arm descriptors
-for `run_select`. A parked task lends its stack `WaitCx` to the dispatcher.
+for `run_select`. A parked task lends the dispatcher a stack wait set with
+one possible channel key per arm and the earliest requested deadline.
 Its optional deadline reserves no sentinel, so both zero and the largest
 `i64` are valid ticks. The dispatcher sleeps only when no task can run and
 rechecks the absolute deadline after waking or receiving an interrupt.
