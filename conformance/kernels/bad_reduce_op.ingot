@@ -4,3 +4,11 @@
 kernel fn k(i: Idx, x: []f32) -> f32 reduce(&) { //~ E1519
     return x[i];
 }
+
+kernel fn too_wide(i: Idx) -> i64x8 reduce(+) { //~ E1510
+    return @zero; //~ E1511
+}
+
+kernel fn narrow(i: Idx) -> u16 reduce(+) { //~ E1510
+    return 0;
+}

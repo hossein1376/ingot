@@ -21,7 +21,7 @@ dispatch and reductions, [parallel SIMD kernels](docs/impl/kernels.md#parallel-d
 `std.par.Split` and deterministic `map_reduce`. The M4
 [scheduler](docs/std/sched.md) parks tasks on one dispatcher and can run
 [eligible spawns](docs/std/sched.md#spawn-workers) on CPU helpers. The
-[conformance passing list](conformance/README.md) contains all 873 cases.
+[conformance passing list](conformance/README.md) contains all 878 cases.
 The M4 runtime supports [standard input](docs/std/plan.md#standard-input),
 [standard output and formatting](docs/std/plan.md#standard-output-and-formatting),
 [files and directories](docs/std/fs.md), [worker-backed positional reads](docs/std/sched.md#positional-file-reads),
@@ -485,9 +485,10 @@ absent from a program that never reaches it, and the entry calls `rt.start` or
 - [CPU dispatch](docs/impl/kernels.md) uses the checked kernel CFG. The
   caller checks the captured domain and all buffers once (T16). On
   `exec.seq` it calls the body once per index. On `exec.simd` it widens
-  scalar operations, including helper calls. Guarded full batches of
-  straight-line kernels use direct vector loads and stores, including
-  contiguous neighbor loads. Masks handle branches, edges, tails and
+  each [vector component, struct field and enum tag](docs/impl/kernels.md#vectors-masks-and-records)
+  across invocations, including in helpers. Guarded full batches of
+  straight-line kernels use direct vector loads and stores for contiguous
+  scalar elements, including neighbors. Masks handle branches, edges, tails and
   general neighbor gathers. For a [single loop with a common exit](docs/impl/kernels.md#single-loop-with-a-common-exit),
   only the loop repeats as lanes finish at different times. Each lane
   accumulates its own reduction. Integer results and floating results
@@ -616,7 +617,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R1b | Sonnet | `std.mem` (`Heap` on the system allocator, `Vm`, `Arena`, `FixedBuf`, `Box`, `copy`, `fill`, `eq`) with `test` blocks; `ingot test std` in the gate | done (73bb77d) |
 | R1c | Sonnet | `std.list` and `std.str` (`docs/std/list.md`, `str.md`) with `test` blocks | done (b5a9da4) |
 | B4 | — | Vectors, masks, portable §26 builtins and T14/T15 checks | Implemented on M4 for [§26.1–3](docs/04-hardware.md#26-simd), including [lane operations](conformance/simd/lanes.ingot), [lookup](conformance/simd/lookup.ingot) and [conversions](conformance/simd/vector_conversions.ingot). |
-| B5 | — | Kernel IR, `exec.seq` and `exec.simd` | [Sequential and masked dispatch](docs/impl/kernels.md) for scalar kernels, including `kernels/saxpy` and both `pgmblur` passes. |
+| B5 | — | Kernel IR, `exec.seq` and `exec.simd` | [CPU dispatch](docs/impl/kernels.md) uses the checked CFG for scalars, [vectors and masks](conformance/kernels/simd_vectors.ingot), [enums and records](conformance/kernels/simd_structs.ingot) and [nontrapping operations](conformance/kernels/simd_components.ingot). |
 | R2a | Sonnet | Atomics in the back end: every `@atomic_*` builtin and `@fence`, typed orders (a constant order is one instruction, a variable one a branch over its values); a `static` whose type contains a `Cell` as a writable global | done (2983f3e) |
 | R2b | Sonnet | The inline scheduler (`sched.md` stage 1) and its compiler side: `rt`'s `scope_enter`, `task_spawn`, `task_join`, `scope_wait`, cancellation, `par_for_range` and `start_tasks`; `std.task`'s `Scope` and `Task.join`; spawn thunks and the `par for` chunk function (a range or a slice) in the back end | done (f34564f) |
 | R2c | Haiku | `Mutex` and `Guard` (a contended lock runs pending records, then traps T13). Fixed cost reporting for locks and `Task.join`. `RwLock`, `Once` and `WaitGroup` wait for R3 (*user*) | done (9b74e43) |

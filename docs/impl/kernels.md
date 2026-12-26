@@ -51,11 +51,8 @@ computed slice could be empty even after the caller checked every argument.
 
 The [SIMD emitter](../../crates/codegen/src/kernel/simd.rs) uses four
 lanes for 32-bit values and two when the kernel or a helper needs a
-64-bit value. It broadcasts uniforms once and keeps slice descriptors
-shared across the batch. It supports primitive integers, floats and
-booleans in the kernel subset. Native builds report unsupported forms
-such as struct, enum or explicit vector elements. They never substitute
-`exec.seq` for `exec.simd`.
+64-bit value, including a nested field or enum tag. It broadcasts
+uniforms once and keeps slice descriptors shared across the batch.
 
 For width `W`, batch `k` starts at `b = lo + k * W`. Enter only when
 `b < hi`. Lane `r` represents index `b + r` and is active if `b + r < hi`.
@@ -65,6 +62,35 @@ can exceed `i32::MAX`. Inactive positions become zero before narrowing
 to `Idx`. A subrange can begin at any element, so its start has only the
 element's alignment guarantee.
 
+### Vectors, masks and records
+
+A batch lane represents one invocation. Each component of an explicit
+vector spans all `W` invocations. For example, the four components of an
+`i32x4` become four LLVM vectors of `W` integers. [Vector operations](../../crates/codegen/src/kernel/simd/vector.rs)
+apply the scalar operation to each component. A shuffle rearranges
+components within each invocation. A horizontal sum pairs opposite
+halves of the source vector in the order specified by §26.2. A kernel
+reduction instead combines results across invocations, separately for
+each component.
+
+The [representation](../../crates/codegen/src/kernel/simd/composite.rs)
+recurses through `copy struct` fields. A payload-free enum uses the
+declared tag width, values and signedness. A `boolx4` uses four predicate
+vectors in the batch and four bytes per element in memory. Its predicates
+control `@select` within the element. The execution mask still controls
+which invocations may read, update or return a value.
+
+The emitter computes addresses with the element stride and each field's
+layout offset. It gathers and scatters scalar components under the
+current mask, skipping padding. A projected store touches only the
+selected field. A projected read can fetch sibling fields before
+extracting the result. The [guard-page test](../../conformance/kernels/simd_guard_pages.ingot)
+checks every subrange of nine elements against sequential execution.
+For an equal-size `@bits` conversion that changes shape, the compiler
+can store each invocation's bytes in private scratch and read them
+back using the new layout. The [component test](../../conformance/kernels/simd_components.ingot)
+combines such conversions with shifts, masks, shuffles and math.
+
 ### Full batches
 
 For a kernel with buffer arguments, the emitter checks whether the
@@ -72,7 +98,8 @@ kernel and all its helpers follow a single straight-line path.
 If they do, the emitter generates two versions of the batch.
 They share the captured arguments, loop counter and reduction state.
 One guard per batch selects the version with ordinary vector loads and
-stores. These accesses use `align 1` in LLVM IR.
+stores for contiguous scalar elements. These accesses use `align 1` in
+LLVM IR. Composite elements keep their strided component accesses.
 
 The emitter tracks literal `Idx.offset` steps from the original index
 through copies. For each neighbor it can load contiguously, it includes
@@ -130,7 +157,9 @@ lowering has no machine-checked proof.
 The emitter can repeat just the loop when every path from entry reaches
 one loop header and all edges leaving the loop target the same block.
 It checks each kernel and helper separately. Multiple loops, a path
-around the header or distinct exit targets keep the whole-body sweep.
+around the header, distinct exit targets, switches and writes to parts
+of a local keep the whole-body sweep. A field update must preserve any
+live sibling fields on the other paths.
 
 1. Run the code before the header once with the incoming mask. In a
    helper this can be a subset of the batch.
@@ -188,9 +217,13 @@ from `exec.seq` or `exec.simd`. [Reduction tests](../../conformance/kernels/par_
 exercise partial batches, an empty range, signed zero and the upper
 `i32` index limit.
 
-The compiler reserves one 8 KiB area in a function containing parallel
-reductions and reuses it across calls within that frame. Up to 1024
-scalar partials fit there. The [range proof](../../proofs/core/kernel-pool.md#chunk-and-lane-coverage)
+Each function with parallel reductions reuses one aligned area across
+submissions in that frame. The largest result sets the capacity per
+chunk, with a minimum of 8 bytes and a maximum of 32. Each dispatch
+indexes the area at its own result stride. The barrier and ordered fold
+finish before reuse. The [largest case](../../conformance/kernels/par_vector_reduce.ingot)
+fills all 1024 slots with four-lane 64-bit results, using 32 KiB.
+The [range proof](../../proofs/core/kernel-pool.md#chunk-and-lane-coverage)
 relates the worker barrier to unique chunk and lane coverage, checks
 the slot bounds and models the ordered fold. It assumes the argument
 descriptors and partial values are correct. LLVM emission and floating

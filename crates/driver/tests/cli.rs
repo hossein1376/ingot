@@ -2670,7 +2670,7 @@ fn b64_cli_streams_blocks_and_rejects_noncanonical_input_in_both_pipelines() {
 }
 
 #[test]
-fn vector_dispatch_reports_unsupported_vector_elements_on_the_requested_executor() {
+fn vector_dispatch_updates_each_element_once_on_the_requested_executor() {
     let source = r#"import std.Env;
 import std.exec;
 
@@ -2678,27 +2678,32 @@ kernel fn twice(i: Idx, xs: []mut f32x4) {
     xs[i] = xs[i] + xs[i];
 }
 
+fn check[E: Executor](executor: E) {
+    var xs: [519]f32x4 = @zero;
+    for j in 0..xs.len {
+        xs[j] = @splat(f32x4, @nearest(f32, j)) + @iota(f32x4);
+    }
+    dispatch twice(&mut xs[..]) over 1..518 on executor;
+    for j in 0..xs.len {
+        let v = @splat(f32x4, @nearest(f32, j)) + @iota(f32x4);
+        let expected = if j == 0 || j == 518 { v } else { v + v };
+        @assert(@all(xs[j] == expected));
+    }
+}
+
 pub fn main(env: &Env) {
-    var xs: [4]f32x4 = @zero;
-    dispatch twice(&mut xs[..]) over 0..4 on EXECUTOR;
+    check(exec.seq);
+    check(exec.simd);
+    check(exec.par);
 }
 "#;
-    for executor in ["exec.simd", "exec.par"] {
-        let dir = package(
-            "vector-elements",
-            "name = \"app\"\n",
-            &source.replace("EXECUTOR", executor),
-        );
-        let o = ingot(&["build"], &dir);
-        assert_eq!(o.status.code(), Some(2), "{o:?}");
-        assert!(
-            stderr(&o).contains(&format!(
-                "not implemented: dispatch on {executor}: non-scalar value"
-            )),
-            "{o:?}"
-        );
-        fs::remove_dir_all(dir).unwrap();
+    let dir = package("vector-elements", "name = \"app\"\n", source);
+    let exe = dir.join("vector-elements");
+    for fast in [true, false] {
+        build_native(&dir, &exe, fast);
+        expect_filter(Command::new(&exe).output().unwrap(), 0, b"", "");
     }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -2718,10 +2723,19 @@ kernel fn partial(i: Idx) -> f32 reduce(+) {
     return 0.0;
 }
 
+kernel fn parts(i: Idx) -> f64x4 reduce(+) {
+    if i.pos() == 1 { return @splat(f64x4, 1.0e30); }
+    if i.pos() == 257 { return @splat(f64x4, -1.0e30); }
+    if i.pos() == 513 { return @iota(f64x4); }
+    return @zero;
+}
+
 pub fn main(env: &Env) {
     for _ in 0..32 {
         let x = dispatch partial() over 1..514 on exec.par;
         @assert(x == 3.25);
+        let y = dispatch parts() over 1..514 on exec.par;
+        @assert(@all(y == @iota(f64x4)));
     }
 }
 "#,

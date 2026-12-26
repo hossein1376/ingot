@@ -197,6 +197,7 @@ impl<'p> Codegen<'p> {
                 ret_abi,
                 abi_params,
                 entry_allocas: Vec::new(),
+                par_stride: 0,
                 known_variants: BTreeMap::new(),
                 block_index: 0,
             };

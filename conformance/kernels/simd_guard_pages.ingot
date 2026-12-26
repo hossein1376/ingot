@@ -1,0 +1,100 @@
+//! expect: run
+//! section: 26.2, 27.1, 27.2
+
+import std.Env;
+import std.exec;
+import std.mem.AllocErr;
+
+copy enum Mode: u32 {
+    keep = 0,
+    mix = 301,
+}
+
+copy struct State {
+    flags: boolx4,
+    lanes: i32x4,
+}
+
+copy struct Cell {
+    mode: Mode,
+    delta: i32,
+    state: State,
+}
+
+fn last(n: i32) -> i32 {
+    return n - 1;
+}
+
+// Each active position may make a different number of trips. The mask
+// inside State belongs to one element, independently of the batch mask.
+kernel fn rotate(s: State, limit: i32) -> State {
+    var result = s;
+    var n: i32 = 0;
+    while n < limit {
+        let v = result.lanes;
+        result.lanes = @shuffle(v, [4]i32.{ 1, 1 + 1, last(4), 0 });
+        result.flags = !result.flags;
+        n = n +% 1;
+    }
+    return result;
+}
+
+kernel fn update(i: Idx, src: []Cell, dst: []mut Cell) {
+    let x = src[i];
+    let y = src.at_or(i.offset(x.delta), x);
+    let picked = @select(x.mode == .mix, y.state, x.state);
+    if x.mode == .mix {
+        dst[i].state = rotate(picked, i.pos() & 3);
+    }
+    dst[i].delta = @shl(y.delta, i.pos()) ^ @wrap(i32, x.mode as u32);
+}
+
+fn compare(src: []Cell, dst: []mut Cell) {
+    var expected: [9]Cell = @zero;
+    for lo in 0..10 {
+        for hi in lo..10 {
+            for j in 0..9 {
+                expected[j] = src[j];
+                dst[j] = src[j];
+            }
+            dispatch update(src, &mut expected[..]) over lo..hi on exec.seq;
+            dispatch update(src, dst) over lo..hi on exec.simd;
+            for j in 0..9 {
+                let a = dst[j];
+                let b = expected[j];
+                @assert(a.mode == b.mode && a.delta == b.delta);
+                @assert(@all(a.state.lanes == b.state.lanes));
+                @assert(@mask_bits(a.state.flags) == @mask_bits(b.state.flags));
+            }
+        }
+    }
+}
+
+pub fn main(env: &Env) -> void ! AllocErr {
+    let vm = env.vm;
+    let page = vm.page_size();
+    let size = 9 * @sizeof(Cell);
+    @assert(page >= size);
+    let base = try vm.reserve(5 * page);
+    unsafe("commit disjoint pages and initialize both aligned slices before use, then release them") {
+        @assert(vm.commit(@offset(base, page), page));
+        @assert(vm.commit(@offset(base, 3 * page), page));
+        for side in 0..2 {
+            let start = side * (page - size);
+            let src = @offset(base, page + start) as *mut Cell;
+            let dst = @offset(base, 3 * page + start) as *mut Cell;
+            for j in 0..9 {
+                let n = @narrow(i32, j);
+                let v = @iota(i32x4) +% @splat(i32x4, n);
+                @offset(src, j).* = Cell.{
+                    mode: if j % 3 == 0 { .keep } else { .mix },
+                    delta: if j % 2 == 0 { 2 } else { -2 },
+                    state: State.{ flags: v < @splat(i32x4, 6), lanes: v },
+                };
+                @offset(dst, j).* = @zero;
+            }
+            compare(@slice_from_raw(src as *Cell, 9), @slice_from_raw(dst, 9));
+        }
+        vm.release(base, 5 * page);
+    }
+}

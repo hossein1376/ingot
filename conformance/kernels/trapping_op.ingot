@@ -4,3 +4,13 @@
 kernel fn inc(i: Idx, x: []i32, y: []mut i32) {
     y[i] = x[i] + 1; //~ E1512
 }
+
+kernel fn memory(i: Idx, src: []i32, dst: []mut i32) {
+    let ix = @iota(i32x4);
+    _ = @load(i32x4, src, 0); //~ E1512
+    _ = @load_tail(i32x4, src, 0); //~ E1512
+    _ = @gather(i32x4, src, ix); //~ E1512
+    @store(dst, 0, ix); //~ E1512
+    @store_tail(dst, 0, ix); //~ E1512
+    @scatter(dst, ix, ix); //~ E1512
+}

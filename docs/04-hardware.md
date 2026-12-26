@@ -260,12 +260,12 @@ let d: f32 = dispatch dot(xs, ys) over 0..xs.len on exec.simd;
   `in.at_or(j, default)`, the element at `j`'s position or `default` when that position
   is outside the input. Both take an `Idx`, so only kernels can use them. There is no way
   to write an out-of-bounds access, so no bounds trap is needed on any executor.
-* Element and uniform types are built from `i32 u32 f32 bool`, vectors of up to four
-  lanes of those, payload-free `copy enum`s, and `copy struct`s of those. `i64 u64 f64`
-  are allowed if the executor
-  supports them, which is known at compile time: `exec.seq`, `exec.simd` and `exec.par`
-  support all three, and section 28 says which a GPU supports (Metal does not have
-  `f64`). Every local and every value computed in a kernel body has one of these types:
+* Element and uniform types are built from scalars, vectors and masks of up to four
+  lanes of those scalars, payload-free `copy enum`s, and `copy struct`s of those types.
+  Every executor supports `i32 u32 f32 bool`. Support for `i64 u64 f64` is known at
+  compile time. `exec.seq`, `exec.simd` and `exec.par` support all three, and section
+  28 says which a GPU supports (Metal does not have `f64`).
+  Every local and every value computed in a kernel body has one of these types:
   there are no arrays, borrows, optionals or results in a kernel.
 * The body may use `let`, `var`, `if`, `match` on integers, `bool` and payload-free
   enums, `for` over a constant range, `while`, `loop`, `break`, `continue`, `return`, the
@@ -285,7 +285,11 @@ let d: f32 = dispatch dot(xs, ys) over 0..xs.len on exec.simd;
   constant count in `0..bits`, where `bits` is the width of the integer or vector
   lane. For other counts use `@shl(x, n)` or `@shr(x, n)`, which take the
   count modulo the width. `@assert`, `@panic`,
-  `@unreachable` and `@narrow` are not available.
+  `@unreachable` and `@narrow` are not available. The vector memory builtins
+  of §26.3 can trap and are also excluded. To read or write a vector,
+  use a slice of vectors and the kernel's own index. A checked lane index
+  or `@shuffle` permutation is evaluated at compile time, so its index
+  expressions and array literal do not create runtime kernel values.
 * A kernel with `reduce(op)` returns one value per index, and the dispatch combines them
   with `op`, one of `+ * min max & | ^`. `+` and `*` take numbers and wrap for integers,
   `min` and `max` take numbers, and `& | ^` take integers and `bool`; on vectors each is

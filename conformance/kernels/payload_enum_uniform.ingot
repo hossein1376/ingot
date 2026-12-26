@@ -1,14 +1,35 @@
-//! expect: accept
-//! section: 27.1
+//! expect: run
+//! section: 27.1, 27.2
 
-copy enum Mode {
-    off,
-    on,
+import std.Env;
+import std.exec;
+
+copy enum Mode: i32 {
+    off = -3,
+    idle = 0,
+    on = 42,
 }
 
-kernel fn k(i: Idx, m: Mode, y: []mut i32) {
-    y[i] = match m {
-        .off => 0,
-        .on => 1,
+kernel fn compare(i: Idx, m: Mode, src: []Mode, dst: []mut i32) {
+    let x = src[i];
+    let base: i32 = match x {
+        .off => 10,
+        .idle => 20,
+        .on => 30,
     };
+    dst[i] = if x < m { base -% 1 } else { base };
+}
+
+fn check[E: Executor](e: E) {
+    let src = [5]Mode.{ .on, .off, .idle, .on, .off };
+    var dst: [5]i32 = @zero;
+    dispatch compare(.idle, &src[..], &mut dst[..]) over 0..5 on e;
+    @assert(dst[0] == 30 && dst[1] == 9 && dst[2] == 20);
+    @assert(dst[3] == 30 && dst[4] == 9);
+}
+
+pub fn main(env: &Env) {
+    check(exec.seq);
+    check(exec.simd);
+    check(exec.par);
 }

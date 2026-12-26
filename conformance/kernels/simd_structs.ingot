@@ -1,0 +1,88 @@
+//! expect: run
+//! section: 27.1, 27.2
+
+import std.Env;
+import std.exec;
+
+copy enum Mode: u8 {
+    add = 0,
+    skip = 7,
+    sub = 11,
+}
+
+copy struct Pair {
+    flag: bool,
+    n: i64,
+}
+
+copy struct Item {
+    m: Mode,
+    x: Pair,
+    v: i32x4,
+}
+
+kernel fn change(x: Item, b: Pair) -> Item {
+    var y = x;
+    y.x.flag = !x.x.flag;
+    match x.m {
+        .skip => { return x; }
+        .add => { y.x.n = x.x.n +% b.n; }
+        .sub => { y.x.n = x.x.n -% b.n; }
+    }
+    y.m = .skip;
+    return y;
+}
+
+kernel fn adjust(
+    i: Idx,
+    a: []Item,
+    fallback: Item,
+    b: []mut Item,
+    tags: []mut Mode,
+) {
+    let x = a.at_or(i.offset(-1), fallback);
+    let y = a.at_clamped(i.offset(1));
+    let z = change(x, y.x);
+    b[i] = z;
+    if z.x.flag {
+        b[i].v = x.v +% y.v;
+    }
+    tags[i] = z.m;
+}
+
+fn verify[E: Executor](executor: E) {
+    var a: [519]Item = @zero;
+    var b: [519]Item = @zero;
+    var tags: [519]Mode = @zero;
+    for j in 0..a.len {
+        let m: Mode = if j % 3 == 0 {
+            .add
+        } else if j % 3 == 1 { .skip } else { .sub };
+        a[j] = Item.{
+            m: m,
+            x: Pair.{ flag: j % 2 == 1, n: j },
+            v: @splat(i32x4, @narrow(i32, j)),
+        };
+    }
+    dispatch adjust(
+        &a[..],
+        a[3],
+        &mut b[..],
+        &mut tags[..],
+    ) over 0..519 on executor;
+    for j in 0..a.len {
+        let x = if j == 0 { a[3] } else { a[j - 1] };
+        let y = if j == a.len - 1 { a[j] } else { a[j + 1] };
+        let want = change(x, y.x);
+        @assert(tags[j] == want.m && b[j].m == want.m);
+        @assert(b[j].x.n == want.x.n && b[j].x.flag == want.x.flag);
+        let v = if want.x.flag { x.v +% y.v } else { x.v };
+        @assert(@all(b[j].v == v));
+    }
+}
+
+pub fn main(env: &Env) {
+    verify(exec.seq);
+    verify(exec.simd);
+    verify(exec.par);
+}

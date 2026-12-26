@@ -5,3 +5,12 @@ kernel fn k(i: Idx, y: []mut f32) {
     let a: [4]f32 = @zero; //~ E1511
     y[i] = a[0];
 }
+
+kernel fn invalid_temporary(i: Idx) {
+    _ = @reduce_add(@iota(i32x8)); //~ E1511
+    _ = [4]i32.{ 3, 2, 1, 0 }; //~ E1511
+}
+
+kernel fn dynamic_lane(i: Idx) {
+    _ = @insert(@iota(i32x4), i, 4); //~ E1502
+}

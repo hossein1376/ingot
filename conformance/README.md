@@ -113,6 +113,13 @@ compares all subranges of two guard-page-backed slices with `exec.seq`.
 Further cases exercise [loops and early exits](kernels/simd_loops.ingot),
 [arithmetic](kernels/simd_arithmetic.ingot) and [reductions](kernels/simd_reduce.ingot).
 
+[Vectors and masks](kernels/simd_vectors.ingot), [signed enum tags](kernels/payload_enum_uniform.ingot),
+[nested records](kernels/simd_structs.ingot) and [component conversions](kernels/simd_components.ingot)
+run on all three CPU executors. [Guard pages](kernels/simd_guard_pages.ingot)
+check subrange writes and masked reads of padded records. [Parallel vector
+reductions](kernels/par_vector_reduce.ingot) exercise all 1024 partial
+slots, an empty range and reuse across result widths.
+
 The [`bytehist` client](programs/bytehist_client/main.ingot) checks 256
 distinct expected frequencies across three counting paths.
 [Chunks](concurrency/chunks.ingot) tests splits of a partially consumed
@@ -191,8 +198,8 @@ subranges and reuses their parents after the last child access.
 overlapping swaps, a local escaping through one half and retained loans.
 
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **873 cases**.
-The determinism check runs `ingot check --json` three times on 830 entries,
+all **878 cases**.
+The determinism check runs `ingot check --json` three times on 835 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -279,7 +286,7 @@ expects `accept`.
 
 ## What is covered
 
-The 873 cases comprise 175 `accept`, 483 `reject`, 142 `run`, 11 `trap` and 62 `cost`.
+The 878 cases comprise 174 `accept`, 483 `reject`, 148 `run`, 11 `trap` and 62 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

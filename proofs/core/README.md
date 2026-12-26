@@ -55,7 +55,8 @@ grain limits and disjoint range and slice partitions for `par for`.
 The [map_reduce proof](kernel-pool.md#deterministic-map_reduce) checks
 item coverage and the exact midpoint tree across parallel jobs.
 The [range proof](kernel-pool.md#chunk-and-lane-coverage) checks
-absolute SIMD indices, masked tails and reduction order after the barrier.
+absolute SIMD indices, masked tails, disjoint reduction slots up to 32
+bytes and reduction order after the barrier.
 The [masked loop proof](kernel-pool.md#delayed-loop-exits) checks when
 the SIMD emitter can run a common suffix once under the original mask.
 The [list borrowing proof](list-borrowing.md) shows how `get`, `get_mut`,

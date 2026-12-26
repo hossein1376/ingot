@@ -115,6 +115,8 @@ pub(crate) struct Checker<'c, 'a, 'i> {
     /// The body is a kernel (not a helper): its first parameter is `Idx`, so `Idx` is
     /// allowed in the body.
     pub kernel_index: bool,
+    /// A vector index or shuffle permutation is evaluated by the checker.
+    pub in_lane_index: bool,
 }
 
 impl<'c, 'a, 'i> Checker<'c, 'a, 'i> {
@@ -196,6 +198,7 @@ impl<'c, 'a, 'i> Checker<'c, 'a, 'i> {
             prev_body_owner,
             kernel: false,
             kernel_index: false,
+            in_lane_index: false,
         }
     }
 
@@ -399,6 +402,7 @@ impl<'c, 'a, 'i> Checker<'c, 'a, 'i> {
                 coerce: None,
                 fn_dyn: None,
                 shared_read: false,
+                in_lane_index: self.in_lane_index,
             },
         );
         ty

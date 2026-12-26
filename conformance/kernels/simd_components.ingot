@@ -1,0 +1,71 @@
+//! expect: run
+//! section: 5.4, 26.2, 27.1, 27.2
+
+import std.Env;
+import std.exec;
+
+copy struct Quad {
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32,
+}
+
+// Change shape twice and shuffle across two inputs. Neither operation
+// may move bytes from one kernel invocation to a neighboring invocation.
+kernel fn mix(x: i32x4, n: i32) -> i32x4 {
+    let t = @bits(Quad, x);
+    var a = @bits(i32x4, Quad.{ d: t.a, c: t.b, b: t.c, a: t.d });
+    for _ in 0..4 {
+        a = (a >> 3) ^ (a << 2);
+        if (n & 1) == 0 {
+            a = a +| x;
+        }
+    }
+    let z = @bits(i32x4, @bits(i64x2, a));
+    let pair = @shuffle(x, z, [4]i32.{ 1, 4, 3, 6 });
+    let flags = x < pair;
+    let k = @mask_bits(flags);
+    let m = @wrap(i32, k);
+    let b = @select(!flags, a, x);
+    let u = @reduce_or(b) ^ @reduce_and(a);
+    return @insert(b, @lanes(i32x4) - 1, u ^ m ^ @bits(i32, flags));
+}
+
+kernel fn math(x: f32x4) -> f32x4 {
+    let a = @fma(@abs(x), @splat(f32x4, 0.125), @iota(f32x4));
+    let b = @sqrt(a);
+    let c = @floor(b) + @ceil(b) - @round(b);
+    let k = @splat(f32x4, @reduce_max(x) - @reduce_min(x));
+    return @min(c + k, @max(x, -k));
+}
+
+kernel fn transform(i: Idx, src: []i32x4, dst: []mut i32x4) {
+    let x = src[i];
+    let y = mix(x, i.pos());
+    let f = math(@nearest(f32x4, x));
+    dst[i] = @sat(i32x4, f) ^ y;
+}
+
+fn check[E: Executor](e: E) {
+    var src: [517]i32x4 = @zero;
+    var dst: [517]i32x4 = @zero;
+    for j in 0..src.len {
+        let base = @narrow(i32, j) *% 985341;
+        src[j] = @splat(i32x4, base)
+            +% @iota(i32x4) *% @splat(i32x4, 0x7fffffff);
+    }
+    dispatch transform(&src[..], &mut dst[..]) over 0..517 on e;
+    for j in 0..src.len {
+        let x = src[j];
+        let y = mix(x, @narrow(i32, j));
+        let f = math(@nearest(f32x4, x));
+        @assert(@all(dst[j] == (@sat(i32x4, f) ^ y)));
+    }
+}
+
+pub fn main(env: &Env) {
+    check(exec.seq);
+    check(exec.simd);
+    check(exec.par);
+}

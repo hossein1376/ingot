@@ -975,32 +975,32 @@ impl Cx<'_, '_> {
         go(self, t, &mut Vec::new())
     }
 
-    /// A scalar of §27.1: `i32 u32 f32 bool i64 u64 f64`.
-    pub(crate) fn kernel_scalar(&self, t: TypeId) -> bool {
-        match self.d.types.kind(t) {
-            TyKind::Int(i) => matches!(i, IntTy::I32 | IntTy::U32 | IntTy::I64 | IntTy::U64),
-            TyKind::Float(f) => matches!(f, FloatTy::F32 | FloatTy::F64),
-            TyKind::Bool => true,
-            _ => false,
-        }
+    /// The same §27.1 value grammar applies to locals, uniforms, buffer
+    /// elements and reductions. Phase 11 also checks executor capabilities.
+    pub(crate) fn kernel_uniform(&mut self, t: TypeId) -> bool {
+        self.kernel_value(t, true, 0)
     }
 
-    /// A uniform or element type: a kernel scalar, a vector of at most four lanes of
-    /// them, or a `copy struct` of those, recursively. A type parameter is accepted and
-    /// checked per instance later (E1514, phase 11).
-    pub(crate) fn kernel_uniform(&mut self, t: TypeId, depth: u32) -> bool {
+    pub(crate) fn kernel_value(&mut self, t: TypeId, wide: bool, depth: u32) -> bool {
         if depth > 32 {
             return false;
         }
+        let int = |i| match i {
+            IntTy::I32 | IntTy::U32 => true,
+            IntTy::I64 | IntTy::U64 => wide,
+            _ => false,
+        };
+        let float = |f| f == FloatTy::F32 || wide;
         match self.d.types.kind(t).clone() {
-            TyKind::Param(_) => true,
+            // A separate signature diagnostic rejects generic kernels.
+            TyKind::Param(_) | TyKind::Bool => true,
+            TyKind::Int(i) => int(i),
+            TyKind::Float(f) => float(f),
             TyKind::Vector(l, n) => {
                 n <= 4
                     && match l {
-                        Lane::Int(i) => {
-                            matches!(i, IntTy::I32 | IntTy::U32 | IntTy::I64 | IntTy::U64)
-                        }
-                        Lane::Float(f) => matches!(f, FloatTy::F32 | FloatTy::F64),
+                        Lane::Int(i) => int(i),
+                        Lane::Float(f) => float(f),
                     }
             }
             TyKind::Mask(n) => n <= 4,
@@ -1020,10 +1020,10 @@ impl Cx<'_, '_> {
                 let s = self.d.subst_for(d, &args);
                 sig.fields.iter().all(|f| {
                     let ft = self.d.instantiate(f.ty, &s);
-                    self.kernel_uniform(ft, depth + 1)
+                    self.kernel_value(ft, wide, depth + 1)
                 })
             }
-            _ => self.kernel_scalar(t),
+            _ => false,
         }
     }
 
@@ -1115,10 +1115,10 @@ impl Cx<'_, '_> {
                 if self.d.types.has_poison(p.ty) {
                     continue;
                 }
-                let ok = self.kernel_uniform(p.ty, 0)
+                let ok = self.kernel_uniform(p.ty)
                     || (is_kernel
                         && match self.d.types.kind(p.ty) {
-                            TyKind::Slice(_, el) => self.kernel_uniform(*el, 0),
+                            TyKind::Slice(_, el) => self.kernel_uniform(*el),
                             _ => false,
                         });
                 if !ok {
@@ -1169,6 +1169,16 @@ impl Cx<'_, '_> {
                         file,
                         reduce_span,
                     );
+                } else if !self.d.types.has_poison(f.ret) && !self.kernel_uniform(f.ret) {
+                    self.error(
+                        "E1510",
+                        format!(
+                            "a kernel cannot reduce values of type `{}`",
+                            self.ty_name(f.ret)
+                        ),
+                        file,
+                        f.ret_span,
+                    );
                 } else if !self.reduce_op_ok(f.reduce.as_deref().unwrap_or(""), f.ret) {
                     self.error(
                         "E1519",
@@ -1197,7 +1207,7 @@ impl Cx<'_, '_> {
                 && f.ret != self.d.types.void
                 && !self.d.types.has_poison(f.ret)
                 && !self.type_has_idx(f.ret)
-                && !self.kernel_uniform(f.ret, 0)
+                && !self.kernel_uniform(f.ret)
             {
                 self.error(
                     "E1510",

@@ -485,6 +485,7 @@ kernels/no_index.ingot
 kernels/not_executor.ingot
 kernels/par.ingot
 kernels/par_reduce.ingot
+kernels/par_vector_reduce.ingot
 kernels/payload_enum_uniform.ingot
 kernels/recursion.ingot
 kernels/reduce_not_kernel.ingot
@@ -495,10 +496,14 @@ kernels/seq_borrow.ingot
 kernels/seq_reduce.ingot
 kernels/shift_nonconstant.ingot
 kernels/simd_arithmetic.ingot
+kernels/simd_components.ingot
+kernels/simd_guard_pages.ingot
 kernels/simd_loop_exit.ingot
 kernels/simd_loops.ingot
 kernels/simd_masks.ingot
 kernels/simd_reduce.ingot
+kernels/simd_structs.ingot
+kernels/simd_vectors.ingot
 kernels/trapping_op.ingot
 kernels/two_kernels_one_helper.ingot
 kernels/unary_neg.ingot

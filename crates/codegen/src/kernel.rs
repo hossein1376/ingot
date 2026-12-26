@@ -23,6 +23,9 @@ struct Reduction {
     identity: String,
     combine: Combine,
     float: bool,
+    // Each component of a vector reduction is one scalar fold across
+    // the W invocations in a SIMD batch.
+    component: Option<(u32, Box<Reduction>)>,
 }
 
 enum Combine {
@@ -294,7 +297,17 @@ impl FnGen<'_, '_> {
         } else {
             identity
         };
+        let component = if let Some(n) = lanes {
+            let ty = match lane {
+                Some(l) => self.cg.lane_ty(l),
+                None => self.cg.program.decls.types.bool_,
+            };
+            Some((n, Box::new(self.reduction(op, ty)?)))
+        } else {
+            None
+        };
         Ok(Reduction {
+            component,
             ty,
             ll,
             identity,

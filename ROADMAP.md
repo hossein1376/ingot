@@ -10,7 +10,7 @@ after the compiler can run the corresponding language features on the M4.
 |---|---|---|
 | 1. B4 SIMD memory, implemented | Full, tail, unchecked and indexed accesses in [§26.3](docs/04-hardware.md#263-memory) | [Guard-page stores](conformance/simd/store.ingot), [gather and scatter](conformance/simd/gather_scatter.ingot), exact T14 and T15 diagnostics, borrow and [cost](conformance/cost/store_has_no_check.ingot) cases exercise both native builds or the relevant checker. |
 | 2. B4 vector operations, implemented | [Native-width aliases](std/simd.ingot), [lane operations](conformance/simd/lanes.ingot), [shuffles](conformance/simd/shuffle.ingot), [byte lookup](conformance/simd/lookup.ingot) and [conversions](conformance/simd/vector_conversions.ingot) | Fast and optimized M4 runs cover mixed widths, constant generic indices, boundary values, saturation, NaNs and rounding. [IR tests](crates/driver/tests/codegen_ir.rs) check instruction selection. |
-| 3. B5 CPU kernels | Extend [kernel lowering](docs/impl/kernels.md) to the permitted vector, enum and struct values and nontrapping operations. | Compare `exec.seq`, `exec.simd` and `exec.par` for empty, partial and full batches. Cover helper calls, control flow, reductions and T16. |
+| 3. B5 CPU kernels, implemented | [Kernel lowering](docs/impl/kernels.md) for vectors, masks, enums, structs and nontrapping operations. | [Vector helpers](conformance/kernels/simd_vectors.ingot) and [nested records](conformance/kernels/simd_structs.ingot) run on all three CPU executors. [Guard pages](conformance/kernels/simd_guard_pages.ingot), [T16](crates/driver/tests/test_cmd.rs) and [parallel reductions](conformance/kernels/par_vector_reduce.ingot) cover empty ranges, tails and the last partial slot. |
 | 4. B6 C ABI | Complete M4 aggregate argument and return lowering. | Link separately compiled C and Ingot callers and callees in both directions. Compare layout and values across register, stack and indirect cases. |
 | 5. B7 tooling | Emit reproducible line tables and report optimized `not_inlined`, `loop` and `frame` costs. | Check source locations, byte-identical rebuilds and report contents against emitted code. |
 
@@ -392,8 +392,9 @@ and [SAXPY](conformance/kernels/saxpy.ingot).
 
 [The emitter](docs/impl/kernels.md#masked-batches) widens the kernel and
 helper CFGs. Each lane can branch, loop, return and contribute to a
-reduction independently. Native SIMD currently supports primitive scalar
-values. Aggregate and explicit vector elements remain open. The checker
+reduction independently. This milestone covered primitive scalar
+values. [B5](#current-compiler-milestones) extended the representation
+to aggregates and explicit vectors. The checker
 now rejects constant shifts outside the lane width so these kernels
 cannot trap on an invalid shift count.
 
@@ -1212,7 +1213,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 
 | Area | What remains |
 |---|---|
-| SIMD and kernels | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document). Extend `exec.simd` beyond primitive scalar kernel values (B5). |
+| SIMD and kernels | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document). Evaluate gathering only the projected fields when a kernel reads part of a record. |
 | Runtime (R4) | Parallel scheduling of tasks that can park and work stealing. See the [scheduler stages](docs/std/sched.md). |
 | Library (R5) | Finish §35 formatting, extend task-aware file operations beyond positional reads and extend [networking](docs/std/net.md) to IPv6 and UDP. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
@@ -1253,9 +1254,9 @@ implemented.
 5. **R1 complete.** The macOS layer supports `std.mem`, including `Heap`, `Vm`,
    `Arena`, `FixedBuf` and `Box`. `std.list` and `std.str` use those allocators.
    The [library plan](docs/std/plan.md) tracks the remaining modules.
-6. **B4 implemented, B5 in progress.** Native portable vector operations
-   work. Scalar kernels run on `exec.seq`, `exec.simd` and `exec.par`.
-   See the [current milestones](#current-compiler-milestones) for the remaining operations.
+6. **B4 and B5 implemented on M4.** Native portable vector operations
+   and [CPU kernels](docs/impl/kernels.md) work across the three executors.
+   The next [compiler milestone](#current-compiler-milestones) is B6.
 7. **R4 in progress.** The [scheduler](docs/std/sched.md) parks tasks on
    one dispatcher. Channels, timers, `select` and cancellation can wake
    parked tasks. Parallel kernels, eligible loops and reductions share

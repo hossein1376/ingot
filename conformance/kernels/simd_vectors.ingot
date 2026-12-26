@@ -1,0 +1,98 @@
+//! expect: run
+//! section: 26.2, 27.1, 27.2
+
+import std.Env;
+import std.exec;
+
+kernel fn route(v: f32x4, choose: boolx4) -> f32x4 {
+    let back = @shuffle(v, [4]i32.{ 3, 2, 1, 0 });
+    let x = @select(choose, v, -back);
+    if @any(choose) {
+        return @insert(x, 1, @reduce_add(x));
+    }
+    return x;
+}
+
+kernel fn edit(
+    i: Idx,
+    a: []f32x4,
+    bias: f32x4,
+    b: []mut f32x4,
+    masks: []mut boolx4,
+) {
+    let x = a[i] + bias;
+    let y = a.at_or(i.offset(-1), @iota(f32x4));
+    let pick = x > y;
+    masks[i] = pick;
+    if @count(pick) == 1 {
+        b[i] = @splat(f32x4, @nearest(f32, @first(pick)));
+        return;
+    }
+    b[i] = route(x, pick);
+}
+
+kernel fn accum(i: Idx, a: []f32x4) -> i64x4 reduce(+) {
+    return @sat(i64x4, a[i]);
+}
+
+kernel fn low(i: Idx, x: f64x4) -> f64x4 reduce(min) {
+    return x;
+}
+
+kernel fn xor(i: Idx, m: []boolx4) -> boolx4 reduce(^) {
+    return m[i];
+}
+
+fn verify[E: Executor](
+    edit_on: E,
+    sum_on: E,
+    xor_on: E,
+    min_on: E,
+    empty_on: E,
+) {
+    var src: [519]f32x4 = @zero;
+    var dst: [519]f32x4 = @zero;
+    var masks: [519]boolx4 = @zero;
+    for j in 0..src.len {
+        let s = @nearest(f32, j % 5);
+        src[j] = @insert(@splat(f32x4, s), 3, -s);
+    }
+    let bias = @iota(f32x4);
+    dispatch edit(
+        &src[..],
+        bias,
+        &mut dst[..],
+        &mut masks[..],
+    ) over 1..518 on edit_on;
+    var sum: i64x4 = @zero;
+    var parity: boolx4 = @zero;
+    for j in 1..518 {
+        let v = src[j] + bias;
+        let m = v > src[j - 1];
+        @assert(@mask_bits(masks[j]) == @mask_bits(m));
+        let want = if @count(m) == 1 {
+            @splat(f32x4, @nearest(f32, @first(m)))
+        } else {
+            route(v, m)
+        };
+        @assert(@all(dst[j] == want));
+        sum = sum +% @sat(i64x4, want);
+        parity = parity ^ m;
+    }
+    @assert(@all(dst[0] == dst[518]));
+    let actual = dispatch accum(&dst[..]) over 1..518 on sum_on;
+    @assert(@all(actual == sum));
+    let bits = dispatch xor(&masks[..]) over 1..518 on xor_on;
+    @assert(@mask_bits(parity) == @mask_bits(bits));
+    let y = @insert(@splat(f64x4, -0.0), 1, @sqrt(-1.0));
+    let m = dispatch low(y) over 0..517 on min_on;
+    @assert(m[1] != m[1] && @bits(u64, m[3]) == 0x8000_0000_0000_0000);
+    let empty = dispatch low(y) over 3..3 on empty_on;
+    @assert(@all(empty == @splat(f64x4, 1.0 / 0.0)));
+}
+
+pub fn main(env: &Env) {
+    verify(exec.seq, exec.seq, exec.seq, exec.seq, exec.seq);
+    verify(exec.simd, exec.simd, exec.simd, exec.simd, exec.simd);
+    verify(exec.par, exec.par, exec.par, exec.par, exec.par);
+}

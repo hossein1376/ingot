@@ -1002,6 +1002,20 @@ impl Checker<'_, '_, '_> {
         }
     }
 
+    /// Record the entire constant expression, including any calls or
+    /// arithmetic inside it. None executes in the kernel (§27.1).
+    pub(crate) fn lane_indices(&mut self, index: ExprId, shuffle: bool) -> TypeId {
+        let prev = std::mem::replace(&mut self.in_lane_index, true);
+        let ty = if shuffle {
+            self.expr(index, None)
+        } else {
+            self.index_operand(index);
+            self.ty_of(index)
+        };
+        self.in_lane_index = prev;
+        ty
+    }
+
     /// A lane number is constant even when written as a call. Fold it once
     /// or leave it to phase 11a if it depends on a generic parameter.
     pub(crate) fn valid_lane(&mut self, index: ExprId, ty: IntTy, limit: i128) -> bool {
@@ -1044,8 +1058,10 @@ impl Checker<'_, '_, '_> {
 
     /// E1502: a vector lane index or `@insert` lane must be a constant in `0..lanes`.
     pub(crate) fn check_lane_index(&mut self, index: ExprId, lanes: u32) {
-        if self.compatible(self.ty_of(index), self.i64_())
-            && !self.valid_lane(index, IntTy::I64, i128::from(lanes))
+        let ty = self.ty_of(index);
+        if self.is_idx_type(ty)
+            || (self.compatible(ty, self.i64_())
+                && !self.valid_lane(index, IntTy::I64, i128::from(lanes)))
         {
             self.err(
                 "E1502",
@@ -1064,11 +1080,15 @@ impl Checker<'_, '_, '_> {
     ) -> (TypeId, ExprRes) {
         let _ = e;
         let bt = self.expr(base, None);
-        self.index_operand(index);
+        let (t, derefs) = self.strip_refs(bt);
+        if matches!(self.kind(t), TyKind::Vector(..)) {
+            self.lane_indices(index, false);
+        } else {
+            self.index_operand(index);
+        }
         if self.is_poison(bt) || self.is_never(bt) {
             return (self.poison(), ExprRes::None);
         }
-        let (t, derefs) = self.strip_refs(bt);
         let at = Span::new(bracket.start, bracket.start + 1);
         match self.kind(t) {
             TyKind::Array(el, _) | TyKind::Slice(_, el) => (el, ExprRes::Index { derefs }),

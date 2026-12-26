@@ -1,0 +1,57 @@
+//! expect: run
+//! section: 26.2, 27.1, 27.2
+
+import std.Env;
+import std.exec;
+
+kernel fn sum(i: Idx) -> i64x4 reduce(+) {
+    let j = i.pos() as i64;
+    return @splat(i64x4, j) +% @iota(i64x4);
+}
+
+kernel fn last(i: Idx) -> u32x4 reduce(max) {
+    let j = @wrap(u32, i.pos());
+    return @splat(u32x4, j) +% @iota(u32x4);
+}
+
+kernel fn common(i: Idx) -> boolx2 reduce(&) {
+    return @iota(i64x2) < @splat(i64x2, i.pos() as i64);
+}
+
+kernel fn scalar(i: Idx) -> i32 reduce(+) {
+    return i.pos();
+}
+
+// One frame reuses partial storage for 4-, 16-, 32- and 2-byte results.
+// The longest range fills all 1024 slots, including the last byte.
+fn check(lo: i64, hi: i64) {
+    let before = dispatch scalar() over 1..6 on exec.par;
+    let top = dispatch last() over lo..hi on exec.par;
+    let total = dispatch sum() over lo..hi on exec.par;
+    let bits = dispatch common() over lo..hi on exec.par;
+    let after = dispatch scalar() over 1..6 on exec.par;
+    @assert(before == 15 && after == 15);
+    let n = hi - lo;
+    let base = (hi + lo - 1) * n / 2;
+    let delta = @iota(i64x4) *% @splat(i64x4, n);
+    @assert(@all(total == @splat(i64x4, base) +% delta));
+    if n == 0 {
+        @assert(@all(top == @splat(u32x4, 0)) && @all(bits));
+    } else {
+        @assert(
+            @all(top == @splat(u32x4, @narrow(u32, hi - 1)) +% @iota(u32x4)),
+        );
+        @assert(
+            @mask_bits(bits) == @mask_bits(@iota(i64x2) < @splat(i64x2, lo)),
+        );
+    }
+}
+
+pub fn main(env: &Env) {
+    check(0, 0);
+    check(1, 2);
+    check(0, 256);
+    check(1, 514);
+    check(3, 262147);
+    check(2147483628, 2147483647);
+}

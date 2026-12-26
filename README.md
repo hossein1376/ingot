@@ -177,14 +177,15 @@ Operations include [arithmetic and reductions](conformance/simd/arithmetic.ingot
 [table lookup](conformance/simd/lookup.ingot), [conversions](conformance/simd/vector_conversions.ingot),
 full and tail [loads](conformance/simd/load_tail.ingot) and [stores](conformance/simd/store.ingot),
 and [gather and scatter](conformance/simd/gather_scatter.ingot). Kernels
-can run on [`exec.seq`, `exec.simd` or `exec.par`](docs/impl/kernels.md),
-including masked dispatch and reductions. Eligible `par for` loops
+can run on [`exec.seq`, `exec.simd` or `exec.par`](docs/impl/kernels.md)
+with vectors and masks of up to four lanes, payload-free copy enums
+and nested copy structs. Eligible `par for` loops
 over ranges and slices share the [native worker pool](docs/std/rt.md#indexed-worker-batches).
 The [next compiler milestones](ROADMAP.md#current-compiler-milestones) include
-aggregate kernel values, the full C ABI and source line tables.
+the full C ABI, source line tables and optimized cost reporting.
 Other work includes IPv6 and UDP, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **873 cases**.
+contains all **878 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.

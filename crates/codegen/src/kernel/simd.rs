@@ -1,10 +1,13 @@
-//! Widen checked scalar kernels by one native batch. Guarded straight-line
+//! Widen checked kernels by one native batch. Guarded straight-line
 //! batches can access contiguous memory directly. Otherwise the execution
 //! mask controls assignments, memory operations and reductions.
 //! A slice descriptor stays uniform, including its full (not dispatch) length.
 use super::*;
 use ingot_cfg::BuiltinArg;
 use ingot_syntax::ast::UnOp;
+
+mod composite;
+mod vector;
 
 type Result<T> = std::result::Result<T, BuildError>;
 
@@ -16,6 +19,7 @@ struct Batch<'g, 'a, 'p> {
     f: &'g mut FnGen<'a, 'p>,
     n: u32,
     base: String,
+    positions: String,
     interior: Option<Interior>,
 }
 
@@ -123,14 +127,15 @@ impl FnGen<'_, '_> {
             f: self,
             n,
             base,
+            positions: String::new(),
             interior: None,
         };
         let mut args = Vec::new();
-        for ((value, ll), &ty) in inputs.into_iter().zip(&plan.params) {
+        for ((value, _), &ty) in inputs.into_iter().zip(&plan.params) {
             args.push(if matches!(batch.kind(ty), TyKind::Slice(..)) {
                 value
             } else {
-                batch.splat(&ll, &value)
+                batch.broadcast(ty, &value)?
             });
         }
         let acc = batch.f.fresh_tmp();
@@ -140,7 +145,7 @@ impl FnGen<'_, '_> {
     // Include helpers when choosing a width, so 64-bit kernels run two lanes
     // at a time even if all the input buffers are narrower.
     fn kernel_bodies(
-        &self,
+        &mut self,
         def: DefId,
         bodies: &mut BTreeMap<DefId, Cfg>,
         n: &mut u32,
@@ -157,18 +162,7 @@ impl FnGen<'_, '_> {
         let cfg = find_cfg(p.cfgs, p.extra_cfgs, &key)
             .ok_or_else(|| unsupported("missing kernel body"))?;
         for ty in cfg.locals.iter().map(|l| l.ty).chain([cfg.ret]) {
-            let types = &p.decls.types;
-            let elem = match *types.kind(ty) {
-                TyKind::Slice(_, elem) => elem,
-                _ => ty,
-            };
-            match *types.kind(elem) {
-                TyKind::Int(i) if i.bits() == 64 => *n = 2,
-                TyKind::Float(FloatTy::F64) => *n = 2,
-                TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Void => {}
-                TyKind::Adt(d, _) if p.decls.builtins.idx == Some(d) => {}
-                _ => return Err(unsupported(format!("non-scalar value in {}", cfg.name))),
-            }
+            self.batch_width(ty, n)?;
         }
         for block in &cfg.blocks {
             if let Terminator::Call {
@@ -193,13 +187,6 @@ impl Batch<'_, '_, '_> {
 
     fn kind(&self, ty: TypeId) -> &TyKind {
         self.f.cg.program.decls.types.kind(ty)
-    }
-
-    fn wide(&mut self, ty: TypeId) -> Result<String> {
-        if matches!(self.kind(ty), TyKind::Void | TyKind::Slice(..)) {
-            return Err(unsupported("non-scalar temporary"));
-        }
-        Ok(format!("<{} x {}>", self.n, self.f.cg.llvm_ty(ty)?))
     }
 
     fn splat(&mut self, scalar: &str, v: &str) -> String {
@@ -248,10 +235,18 @@ impl Batch<'_, '_, '_> {
             "{i} = phi i64 [ {lo}, %{entry} ], [ {next}, %{back} ]"
         ));
         if let (Some(r), Some(v)) = (&plan.reduction, updated) {
-            let ll = &r.ll;
+            let ll = self.wide(r.ty)?;
+            let identity = if let Some((count, component)) = &r.component {
+                let x = format!(
+                    "<{n} x {}> splat ({} {})",
+                    component.ll, component.ll, component.identity
+                );
+                format!("{{ {} }}", vec![x; *count as usize].join(", "))
+            } else {
+                format!("splat ({} {})", r.ll, r.identity)
+            };
             self.f.emit(format!(
-                "{acc} = phi <{n} x {ll}> [ splat ({ll} {}), %{entry} ], [ {v}, %{back} ]",
-                r.identity
+                "{acc} = phi {ll} [ {identity}, %{entry} ], [ {v}, %{back} ]"
             ));
         }
         let more = self.inst(format!("icmp ult i64 {i}, {hi}"));
@@ -261,18 +256,40 @@ impl Batch<'_, '_, '_> {
         if let Some(r) = &plan.reduction {
             // Only reduce lanes that have seen at least one active element.
             // For an empty domain lane zero still contains the identity.
-            let ll = &r.ll;
             let len = self.inst(format!("sub i64 {hi}, {lo}"));
-            let mut out = self.inst(format!("extractelement <{n} x {ll}> {acc}, i32 0"));
-            for j in 1..n {
-                let v = self.inst(format!("extractelement <{n} x {ll}> {acc}, i32 {j}"));
-                let both = r.apply(self.f, &out, &v, None);
-                let present = self.inst(format!("icmp ugt i64 {len}, {j}"));
-                out = self.inst(format!("select i1 {present}, {ll} {both}, {ll} {out}"));
+            if let Some((count, component)) = &r.component {
+                let mut result = "zeroinitializer".to_string();
+                for i in 0..*count {
+                    let v = self.part(r.ty, &acc, i as usize)?;
+                    let mut value = self.finish_fold(component, &v, &len);
+                    let mut elem = component.ll.as_str();
+                    if elem == "i1" {
+                        value = self.inst(format!("zext i1 {value} to i8"));
+                        elem = "i8";
+                    }
+                    result = self.inst(format!(
+                        "insertelement {} {result}, {elem} {value}, i32 {i}",
+                        r.ll
+                    ));
+                }
+                return Ok(Some(result));
             }
-            return Ok(Some(out));
+            return Ok(Some(self.finish_fold(r, &acc, &len)));
         }
         Ok(None)
+    }
+
+    fn finish_fold(&mut self, r: &Reduction, acc: &str, len: &str) -> String {
+        let n = self.n;
+        let ll = &r.ll;
+        let mut out = self.inst(format!("extractelement <{n} x {ll}> {acc}, i32 0"));
+        for j in 1..n {
+            let v = self.inst(format!("extractelement <{n} x {ll}> {acc}, i32 {j}"));
+            let both = r.apply(self.f, &out, &v, None);
+            let present = self.inst(format!("icmp ugt i64 {len}, {j}"));
+            out = self.inst(format!("select i1 {present}, {ll} {both}, {ll} {out}"));
+        }
+        out
     }
 
     /// Emit one widened body per path but keep the loop induction, captures
@@ -320,10 +337,10 @@ impl Batch<'_, '_, '_> {
 
         self.f.cur = self.f.new_block(join);
         Ok(match (full_result, masked_result, &plan.reduction) {
-            (Some(a), Some(b), Some(r)) => Some(self.inst(format!(
-                "phi <{} x {}> [ {a}, %{full} ], [ {b}, %{masked} ]",
-                self.n, r.ll
-            ))),
+            (Some(a), Some(b), Some(r)) => {
+                let ll = self.wide(r.ty)?;
+                Some(self.inst(format!("phi {ll} [ {a}, %{full} ], [ {b}, %{masked} ]")))
+            }
             _ => None,
         })
     }
@@ -358,6 +375,7 @@ impl Batch<'_, '_, '_> {
             );
             (active, safe)
         };
+        self.positions = safe.clone();
         let idx = self.inst(format!("trunc <{n} x i64> {safe} to <{n} x i32>"));
         if let Some(window) = &mut self.interior {
             window.indices.insert(idx.clone(), Offset::default());
@@ -368,8 +386,18 @@ impl Batch<'_, '_, '_> {
         let mut updated = None;
         if let Some(r) = &plan.reduction {
             let v = result.ok_or_else(|| unsupported("missing reduction value"))?;
-            let ll = format!("<{n} x {}>", r.ll);
-            let mut folded = r.apply(self.f, acc, &v, Some(n));
+            let ll = self.wide(r.ty)?;
+            let mut folded = if let Some((count, component)) = &r.component {
+                let mut folded = Vec::new();
+                for j in 0..*count as usize {
+                    let a = self.part(r.ty, acc, j)?;
+                    let b = self.part(r.ty, &v, j)?;
+                    folded.push(component.apply(self.f, &a, &b, Some(n)));
+                }
+                self.pack(r.ty, &folded)?
+            } else {
+                r.apply(self.f, acc, &v, Some(n))
+            };
             if r.float {
                 // Do not introduce an identity into a nonempty float fold.
                 let first = self.inst(format!("icmp eq i64 {i}, {lo}"));
@@ -378,7 +406,7 @@ impl Batch<'_, '_, '_> {
             updated = Some(if self.interior.is_some() {
                 folded
             } else {
-                self.select(&active, &ll, &folded, acc)
+                self.blend(r.ty, &active, &folded, acc)?
             });
         }
         Ok(updated)
@@ -528,7 +556,10 @@ impl Batch<'_, '_, '_> {
             let mask = frame.masks[b as usize].take().unwrap();
             for stmt in &block.stmts {
                 match &stmt.kind {
-                    StmtKind::StorageStart(_) | StmtKind::StorageEnd(_) | StmtKind::Use(_) => {}
+                    StmtKind::StorageStart(_)
+                    | StmtKind::StorageEnd(_)
+                    | StmtKind::Use(_)
+                    | StmtKind::Variant { .. } => {}
                     // Kernel shifts have a statically checked in-range count.
                     StmtKind::Check(ck) if ck.kind == CheckKind::Shift => {}
                     StmtKind::Assign { place, value } => {
@@ -556,6 +587,25 @@ impl Batch<'_, '_, '_> {
                     let no = self.inst(format!("xor <{n} x i1> {mask}, {yes}"));
                     self.edge(frame, *then_block, yes);
                     self.edge(frame, *else_block, no);
+                }
+                Terminator::Switch {
+                    value,
+                    cases,
+                    default,
+                } => {
+                    let tag = self.operand(frame, value, &mask)?;
+                    let ty = self.operand_ty(frame, value)?;
+                    let ll = self.wide(ty)?;
+                    let scalar = self.f.cg.llvm_ty(ty)?;
+                    let mut rest = mask;
+                    for &(k, to) in cases {
+                        let k = int_literal(&scalar, k);
+                        let hit = self.inst(format!("icmp eq {ll} {tag}, splat ({scalar} {k})"));
+                        let yes = self.inst(format!("and <{n} x i1> {rest}, {hit}"));
+                        rest = self.inst(format!("xor <{n} x i1> {rest}, {yes}"));
+                        self.edge(frame, to, yes);
+                    }
+                    self.edge(frame, *default, rest);
                 }
                 Terminator::Call {
                     target: CallTarget::Fn { fn_ref, .. },
@@ -605,22 +655,35 @@ impl Batch<'_, '_, '_> {
         mask: &str,
     ) -> Result<()> {
         *slot = Some(match slot.take() {
-            Some(old) => {
-                let ll = self.wide(ty)?;
-                self.select(mask, &ll, &v, &old)
-            }
+            Some(old) => self.blend(ty, mask, &v, &old)?,
             None => v,
         });
         Ok(())
     }
 
-    fn place_type(&self, cfg: &Cfg, p: &Place) -> Result<TypeId> {
-        let ty = cfg.local(root(p)?).ty;
-        match (&p.proj[..], self.kind(ty)) {
-            ([], _) => Ok(ty),
-            ([Projection::Index(_)], TyKind::Slice(_, elem)) => Ok(*elem),
-            _ => Err(unsupported("projected kernel value")),
+    fn place_type(&mut self, cfg: &Cfg, p: &Place) -> Result<TypeId> {
+        let mut ty = cfg.local(root(p)?).ty;
+        for proj in &p.proj {
+            ty = self.f.project_type(ty, proj)?;
         }
+        Ok(ty)
+    }
+
+    fn load_place(&mut self, frame: &Frame<'_>, p: &Place, mask: &str) -> Result<String> {
+        let id = root(p)?;
+        let mut ty = frame.cfg.local(id).ty;
+        let mut v = frame.local(id)?.to_string();
+        for proj in &p.proj {
+            if let TyKind::Slice(_, elem) = *self.kind(ty) {
+                v = self.read((ty, &v), elem, mask, None)?;
+                ty = elem;
+            } else {
+                let (i, part) = self.projection(ty, proj)?;
+                v = self.part(ty, &v, i)?;
+                ty = part.ty;
+            }
+        }
+        Ok(v)
     }
 
     fn operand_ty(&mut self, frame: &Frame<'_>, op: &Operand) -> Result<TypeId> {
@@ -632,25 +695,11 @@ impl Batch<'_, '_, '_> {
 
     fn operand(&mut self, frame: &Frame<'_>, op: &Operand, mask: &str) -> Result<String> {
         match op {
-            Operand::Place(p, _) => {
-                let ty = self.place_type(frame.cfg, p)?;
-                let id = root(p)?;
-                let v = frame.local(id)?;
-                if p.proj.is_empty() {
-                    return Ok(v.to_string());
-                }
-                self.read((frame.cfg.local(id).ty, v), ty, mask, None)
-            }
+            Operand::Place(p, _) => self.load_place(frame, p, mask),
             Operand::Const(_) => {
                 let ty = self.f.operand_ty(op)?;
-                if !matches!(
-                    self.kind(ty),
-                    TyKind::Bool | TyKind::Int(_) | TyKind::Float(_)
-                ) {
-                    return Err(unsupported("non-scalar constant"));
-                }
-                let (v, ll) = self.f.value(op)?;
-                let splat = self.splat(&ll, &v);
+                let (v, _) = self.f.value(op)?;
+                let splat = self.broadcast(ty, &v)?;
                 if let Some(window) = &mut self.interior
                     && let Operand::Const(Const::Int { value, .. }) = op
                     && let Ok(literal) = i32::try_from(*value)
@@ -682,8 +731,37 @@ impl Batch<'_, '_, '_> {
             }
             self.merge(&mut frame.locals[id as usize], ty, v, mask)
         } else {
-            let desc = self.f.cg.llvm_ty(frame.cfg.local(id).ty)?;
+            let base_ty = frame.cfg.local(id).ty;
+            let TyKind::Slice(_, elem) = *self.kind(base_ty) else {
+                // An insertvalue changes only the addressed field. Its value
+                // still needs the edge mask, as for a whole-local assignment.
+                let old = frame.local(id)?;
+                let mut target = base_ty;
+                let mut indices = Vec::new();
+                for proj in &p.proj {
+                    let (i, part) = self.projection(target, proj)?;
+                    indices.push(i.to_string());
+                    target = part.ty;
+                }
+                let ll = self.wide(base_ty)?;
+                let sub = self.wide(ty)?;
+                let path = indices.join(", ");
+                let value = self.inst(format!("insertvalue {ll} {old}, {sub} {v}, {path}"));
+                return self.merge(&mut frame.locals[id as usize], base_ty, value, mask);
+            };
+            let desc = self.f.cg.llvm_ty(base_ty)?;
             let ptr = self.inst(format!("extractvalue {desc} {}, 0", frame.local(id)?));
+            if self.f.parts(elem)?.is_some() {
+                let mut ptrs = self.addresses(elem, &ptr, &self.positions.clone())?;
+                let mut target = elem;
+                for proj in &p.proj[1..] {
+                    let (_, part) = self.projection(target, proj)?;
+                    ptrs = self.offset(&ptrs, part.offset);
+                    target = part.ty;
+                }
+                self.transfer(ty, &ptrs, mask, Some(&v))?;
+                return Ok(());
+            }
             let (scalar, suffix) = self.memory_type(ty)?;
             let n = self.n;
             let addr = self.inst(format!(
@@ -714,6 +792,9 @@ impl Batch<'_, '_, '_> {
     }
 
     fn memory_type(&mut self, ty: TypeId) -> Result<(String, String)> {
+        if let Some(tag) = self.f.cg.tag_only_enum(ty) {
+            return Ok((tag.clone(), tag));
+        }
         let scalar = self.f.cg.llvm_ty(ty)?;
         Ok(match *self.kind(ty) {
             TyKind::Bool => ("i8".into(), "i8".into()),
@@ -721,6 +802,45 @@ impl Batch<'_, '_, '_> {
             TyKind::Int(_) => (scalar.clone(), scalar),
             _ => return Err(unsupported("non-scalar slice")),
         })
+    }
+
+    fn neighbor(
+        &mut self,
+        desc: &str,
+        slice: &str,
+        idx: &str,
+        mask: &str,
+        fallback: bool,
+    ) -> Result<(String, String)> {
+        let n = self.n;
+        let len = self.inst(format!("extractvalue {desc} {slice}, 1"));
+        let len = self.splat("i64", &len);
+        let wide = format!("<{n} x i64>");
+        let ix = self.inst(format!("sext <{n} x i32> {idx} to {wide}"));
+        if fallback {
+            // Unsigned comparison rejects negative indices too. GEP has
+            // no inbounds flag and masked-off lanes are never accessed.
+            let valid = self.inst(format!("icmp ult {wide} {ix}, {len}"));
+            let valid = self.inst(format!("and <{n} x i1> {mask}, {valid}"));
+            Ok((ix, valid))
+        } else {
+            // At least one index exists in this batch, so T16 proves
+            // that even the last index of the full input is valid.
+            let last = self.inst(format!("sub {wide} {len}, splat (i64 1)"));
+            let pos = self.f.numeric_intrinsic(
+                &format!("llvm.smax.v{n}i64"),
+                &wide,
+                &wide,
+                &[&ix, "zeroinitializer"],
+            );
+            let clamped = self.f.numeric_intrinsic(
+                &format!("llvm.smin.v{n}i64"),
+                &wide,
+                &wide,
+                &[&pos, &last],
+            );
+            Ok((clamped, mask.to_string()))
+        }
     }
 
     fn read(
@@ -733,6 +853,20 @@ impl Batch<'_, '_, '_> {
         let n = self.n;
         let desc = self.f.cg.llvm_ty(slice_ty)?;
         let ptr = self.inst(format!("extractvalue {desc} {slice}, 0"));
+        if self.f.parts(ty)?.is_some() {
+            let (positions, valid) = match neighbor {
+                Some((idx, fallback)) => {
+                    self.neighbor(&desc, slice, idx, mask, fallback.is_some())?
+                }
+                None => (self.positions.clone(), mask.to_string()),
+            };
+            let ptrs = self.addresses(ty, &ptr, &positions)?;
+            let v = self.transfer(ty, &ptrs, &valid, None)?;
+            if let Some((_, Some(default))) = neighbor {
+                return self.blend(ty, &valid, &v, default);
+            }
+            return Ok(v);
+        }
         let (scalar, suffix) = self.memory_type(ty)?;
         let ll = format!("<{n} x {scalar}>");
         let delta = self.interior.as_mut().and_then(|window| match neighbor {
@@ -751,38 +885,14 @@ impl Batch<'_, '_, '_> {
         }
 
         let (op, ptr_ty, addr, mask, pass) = if let Some((idx, fallback)) = neighbor {
-            let len = self.inst(format!("extractvalue {desc} {slice}, 1"));
-            let len = self.splat("i64", &len);
             let wide = format!("<{n} x i64>");
-            let ix = self.inst(format!("sext <{n} x i32> {idx} to {wide}"));
-            let (ix, mask, pass) = if let Some(default) = fallback {
-                // Unsigned comparison rejects negative indices too. GEP has
-                // no inbounds flag and masked-off lanes are never accessed.
-                let valid = self.inst(format!("icmp ult {wide} {ix}, {len}"));
-                let valid = self.inst(format!("and <{n} x i1> {mask}, {valid}"));
-                let pass = if matches!(self.kind(ty), TyKind::Bool) {
+            let (ix, mask) = self.neighbor(&desc, slice, idx, mask, fallback.is_some())?;
+            let pass = match fallback {
+                Some(default) if matches!(self.kind(ty), TyKind::Bool) => {
                     self.inst(format!("zext <{n} x i1> {default} to {ll}"))
-                } else {
-                    default.to_string()
-                };
-                (ix, valid, pass)
-            } else {
-                // At least one index exists in this batch, so T16 proves
-                // that even the last index of the full input is valid.
-                let last = self.inst(format!("sub {wide} {len}, splat (i64 1)"));
-                let pos = self.f.numeric_intrinsic(
-                    &format!("llvm.smax.v{n}i64"),
-                    &wide,
-                    &wide,
-                    &[&ix, "zeroinitializer"],
-                );
-                let clamped = self.f.numeric_intrinsic(
-                    &format!("llvm.smin.v{n}i64"),
-                    &wide,
-                    &wide,
-                    &[&pos, &last],
-                );
-                (clamped, mask.to_string(), "zeroinitializer".into())
+                }
+                Some(default) => default.to_string(),
+                None => "zeroinitializer".into(),
             };
             let addr = self.inst(format!("getelementptr {scalar}, ptr {ptr}, {wide} {ix}"));
             (
@@ -835,44 +945,88 @@ impl Batch<'_, '_, '_> {
         let n = self.n;
         match value {
             Rvalue::Use(op) => self.operand(frame, op, mask),
+            Rvalue::Aggregate {
+                kind: AggregateKind::Struct(_),
+                fields,
+                ..
+            } => {
+                let values = fields
+                    .iter()
+                    .map(|op| self.operand(frame, op, mask))
+                    .collect::<Result<Vec<_>>>()?;
+                self.pack(ty, &values)
+            }
+            Rvalue::Aggregate {
+                kind: AggregateKind::Variant { index, .. },
+                ..
+            } => {
+                let TyKind::Adt(d, _) = *self.kind(ty) else {
+                    return Err(unsupported("non-enum variant"));
+                };
+                let value = self
+                    .f
+                    .cg
+                    .program
+                    .decls
+                    .enum_sig(d)
+                    .and_then(|e| e.variants.get(*index))
+                    .ok_or_else(|| unsupported("invalid enum variant"))?
+                    .tag;
+                let ll = self
+                    .f
+                    .cg
+                    .tag_only_enum(ty)
+                    .ok_or_else(|| unsupported("enum with payload"))?;
+                Ok(self.splat(&ll, &int_literal(&ll, value)))
+            }
+            Rvalue::Discriminant(p) => self.load_place(frame, p, mask),
+            Rvalue::Cast {
+                kind: CastKind::EnumToTag,
+                operand,
+            } => self.operand(frame, operand, mask),
             Rvalue::Unary { op, operand } => {
                 let v = self.operand(frame, operand, mask)?;
-                let ll = self.wide(ty)?;
-                Ok(match op {
-                    UnOp::Neg if matches!(self.kind(ty), TyKind::Float(_)) => {
-                        self.inst(format!("fneg {ll} {v}"))
-                    }
-                    UnOp::NegWrap | UnOp::Neg => {
-                        self.inst(format!("sub {ll} zeroinitializer, {v}"))
-                    }
-                    UnOp::Not | UnOp::BitNot => {
-                        let scalar = self.f.cg.llvm_ty(ty)?;
-                        self.inst(format!("xor {ll} {v}, splat ({scalar} -1)"))
-                    }
-                    _ => return Err(unsupported("unary operator")),
-                })
+                self.pointwise(ty, &[ty], &[&v], |s, t, _, args| s.unary(*op, t, args[0]))
             }
             Rvalue::Binary { op, lhs, rhs } => {
                 let a = self.operand(frame, lhs, mask)?;
                 let b = self.operand(frame, rhs, mask)?;
                 let t = self.operand_ty(frame, lhs)?;
                 let u = self.operand_ty(frame, rhs)?;
-                self.binary(*op, t, &a, u, &b)
+                self.pointwise(ty, &[t, u], &[&a, &b], |s, _, types, args| {
+                    s.binary(*op, types[0], args[0], types[1], args[1])
+                })
             }
             Rvalue::Cast { operand, .. } => {
                 let v = self.operand(frame, operand, mask)?;
                 let from = self.operand_ty(frame, operand)?;
-                self.f.convert_lanes("as", from, ty, self.n, &v)
+                self.convert("as", from, ty, &v)
             }
             Rvalue::SliceLen(p) => {
-                let desc = self.f.cg.llvm_ty(self.place_type(frame.cfg, p)?)?;
+                let ty = self.place_type(frame.cfg, p)?;
+                let desc = self.f.cg.llvm_ty(ty)?;
                 let len = self.inst(format!("extractvalue {desc} {}, 1", frame.local(root(p)?)?));
                 Ok(self.splat("i64", &len))
             }
-            Rvalue::Builtin { name, args, .. } => {
+            Rvalue::Builtin {
+                name,
+                type_arg: Some(t),
+                ..
+            } if matches!(name.as_str(), "sizeof" | "alignof") => {
+                let layout = self.f.cg.layout(*t)?;
+                let value = if name == "sizeof" {
+                    layout.size
+                } else {
+                    layout.align
+                };
+                Ok(self.splat("i64", &value.to_string()))
+            }
+            Rvalue::Builtin {
+                name, args: raw, ..
+            } => {
                 let mut values = Vec::new();
                 let mut types = Vec::new();
-                for arg in args {
+                for arg in raw {
                     let BuiltinArg::Value(op) = arg else {
                         return Err(unsupported(format!("@{name} argument")));
                     };
@@ -883,7 +1037,7 @@ impl Batch<'_, '_, '_> {
                 let ll = self.wide(ty)?;
                 match name.as_str() {
                     "sat" | "wrap" | "bits" | "nearest" => {
-                        self.f.convert_lanes(name, types[0], ty, self.n, args[0])
+                        self.convert(name, types[0], ty, args[0])
                     }
                     "idx.pos" => Ok(args[0].into()),
                     "idx.offset" => {
@@ -918,24 +1072,9 @@ impl Batch<'_, '_, '_> {
                     "div_or" | "rem_or" => self.division(ty, name, &args),
                     "rem" => Ok(self.inst(format!("frem {ll} {}, {}", args[0], args[1]))),
                     "sqrt" | "abs" | "floor" | "ceil" | "round" | "fma" | "min" | "max" => {
-                        let TyKind::Float(f) = *self.kind(ty) else {
-                            return Err(unsupported(format!("@{name}")));
-                        };
-                        let op = match name.as_str() {
-                            "abs" => "fabs",
-                            "round" => "roundeven",
-                            "min" => "minimumnum",
-                            "max" => "maximumnum",
-                            op => op,
-                        };
-                        Ok(self.f.numeric_intrinsic(
-                            &format!("llvm.{op}.v{n}{}", f.name()),
-                            &ll,
-                            &ll,
-                            &args,
-                        ))
+                        self.pointwise(ty, &types, &args, |s, t, _, a| s.float_op(name, t, a))
                     }
-                    _ => Err(unsupported(format!("@{name}"))),
+                    _ => self.vector_builtin(name, ty, &types, &args, raw),
                 }
             }
             _ => Err(unsupported(format!("expression in {}", frame.cfg.name))),
@@ -972,7 +1111,7 @@ impl Batch<'_, '_, '_> {
         use BinOp::*;
         let ll = self.wide(ty)?;
         let float = matches!(self.kind(ty), TyKind::Float(_));
-        let signed = self.f.int_signed(ty);
+        let signed = self.f.cg.int_signed(ty);
         let op = match op {
             Add if float => "fadd",
             Sub if float => "fsub",
@@ -1110,7 +1249,31 @@ fn single_loop<'a>(
     order: &'a [Block],
     back: &BTreeSet<Block>,
 ) -> Option<SingleLoop<'a>> {
+    // A projected write can preserve live siblings. Keep the complete
+    // loop state in this case, independent of whole-local liveness.
+    if cfg.blocks.iter().any(|block| {
+        let local_projection = |p: &Place| {
+            !p.proj.is_empty()
+                && p.root().is_some_and(|id| {
+                    !cfg.params.contains(&id)
+                        || matches!(p.proj.first(), Some(Projection::Field { .. }))
+                })
+        };
+        block
+            .stmts
+            .iter()
+            .any(|s| matches!(&s.kind, StmtKind::Assign { place, .. } if local_projection(place)))
+            || matches!(&block.term, Terminator::Call { dest: Some(p), .. } if local_projection(p))
+    }) {
+        return None;
+    }
     if back.len() != 1 {
+        return None;
+    }
+    if order
+        .iter()
+        .any(|&b| matches!(cfg.block(b).term, Terminator::Switch { .. }))
+    {
         return None;
     }
     let head = *back.first()?;
@@ -1210,6 +1373,12 @@ fn schedule(cfg: &Cfg) -> Result<(Vec<Block>, BTreeSet<Block>)> {
                     else_block,
                     ..
                 } => stack.extend([(then_block, false), (else_block, false)]),
+                Terminator::Switch {
+                    ref cases, default, ..
+                } => {
+                    stack.push((default, false));
+                    stack.extend(cases.iter().map(|&(_, to)| (to, false)));
+                }
                 Terminator::Return { .. } | Terminator::Unreachable => {}
                 _ => return Err(unsupported(format!("control flow in {}", cfg.name))),
             }

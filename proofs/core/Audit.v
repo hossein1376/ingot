@@ -1253,6 +1253,8 @@ Check KernelRange.cover.
 Print Assumptions KernelRange.cover.
 Check KernelRange.after_join.
 Print Assumptions KernelRange.after_join.
+Check KernelRange.partial_storage_capacity.
+Print Assumptions KernelRange.partial_storage_capacity.
 Check KernelRange.partial_storage.
 Print Assumptions KernelRange.partial_storage.
 Check KernelRange.ordered.

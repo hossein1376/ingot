@@ -1708,6 +1708,8 @@ struct FnGen<'a, 'p> {
     /// Allocations made while lowering. They are emitted in the entry block so an
     /// aggregate in a loop does not grow the frame on every iteration at `-O0`.
     entry_allocas: Vec<String>,
+    /// Largest partial reduction in this function, in bytes.
+    par_stride: u64,
     /// The locals that hold a known variant of an enum at this point of the current
     /// block, by the variant's index. Atomic orders are read from it (`order_arg`).
     known_variants: BTreeMap<ingot_cfg::model::Local, usize>,
@@ -1746,6 +1748,7 @@ impl<'p> Codegen<'p> {
             ret_abi,
             abi_params,
             entry_allocas: Vec::new(),
+            par_stride: 0,
             known_variants: BTreeMap::new(),
             block_index: 0,
         };
@@ -2162,6 +2165,15 @@ impl<'p> Codegen<'p> {
         }
         let layout = self.layout(ty)?;
         Ok(Some((layout.size, layout.align)))
+    }
+
+    fn int_signed(&self, ty: TypeId) -> bool {
+        let decls = &self.program.decls;
+        match decls.types.kind(ty) {
+            TyKind::Int(i) | TyKind::Vector(Lane::Int(i), _) => i.signed(),
+            TyKind::Adt(def, _) => decls.enum_sig(*def).is_some_and(|s| s.tag_ty.signed()),
+            _ => false,
+        }
     }
 
     /// A payload-free enum crosses our own calling convention as its tag.
@@ -3609,15 +3621,7 @@ impl<'a, 'p> BuiltinGen<'a, 'p> {
             TyKind::Adt(..) => {
                 let (va, ll) = self.tag_of(ty, a)?;
                 let (vb, _) = self.tag_of(ty, b)?;
-                let signed = match self.cg.program.decls.types.kind(ty) {
-                    TyKind::Adt(def, _) => self
-                        .cg
-                        .program
-                        .decls
-                        .enum_sig(*def)
-                        .is_some_and(|s| s.tag_ty.signed()),
-                    _ => false,
-                };
+                let signed = self.cg.int_signed(ty);
                 let op_lt = if signed { "slt" } else { "ult" };
                 let op_gt = if signed { "sgt" } else { "ugt" };
                 let lt = self.fresh_tmp();
@@ -4869,7 +4873,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 self.saturating(op, &a, &b, &all, &lty)
             }
             BinOp::Div | BinOp::Rem => {
-                let signed = self.int_signed(lty);
+                let signed = self.cg.int_signed(lty);
                 if float {
                     let opcode = if matches!(op, BinOp::Div) {
                         "fdiv"
@@ -4937,7 +4941,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 };
                 let opcode = match op {
                     BinOp::Shl => "shl",
-                    BinOp::Shr if self.int_signed(lty) => "ashr",
+                    BinOp::Shr if self.cg.int_signed(lty) => "ashr",
                     _ => "lshr",
                 };
                 self.emit(format!("{out} = {opcode} {all} {a}, {safe}"));
@@ -4974,15 +4978,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     };
                     let ta = tag_of(self, &a, &all);
                     let tb = tag_of(self, &b, &bll);
-                    let signed = match self.cg.program.decls.types.kind(lty) {
-                        TyKind::Adt(def, _) => self
-                            .cg
-                            .program
-                            .decls
-                            .enum_sig(*def)
-                            .is_some_and(|s| s.tag_ty.signed()),
-                        _ => false,
-                    };
+                    let signed = self.cg.int_signed(lty);
                     let pred = match (op, signed) {
                         (BinOp::Eq, _) => "eq",
                         (BinOp::Ne, _) => "ne",
@@ -5010,7 +5006,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     };
                     self.emit(format!("{out} = fcmp {pred} {all} {a}, {b}"));
                 } else {
-                    let signed = self.int_signed(lty);
+                    let signed = self.cg.int_signed(lty);
                     let pred = match (op, signed) {
                         (BinOp::Eq, _) => "eq",
                         (BinOp::Ne, _) => "ne",
@@ -5050,13 +5046,6 @@ impl<'a, 'p> FnGen<'a, 'p> {
         Ok(out)
     }
 
-    fn int_signed(&self, ty: TypeId) -> bool {
-        matches!(
-            self.cg.program.decls.types.kind(ty),
-            TyKind::Int(i) | TyKind::Vector(Lane::Int(i), _) if i.signed()
-        )
-    }
-
     fn saturating(
         &mut self,
         op: BinOp,
@@ -5065,7 +5054,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         ll: &str,
         ty: &TypeId,
     ) -> Result<(String, String), BuildError> {
-        let signed = self.int_signed(*ty);
+        let signed = self.cg.int_signed(*ty);
         let kind = match op {
             BinOp::AddSat => "add",
             BinOp::SubSat => "sub",
@@ -5217,7 +5206,11 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 if sll == tll {
                     return Ok((v, sll));
                 }
-                let opcode = if self.int_signed(sty) { "sext" } else { "zext" };
+                let opcode = if self.cg.int_signed(sty) {
+                    "sext"
+                } else {
+                    "zext"
+                };
                 self.emit(format!("{out} = {opcode} {sll} {v} to {tll}"));
                 Ok((out, tll))
             }
@@ -5228,7 +5221,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 ) {
                     self.emit(format!("{out} = fpext {sll} {v} to {tll}"));
                 } else {
-                    let opcode = if self.int_signed(sty) {
+                    let opcode = if self.cg.int_signed(sty) {
                         "sitofp"
                     } else {
                         "uitofp"
@@ -5585,7 +5578,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 // division by zero, MIN/-1 and shift count exclusions.
                 let lhs = operand(0)?;
                 let ty = self.operand_ty(lhs)?;
-                let signed = self.int_signed(ty);
+                let signed = self.cg.int_signed(ty);
                 let (a, ll) = self.value(lhs)?;
                 let out = self.fresh_tmp();
                 if name == "unchecked_neg" {
@@ -8942,6 +8935,13 @@ impl<'a, 'p> FnGen<'a, 'p> {
         for (index, block) in self.blocks.iter().chain(self.cold.iter()).enumerate() {
             out.push_str(&format!("{}:\n", block.label));
             if index == 0 {
+                if self.par_stride != 0 {
+                    let bytes = self.par_stride;
+                    out.push_str(&format!(
+                        "  %par.partials = alloca [1024 x i{}], align {bytes}\n",
+                        bytes * 8
+                    ));
+                }
                 for line in &self.entry_allocas {
                     out.push_str("  ");
                     out.push_str(line);

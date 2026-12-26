@@ -378,11 +378,9 @@ parking, workers); `time`; the rest of `io`, `fmt` and the number printing of `t
 ## Language questions
 
 - **L1. `@format`'s type.** Settled by D1 and §35.
-- **L2. Kernel IR and the GPU emitters.** Pipeline §11 says the kernel IR and its
-  three emitters (masked vector code, Metal Shading Language, SPIR-V) are not
-  specified. Review 2 (B6) proposes a structured kernel IR in a new
-  `docs/impl/kernels.md`, written with step B5. `std.exec` and `std.gpu` cannot be implemented against a contract that
-  does not exist. Sections 27 and 28 are involved.
+- **L2. Kernel IR and the GPU emitters.** The [CPU executors](../impl/kernels.md)
+  use the checked CFG, including for masked vector batches. A structured
+  representation for Metal Shading Language and SPIR-V remains open (§28).
 - **L3. `@format` and the structural `Format` form.** Settled by review 2 (05-tooling
   §35): it is not an `impl` or an item, is generated per printed instance, is not shown
   by `ingot api`, prints the value as the language writes it and only visible fields,

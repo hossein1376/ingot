@@ -1654,7 +1654,7 @@ impl Checker<'_, '_, '_> {
                     return (poison, None);
                 }
                 let idx = args[args.len() - 1];
-                let it = self.expr(idx, None);
+                let it = self.lane_indices(idx, true);
                 if self.is_poison(it) {
                     return (poison, None);
                 }
@@ -1927,7 +1927,7 @@ impl Checker<'_, '_, '_> {
                     return (poison, None);
                 }
                 let v = self.expr(args[0], None);
-                self.index_operand(args[1]);
+                self.lane_indices(args[1], false);
                 match self.kind(v) {
                     TyKind::Vector(l, n) => {
                         let le = self.lane_ty(l);

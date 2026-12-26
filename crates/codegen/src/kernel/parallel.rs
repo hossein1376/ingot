@@ -41,21 +41,10 @@ impl FnGen<'_, '_> {
         let mut types = vec!["i64".to_string(); 3];
         if let Some(r) = &plan.reduction {
             let layout = self.cg.layout(r.ty)?;
-            if layout.size > 8
-                || layout.align > 8
-                || !matches!(
-                    self.cg.program.decls.types.kind(r.ty),
-                    TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool
-                )
-            {
-                return self
-                    .cg
-                    .ni("expected a scalar reduction of at most eight bytes");
+            if layout.size > 32 || layout.align > 32 {
+                return self.cg.ni("kernel reduction larger than 32 bytes");
             }
-            let slot = "%par.partials = alloca [1024 x i64], align 8".to_string();
-            if !self.entry_allocas.contains(&slot) {
-                self.entry_allocas.push(slot);
-            }
+            self.par_stride = self.par_stride.max(8).max(layout.size).max(layout.align);
             fields.push("%par.partials".into());
             types.push("ptr".into());
         }
@@ -73,7 +62,13 @@ impl FnGen<'_, '_> {
             types.push(ll);
         }
         let record = format!("{{ {} }}", types.join(", "));
-        let ctx = self.alloca(&record, 8);
+        // The record can include vector uniforms which require more
+        // alignment than the pointer and index fields.
+        let mut align = 8;
+        for &ty in &plan.params {
+            align = align.max(self.cg.layout(ty)?.align);
+        }
+        let ctx = self.alloca(&record, align);
         for (i, (value, ty)) in fields.iter().zip(&types).enumerate() {
             let ptr = self.par_value(format!("getelementptr {record}, ptr {ctx}, i32 0, i32 {i}"));
             self.emit(format!("store {ty} {value}, ptr {ptr}"));

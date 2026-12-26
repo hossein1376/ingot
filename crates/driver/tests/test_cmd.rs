@@ -491,6 +491,21 @@ test "short input" { run(2, 4, 3, 4); }
 test "short output" { run(1, 4, 4, 3); }
 test "both short" { run(0, 4, 2, 1); }
 test "empty past end" { run(3, 3, 2, 4); }
+
+copy struct Sample {
+    valid: bool,
+    value: f64x4,
+}
+
+kernel fn totals(i: Idx, src: []Sample, unused: []mut boolx4) -> f64x4 reduce(+) {
+    return src[i].value;
+}
+
+test "short unused mask buffer" {
+    let data: [4]Sample = @zero;
+    var flags: [2]boolx4 = @zero;
+    _ = dispatch totals(&data[..], &mut flags[..]) over 3..3 on EXECUTOR;
+}
 "#
     .replace("EXECUTOR", executor);
     write(&dir, "main.ingot", &source);
@@ -508,6 +523,7 @@ test "empty past end" { run(3, 3, 2, 4); }
             ("short output", 1, 4, Some(3)),
             ("both short", 0, 4, Some(2)),
             ("empty past end", 3, 3, Some(2)),
+            ("short unused mask buffer", 3, 3, Some(2)),
         ] {
             let line = by_name(&run, name);
             assert_eq!(text(line, "status"), "trapped", "{line:?}");
@@ -522,10 +538,12 @@ test "empty past end" { run(3, 3, 2, 4); }
                 format!("dispatch range {lo}..{hi} {reason}")
             );
             let span = trap.get("span").expect("trap position");
-            assert_eq!(
-                position(span, "start").2,
-                source.find("dispatch copy").unwrap()
-            );
+            let call = if name == "short unused mask buffer" {
+                "dispatch totals"
+            } else {
+                "dispatch copy"
+            };
+            assert_eq!(position(span, "start").2, source.find(call).unwrap());
         }
     }
     fs::remove_dir_all(dir).unwrap();

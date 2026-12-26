@@ -125,6 +125,8 @@ pub struct ExprInfo {
     /// The use is a read through a shared borrow, not a move: an argument of `@format`
     /// or `@debug` (section 35).
     pub shared_read: bool,
+    /// Part of a compile-time vector index, erased before CFG lowering.
+    pub in_lane_index: bool,
 }
 
 /// A `&T` (`&mut T`) that becomes a `&dyn I` (`&mut dyn I`) because `T` implements

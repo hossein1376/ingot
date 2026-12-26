@@ -808,7 +808,7 @@ impl Cx<'_, '_> {
                     TyKind::Slice(_, elem) => *elem,
                     _ => param.ty,
                 };
-                if !self.dispatch_type_ok(ty, cpu, 0) {
+                if !self.kernel_value(ty, cpu, 0) {
                     let name = self.d.types.display(self.sema, ty);
                     let at = if param.ty_span.start < param.ty_span.end {
                         param.ty_span
@@ -850,58 +850,6 @@ impl Cx<'_, '_> {
         let d = self.sema.def(*def);
         self.sema.module(d.module).path == "std.exec"
             && matches!(d.name.as_str(), "Seq" | "Simd" | "Par")
-    }
-
-    fn dispatch_type_ok(&mut self, ty: TypeId, cpu: bool, depth: u32) -> bool {
-        if depth > 32 {
-            return false;
-        }
-        match self.d.types.kind(ty) {
-            TyKind::Int(i) => match i {
-                IntTy::I32 | IntTy::U32 => true,
-                IntTy::I64 | IntTy::U64 => cpu,
-                _ => false,
-            },
-            TyKind::Float(f) => match f {
-                crate::ty::FloatTy::F32 => true,
-                crate::ty::FloatTy::F64 => cpu,
-            },
-            TyKind::Bool => true,
-            TyKind::Vector(lane, n) => {
-                *n <= 4
-                    && match lane {
-                        crate::ty::Lane::Int(i) => match i {
-                            IntTy::I32 | IntTy::U32 => true,
-                            IntTy::I64 | IntTy::U64 => cpu,
-                            _ => false,
-                        },
-                        crate::ty::Lane::Float(f) => match f {
-                            crate::ty::FloatTy::F32 => true,
-                            crate::ty::FloatTy::F64 => cpu,
-                        },
-                    }
-            }
-            TyKind::Adt(def, args) => {
-                if let Some(e) = self.d.enum_sig(*def)
-                    && e.copy
-                    && self.d.is_payload_free_enum(*def)
-                {
-                    return true;
-                }
-                let Some(sig) = self.d.struct_sig(*def).cloned() else {
-                    return false;
-                };
-                if !matches!(sig.kind, ingot_syntax::ast::StructKind::Copy) {
-                    return false;
-                }
-                let s = self.d.subst_for(*def, args);
-                sig.fields.iter().all(|f| {
-                    let t = self.d.types.subst(f.ty, &s);
-                    self.dispatch_type_ok(t, cpu, depth + 1)
-                })
-            }
-            _ => false,
-        }
     }
 
     // --------------------------------------------------------------- plumbing

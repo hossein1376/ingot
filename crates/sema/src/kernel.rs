@@ -179,6 +179,7 @@ impl Cx<'_, '_> {
         let mut calls: Vec<(usize, ExprId, crate::DefId)> = body
             .exprs
             .iter()
+            .filter(|(_, info)| !info.in_lane_index)
             .filter_map(|(&e, info)| match &info.res {
                 ExprRes::Call(c) => match &c.callee {
                     Callee::Fn(f) => {
@@ -232,7 +233,7 @@ impl Cx<'_, '_> {
             if explained.contains(&local) {
                 continue;
             }
-            let ok = self.kernel_uniform(info.ty, 0)
+            let ok = self.kernel_uniform(info.ty)
                 || self.kernel_payload_free_enum(info.ty)
                 || (kernel.and_then(|k| k.index).is_some() && self.is_idx_type(info.ty))
                 || info.ty == self.d.types.void
@@ -253,6 +254,9 @@ impl Cx<'_, '_> {
         }
         // Expressions.
         for (&e, info) in &body.exprs {
+            if info.in_lane_index {
+                continue;
+            }
             let expr = self.pkgs[pkg].expr(e).clone();
             match &expr.kind {
                 ExprKind::Unary {
@@ -332,14 +336,41 @@ impl Cx<'_, '_> {
                         add(&mut out, *op_span, "E1512", &message);
                     }
                 }
+                // Vector memory builtins introduce T14/T15 and bypass
+                // the own-index access discipline of a CPU dispatch.
                 ExprKind::Builtin { name, .. }
-                    if matches!(name.as_str(), "assert" | "panic" | "unreachable" | "narrow") =>
+                    if matches!(
+                        name.as_str(),
+                        "assert"
+                            | "panic"
+                            | "unreachable"
+                            | "narrow"
+                            | "load"
+                            | "load_tail"
+                            | "store"
+                            | "store_tail"
+                            | "gather"
+                            | "scatter"
+                    ) =>
                 {
                     add(
                         &mut out,
                         expr.span,
                         "E1512",
                         &format!("`@{name}` is not available in a kernel"),
+                    );
+                }
+                // A temporary must obey the same rules as a named local.
+                // Otherwise a wider vector can enter via @reduce_add(@iota(...)).
+                ExprKind::Builtin { .. } | ExprKind::Cast { .. }
+                    if self.invalid_kernel_value(info.ty) =>
+                {
+                    let ty = self.ty_name(info.ty);
+                    add(
+                        &mut out,
+                        expr.span,
+                        "E1511",
+                        &format!("a kernel cannot compute a value of type `{ty}`"),
                     );
                 }
                 ExprKind::Closure(_) => add(
@@ -448,7 +479,7 @@ impl Cx<'_, '_> {
                 ),
                 ExprKind::StructLit { .. } | ExprKind::StructShorthand { .. } => {
                     if let Some(t) = self.ty_of(body, e)
-                        && !self.kernel_uniform(t, 0)
+                        && !self.kernel_uniform(t)
                         && !self.kernel_payload_free_enum(t)
                     {
                         let name = self.ty_name(t);
@@ -481,7 +512,6 @@ impl Cx<'_, '_> {
                 }
                 _ => {}
             }
-            let _ = info;
         }
         // Statements, including the ones that are not in `body.stmts`.
         if let crate::typed::BodyRoot::Block(root) = body.root {
@@ -928,6 +958,14 @@ impl Cx<'_, '_> {
         }
     }
 
+    fn invalid_kernel_value(&mut self, ty: TypeId) -> bool {
+        ty != self.d.types.void
+            && ty != self.d.types.never
+            && !self.is_idx_type(ty)
+            && !self.d.types.has_poison(ty)
+            && !self.kernel_uniform(ty)
+    }
+
     /// Whether the construct written at `e` is reported by its own rule.
     fn construct_reported(&mut self, body: &TypedBody, e: ExprId) -> bool {
         let expr = self.pkgs[body.package].expr(e).clone();
@@ -951,9 +989,12 @@ impl Cx<'_, '_> {
             | ExprKind::Spawn { .. }
             | ExprKind::Dispatch { .. }
             | ExprKind::Call { .. } => true,
+            ExprKind::Builtin { .. } | ExprKind::Cast { .. } => self
+                .ty_of(body, e)
+                .is_some_and(|ty| self.invalid_kernel_value(ty)),
             ExprKind::StructLit { .. } | ExprKind::StructShorthand { .. } => self
                 .ty_of(body, e)
-                .is_some_and(|t| !self.kernel_uniform(t, 0) && !self.kernel_payload_free_enum(t)),
+                .is_some_and(|t| !self.kernel_uniform(t) && !self.kernel_payload_free_enum(t)),
             ExprKind::EnumLit { .. } => self
                 .ty_of(body, e)
                 .is_some_and(|t| !self.kernel_payload_free_enum(t)),

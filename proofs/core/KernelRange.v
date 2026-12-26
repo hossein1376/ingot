@@ -198,13 +198,25 @@ Proof.
     destruct D. pose proof (proj1 (plan (hi-lo) ltac:(lia))). lia.
 Qed.
 
-(* The fixed scratch area contains 1024 eight-byte words. The
-   element stride comes from the scalar reduction's storage type. *)
-Theorem partial_storage stride i j :
+(* Scratch reserves capacity bytes per possible chunk. A given dispatch
+   addresses its partials at its own storage stride, including padding.
+   Taking i = j bounds a single slot, including the last (j = 1023). *)
+Theorem partial_storage_capacity stride capacity i j :
+  1 <= stride <= capacity -> capacity <= 32 -> 0 <= i <= j -> j < 1024 ->
+  0 <= i*stride /\ (i < j -> i*stride+stride <= j*stride) /\
+  j*stride+stride <= 1024*capacity <= 32768.
+Proof. intros. repeat split; nia. Qed.
+
+Corollary partial_storage stride i j :
   1 <= stride <= 8 -> 0 <= i <= j -> j < 1024 ->
   0 <= i*stride /\ (i < j -> i*stride+stride <= j*stride) /\
   j*stride+stride <= 8192.
-Proof. intros. repeat split; nia. Qed.
+Proof.
+  intros S I J.
+  destruct (partial_storage_capacity stride 8 i j S ltac:(lia) I J)
+    as [L [D [B _]]].
+  exact (conj L (conj D B)).
+Qed.
 
 Section Partials.
 Context {A : Type} (partial : nat -> A).

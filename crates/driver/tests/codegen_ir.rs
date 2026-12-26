@@ -379,6 +379,42 @@ fn parallel_dispatch_submits_a_simd_callback_to_the_kernel_pool() {
 }
 
 #[test]
+fn simd_kernels_widen_record_components_and_preserve_field_masks() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kernels/simd_structs.ingot");
+    let ir = ir_at(&source);
+    let simd = dispatch_instance(&ir, "simd_structs.verify", "std.exec.Simd");
+    for body in [simd, function_of(&ir, "adjust.par_chunk")] {
+        // The nested i64 selects W = 2, even for the tag and i32x4 fields.
+        for op in [
+            "icmp eq <2 x i8>",
+            "add <2 x i32>",
+            "sub <2 x i64>",
+            "@llvm.masked.gather.v2i64",
+            "@llvm.masked.scatter.v2i8",
+            "@llvm.masked.scatter.v2i32",
+        ] {
+            assert!(body.contains(op), "missing {op}");
+        }
+        assert!(!body.contains(".adjust\"("), "scalar kernel in a batch");
+    }
+}
+
+#[test]
+fn simd_parallel_reductions_share_one_area_for_the_largest_result() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/kernels/par_vector_reduce.ingot");
+    let ir = ir_at(&source);
+    let caller = function_of(&ir, "check");
+    assert_eq!(caller.matches("%par.partials = alloca").count(), 1);
+    assert!(caller.contains("%par.partials = alloca [1024 x i256], align 32"));
+    let wide = function_of(&ir, "sum.par_chunk");
+    assert!(wide.contains("add <2 x i64>") && wide.contains("store <4 x i64>"));
+    let flags = function_of(&ir, "common.par_chunk");
+    assert!(flags.contains("and <2 x i1>") && flags.contains("store <2 x i8>"));
+}
+
+#[test]
 fn simd_dispatch_emits_vector_arithmetic_and_both_memory_paths() {
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kernels/saxpy.ingot");

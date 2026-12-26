@@ -55,9 +55,15 @@ buffer.
 `after_join` uses `KernelPool.joined` to prove that each index in
 `[lo, hi)` has exactly one completed chunk, batch and active lane.
 `cover` applies the same arithmetic to serial callbacks in ID order.
-Completed chunk IDs are distinct and below 1,024. For scalar strides
-from one through eight bytes, `partial_storage` proves their reduction
-slots are disjoint and fit the 8 KiB scratch area.
+Completed chunk IDs are distinct and below 1,024. For a reduction with
+byte stride `s` and scratch capacity `c` bytes per chunk,
+`partial_storage_capacity` proves that slots `[j*s, (j+1)*s)` are
+disjoint and fit in `1024*c` bytes whenever `1 ≤ s ≤ c ≤ 32`.
+This covers 8, 16 and 32 KiB scratch areas. Even slot 1,023 ends
+within the allocation, exactly at its end when `s = c`.
+`partial_storage` retains the 8 KiB scalar case. The proof assumes
+the lowering chooses the actual storage stride including padding,
+reserves enough aligned scratch and accesses at most one stride per slot.
 
 Given one partial value per chunk, `ordered` shows that every slot
 read by the caller has been written. The fold starts with slot zero
