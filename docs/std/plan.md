@@ -312,7 +312,8 @@ dependency. No language gap.
 **`std.hash`.** The [bootstrap hasher](hash.md) accepts fixed-width words
 and length-prefixed byte slices. A table can look up a borrowed slice
 against an owned `Str` using the same hash. It must check equality on a
-candidate match. The `linefreq` package does this with linear probing.
+candidate match. [`std.map`](map.md) provides this lookup for
+[`linefreq`](../../packages/linefreq/README.md).
 Seeded hashing remains open.
 
 **`std.rand`.** `Rand` capability and PRNGs. Needs `std.sys` for OS entropy,

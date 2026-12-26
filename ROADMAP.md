@@ -705,6 +705,14 @@ returns both inputs. [Nested linear values](conformance/programs/map_owners.ingo
 survive growth and [live views](conformance/borrows/map_views.ingot) prevent
 invalidation.
 
+## `ijoin` phase 2. Borrowed lookup and ownership transfer
+
+The [map](docs/std/map.md) accepts borrowed bytes for owned string keys.
+Replacement returns the displaced value, and removal transfers the whole
+pair and preserves survivor order. The [Rocq model](proofs/core/map.md)
+covers both operations. [`linefreq`](packages/linefreq/README.md#storage-and-failure)
+now uses the shared map for lookup, counting and ordered output.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

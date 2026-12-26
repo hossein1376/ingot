@@ -30,8 +30,8 @@ The [list proof](list.md) checks `List.push_or_return` over typed slots
 and a backing allocation, including relocation and allocation failure.
 The [removal and destruction proof](list-removal.md) checks `pop`,
 `remove`, `swap_remove` and the ordered callbacks of `deinit_with`.
-The [map proof](map.md) checks scalar probing, rehashing and ownership
-of the dense entries across reservation and insertion failures.
+The [map proof](map.md) checks scalar probing, rehashing, borrowed
+queries and ownership across reserve, insert, remove and replace.
 The [channel proof](channel.md) checks ownership and FIFO order across
 sends, retries, cancellation, receives, close and final cleanup.
 The [list borrowing proof](list-borrowing.md) shows how `get`, `get_mut`,

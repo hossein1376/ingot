@@ -14,7 +14,11 @@ before storing it. See the [nested bucket example](../../conformance/programs/ma
 | `len()`, `is_empty()` | Count distinct keys or test for zero in constant time. |
 | `reserve(extra)` | Make room for this many additional distinct keys or return `AllocErr`. Nonpositive requests do nothing. |
 | `get(&key)`, `get_mut(&key)` | Return `?&V` or `?&mut V` borrowed from the map. The query can die immediately. |
+| `get_bytes(bytes)`, `get_bytes_mut(bytes)` | Look up a `Str[B]` key with a `[]u8` query. Both methods borrow only the map in the result. |
+| `entry(i)` | Borrow `(&K, &V)` in insertion order. Requires `0 <= i < len()`. |
 | `insert_or_return(key, value)` | Move both inputs on success. On failure return `InsertFail[K, V]` with `key`, `value` and `error`. |
+| `replace(&key, value)` | Return `.ok(old)` if present, preserving the original key and position. A miss returns `.err(value)`. |
+| `remove(&key)` | Transfer the stored `(K, V)` and keep survivors in order, or return `.none` on a miss. |
 | `deinit_with(f)` | Pass each live pair by value to `f: FnMut(K, V)` in insertion order and release both backing lists. |
 | `deinit()` | Release the lists when both types implement `Discard`. |
 
@@ -24,6 +28,12 @@ caller also recovers both arguments and the map remains usable. The
 caller must dispose of or reuse any returned linear values. The
 [borrow checker](../../conformance/borrows/map_views.ingot) rejects
 growth and destruction while a borrowed value is still in use.
+
+Lookup, replacement and removal need no new map storage. In particular,
+the byte query uses the same length-prefixed hash as the owned key and
+checks the bytes on a digest match. [`linefreq`](../../packages/linefreq/README.md)
+increments a count in place, copying the line only on a miss. No method
+hands out a mutable reference to a stored key.
 
 ## Representation and growth
 
@@ -47,3 +57,8 @@ hash alike. The bootstrap [hasher](hash.md) is deterministic and
 unseeded. Use trusted inputs. Lookup is expected constant time after
 hashing with well-distributed digests. A cluster can force a linear
 scan and repeated collisions can make a rebuild quadratic.
+
+Removing a key shifts the dense suffix, clears the slots and rebuilds
+the index from cached hashes. This keeps traversal deterministic and
+avoids tombstones. A successful removal costs a scan of the slot
+capacity plus the rebuild. Reinserting a removed key appends it.

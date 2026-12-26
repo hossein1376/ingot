@@ -41,6 +41,27 @@ It reuses the initial probe only when the index stays unchanged.
 The stored entries followed by the returned entry, if any, preserve
 the full input inventory in order and hence preserve uniqueness.
 
+## Reading and updating entries
+
+[MapUpdate.v](MapUpdate.v) separates the stored key from the value.
+`entry_at` locates both fields in the same live dense slot for every
+in-bounds index. `borrowed_search` proves that a query by byte slice
+stops at the same slot as a query by owned string, assuming the
+digests agree and the borrowed comparison recognizes exactly the same
+semantic key.
+
+On a hit, `remove_exact` returns the stored pair and uses the
+[List shift proof](ListTakeSlots.v) to preserve survivor order.
+Rebuilding from vacant slots at the original width makes every
+survivor reachable at its new dense index. Both capacities stay fixed.
+A miss leaves the map unchanged.
+
+`replace_exact` returns the old value on a hit or the unused argument
+on a miss. The actual keys, table and every probe result stay identical.
+`remove_owners` and `replace_owners` preserve the joint inventory of
+the caller and map up to permutation, including uniqueness when the
+original inventory has no duplicate owners.
+
 ## Boundary
 
 The model assumes stable, lawful equality and cached hashes. It uses

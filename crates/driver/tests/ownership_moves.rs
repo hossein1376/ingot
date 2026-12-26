@@ -1195,6 +1195,28 @@ fn leak(fs: &Fs, path: []u8) -> void ! OpenErr {
 }
 
 #[test]
+fn e1003_only_suggests_methods_whose_impl_bounds_hold() {
+    expect(
+        "bounded_consumer",
+        "\
+import std.map.Map;
+import std.mem.Heap;
+
+linear struct Token { id: i64 }
+
+fn leak(heap: Heap) {
+    let owned = Map[i64, Token, Heap].init(heap);
+    let plain = Map[i64, i64, Heap].init(heap);
+}
+",
+        &[
+            "E1003 `owned` is not consumed; no consuming function `owned` scope_end=`}`",
+            "E1003 `plain` is not consumed `plain` scope_end=`}` fix=`\n    defer { plain.deinit(); }`",
+        ],
+    );
+}
+
+#[test]
 fn e1003_only_counts_infallible_methods_for_automatic_defer() {
     let src = format!(
         "{TOKEN}

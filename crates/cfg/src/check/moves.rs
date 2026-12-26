@@ -1828,6 +1828,11 @@ impl<'a> Cx<'a> {
         let matches = self.decls.inherent_impls(ty);
         let mut raw = Vec::new();
         for m in &matches {
+            // Matching an impl's target does not establish its bounds.
+            // For example Map.deinit requires Discard for both K and V.
+            if self.decls.impl_bounds_hold(m) != Tri::Yes {
+                continue;
+            }
             let Some(sig) = self.decls.impl_sig(m.impl_def) else {
                 continue;
             };

@@ -132,20 +132,44 @@ exercise both restrictions across the package boundary.
 
 ## Storage and failure
 
-One list owns the entries in insertion order. Each holds a `Str[A]`, its
-cached [hash](../../docs/std/hash.md) and a count. A second list holds
-entry indexes. A lookup starts at the low bits of the hash and probes one
-slot at a time, wrapping at the end. A matching hash requires equal bytes.
-There is no deletion, so an empty slot proves absence. The index starts
-at eight slots and doubles before an insertion would fill more than half.
-The unseeded hash is intended for trusted inputs.
+The table wraps [`Map[Str[A], u64, A]`](../../docs/std/map.md).
+The map checks borrowed bytes against owned keys and preserves first-seen
+order. The [unseeded hash](../../docs/std/hash.md) is intended for trusted
+inputs. On a hit, `increment` updates the count without allocating.
+A count at the `u64` maximum stays there and another increment returns
+`CountErr.overflow`.
 
-Growth builds a replacement index from cached hashes. It copies no key
-bytes. Only after the new entry is appended does the table replace the
-old index. On `CountErr.alloc(e)` it releases any temporary storage and
-leaves the old keys, counts and order intact. A bump allocator can still
-retain space until reset. A count at the `u64` maximum stays there and
-another increment returns `CountErr.overflow`.
+On a miss, `increment` copies the input. Failed insertion returns the key
+to the table, which releases it. On `CountErr.alloc(e)` all prior keys,
+counts and positions are intact. A bump allocator can still retain space
+until reset.
+
+## Map migration benchmark
+
+The [comparison script](../../scripts/bench_linefreq.py) takes paths to
+two optimized CLI builds. It feeds both the same cached files, checks
+each output against Python's `Counter` in first-seen order and checks
+status and stderr outside the timer. Each median includes process startup
+and output to a fresh regular file. After one warm-up per build, six
+rounds alternate which executable runs first.
+
+On an Apple M4 Pro, the specialized table at `25d4443` and the shared
+map gave these results. All short keys are 16 arbitrary bytes.
+
+| Input | Lines | Specialized | Shared map |
+|---|---:|---:|---:|
+| 64 repeated keys | 262,144 | 9.56 ms | 9.70 ms |
+| Distinct | 16,384 | 79.97 ms | 80.51 ms |
+| Mixed | 131,072 | 84.23 ms | 84.38 ms |
+| Distinct, 1,024 bytes each | 16,384 | 123.77 ms | 139.07 ms |
+
+On a miss the shared version hashes the borrowed query and then hashes
+the owned key again for insertion. The long-key case took about 12%
+longer here. A single-probe insertion API could avoid that second scan.
+
+```sh
+python3 scripts/bench_linefreq.py /path/to/previous/linefreq target/linefreq
+```
 
 ## Verification
 

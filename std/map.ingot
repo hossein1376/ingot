@@ -6,6 +6,7 @@ import std.mem.AllocErr;
 import std.mem.Allocator;
 import std.mem.FixedBuf;
 import std.mem.Heap;
+import std.str.Str;
 
 pub copy enum InsertErr {
     duplicate,
@@ -49,6 +50,12 @@ fn place(slots: []mut i64, hash: u64, index: i64) {
         slot = (slot + 1) & mask;
     }
     slots[slot] = index;
+}
+
+fn reindex[K, V](slots: []mut i64, entries: []Entry[K, V]) {
+    for i in 0..entries.len {
+        place(slots, entries[i].hash, i);
+    }
 }
 
 impl[K: Hash + Eq, V, A: Allocator] Map[K, V, A] {
@@ -97,9 +104,7 @@ impl[K: Hash + Eq, V, A: Allocator] Map[K, V, A] {
         for _ in 0..size {
             try fresh.push(-1);
         }
-        for i in 0..n {
-            place(fresh.items_mut(), self.entries.get(i).hash, i);
-        }
+        reindex(fresh.items_mut(), self.entries.items());
 
         // Reserve the dense list last. No fallible work remains after
         // moving the entries into a larger block.
@@ -110,7 +115,11 @@ impl[K: Hash + Eq, V, A: Allocator] Map[K, V, A] {
 
     // Return (slot, entry index). A miss has index -1 and slot at the
     // first vacancy, or (-1, -1) if the index has no storage yet.
-    fn probe(self: &Map[K, V, A], key: &K, hash: u64) -> (i64, i64) {
+    fn probe_by[F: Fn(&K) -> bool](
+        self: &Map[K, V, A],
+        hash: u64,
+        same: F,
+    ) -> (i64, i64) {
         let slots = self.slots.items();
         if slots.len == 0 {
             return (-1, -1);
@@ -123,11 +132,24 @@ impl[K: Hash + Eq, V, A: Allocator] Map[K, V, A] {
                 return (slot, -1);
             }
             let e = self.entries.get(index);
-            if e.hash == hash && e.key.eq(key) {
+            if e.hash == hash && same(&e.key) {
                 return (slot, index);
             }
             slot = (slot + 1) & mask;
         }
+    }
+
+    fn probe(self: &Map[K, V, A], key: &K, hash: u64) -> (i64, i64) {
+        return self.probe_by(
+            hash,
+            fn [key](stored: &K) -> bool { return stored.eq(key); },
+        );
+    }
+
+    /// Borrow a pair in insertion order. Index i must be in 0..len().
+    pub fn entry(self: &Map[K, V, A], i: i64) -> (&K, &V) from self {
+        let e = self.entries.get(i);
+        return (&e.key, &e.value);
     }
 
     pub fn get(self: &Map[K, V, A], key: &K) -> ?&V from self {
@@ -179,6 +201,32 @@ impl[K: Hash + Eq, V, A: Allocator] Map[K, V, A] {
         }
     }
 
+    /// Change an existing value and return the old one. If the key is
+    /// absent the error carries the supplied value. No allocation.
+    pub fn replace(self: &mut Map[K, V, A], key: &K, value: V) -> V ! V {
+        let (_, index) = self.probe(key, digest(key));
+        if index < 0 {
+            fail value;
+        }
+        return @replace(&mut self.entries.get_mut(index).value, value);
+    }
+
+    /// Return the stored pair, keeping the order of all others. Removing
+    /// shifts later dense indexes, so rebuild in place from cached hashes.
+    pub fn remove(self: &mut Map[K, V, A], key: &K) -> ?(K, V) {
+        let (_, index) = self.probe(key, digest(key));
+        if index < 0 {
+            return .none;
+        }
+        let e = self.entries.remove(index);
+        let slots = self.slots.items_mut();
+        for i in 0..slots.len {
+            slots[i] = -1;
+        }
+        reindex(slots, self.entries.items());
+        return .some((e.key, e.value));
+    }
+
     /// Consume every pair in insertion order and release both blocks.
     pub fn deinit_with[F: FnMut(K, V)](self: Map[K, V, A], f: F) {
         self.slots.deinit();
@@ -195,6 +243,37 @@ impl[K: Hash + Eq + Discard, V: Discard, A: Allocator] Map[K, V, A] {
     pub fn deinit(self: Map[K, V, A]) {
         self.slots.deinit();
         self.entries.deinit();
+    }
+}
+
+impl[B: Allocator, V, A: Allocator] Map[Str[B], V, A] {
+    // Str and []u8 use the same length-framed byte hash and equality.
+    fn find_bytes(self: &Map[Str[B], V, A], bytes: []u8) -> i64 {
+        let (_, index) = self.probe_by(
+            digest(&bytes),
+            fn [bytes](stored: &Str[B]) -> bool { return stored.eq(bytes); },
+        );
+        return index;
+    }
+
+    /// Look up an owned string by its bytes, with no allocation.
+    pub fn get_bytes(self: &Map[Str[B], V, A], bytes: []u8) -> ?&V from self {
+        let index = self.find_bytes(bytes);
+        if index < 0 {
+            return .none;
+        }
+        return .some(&self.entries.get(index).value);
+    }
+
+    pub fn get_bytes_mut(
+        self: &mut Map[Str[B], V, A],
+        bytes: []u8,
+    ) -> ?&mut V from self {
+        let index = self.find_bytes(bytes);
+        if index < 0 {
+            return .none;
+        }
+        return .some(&mut self.entries.get_mut(index).value);
     }
 }
 
@@ -366,4 +445,90 @@ test "oversized and failed reserves leave the original capacity usable" {
         @assert(value.* == 10 + i);
     }
     @assert(map.len() == 8 && a.used() == used);
+}
+
+test "replace and remove return linear owners and preserve a colliding cluster" {
+    var storage: [1024]u8 = @zero;
+    let a = FixedBuf.init(&mut storage[..]);
+    var map = Map[Collision, Token, &FixedBuf].init(&a);
+    map.reserve(8) catch _ => { @panic("reserve"); };
+    for i in 0..8 {
+        insert_pair(&mut map, i);
+    }
+    let used = a.used();
+    // The query is equal to the stored key but is a different owner.
+    let query = Collision.{ id: 1003 };
+    let old = map.replace(&query, Token.{ id: -1003 }) catch v => {
+        verify_pair(query, v, 1003);
+        @panic("expected hit");
+    };
+    let Token.{ id } = old;
+    @assert(id == -3);
+    let (stored, current) = map.entry(3);
+    @assert(stored.id == 3 && current.id == -1003);
+
+    let (key, value) = map.remove(&query) orelse @panic("expected hit");
+    let Collision.{ id: actual } = key;
+    @assert(actual == 3);
+    verify_pair(query, value, 1003);
+    let absent = Collision.{ id: 3 };
+    if let .some((k, v)) = map.remove(&absent) {
+        verify_pair(k, v, 3);
+        @panic("unexpected duplicate");
+    }
+    match map.replace(&absent, Token.{ id: -3 }) {
+        .ok(v) => {
+            verify_pair(absent, v, 3);
+            @panic("expected miss");
+        }
+        .err(v) => { verify_pair(absent, v, 3); }
+    }
+
+    // Removing a middle key shifts later indexes. Reinsertion appends.
+    insert_pair(&mut map, 3);
+    let expected = [8]i64.{ 0, 1, 2, 4, 5, 6, 7, 3 };
+    for i in 0..8 {
+        let (k, v) = map.entry(i);
+        @assert(k.id == expected[i] && v.id == -expected[i]);
+        @assert((map.get(k) orelse @panic("missing key")).id == v.id);
+    }
+    @assert(a.used() == used);
+    for i in 0..8 {
+        let q = Collision.{ id: i };
+        let (k, v) = map.remove(&q) orelse @panic("lost key");
+        verify_pair(k, v, i);
+        let Collision.{ id: n } = q;
+        @assert(n == i);
+    }
+    @assert(map.is_empty() && a.used() == used);
+    map.deinit_with(
+        fn [](k: Collision, v: Token) {
+            verify_pair(k, v, 0);
+            @panic("entry removed twice");
+        },
+    );
+}
+
+test "Str keys borrow arbitrary bytes without retaining the query or allocating" {
+    var storage: [1024]u8 = @zero;
+    let a = FixedBuf.init(&mut storage[..]);
+    var map = Map[Str[Heap], i64, &FixedBuf].init(&a);
+    defer {
+        map.deinit_with(fn [](key: Str[Heap], n: i64) { key.deinit(); });
+    }
+    let key = try Str[Heap].from_bytes(@test_env().env.heap, "a\0\xff");
+    map.insert_or_return(key, 2) catch f => {
+        f.key.deinit();
+        @panic("insert");
+    };
+    let used = a.used();
+    var query = [3]u8.{ 'a', 0, 255 };
+    let value = map.get_bytes_mut(&query[..]) orelse @panic("missing bytes");
+    query[2] = 0;
+    value.* += 1;
+    if let .some(_) = map.get_bytes(&query[..]) {
+        @panic("unexpected bytes");
+    }
+    @assert((map.get_bytes("a\0\xff") orelse @panic("missing bytes")).* == 3);
+    @assert(a.used() == used);
 }

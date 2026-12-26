@@ -995,3 +995,22 @@ Check MapInsert.insert_exact.
 Print Assumptions MapInsert.insert_exact.
 Check MapInsert.owners_exact.
 Print Assumptions MapInsert.owners_exact.
+
+(* Dense entry access, borrowed queries and allocation-free updates. *)
+Require MapUpdate.
+Check MapUpdate.entry_at.
+Print Assumptions MapUpdate.entry_at.
+Check MapUpdate.borrowed_search.
+Print Assumptions MapUpdate.borrowed_search.
+Check MapUpdate.same_keys.
+Print Assumptions MapUpdate.same_keys.
+Check MapUpdate.focus_exact.
+Print Assumptions MapUpdate.focus_exact.
+Check MapUpdate.remove_exact.
+Print Assumptions MapUpdate.remove_exact.
+Check MapUpdate.replace_exact.
+Print Assumptions MapUpdate.replace_exact.
+Check MapUpdate.remove_owners.
+Print Assumptions MapUpdate.remove_owners.
+Check MapUpdate.replace_owners.
+Print Assumptions MapUpdate.replace_owners.

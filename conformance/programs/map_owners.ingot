@@ -51,4 +51,24 @@ pub fn main(env: &Env) -> void ! AllocErr {
     key.deinit();
     let first = vs orelse @panic("missing key");
     @assert(first.get(0).eq("old"));
+    var query: [1]u8 = @zero;
+    let found = m.get_bytes_mut(&query[..]) orelse @panic("missing key");
+    query[0] = 1;
+    try found.get_mut(0).append("!");
+    let (k, v) = m.entry(0);
+    @assert(k.eq("\x00") && v.get(0).eq("old!"));
+    let probe = try Str[Heap].from_bytes(heap, &query[..]);
+    defer { probe.deinit(); }
+    let newer = try bucket(heap, "replaced");
+    let previous = m.replace(&probe, newer) catch unused => {
+        unused.deinit_with(fn [](s: Str[Heap]) { s.deinit(); });
+        @panic("replace missed");
+    };
+    @assert(previous.get(0).eq("old"));
+    previous.deinit_with(fn [](s: Str[Heap]) { s.deinit(); });
+    let (removed, taken) = m.remove(&probe) orelse @panic("remove missed");
+    @assert(removed.eq(&query[..]) && taken.get(0).eq("replaced"));
+    removed.deinit();
+    taken.deinit_with(fn [](s: Str[Heap]) { s.deinit(); });
+    @assert(m.len() == 63 && m.entry(1).0.eq("\x02"));
 }

@@ -3,6 +3,7 @@
 
 import std.map.Map;
 import std.mem.Heap;
+import std.str.Str;
 
 fn grow(m: &mut Map[i64, i64, Heap], key: i64) -> i64 {
     let v = m.get_mut(&key) orelse { return 0; };
@@ -30,4 +31,30 @@ fn retained_key(heap: Heap) -> i64 {
     m.insert_or_return(&buf[..], 2) catch _ => { return 0; };
     buf[0] = 1; //~ E1101
     return m.len();
+}
+
+fn remove_live_entry(m: &mut Map[i64, i64, Heap], key: i64) -> i64 {
+    let (first, _) = m.entry(0);
+    _ = m.remove(&key); //~ E1102
+    return first.*;
+}
+
+fn replace_live_value(
+    m: &mut Map[Str[Heap], i64, Heap],
+    key: &Str[Heap],
+) -> i64 {
+    let v = m.get_bytes(key.bytes()) orelse { return 0; };
+    _ = m.replace(key, 1) catch _ => { return 0; }; //~ E1102
+    return v.*;
+}
+
+fn removed_value_retains_loan(heap: Heap) -> u8 {
+    var m = Map[i64, []u8, Heap].init(heap);
+    var buf: [2]u8 = @zero;
+    let key: i64 = 1;
+    m.insert_or_return(key, &buf[..]) catch _ => { @panic("insert"); };
+    let (_, value) = m.remove(&key) orelse @panic("missing");
+    m.deinit();
+    buf[0] = 1; //~ E1101
+    return value[0];
 }
