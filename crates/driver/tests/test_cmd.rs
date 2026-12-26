@@ -1604,6 +1604,11 @@ fn check_package_tests(sources: &[(&str, i64)]) {
 }
 
 #[test]
+fn iserve_runs_its_library_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/iserve", 5)]);
+}
+
+#[test]
 fn ifetch_runs_its_library_and_cli_tests_in_both_pipelines() {
     check_package_tests(&[("packages/ifetch", 7), ("examples/ifetch", 4)]);
 }

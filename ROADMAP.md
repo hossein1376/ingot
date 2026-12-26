@@ -1025,6 +1025,15 @@ finishes. [Rocq](proofs/core/scheduler.md#positional-file-reads) checks
 the handoff even when a completion precedes the caller parking.
 `read_at_sync` retains the direct system call for comparison.
 
+## `iserve` phase 3. A bounded HTTP file service
+
+The [library](packages/iserve/README.md#library) serves GET and HEAD
+for one preopened file. It fixes the response length at startup, streams
+through a 64 KiB buffer per transfer and limits both live sessions and
+request time. [Native tests](crates/driver/tests/tcp/iserve.rs) send
+fragmented requests alongside a download, change file length between
+requests and verify a multi-megabyte transfer with `ifetch`.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

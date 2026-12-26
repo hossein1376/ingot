@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 #[path = "tcp/ifetch.rs"]
 mod ifetch;
+#[path = "tcp/iserve.rs"]
+mod iserve;
 
 const LIMIT: Duration = Duration::from_secs(10);
 

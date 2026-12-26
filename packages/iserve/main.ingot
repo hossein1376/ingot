@@ -1,0 +1,256 @@
+// One read-only file shared across bounded, scoped HTTP sessions.
+import iserve.http.respond;
+import std.fs.ReadAtFile;
+import std.mem.Heap;
+import std.net.NetErr;
+import std.net.TcpListener;
+import std.net.TcpStream;
+import std.sync.Chan;
+import std.task;
+import std.time.Clock;
+import std.time.Duration;
+import std.time.Instant;
+
+pub copy enum Mode {
+    sequential,
+    sync,
+    pooled,
+}
+
+pub copy struct Config {
+    pub mode: Mode,
+    pub max_clients: i64,
+    /// Stop after accepting this many connections and drain active peers.
+    pub connections: ?i64,
+    /// One deadline per connection, including the request and response.
+    pub timeout_ms: i64,
+}
+
+impl Config {
+    pub fn valid(self: Config) -> bool {
+        if let .none = Duration.from_millis(self.timeout_ms) {
+            return false;
+        }
+        return self.max_clients > 0
+            && (self.connections orelse 1) > 0
+            && self.timeout_ms > 0;
+    }
+
+    fn capacity(self: Config) -> i64 {
+        let count = self.connections orelse self.max_clients;
+        return if count < self.max_clients { count } else { self.max_clients };
+    }
+}
+
+pub copy enum ServeErr {
+    invalid,
+    size,
+    alloc,
+    accept: NetErr,
+    canceled,
+    close,
+}
+
+copy struct Source {
+    file: &ReadAtFile,
+    size: i64,
+    pooled: bool,
+}
+
+copy struct Deadline {
+    clock: &Clock,
+    start: Instant,
+    timeout: Duration,
+}
+
+fn exchange(stream: TcpStream, source: Source) -> bool {
+    let peer = &stream;
+    let read = fn [peer](buf: []mut u8) -> i64 ! NetErr {
+        return try peer.read(buf);
+    };
+    let write = fn [peer](bytes: []u8) -> i64 ! NetErr {
+        return try peer.write(bytes);
+    };
+    let pread = fn [source](offset: i64, buf: []mut u8) -> i64 ! NetErr {
+        if source.pooled {
+            return source.file.read_at(offset, buf) catch e => {
+                match e {
+                    .canceled => { fail .canceled; }
+                    .failed => { fail .failed; }
+                }
+            };
+        }
+        if task.canceled() {
+            fail .canceled;
+        }
+        return source.file.read_at_sync(offset, buf) catch _ => {
+            fail .failed;
+        };
+    };
+    // Peer errors and file changes end this response only.
+    respond(read, pread, write, source.size) catch _ => {};
+    stream.close() catch _ => { return false; };
+    return true;
+}
+
+// The child exclusively owns the socket, including its close. Canceling a
+// pooled read still waits for the file worker before the stack can retire.
+fn session(peer: TcpStream, source: Source, deadline: Deadline) -> bool {
+    scope s {
+        let child = spawn exchange(peer, source) in s;
+        let elapsed = deadline.clock.monotonic().duration_since(deadline.start);
+        select {
+            _ = child.wait() => {}
+            timer = deadline.clock.after(
+                deadline.timeout.saturating_sub(elapsed),
+            ) => {
+                _ = timer catch _ => {};
+                s.cancel();
+            }
+        }
+        return child.join();
+    }
+}
+
+type Completions = Chan[bool, Heap];
+
+fn worker(
+    peer: TcpStream,
+    source: Source,
+    deadline: Deadline,
+    done: &Completions,
+) {
+    let closed = session(peer, source, deadline);
+    // Every admitted peer has one completion slot until its result
+    // is consumed. A report never needs to wait, even during shutdown.
+    done.try_send(closed) catch _ => { @unreachable(); };
+}
+
+fn accept(listener: &TcpListener) -> TcpStream ! ServeErr {
+    loop {
+        let stream = listener.accept() catch e => {
+            match e {
+                .reset => {
+                    task.yield();
+                    continue;
+                }
+                .canceled => { fail .canceled; }
+                else => { fail .accept(e); }
+            }
+        };
+        return stream;
+    }
+}
+
+fn concurrent(
+    listener: &TcpListener,
+    source: Source,
+    clock: &Clock,
+    heap: Heap,
+    config: Config,
+    timeout: Duration,
+) -> bool ! ServeErr {
+    let capacity = config.capacity();
+    let done = Completions.init(heap, capacity) catch _ => { fail .alloc; };
+    defer { done.deinit(); }
+    var closed = true;
+    var active: i64 = 0;
+    var remaining = config.connections orelse -1;
+    scope s {
+        while remaining != 0 || active != 0 {
+            if active == capacity || remaining == 0 {
+                let ok = done.recv() catch _ => { fail .canceled; };
+                closed = closed && ok;
+                active -= 1;
+            } else {
+                let peer = accept(listener) catch e => {
+                    s.cancel();
+                    fail e;
+                };
+                let deadline = Deadline.{
+                    clock: clock,
+                    start: clock.monotonic(),
+                    timeout: timeout,
+                };
+                spawn worker(peer, source, deadline, &done) in s;
+                active += 1;
+                if remaining > 0 {
+                    remaining -= 1;
+                }
+            }
+        }
+    }
+    return closed;
+}
+
+/// Serve one HTTP/1.1 GET or HEAD /file per connection. The caller
+/// retains both handles. Capture the advertised length once, not a copy
+/// of the data. All accepted sockets are closed before returning.
+pub fn serve(
+    listener: &TcpListener,
+    file: &ReadAtFile,
+    clock: &Clock,
+    heap: Heap,
+    config: Config,
+) -> void ! ServeErr {
+    if !config.valid() {
+        fail .invalid;
+    }
+    let timeout = Duration.from_millis(config.timeout_ms) orelse {
+        fail .invalid;
+    };
+    let size = file.size() catch _ => { fail .size; };
+    let source = Source.{
+        file: file,
+        size: size,
+        pooled: config.mode == .pooled,
+    };
+    var closed = true;
+    if config.mode == .sequential {
+        var remaining = config.connections orelse -1;
+        while remaining != 0 {
+            let peer = try accept(listener);
+            let deadline = Deadline.{
+                clock: clock,
+                start: clock.monotonic(),
+                timeout: timeout,
+            };
+            let ok = session(peer, source, deadline);
+            closed = closed && ok;
+            if remaining > 0 {
+                remaining -= 1;
+            }
+        }
+    } else {
+        closed = try concurrent(listener, source, clock, heap, config, timeout);
+    }
+    if task.canceled() {
+        fail .canceled;
+    }
+    if !closed {
+        fail .close;
+    }
+}
+
+test "configuration requires positive limits and clamps admission to total demand" {
+    var c = Config.{
+        mode: .pooled,
+        max_clients: 8,
+        connections: .none,
+        timeout_ms: 1,
+    };
+    @assert(c.valid() && c.capacity() == 8);
+    c.connections = .some(2);
+    @assert(c.valid() && c.capacity() == 2);
+    c.connections = .some(0);
+    @assert(!c.valid());
+    c.connections = .none;
+    c.max_clients = 0;
+    @assert(!c.valid());
+    c.max_clients = 1;
+    c.mode = .sequential;
+    c.timeout_ms = 0;
+    @assert(!c.valid());
+    c.timeout_ms = 9223372036855;
+    @assert(!c.valid());
+}

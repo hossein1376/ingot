@@ -1,0 +1,4 @@
+name = "http_serve"
+
+[deps]
+iserve = { path = "../../../../../packages/iserve" }

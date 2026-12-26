@@ -1,0 +1,26 @@
+import iserve.Config;
+import iserve.serve;
+import std.Env;
+import std.net.Ipv4Addr;
+import std.text.parse_i64;
+
+pub fn main(env: &Env) {
+    let file = env.fs.open_read_at(env.args[1]) catch _ => @panic("open");
+    let listener = env.net.listen(Ipv4Addr.loopback(0)) catch _ => @panic(
+        "listen",
+    );
+    let config = Config.{
+        mode: .pooled,
+        max_clients: 2,
+        connections: .some(parse_i64(env.args[2]) catch _ => @panic("count")),
+        timeout_ms: parse_i64(env.args[3]) catch _ => @panic("timeout"),
+    };
+    @format(env.stdout, "{}\n", listener.local_addr().port) catch _ => @panic(
+        "port",
+    );
+    serve(&listener, &file, env.clock, env.heap, config) catch _ => @panic(
+        "serve",
+    );
+    listener.close() catch _ => @panic("close listener");
+    file.close() catch _ => @panic("close file");
+}
