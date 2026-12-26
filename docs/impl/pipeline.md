@@ -68,6 +68,29 @@ phase 11. It needs no `main` and no linker.
 * **Phase 10 is required in every build mode**, including `--fast`, because the
   specification promises those removals and `ingot cost` reports them.
 
+### Incremental editor checks
+
+`ingot serve` and `ingot-lsp` share an in-memory [session](../../crates/driver/src/session.rs).
+It keeps the latest analysis for up to four recently used root and target pairs.
+Checks and queries reload the effective sources, manifests, dependency graph
+and standard library, including overlays. Identical inputs reuse the result.
+This also catches edits to unopened files even when their lengths and
+timestamps stay the same. One-shot commands always start fresh.
+
+After an edit, unchanged files can reuse their parsed syntax. Resolution
+and declarations run again. The [body cache](../../crates/driver/src/pipeline/incremental.rs)
+can skip phases 7 through 10 for independent, unchanged functions. It checks
+definition identities and type indices, then adjusts local IDs, source spans,
+diagnostics and fixes to the new revision. Changes to supported free-function
+signatures also invalidate bodies that reference those functions. Instance
+discovery runs on the current graph.
+
+Reuse requires matching inputs and complete local results. Changes to imports,
+module layout, method signatures or compile-time dependencies can force a
+fresh check. Functions with nested control-flow graphs or nonlocal diagnostics
+are rechecked. The server periodically rebuilds the type table to bound the
+history retained during long editing sessions.
+
 ## 2. Determinism
 
 A build must be a pure function of the source bytes, the compiler version, the target

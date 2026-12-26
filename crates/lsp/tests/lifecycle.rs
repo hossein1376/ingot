@@ -21,7 +21,7 @@ fn initialize_chooses_utf8_only_when_the_client_offers_it() {
                 .and_then(|capabilities| capabilities.get("textDocumentSync"))
                 .and_then(|sync| sync.get("change"))
                 .and_then(Json::as_i64),
-            Some(1)
+            Some(2)
         );
         for provider in [
             "definitionProvider",

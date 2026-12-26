@@ -742,7 +742,9 @@ adapters that need unsaved text.
 * **Incremental work.** After a change inside one function body, the server should not
   repeat pipeline phases 7 to 10 for any other function. After a change to a signature,
   only functions that name the changed item are checked again. This follows from the
-  rule that bodies are checked against signatures only.
+  rule that bodies are checked against signatures only. See
+  [incremental editor checks](pipeline.md#incremental-editor-checks) for the
+  current reuse conditions and the cases that require a fresh check.
 
 ## 7. Editor adapters
 

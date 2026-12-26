@@ -52,6 +52,9 @@ pub struct Cx<'a, 'i> {
     pub(crate) interp: Option<&'i dyn crate::interp::InterpreterFactory>,
     /// The bodies currently being typed, so a constant that calls one is E0812.
     pub(crate) typing: BTreeSet<DefId>,
+    /// Checking these bodies also checked another item on demand. They
+    /// cannot be skipped without reproducing those effects.
+    pub(crate) observed_bodies: BTreeSet<DefId>,
     /// The call depth of the nested evaluation in progress and its outermost call.
     pub(crate) eval_depth: usize,
     pub(crate) eval_outer: Option<(usize, Span)>,
@@ -111,6 +114,7 @@ impl<'a, 'i> Cx<'a, 'i> {
             generics_busy: BTreeSet::new(),
             interp,
             typing: BTreeSet::new(),
+            observed_bodies: BTreeSet::new(),
             eval_depth: 0,
             eval_outer: None,
             sig_stack: Vec::new(),

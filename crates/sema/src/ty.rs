@@ -341,6 +341,7 @@ impl Subst {
     }
 }
 
+#[derive(Clone)]
 pub struct TypeTable {
     kinds: Vec<TyKind>,
     map: BTreeMap<TyKind, TypeId>,
@@ -378,6 +379,14 @@ impl TypeTable {
         t.never = t.intern(TyKind::Never);
         t.i64_ = t.intern(TyKind::Int(IntTy::I64));
         t
+    }
+
+    /// The two interners are append-only. When the freshly checked
+    /// declarations are an exact prefix, all their ids keep the same
+    /// meaning in the prior table. Only interned keys are reused, never
+    /// property, layout, constant evaluation or inference caches.
+    pub fn extends(&self, initial: &Self) -> bool {
+        self.kinds.starts_with(&initial.kinds) && self.const_exprs.starts_with(&initial.const_exprs)
     }
 
     /// Intern a constant-expression tree; equal trees have one id.

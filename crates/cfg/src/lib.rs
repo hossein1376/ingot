@@ -28,5 +28,5 @@ pub mod removal;
 pub mod validate;
 pub mod worker;
 
-pub use lower::{Lowered, lower_for_eval, lower_package};
+pub use lower::{Lowered, lower_for_eval, lower_package, lower_package_reusing};
 pub use model::*;

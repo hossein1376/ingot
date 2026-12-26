@@ -43,6 +43,20 @@ pub fn lower_package(
     decls: &mut Declarations,
     bodies: &Bodies,
 ) -> Lowered {
+    lower_package_reusing(sources, sema, packages, decls, bodies, &mut BTreeMap::new())
+}
+
+/// Reserve a slot for each reused owner in `slots`. Each must have one
+/// previously checked CFG (no nested closure or parallel subgraphs). The
+/// caller installs them at the returned indices after phases 9 and 10.
+pub fn lower_package_reusing(
+    sources: &ingot_diag::source::Sources,
+    sema: &Sema,
+    packages: &[hir::Package],
+    decls: &mut Declarations,
+    bodies: &Bodies,
+    slots: &mut BTreeMap<DefId, Option<CfgId>>,
+) -> Lowered {
     let mut cx = LowerCx {
         sources,
         sema,
@@ -55,6 +69,10 @@ pub fn lower_package(
     };
     for (owner, body) in &bodies.bodies {
         if body.failed || !matches!(body.kind, BodyKind::Fn | BodyKind::Test) {
+            continue;
+        }
+        if let Some(slot) = slots.get_mut(owner) {
+            *slot = Some(cx.out.reserve_reused());
             continue;
         }
         let key = CfgKey {

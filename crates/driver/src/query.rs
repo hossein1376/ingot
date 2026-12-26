@@ -3,6 +3,7 @@
 
 use crate::files::{Files, Overlays};
 use crate::pipeline::{self, Analysis, FrontEnd};
+use crate::session::Session;
 use ingot_diag::diagnostic::json_string;
 use ingot_diag::json::Json;
 use ingot_diag::source::{Source, Sources, Span};
@@ -23,6 +24,7 @@ mod references;
 mod rename;
 use references::Role;
 pub use rename::rename;
+pub(crate) use rename::rename_in;
 
 #[derive(Default)]
 pub struct QueryOutcome {
@@ -41,6 +43,26 @@ pub fn run(
     overlays: &Overlays,
     started: Instant,
 ) -> QueryOutcome {
+    run_in(
+        &mut Session::Once(None),
+        kind,
+        at,
+        path,
+        match_text,
+        overlays,
+        started,
+    )
+}
+
+pub(crate) fn run_in(
+    session: &mut Session,
+    kind: &str,
+    at: Option<&str>,
+    path: Option<&str>,
+    match_text: Option<&str>,
+    overlays: &Overlays,
+    started: Instant,
+) -> QueryOutcome {
     match kind {
         "def" | "type" | "refs" => {
             let Some(at) = at else {
@@ -50,9 +72,9 @@ pub fn run(
                     started,
                 );
             };
-            query_position(kind, at, overlays, started)
+            query_position(session, kind, at, overlays, started)
         }
-        "symbols" => query_symbols(path, match_text, overlays, started),
+        "symbols" => query_symbols(session, path, match_text, overlays, started),
         "complete" => {
             let Some(at) = at else {
                 return failure(
@@ -61,7 +83,7 @@ pub fn run(
                     started,
                 );
             };
-            query_complete(at, overlays, started)
+            query_complete(session, at, overlays, started)
         }
         other => failure(other, format!("unknown query `{other}`"), started),
     }
@@ -94,11 +116,12 @@ fn summary(kind: &str, ok: bool, started: Instant) -> String {
     )
 }
 
-fn analyze_position(
+fn analyze_position<'a>(
+    session: &'a mut Session,
     at: &str,
     overlays: &Overlays,
     workspace: bool,
-) -> Result<(Analysis, usize, usize), String> {
+) -> Result<(&'a mut Analysis, usize, usize), String> {
     let (file, line, col) = parse_at(at)?;
     let files = Files::new(overlays.clone());
     if !files.exists(&file) {
@@ -111,20 +134,28 @@ fn analyze_position(
     } else {
         crate::loader::manifest_dir(&file, &files).unwrap_or_else(|| file.clone())
     };
-    let analysis = analyze_with_overlays(&root, overlays.clone()).map_err(|e| e.to_string())?;
-    let index = source_index(&analysis, &file)
+    let analysis = session
+        .analyze(&root, &query_options(overlays.clone()))
+        .map_err(|e| e.to_string())?;
+    let index = source_index(analysis, &file)
         .ok_or_else(|| format!("{} is not part of the checked package", file.display()))?;
     let offset = position_offset(&analysis.sources.get(index).text, line, col)
         .map_err(|message| format!("{}:{line}:{col}: {message}", file.display()))?;
     Ok((analysis, index, offset))
 }
 
-fn query_position(kind: &str, at: &str, overlays: &Overlays, started: Instant) -> QueryOutcome {
-    let (mut analysis, source_index, offset) = match analyze_position(at, overlays, kind == "refs")
-    {
-        Ok(found) => found,
-        Err(message) => return failure(kind, message, started),
-    };
+fn query_position(
+    session: &mut Session,
+    kind: &str,
+    at: &str,
+    overlays: &Overlays,
+    started: Instant,
+) -> QueryOutcome {
+    let (analysis, source_index, offset) =
+        match analyze_position(session, at, overlays, kind == "refs") {
+            Ok(found) => found,
+            Err(message) => return failure(kind, message, started),
+        };
     let source = analysis.sources.get(source_index);
     let Some(token) = token_at(&source.text, offset) else {
         return empty(kind, started);
@@ -204,7 +235,12 @@ const VALUE_PLACEHOLDER: &str = "ingot_completion_value";
 /// The same for a type name (the first character is what the lexical class needs).
 const TYPE_PLACEHOLDER: &str = "IngotCompletionType";
 
-fn query_complete(at: &str, overlays: &Overlays, started: Instant) -> QueryOutcome {
+fn query_complete(
+    session: &mut Session,
+    at: &str,
+    overlays: &Overlays,
+    started: Instant,
+) -> QueryOutcome {
     let (file, line, col) = match parse_at(at) {
         Ok(value) => value,
         Err(message) => return failure("complete", message, started),
@@ -217,19 +253,12 @@ fn query_complete(at: &str, overlays: &Overlays, started: Instant) -> QueryOutco
             started,
         );
     }
-    let options = crate::pipeline::Options {
-        load: crate::loader::LoadOptions {
-            overlays: overlays.clone(),
-            cache: crate::cache::default_cache(),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut analysis = match pipeline::analyze_path_with(&file, &options) {
+    let root = crate::loader::manifest_dir(&file, &files).unwrap_or_else(|| file.clone());
+    let analysis = match session.analyze(&root, &query_options(overlays.clone())) {
         Ok(analysis) => analysis,
         Err(error) => return failure("complete", error.to_string(), started),
     };
-    let Some(mut file_index) = source_index(&analysis, &file) else {
+    let Some(file_index) = source_index(analysis, &file) else {
         return failure(
             "complete",
             format!("{} is not part of the checked package", file.display()),
@@ -276,9 +305,8 @@ fn query_complete(at: &str, overlays: &Overlays, started: Instant) -> QueryOutco
     // The first try uses the text as written. A file with an E01xx/E02xx error declares
     // nothing, so a cursor after a dot needs a placeholder identifier to make it parse.
     let mut member_start = partial_start;
-    let member_end;
     let mut cursor = offset;
-    if !file_parsed(&analysis, file_index) {
+    if !file_parsed(analysis, file_index) {
         let placeholder = if partial.starts_with(|c: char| c.is_ascii_uppercase()) {
             TYPE_PLACEHOLDER
         } else {
@@ -340,30 +368,32 @@ fn query_complete(at: &str, overlays: &Overlays, started: Instant) -> QueryOutco
                 }
             }
         }
-        let Some((retry, retry_index, end)) = parsed else {
+        let Some((mut retry, retry_index, end)) = parsed else {
             return empty("complete", started);
         };
-        file_index = retry_index;
-        member_end = end;
-        analysis = retry;
-    } else {
-        // The file parsed: the partial name (or an empty span at the cursor) is the
-        // member or name the position names.
-        member_end = offset;
+        return finish_completion(
+            &mut retry,
+            retry_index,
+            cursor,
+            member_start,
+            end,
+            &partial,
+            started,
+        );
     }
     finish_completion(
         analysis,
         file_index,
         cursor,
         member_start,
-        member_end,
+        offset,
         &partial,
         started,
     )
 }
 
 fn finish_completion(
-    mut analysis: Analysis,
+    analysis: &mut Analysis,
     file_index: usize,
     cursor: usize,
     member_start: usize,
@@ -396,15 +426,18 @@ fn analyze_text(file: &Path, overlays: &Overlays, text: String) -> std::io::Resu
 }
 
 fn analyze_with_overlays(file: &Path, overlays: Overlays) -> std::io::Result<Analysis> {
-    let options = crate::pipeline::Options {
+    pipeline::analyze_path_with(file, &query_options(overlays))
+}
+
+fn query_options(overlays: Overlays) -> pipeline::Options {
+    pipeline::Options {
         load: crate::loader::LoadOptions {
             overlays,
             cache: crate::cache::default_cache(),
             ..Default::default()
         },
         ..Default::default()
-    };
-    pipeline::analyze_path_with(file, &options)
+    }
 }
 
 /// The cursor's file has a module that parsed: phase 5 declared its items.
@@ -430,6 +463,7 @@ fn partial_name(text: &str, offset: usize) -> (usize, String) {
 }
 
 fn query_symbols(
+    session: &mut Session,
     path: Option<&str>,
     match_text: Option<&str>,
     overlays: &Overlays,
@@ -446,21 +480,18 @@ fn query_symbols(
             started,
         );
     }
-    let options = crate::pipeline::Options {
-        load: crate::loader::LoadOptions {
-            overlays: overlays.clone(),
-            cache: crate::cache::default_cache(),
-            ..Default::default()
-        },
-        ..Default::default()
+    let root = if files.is_file(&path) {
+        crate::loader::manifest_dir(&path, &files).unwrap_or_else(|| path.clone())
+    } else {
+        path.clone()
     };
-    let mut analysis = match pipeline::analyze_path_with(&path, &options) {
+    let analysis = match session.analyze(&root, &query_options(overlays.clone())) {
         Ok(analysis) => analysis,
         Err(error) => return failure("symbols", error.to_string(), started),
     };
     let only_file = files
         .is_file(&path)
-        .then(|| source_index(&analysis, &path))
+        .then(|| source_index(analysis, &path))
         .flatten();
     let mut lines = Vec::new();
     if let Some(front_end) = analysis.front_end.as_mut() {

@@ -261,3 +261,115 @@ fn several_changes_in_one_batch_run_fewer_checks_than_changes() {
         "{checks} checks for 5 changes: {messages:?}"
     );
 }
+
+fn replace(start: (usize, usize), end: (usize, usize), text: &str) -> Json {
+    let point = |(line, col)| obj(vec![("line", n(line)), ("character", n(col))]);
+    obj(vec![
+        (
+            "range",
+            obj(vec![("start", point(start)), ("end", point(end))]),
+        ),
+        ("text", s(text)),
+    ])
+}
+
+fn changes(client: &mut Client, uri: &str, version: u32, edits: Vec<Json>) {
+    client.notify(
+        "textDocument/didChange",
+        obj(vec![
+            (
+                "textDocument",
+                obj(vec![("uri", s(uri)), ("version", n(version))]),
+            ),
+            ("contentChanges", arr(edits)),
+        ]),
+    );
+}
+
+#[test]
+fn ranged_edits_use_the_latest_buffer_and_negotiated_columns() {
+    let prefix = "fn read() -> i64 { @debug(\"🍏\"); return ";
+    let original = format!("fn first() -> i64 {{ return 1; }}\n{prefix}2; }}\n");
+    for utf8 in [false, true] {
+        let dir = package("ranged", "name = \"app\"\n", &[("main.ingot", &original)]);
+        let file = dir.join("main.ingot");
+        let document = uri(&file);
+        let mut client = Client::spawn(&[]);
+        client.initialize(utf8);
+        client.open(&document, &original);
+        assert!(client.published(&document).is_empty());
+        let col = if utf8 {
+            prefix.len()
+        } else {
+            prefix.encode_utf16().count()
+        };
+        changes(
+            &mut client,
+            &document,
+            2,
+            vec![
+                replace((0, 0), (0, 0), "// shifted\n"),
+                replace((2, col), (2, col + 1), "true"),
+            ],
+        );
+        let errors = client.published(&document);
+        assert_eq!(
+            range(diagnostic(&errors, "E0401")),
+            (2, col as i64, 2, col as i64 + 4)
+        );
+        changes(
+            &mut client,
+            &document,
+            3,
+            vec![
+                replace((0, 0), (1, 0), ""),
+                replace((1, col), (1, col + 4), "123"),
+            ],
+        );
+        assert!(client.published(&document).is_empty());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), original);
+    }
+}
+
+#[test]
+fn malformed_range_does_not_commit_earlier_edits_in_the_notification() {
+    let original = "// 🍏\nfn f() -> i64 { return 1; }\n";
+    let dir = package(
+        "invalid-range",
+        "name = \"app\"\n",
+        &[("main.ingot", original)],
+    );
+    let document = uri(&dir.join("main.ingot"));
+    let mut client = Client::spawn(&[]);
+    client.initialize(false);
+    client.open(&document, original);
+    assert!(client.published(&document).is_empty());
+    changes(
+        &mut client,
+        &document,
+        2,
+        vec![
+            replace((1, 23), (1, 24), "true"),
+            replace((0, 4), (0, 5), "bad"),
+        ],
+    );
+    client.log_containing("invalid didChange");
+    changes(
+        &mut client,
+        &document,
+        3,
+        vec![replace((0, 3), (0, 5), "ok")],
+    );
+    assert!(client.published(&document).is_empty());
+    // Full replacements remain supported and can precede a range.
+    changes(
+        &mut client,
+        &document,
+        4,
+        vec![
+            obj(vec![("text", s("fn g() -> i64 { return 0; }\n"))]),
+            replace((0, 23), (0, 24), "false"),
+        ],
+    );
+    diagnostic(&client.published(&document), "E0401");
+}

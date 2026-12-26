@@ -16,8 +16,8 @@ and Zed extension.
 
 Reference search covers the containing workspace. Rename edits only the
 declaring package and requires it to check successfully. Module names and
-import aliases have no rename support yet. Borrow queries, inlay hints and
-incremental checking remain open. `query def` still misses the `.Item` in
+import aliases have no rename support yet. Borrow queries and inlay hints
+remain open. `query def` still misses the `.Item` in
 `T.Item`, returns a single result for ambiguous names and lacks `--name`.
 
 ## Architecture
@@ -43,10 +43,11 @@ editor ──LSP (JSON-RPC, stdio)──▶ ingot-lsp ──serve lines, in-proc
 | Step | Content | Done when |
 |---|---|---|
 | L1 | JSON, loader overlays including `std`, error responses and `ingot serve` with `check`, `overlay`, `cancel` and `shutdown` | The server and the CLI agree on `check` across the conformance suite |
-| L2 | `ingot-lsp`: framing, lifecycle, full-text sync, `publishDiagnostics`, code actions, position encodings; editor wiring | an LSP transcript test (spawn the binary, golden responses); diagnostics live in the editor |
+| L2 | `ingot-lsp` framing, lifecycle, document sync, `publishDiagnostics`, code actions, position encodings and editor wiring | LSP transcript tests exercise the binary and diagnostics appear in the editor |
 | L3 | `ingot query def`, `query type`, `query symbols` (one-shot and serve); signatures and `///` doc comments cut from the source; LSP definition, hover, document and workspace symbols | query tests over fixture packages; hover and jump work in the editor |
 | L4 | `ingot query complete` (one-shot and serve), working on incomplete code; LSP completion | completion tests for each context of tools.md §5, including `t.` with nothing after the dot; completion works in the editor |
 | L5 | References, highlights, rename and document formatting | [LSP transcripts](crates/lsp/tests/queries.rs) cover unsaved buffers, unopened files, workspace members and UTF-8 and UTF-16 positions |
+| L6 | Incremental text sync and [incremental checking](docs/impl/pipeline.md#incremental-editor-checks) | [Edit transcripts](crates/lsp/tests/diagnostics.rs) exercise ranged changes. [Driver tests](crates/driver/src/pipeline/incremental/tests.rs) verify reuse and compare results with fresh checks |
 
 ## Decisions inside the steps
 
@@ -61,15 +62,16 @@ above it, else the file alone (tools.md §1). Editing `std/*.ingot` checks `std`
 Diagnostics are published for every file of that package, and an empty list is sent
 for a file that had diagnostics and no longer does.
 
-**Change handling.** A reader thread parses frames into a channel (a thread and `mpsc`,
-no `Arc`). The main loop takes every message already waiting, applies all `didChange`s
-as overlays, then runs one check per package: typing fast gives one check per pause,
-not per key. A batch that changes anything checks every package with an open document,
-not only the changed file's: editing `std` changes what every open package imports, and
-a check costs about a millisecond.
-`didClose` clears the overlay (the file on disk is used again).
+**Document sync.** The server advertises incremental sync (`change: 2`) and
+also accepts whole-document replacements. It applies each `didChange` in order.
+Every range refers to the text produced by the preceding change. If any range
+is invalid or splits a character, the entire notification is ignored.
 
-**Sync kind** is full text. Incremental text sync is a later optimisation.
+**Change handling.** The main loop drains the messages queued by the reader
+thread and sends one final overlay per touched file. Closing a document clears
+its overlay and restores the disk version. The server checks each open package
+once per batch of edits so changes to dependencies and `std` reach their users.
+Packages with unchanged inputs reuse their last analysis.
 
 **Positions.** The adapter offers `utf-8` in `positionEncodings` (LSP 3.17); otherwise
 it converts each position between UTF-16 units and byte columns of that line.
@@ -82,9 +84,9 @@ once with `window/showMessage` and the server keeps running.
 **Code actions.** The fixes of the last published diagnostics whose span meets the
 requested range, each as a `quickfix` with a `WorkspaceEdit`.
 
-**Queries (L3).** Definition, hover and symbol requests are answered after the batch's
-checks, with the same overlays, like code actions. Each runs the front end again; at a
-few milliseconds per run that needs no cache yet.
+**Queries.** After the batch's checks, editor queries share the checked
+package and overlays. Completion retries on incomplete syntax and rename
+previews use separate analyses for speculative text.
 
 **Go to definition** returns one `Location` per `definition` line, at its `span` (the
 name). No line gives `null`.

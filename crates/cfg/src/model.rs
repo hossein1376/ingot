@@ -797,6 +797,14 @@ impl Cfgs {
         id
     }
 
+    /// Leave a checked function in source order while the other functions
+    /// are lowered and checked. Filled in both CFG sets after phase 10.
+    pub(crate) fn reserve_reused(&mut self) -> CfgId {
+        let id = CfgId(self.entries.len() as u32);
+        self.entries.push(None);
+        id
+    }
+
     pub fn fill(&mut self, id: CfgId, cfg: Cfg) {
         self.entries[id.0 as usize] = Some(cfg);
     }

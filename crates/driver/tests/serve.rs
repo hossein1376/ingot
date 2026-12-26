@@ -755,3 +755,196 @@ fn editing_commands_preview_the_overlay_without_changing_it_or_writing_files() {
         "fn disk() {}\n"
     );
 }
+
+// Compare every editor revision to a completely new CLI analysis. Keep the
+// server alive across requests and mutate unopened files without notifying it.
+#[derive(Default)]
+struct Editor {
+    server: ingot_driver::serve::Server,
+    overlays: ingot_driver::files::Overlays,
+}
+
+impl Editor {
+    fn overlay(&mut self, file: &Path, text: Option<&str>) {
+        match text {
+            Some(text) => self.overlays.insert(file, text.into()),
+            None => self.overlays.remove(file),
+        }
+        let args = obj(vec![
+            ("file", s(file.to_str().unwrap())),
+            ("text", text.map_or(Json::Null, s)),
+        ]);
+        let lines = self.server.handle(&format!(
+            r#"{{"id":1,"command":"overlay","args":{}}}"#,
+            args.to_text()
+        ));
+        assert_eq!(exit_of(&lines), 0, "{lines:?}");
+    }
+
+    fn check(&mut self, path: &Path) -> Vec<String> {
+        let args = obj(vec![("path", s(path.to_str().unwrap()))]);
+        let lines = self.server.handle(&format!(
+            r#"{{"id":2,"command":"check","args":{}}}"#,
+            args.to_text()
+        ));
+        let fresh = ingot_driver::commands::check(path, None, false, &self.overlays);
+        assert_eq!(
+            exit_of(&lines),
+            i64::from(fresh.exit),
+            "{lines:?} vs {:?}",
+            fresh.lines
+        );
+        let actual: Vec<_> = lines.iter().map(|line| as_one_shot(line, 2)).collect();
+        let expected: Vec<_> = fresh.lines.iter().map(|line| zero_ms(line)).collect();
+        assert_eq!(actual, expected);
+        actual
+    }
+
+    fn query(&mut self, kind: &str, at: &str) {
+        let args = obj(vec![("kind", s(kind)), ("at", s(at))]);
+        let lines = self.server.handle(&format!(
+            r#"{{"id":3,"command":"query","args":{}}}"#,
+            args.to_text()
+        ));
+        let fresh =
+            ingot_driver::query::run(kind, Some(at), None, None, &self.overlays, Instant::now());
+        assert_eq!(exit_of(&lines), 0, "{kind} {lines:?}");
+        let actual: Vec<_> = lines.iter().map(|line| as_one_shot(line, 3)).collect();
+        let expected: Vec<_> = fresh.lines.iter().map(|line| zero_ms(line)).collect();
+        assert_eq!(actual, expected, "{kind} {at}");
+    }
+}
+
+#[test]
+fn incremental_checks_observe_std_and_keep_file_filters_local() {
+    let app = package(
+        "std-edits",
+        "name = \"app\"\n",
+        "import std.Env;\nfn f(env: &Env) {}\n",
+    );
+    let file = app.join("main.ingot");
+    let other = app.join("other.ingot");
+    let std = ingot_driver::loader::std_root().unwrap().join("main.ingot");
+    let mut editor = Editor::default();
+    assert_eq!(editor.check(&app).len(), 1);
+    editor.overlay(&std, Some("// temporarily missing Env\n"));
+    assert!(editor.check(&app).join("\n").contains("E0301"));
+    editor.overlay(&std, None);
+    assert_eq!(editor.check(&app).len(), 1);
+    editor.overlay(&other, Some("fn g() -> i64 { return true; }\n"));
+    for path in [&app, &file, &other, &file, &app] {
+        let result = editor.check(path);
+        assert_eq!(result.len() == 1, path == &file, "{result:?}");
+    }
+    fs::remove_dir_all(app).unwrap();
+}
+
+#[test]
+fn incremental_checks_isolate_completion_retries_on_broken_syntax() {
+    let text = "struct Ticket { seat: i64, }\nfn seat(t: Ticket) -> i64 { return t.; }\n";
+    let app = package("retries", "name = \"app\"\n", text);
+    let file = app.join("main.ingot");
+    let at = query_at_end(&file, "t.");
+    let mut editor = Editor::default();
+    let broken = editor.check(&app);
+    assert!(broken.len() > 1);
+    editor.query("complete", &at);
+    assert_eq!(editor.check(&app), broken);
+    editor.overlay(&file, Some(&text.replace("t.;", "t.seat;")));
+    assert_eq!(editor.check(&app).len(), 1);
+    editor.overlay(&file, None);
+    assert_eq!(editor.check(&app), broken);
+    fs::remove_dir_all(app).unwrap();
+}
+
+#[test]
+fn incremental_checks_relocate_bodies_diagnostics_related_spans_and_fixes() {
+    let root = package(
+        "relocate",
+        "name = \"app\"\n",
+        "fn first() -> i64 { return 0; }\n",
+    );
+    let file = root.join("main.ingot");
+    let rest = r#"fn read(n: i64) -> i64 {
+    let x = n + 1;
+    return x;
+}
+fn pick(s: []u8) -> []u8 { return s[0..1]; }
+fn conflict(n: i64) -> i64 {
+    var x = n;
+    let p = &x;
+    x = 42;
+    return p.*;
+}
+fn trap() -> i64 { return 3 / 0; }
+"#;
+    let mut editor = Editor::default();
+    for body in [
+        "return 0;",
+        "let extra = 10;\n    @debug(\"🍏\"); return extra;",
+        "return 3;",
+    ] {
+        let text = format!("fn first() -> i64 {{ {body} }}\n{rest}");
+        editor.overlay(&file, Some(&text));
+        let checked = editor.check(&root).join("\n");
+        for expected in ["E1201", "E110", "E0806", "from s", "later_use"] {
+            assert!(checked.contains(expected), "{checked}");
+        }
+        let line = body.lines().count() + 3;
+        let at = format!("{}:{line}:12", file.display());
+        for kind in ["def", "type", "refs", "complete"] {
+            editor.query(kind, &at);
+        }
+    }
+    editor.overlay(&file, None);
+    assert_eq!(editor.check(&root).len(), 1);
+}
+
+#[test]
+fn incremental_checks_follow_dependencies_sources_and_manifest_changes() {
+    let root = scratch("dependency-edits");
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    for dep in ["one", "two"] {
+        let dir = root.join(dep);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("ingot.toml"), "name = \"lib\"\n").unwrap();
+        let value = if dep == "one" { "1" } else { "true" };
+        fs::write(
+            dir.join("main.ingot"),
+            format!("pub fn get() -> i64 {{ return {value}; }}\n"),
+        )
+        .unwrap();
+    }
+    let manifest = app.join("ingot.toml");
+    let config = "name = \"app\"\n[deps]\nlib = { path = \"../one\" }\n";
+    fs::write(&manifest, config).unwrap();
+    let main = app.join("main.ingot");
+    fs::write(
+        &main,
+        "import lib;\nfn caller() -> i64 { return lib.get(); }\n",
+    )
+    .unwrap();
+    let lib = root.join("one/main.ingot");
+    let mut editor = Editor::default();
+    assert_eq!(editor.check(&app).len(), 1);
+    editor.overlay(&lib, Some("pub fn get() -> bool { return true; }\n"));
+    assert!(editor.check(&app)[0].contains("E0401"));
+    editor.overlay(&lib, None);
+    assert_eq!(editor.check(&app).len(), 1);
+    fs::write(&lib, "pub fn get() -> i64 { return x; }\n").unwrap();
+    assert!(editor.check(&app)[0].contains("E0304"));
+    editor.overlay(&manifest, Some(&config.replace("one", "two")));
+    assert!(editor.check(&app)[0].contains("E0401"));
+    editor.overlay(&manifest, None);
+    assert!(editor.check(&app)[0].contains("E0304"));
+    fs::write(&lib, "pub fn get() -> i64 { return 2; }\n").unwrap();
+    let extra = app.join("extra.ingot");
+    editor.overlay(&extra, Some("fn unfinished("));
+    assert!(editor.check(&app).len() > 1);
+    // The file filter must never erase package diagnostics in the session.
+    assert_eq!(editor.check(&main).len(), 1);
+    assert!(editor.check(&app).len() > 1);
+    editor.overlay(&extra, None);
+    assert_eq!(editor.check(&app).len(), 1);
+}

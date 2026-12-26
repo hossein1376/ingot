@@ -8,6 +8,7 @@
 
 use crate::files::{Files, Overlays};
 use crate::pipeline::{self, Analysis};
+use crate::session::Session;
 use ingot_codegen::OptimizedKind;
 use ingot_diag::diagnostic::{Diagnostic, json_string};
 use ingot_diag::source::{Sources, Span};
@@ -30,6 +31,22 @@ pub struct Output {
 /// `ingot check PATH [--target T | --all-targets]` as lines and a status, with
 /// overlays (tools.md §2).
 pub fn check(path: &Path, target: Option<&str>, all_targets: bool, overlays: &Overlays) -> Output {
+    check_in(
+        &mut Session::Once(None),
+        path,
+        target,
+        all_targets,
+        overlays,
+    )
+}
+
+pub(crate) fn check_in(
+    session: &mut Session,
+    path: &Path,
+    target: Option<&str>,
+    all_targets: bool,
+    overlays: &Overlays,
+) -> Output {
     let started = Instant::now();
     let files = Files::new(overlays.clone());
     if !files.is_dir(path) && !files.exists(path) {
@@ -49,7 +66,7 @@ pub fn check(path: &Path, target: Option<&str>, all_targets: bool, overlays: &Ov
             }
             options.target = name.to_string();
         }
-        let analysis = match pipeline::analyze_path_with(path, &options) {
+        let analysis = match session.analyze(path, &options) {
             Ok(analysis) => analysis,
             Err(error) => return failure("check", error.to_string(), started),
         };
@@ -69,7 +86,7 @@ pub fn check(path: &Path, target: Option<&str>, all_targets: bool, overlays: &Ov
         options.load.overlays = overlays.clone();
         options.load.cache = crate::cache::default_cache();
         options.target = name.clone();
-        let analysis = match pipeline::analyze_path_with(path, &options) {
+        let analysis = match session.analyze(path, &options) {
             Ok(analysis) => analysis,
             Err(error) => return failure("check", error.to_string(), started),
         };
@@ -158,13 +175,13 @@ pub fn check(path: &Path, target: Option<&str>, all_targets: bool, overlays: &Ov
     }
 }
 
-fn single_check_output(analysis: Analysis, started: Instant) -> Output {
+fn single_check_output(analysis: &Analysis, started: Instant) -> Output {
     let ok = analysis.accepted();
     let mut lines = Vec::new();
     for diagnostic in &analysis.diagnostics {
         lines.push(diagnostic.to_json_for(&analysis.sources, &analysis.target));
     }
-    lines.push(check_summary(&analysis, ok, started));
+    lines.push(check_summary(analysis, ok, started));
     let mut human = String::new();
     for diagnostic in &analysis.diagnostics {
         human.push_str(&diagnostic.to_human(&analysis.sources));

@@ -586,8 +586,31 @@ pub struct Origin {
     pub param: Option<usize>,
 }
 
+/// A function, including its signature, is lowered into a contiguous
+/// region of each package arena. The editor relocates typed maps by index
+/// within those regions, independently of earlier functions in the file.
+#[derive(Clone, Copy, Debug)]
+pub struct FnArenas {
+    pub expr: ExprId,
+    pub stmt: StmtId,
+    pub pat: PatId,
+    pub local: LocalId,
+}
+
+impl FnArenas {
+    pub(crate) fn next(p: &Package) -> Self {
+        Self {
+            expr: ExprId(p.exprs.len() as u32),
+            stmt: StmtId(p.stmts.len() as u32),
+            pat: PatId(p.pats.len() as u32),
+            local: LocalId(p.locals.len() as u32),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FnItem {
+    pub arenas: std::ops::Range<FnArenas>,
     pub def: DefId,
     pub name: String,
     pub name_span: Span,

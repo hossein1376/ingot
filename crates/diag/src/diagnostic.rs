@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 /// section 24).
 pub const DEFAULT_TARGET: &str = "aarch64-macos-m4";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edit {
     /// The file the edit changes, relative to the package root. It is not
     /// necessarily the file of the diagnostic that offers it.
@@ -20,20 +20,20 @@ pub struct Edit {
     pub text: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fix {
     pub message: String,
     pub edits: Vec<Edit>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Related {
     pub role: &'static str,
     pub file: String,
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub code: &'static str,
     pub name: &'static str,

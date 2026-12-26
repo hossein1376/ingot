@@ -36,7 +36,7 @@ where the observed result differs from the specification.
 | Control flow, checks and constants | [Lowering](crates/cfg/src/lower.rs), [interpreter](crates/cfg/src/eval.rs), [check removal](crates/cfg/src/removal.rs) | [CFG snapshots](crates/driver/tests/cfg_golden.rs), [constants](crates/driver/tests/consteval_entries.rs), [costs](conformance/cost/) |
 | Ownership and concurrency | [Checker](crates/cfg/src/check/), [worker eligibility](crates/cfg/src/worker.rs) | [Loans](crates/driver/tests/ownership_loans.rs), [tasks](crates/driver/tests/ownership_tasks.rs), [worker execution](crates/driver/tests/test_cmd/task_workers.rs) |
 | Specialization, LLVM IR and linking | [Instances](crates/cfg/src/instances.rs), [code generation](crates/codegen/src/lib.rs), [LLVM driver](crates/codegen/src/llvm.rs) | [Instances](crates/driver/tests/instances.rs), [IR and C interop](crates/driver/tests/codegen_ir.rs), [reproducibility](crates/driver/tests/reproducible.rs) |
-| Commands and editor requests | [CLI](crates/driver/src/main.rs), [server](crates/driver/src/serve.rs), [LSP adapter](crates/lsp/src/) | [CLI](crates/driver/tests/cli.rs), [server](crates/driver/tests/serve.rs) |
+| Commands and editor requests | [CLI](crates/driver/src/main.rs), [server](crates/driver/src/serve.rs), [incremental checks](docs/impl/pipeline.md#incremental-editor-checks), [LSP adapter](crates/lsp/src/) | [CLI](crates/driver/tests/cli.rs), [server](crates/driver/tests/serve.rs), [reuse across edits](crates/driver/src/pipeline/incremental/tests.rs) |
 
 ## Front end and constant evaluation
 

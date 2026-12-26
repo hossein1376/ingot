@@ -35,7 +35,7 @@ pub struct Position {
     pub col: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
     /// Path shown in diagnostics, relative to the package root, UTF-8.
     pub path: String,
@@ -104,7 +104,7 @@ impl Source {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sources {
     pub files: Vec<Source>,
 }

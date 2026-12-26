@@ -101,7 +101,7 @@ impl Server {
     /// Apply a batch: notifications in order, then one check per touched package, then
     /// the code-action requests. Returns an exit status when `exit` arrived.
     pub fn handle_batch(&mut self, messages: &[String]) -> Option<u8> {
-        let mut touched: BTreeMap<PathBuf, CheckTarget> = BTreeMap::new();
+        let mut touched = BTreeSet::new();
         let mut deferred: Vec<(String, Json, Json)> = Vec::new();
         for text in messages {
             let value = match ingot_diag::json::parse(text) {
@@ -130,19 +130,24 @@ impl Server {
                 None => self.handle_notification(&method, &params, &mut touched),
             }
         }
-        // A change can matter to every package that sees the changed file: editing `std`
-        // changes what each open package imports. A check is cheap, so every package
-        // with an open document is checked again too (LSP.md, "Change handling").
+        // Install just the final text of each changed document. Checks see
+        // the whole batch, including any dependency and std overlays.
         if !touched.is_empty() {
             let files = self.current_files();
-            let paths: Vec<PathBuf> = self.open.values().map(|d| d.path.clone()).collect();
-            for path in paths {
-                let target = check_target(&path, &files);
-                touched.entry(target.key.clone()).or_insert(target);
+            for path in &touched {
+                self.send_overlay(path, files.overlays().get(path));
             }
-        }
-        for (_, target) in touched {
-            self.check(&target);
+            // Also validate other open roots. The compiler can reuse the
+            // entire check when the loaded graph and std are unchanged.
+            touched.extend(self.open.values().map(|d| d.path.clone()));
+            let mut targets = BTreeMap::new();
+            for path in touched {
+                let target = check_target(&path, &files);
+                targets.entry(target.key.clone()).or_insert(target);
+            }
+            for target in targets.values() {
+                self.check(target);
+            }
         }
         for (method, id, params) in deferred {
             match method.as_str() {
@@ -206,7 +211,7 @@ impl Server {
         &mut self,
         method: &str,
         params: &Json,
-        touched: &mut BTreeMap<PathBuf, CheckTarget>,
+        touched: &mut BTreeSet<PathBuf>,
     ) {
         if self.shutdown || !self.initialized {
             return;
@@ -232,7 +237,7 @@ impl Server {
         let capabilities = object(vec![
             (
                 "textDocumentSync",
-                object(vec![("openClose", Json::Bool(true)), ("change", number(1))]),
+                object(vec![("openClose", Json::Bool(true)), ("change", number(2))]),
             ),
             (
                 "codeActionProvider",
@@ -276,7 +281,7 @@ impl Server {
         );
     }
 
-    fn did_open(&mut self, params: &Json, touched: &mut BTreeMap<PathBuf, CheckTarget>) {
+    fn did_open(&mut self, params: &Json, touched: &mut BTreeSet<PathBuf>) {
         let Some(document) = params.get("textDocument") else {
             return;
         };
@@ -291,19 +296,17 @@ impl Server {
             return;
         };
         let path = files::normalize(&path);
-        let text = text.to_string();
         self.open.insert(
             uri.to_string(),
             Document {
                 path: path.clone(),
-                text: text.clone(),
+                text: text.to_string(),
             },
         );
-        self.send_overlay(&path, Some(&text));
-        self.touch(path, touched);
+        touched.insert(path);
     }
 
-    fn did_change(&mut self, params: &Json, touched: &mut BTreeMap<PathBuf, CheckTarget>) {
+    fn did_change(&mut self, params: &Json, touched: &mut BTreeSet<PathBuf>) {
         let Some(uri) = params
             .get("textDocument")
             .and_then(|document| document.get("uri"))
@@ -314,13 +317,6 @@ impl Server {
         let Some(Json::Array(changes)) = params.get("contentChanges") else {
             return;
         };
-        let Some(text) = changes
-            .last()
-            .and_then(|change| change.get("text"))
-            .and_then(Json::as_str)
-        else {
-            return;
-        };
         let Some(document) = self.open.get_mut(uri) else {
             self.log(
                 1,
@@ -328,13 +324,21 @@ impl Server {
             );
             return;
         };
-        document.text = text.to_string();
-        let path = document.path.clone();
-        self.send_overlay(&path, Some(text));
-        self.touch(path, touched);
+        if changes.is_empty() {
+            return;
+        }
+        let Some(text) = changed_text(&document.text, changes, self.encoding) else {
+            self.log(
+                1,
+                &format!("invalid didChange for `{uri}`; keeping the previous text"),
+            );
+            return;
+        };
+        document.text = text;
+        touched.insert(document.path.clone());
     }
 
-    fn did_close(&mut self, params: &Json, touched: &mut BTreeMap<PathBuf, CheckTarget>) {
+    fn did_close(&mut self, params: &Json, touched: &mut BTreeSet<PathBuf>) {
         let Some(uri) = params
             .get("textDocument")
             .and_then(|document| document.get("uri"))
@@ -345,8 +349,7 @@ impl Server {
         let Some(document) = self.open.remove(uri) else {
             return;
         };
-        self.send_overlay(&document.path, None);
-        self.touch(document.path, touched);
+        touched.insert(document.path);
     }
 
     fn send_overlay(&mut self, path: &Path, text: Option<&str>) {
@@ -393,12 +396,6 @@ impl Server {
             overlays.insert(&document.path, document.text.clone());
         }
         files::Files::new(overlays)
-    }
-
-    fn touch(&mut self, path: PathBuf, touched: &mut BTreeMap<PathBuf, CheckTarget>) {
-        let files = self.current_files();
-        let target = check_target(&path, &files);
-        touched.entry(target.key.clone()).or_insert(target);
     }
 
     fn check(&mut self, target: &CheckTarget) {
@@ -1492,6 +1489,33 @@ fn range_for(text: &str, start: usize, end: usize, encoding: Encoding) -> Json {
     ])
 }
 
+/// The range of each change refers to the result of all preceding changes.
+/// Commit the notification only after every edit has been validated.
+fn changed_text(original: &str, changes: &[Json], encoding: Encoding) -> Option<String> {
+    let mut text = None;
+    for change in changes {
+        let replacement = change.get("text")?.as_str()?;
+        let Some(range) = change.get("range") else {
+            text = Some(replacement.to_owned());
+            continue;
+        };
+        let current = text.get_or_insert_with(|| original.to_owned());
+        let offset = |name| {
+            let point = range.get(name)?;
+            let line = u32::try_from(point.get("line")?.as_i64()?).ok()?;
+            let column = u32::try_from(point.get("character")?.as_i64()?).ok()?;
+            position::edit_offset(current, line, column, encoding)
+        };
+        let start = offset("start")?;
+        let end = offset("end")?;
+        if end < start {
+            return None;
+        }
+        current.replace_range(start..end, replacement);
+    }
+    text
+}
+
 fn point_offset(point: Option<&Json>, text: &str, encoding: Encoding) -> usize {
     let Some(point) = point else {
         return 0;
@@ -1647,6 +1671,8 @@ mod tests {
             })
             .count();
         assert_eq!(checks, 1, "{out:?}");
+        // One overlay plus one check, even when four notifications arrived.
+        assert_eq!(server.next_compiler_id, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

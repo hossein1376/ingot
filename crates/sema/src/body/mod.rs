@@ -618,8 +618,7 @@ impl Cx<'_, '_> {
     /// Phase 7 for the packages being checked: the typed body of every function with
     /// a body, test, constant and static. Diagnostics and `not implemented` entries go
     /// to `self.d`.
-    pub fn check_bodies(&mut self) -> Bodies {
-        let mut bodies = Bodies::default();
+    pub(crate) fn check_bodies(&mut self, mut bodies: Bodies) -> Bodies {
         let pkgs: &[hir::Package] = self.pkgs;
         let checked: Vec<usize> = (0..pkgs.len())
             .filter(|pkg| self.is_checked(*pkg))
@@ -630,6 +629,9 @@ impl Cx<'_, '_> {
                 // one twice (its diagnostics were reported once).
                 if let Some(t) = self.d.bodies.get(&def) {
                     bodies.bodies.insert(def, t.clone());
+                    continue;
+                }
+                if bodies.bodies.contains_key(&def) {
                     continue;
                 }
                 self.typing.insert(def);

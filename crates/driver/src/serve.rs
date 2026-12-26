@@ -1,8 +1,8 @@
 //! `ingot serve` (tools.md §6): one request per line, the one-shot lines back.
 //!
-//! The server is a cache, not a second implementation: `check` calls the same
-//! [`commands::check`] the CLI calls and only decorates its lines with the request
-//! `id` and the summary's `exit`. Overlays persist here and apply to every later read.
+//! The server shares `commands::check_in` with the CLI. A session retains
+//! work across edits. The protocol adds the request `id` and summary's `exit`
+//! to the output. Overlays persist here and apply to every later read.
 //! One thread answers requests in order; `cancel` therefore only answers itself, which
 //! tools.md §6 allows ("one that is not stopped, or has already finished, is answered
 //! in full").
@@ -10,6 +10,7 @@
 use crate::commands;
 use crate::files::Overlays;
 use crate::query;
+use crate::session::Session;
 use ingot_diag::diagnostic::json_string;
 use ingot_diag::json::Json;
 use std::fmt::Write as _;
@@ -22,10 +23,32 @@ const NOT_IN_SERVE: &[&str] = &[
     "asm",
 ];
 
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 pub struct Server {
+    session: Session,
     overlays: Overlays,
     shutdown: bool,
+}
+
+// A server's observable state fits in its overlays and lifecycle flag.
+// A clone can populate its own analysis cache on demand.
+impl Clone for Server {
+    fn clone(&self) -> Self {
+        Self {
+            session: Session::default(),
+            overlays: self.overlays.clone(),
+            shutdown: self.shutdown,
+        }
+    }
+}
+
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server")
+            .field("overlays", &self.overlays)
+            .field("shutdown", &self.shutdown)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Server {
@@ -49,7 +72,10 @@ impl Server {
         }));
         match result {
             Ok(lines) => lines,
-            Err(payload) => error_response(&id, "", &panic_message(payload), started),
+            Err(payload) => {
+                self.session = Session::default();
+                error_response(&id, "", &panic_message(payload), started)
+            }
         }
     }
 
@@ -130,7 +156,8 @@ impl Server {
                 started,
             );
         }
-        let output = commands::check(
+        let output = commands::check_in(
+            &mut self.session,
             Path::new(&path),
             target.as_deref(),
             all_targets,
@@ -139,7 +166,7 @@ impl Server {
         respond(output.lines, id, output.exit)
     }
 
-    fn rename(&self, id: &Json, args: &[(String, Json)], started: Instant) -> Vec<String> {
+    fn rename(&mut self, id: &Json, args: &[(String, Json)], started: Instant) -> Vec<String> {
         let parse = || {
             only_args(args, "rename", &["at", "new", "dry_run", "prepare"])?;
             if !matches!(member(args, "dry_run"), None | Some(Json::Bool(true))) {
@@ -155,7 +182,14 @@ impl Server {
         };
         match parse() {
             Ok((at, new)) => {
-                let output = query::rename(&at, new.as_deref(), &self.overlays, true, started);
+                let output = query::rename_in(
+                    &mut self.session,
+                    &at,
+                    new.as_deref(),
+                    &self.overlays,
+                    true,
+                    started,
+                );
                 respond(output.lines, id, output.exit)
             }
             Err(message) => error_response(id, "rename", &message, started),
@@ -223,7 +257,8 @@ impl Server {
             Ok(text) => text,
             Err(message) => return query_failure(id, &kind, &message, started),
         };
-        let output = query::run(
+        let output = query::run_in(
+            &mut self.session,
             &kind,
             at.as_deref(),
             path.as_deref(),

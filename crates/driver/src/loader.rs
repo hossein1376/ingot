@@ -39,7 +39,7 @@ pub struct LoadOptions {
     pub target: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadedModule {
     /// Dotted path below the package: empty for the root module, `net.http` for
     /// `net/http.ingot`.
@@ -52,7 +52,7 @@ pub struct LoadedModule {
     pub unreadable: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LoadedPackage {
     pub package_name: String,
     pub root: PathBuf,
@@ -81,7 +81,7 @@ impl LoadedPackage {
 
 /// A loaded build: the packages of 05 §33.2 in graph order, plus the sources of a
 /// workspace manifest that is not itself a package.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LoadedGraph {
     pub packages: Vec<LoadedPackage>,
     /// The package the command is about, if it is a package.
@@ -645,7 +645,7 @@ struct FirstEntry {
 }
 
 /// One dependency edge and the `[deps]`/`[override]` entry that made it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EdgeEntry {
     pub parent: usize,
     pub child: usize,

@@ -11,20 +11,39 @@ pub fn rename(
     dry_run: bool,
     started: Instant,
 ) -> Output {
-    match plan(at, new, overlays, dry_run, started) {
+    rename_in(
+        &mut Session::Once(None),
+        at,
+        new,
+        overlays,
+        dry_run,
+        started,
+    )
+}
+
+pub(crate) fn rename_in(
+    session: &mut Session,
+    at: &str,
+    new: Option<&str>,
+    overlays: &Overlays,
+    dry_run: bool,
+    started: Instant,
+) -> Output {
+    match plan(session, at, new, overlays, dry_run, started) {
         Ok(output) => output,
         Err(message) => commands::failure("rename", message, started),
     }
 }
 
 fn plan(
+    session: &mut Session,
     at: &str,
     new: Option<&str>,
     overlays: &Overlays,
     dry_run: bool,
     started: Instant,
 ) -> Result<Output, String> {
-    let (mut analysis, file, offset) = analyze_position(at, overlays, false)?;
+    let (analysis, file, offset) = analyze_position(session, at, overlays, false)?;
     if !analysis.accepted() {
         return Err("Resolve package errors before renaming a symbol".into());
     }

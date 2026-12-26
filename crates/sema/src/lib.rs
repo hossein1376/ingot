@@ -263,6 +263,9 @@ pub struct BodyOutput {
     /// The declarations, with the types the bodies lowered added to the type table.
     pub declarations: Declarations,
     pub bodies: typed::Bodies,
+    /// Owners whose checking requested another body or signature expression
+    /// on demand, including constant evaluation and waitable preparations.
+    pub observed_bodies: std::collections::BTreeSet<DefId>,
     /// The diagnostics of phase 7 only (those of phase 6 stay in `declarations`).
     pub diagnostics: Vec<Diagnostic>,
     /// What phase 7 did not implement.
@@ -276,10 +279,33 @@ pub struct BodyOutput {
 pub fn check_bodies(
     sources: &Sources,
     resolved: &Output,
+    declarations: Declarations,
+    target: &Target,
+    checked: &[usize],
+    interpreter: Option<&dyn interp::InterpreterFactory>,
+) -> BodyOutput {
+    check_bodies_reusing(
+        sources,
+        resolved,
+        declarations,
+        target,
+        checked,
+        interpreter,
+        typed::Bodies::default(),
+    )
+}
+
+/// Run phase 7 with already checked, relocated independent bodies. The
+/// caller must verify the interner and all signature dependencies. Bodies
+/// with a cross-body effect are not eligible for reuse.
+pub fn check_bodies_reusing(
+    sources: &Sources,
+    resolved: &Output,
     mut declarations: Declarations,
     target: &Target,
     checked: &[usize],
     interpreter: Option<&dyn interp::InterpreterFactory>,
+    checked_bodies: typed::Bodies,
 ) -> BodyOutput {
     let phase6_diagnostics = std::mem::take(&mut declarations.diagnostics);
     let phase6_not_implemented = std::mem::take(&mut declarations.not_implemented);
@@ -292,7 +318,7 @@ pub fn check_bodies(
         checked,
         interpreter,
     );
-    let mut bodies = cx.check_bodies();
+    let mut bodies = cx.check_bodies(checked_bodies);
     cx.check_kernel_bodies(&mut bodies);
     cx.check_helper_cycles(&mut bodies);
     let mut d = cx.d;
@@ -325,6 +351,7 @@ pub fn check_bodies(
     d.diagnostics = phase6_diagnostics;
     d.not_implemented = phase6_not_implemented;
     BodyOutput {
+        observed_bodies: cx.observed_bodies,
         declarations: d,
         bodies,
         diagnostics,

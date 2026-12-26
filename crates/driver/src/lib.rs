@@ -15,5 +15,6 @@ pub mod pipeline;
 pub mod query;
 pub mod reports;
 pub mod serve;
+mod session;
 pub mod sha256;
 pub mod test_cmd;

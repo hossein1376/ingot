@@ -14,6 +14,9 @@
 //! "Checked" means every package of the graph but `std` (05 §33.2). The packages are
 //! fed to phase 5 in dependency order, `std` first and the root last.
 
+mod incremental;
+pub(crate) use incremental::BodyCache;
+
 use crate::files::{self, Files};
 use crate::loader::{self, LoadOptions, LoadedGraph, LoadedPackage};
 use ingot_cfg::instances::Roots;
@@ -127,28 +130,64 @@ struct Parsed {
     modules: Vec<ModuleInput>,
 }
 
+/// The parse tree is independent of the target. Resolution consumes it, so
+/// keep one pristine copy of each file from the last loaded source list.
+/// File indices may change when the graph changes. Compare the whole Source
+/// (including the path used by diagnostics) before a tree can be reused.
+#[derive(Default)]
+pub(crate) struct ParseCache {
+    files: BTreeMap<usize, (Source, ParsedFile)>,
+    #[cfg(test)]
+    pub(crate) parsed: usize,
+}
+
+#[derive(Clone)]
+struct ParsedFile {
+    ast: Option<ingot_syntax::ast::Module>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+fn parse_file(source: &Source) -> ParsedFile {
+    let (tokens, mut diagnostics) = lex(source);
+    let (ast, parse_diags) = parse(source, tokens);
+    diagnostics.extend(parse_diags);
+    diagnostics.extend(check_operator_mixing(&ast, source));
+    ParsedFile {
+        ast: diagnostics.is_empty().then_some(ast),
+        diagnostics,
+    }
+}
+
 /// Lex and parse the files of `package`, whose sources start at `base` in `all`.
 fn parse_package(
     package: &LoadedPackage,
     all: &Sources,
     base: usize,
     diagnostics: &mut Vec<Diagnostic>,
+    mut parses: Option<&mut ParseCache>,
 ) -> Parsed {
     let mut modules = Vec::new();
     for module in &package.modules {
         let file = base + module.source_id;
         let source = all.get(file);
-        let (tokens, mut found) = lex(source);
-        let (ast, parse_diags) = parse(source, tokens);
-        found.extend(parse_diags);
-        found.extend(check_operator_mixing(&ast, source));
-        // A file with a lexical or syntax error declares nothing (pipeline §1).
-        let clean = found.is_empty() && !module.unreadable;
-        diagnostics.extend(found);
+        let parsed = match parses.as_deref_mut() {
+            Some(cache) => {
+                let (_, parsed) = cache.files.entry(file).or_insert_with(|| {
+                    #[cfg(test)]
+                    {
+                        cache.parsed += 1;
+                    }
+                    (source.clone(), parse_file(source))
+                });
+                parsed.clone()
+            }
+            None => parse_file(source),
+        };
+        diagnostics.extend(parsed.diagnostics);
         modules.push(ModuleInput {
             path: package.module_path(module),
             file,
-            ast: clean.then_some(ast),
+            ast: if module.unreadable { None } else { parsed.ast },
         });
     }
     Parsed {
@@ -167,11 +206,46 @@ pub const PIPELINE_STACK: usize = 256 * 1024 * 1024;
 /// thread with [`PIPELINE_STACK`], so every caller (the binary, the conformance runner,
 /// the language server) gets the stack the evaluation limits assume.
 pub fn analyze_graph_with(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
+    let std = load_std_for_graph(&graph, options)?;
+    run_pipeline(graph, std, options, None, None)
+}
+
+pub(crate) fn load_std_for_graph(
+    graph: &LoadedGraph,
+    options: &Options,
+) -> io::Result<Option<LoadedPackage>> {
+    if graph
+        .root
+        .is_some_and(|index| graph.packages[index].package_name == "std")
+    {
+        Ok(None)
+    } else {
+        loader::load_std(&options.load).map(Some)
+    }
+}
+
+pub(crate) fn analyze_graph_incremental(
+    graph: LoadedGraph,
+    std: Option<LoadedPackage>,
+    options: &Options,
+    cache: &mut BodyCache,
+    parses: &mut ParseCache,
+) -> io::Result<Analysis> {
+    run_pipeline(graph, std, options, Some(cache), Some(parses))
+}
+
+fn run_pipeline(
+    graph: LoadedGraph,
+    std: Option<LoadedPackage>,
+    options: &Options,
+    cache: Option<&mut BodyCache>,
+    parses: Option<&mut ParseCache>,
+) -> io::Result<Analysis> {
     std::thread::scope(|s| {
         let worker = std::thread::Builder::new()
             .name("ingot-pipeline".to_string())
             .stack_size(PIPELINE_STACK)
-            .spawn_scoped(s, || analyze_here(graph, options))?;
+            .spawn_scoped(s, || analyze_here(graph, std, options, cache, parses))?;
         worker
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -206,7 +280,13 @@ pub fn analyze_with(package: LoadedPackage, options: &Options) -> io::Result<Ana
     analyze_graph_with(graph, options)
 }
 
-fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
+fn analyze_here(
+    graph: LoadedGraph,
+    std: Option<LoadedPackage>,
+    options: &Options,
+    cache: Option<&mut BodyCache>,
+    mut parses: Option<&mut ParseCache>,
+) -> io::Result<Analysis> {
     let target = Target::by_name(&options.target)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unknown target"))?;
     let mut diagnostics = graph.diagnostics.clone();
@@ -222,14 +302,6 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
             .iter()
             .any(|d| d.code == "E0303" || d.code.starts_with("E17"));
 
-    let is_std_root = graph
-        .root
-        .is_some_and(|index| graph.packages[index].package_name == "std");
-    let std = if is_std_root {
-        None
-    } else {
-        Some(loader::load_std(&options.load)?)
-    };
     let mut link: BTreeMap<String, crate::manifest::Link> = BTreeMap::new();
     let merge = |link: &mut BTreeMap<String, crate::manifest::Link>,
                  manifest: &crate::manifest::Manifest| {
@@ -287,11 +359,20 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
         package_bases.push((index, base));
     }
 
+    if let Some(cache) = parses.as_deref_mut() {
+        cache
+            .files
+            .retain(|&i, (source, _)| all.files.get(i) == Some(source));
+        #[cfg(test)]
+        {
+            cache.parsed = 0;
+        }
+    }
     // Parse std first, as the pipeline always feeds it first.
     if let (Some(std), Some(base)) = (&std, std_base) {
         diagnostics.extend(std.diagnostics.iter().cloned());
         not_implemented.extend(std.not_implemented.iter().cloned());
-        let parsed = parse_package(std, &all, base, &mut diagnostics);
+        let parsed = parse_package(std, &all, base, &mut diagnostics, parses.as_deref_mut());
         inputs.push(PackageInput {
             name: parsed.name,
             deps: Vec::new(),
@@ -301,7 +382,13 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
     let std_feed = if std_base.is_some() { Some(0) } else { None };
     let first = std_feed.map_or(0, |_| 1);
     for (position, (index, base)) in package_bases.iter().enumerate() {
-        let parsed = parse_package(&graph.packages[*index], &all, *base, &mut diagnostics);
+        let parsed = parse_package(
+            &graph.packages[*index],
+            &all,
+            *base,
+            &mut diagnostics,
+            parses.as_deref_mut(),
+        );
         feed_of.insert(*index, first + position);
         inputs.push(PackageInput {
             name: parsed.name,
@@ -332,25 +419,42 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
         // Phase 6 finishes for every item of every package (std included) before
         // anything later; nothing in a body is looked at.
         let evaluator = ingot_cfg::eval::EvaluatorFactory::default();
-        let declarations =
+        let mut declarations =
             ingot_sema::check_declarations(&all, &output, &target, &checked_feed, Some(&evaluator));
+        let mut cache = cache.filter(|_| options.roots == Roots::Check);
+        let mut reuse = cache
+            .as_deref_mut()
+            .map(|cache| {
+                cache.begin(
+                    &all,
+                    &output,
+                    &options.target,
+                    &checked_feed,
+                    &mut declarations,
+                )
+            })
+            .unwrap_or_default();
         // Phase 7 checks the bodies of every checked package against those
         // signatures.
-        let mut bodies = ingot_sema::check_bodies(
+        let mut bodies = ingot_sema::check_bodies_reusing(
             &all,
             &output,
             declarations,
             &target,
             &checked_feed,
             Some(&evaluator),
+            std::mem::take(&mut reuse.typed),
         );
-        // Phase 8 lowers every body phase 7 accepted.
-        let lowered = ingot_cfg::lower_package(
+        // Reused owners have no nested CFGs. Keep their indices occupied
+        // until ownership and check removal finish on the other bodies.
+        reuse.reserve(&bodies);
+        let lowered = ingot_cfg::lower_package_reusing(
             &all,
             &output.sema,
             &output.packages,
             &mut bodies.declarations,
             &bodies.bodies,
+            &mut reuse.slots,
         );
         let lowered_not_implemented = lowered.not_implemented;
         cfgs = lowered.cfgs;
@@ -432,11 +536,25 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
         let owned =
             ingot_cfg::check::check_ownership(&output.sema, &mut bodies.declarations, &all, &cfgs);
         ingot_cfg::check::attach_from_fixes(&mut diagnostics, &owned.from_fixes);
+        let phase9 = diagnostics.len();
         diagnostics.extend(owned.diagnostics);
         not_implemented.extend(owned.not_implemented);
         // Phase 10: the guaranteed removals, E0806 for a folded operation that traps,
         // and the surviving checks `ingot cost` reports.
-        let removal = ingot_cfg::removal::remove_checks(&bodies.declarations, &all, &cfgs);
+        let mut removal = ingot_cfg::removal::remove_checks(&bodies.declarations, &all, &cfgs);
+        if let Some(cache) = cache {
+            reuse.restore(&mut cfgs, &mut removal);
+            if not_implemented.is_empty() && removal.not_implemented.is_empty() {
+                cache.finish(
+                    reuse,
+                    &bodies,
+                    &cfgs,
+                    &removal,
+                    &diagnostics[phase9..],
+                    &all,
+                );
+            }
+        }
         diagnostics.extend(removal.diagnostics);
         not_implemented.extend(removal.not_implemented);
         removed_cfgs = removal.cfgs;
@@ -646,14 +764,7 @@ pub fn analyze_path(path: &Path) -> io::Result<Analysis> {
 }
 
 pub fn analyze_path_with(path: &Path, options: &Options) -> io::Result<Analysis> {
-    let mut load = options.load.clone();
-    load.target = Some(options.target.clone());
-    let graph = loader::load_graph(path, load)?;
-    let only = if Files::new(options.load.overlays.clone()).is_file(path) {
-        source_display_path(&graph, path)
-    } else {
-        None
-    };
+    let (graph, only) = load_path(path, options)?;
     let mut scoped;
     let options = if only.is_some() && matches!(options.roots, Roots::Test | Roots::Bench) {
         scoped = options.clone();
@@ -663,6 +774,26 @@ pub fn analyze_path_with(path: &Path, options: &Options) -> io::Result<Analysis>
         options
     };
     let mut analysis = analyze_graph_with(graph, options)?;
+    select_file(&mut analysis, options, only);
+    Ok(analysis)
+}
+
+pub(crate) fn load_path(
+    path: &Path,
+    options: &Options,
+) -> io::Result<(LoadedGraph, Option<String>)> {
+    let mut load = options.load.clone();
+    load.target = Some(options.target.clone());
+    let graph = loader::load_graph(path, load)?;
+    let only = if Files::new(options.load.overlays.clone()).is_file(path) {
+        source_display_path(&graph, path)
+    } else {
+        None
+    };
+    Ok((graph, only))
+}
+
+pub(crate) fn select_file(analysis: &mut Analysis, options: &Options, only: Option<String>) {
     analysis.only_file = only.clone();
     // Only that file's source diagnostics: a manifest or command-line diagnostic is
     // about the whole package and is always printed. `build` and `test` keep every
@@ -674,7 +805,6 @@ pub fn analyze_path_with(path: &Path, options: &Options) -> io::Result<Analysis>
             .diagnostics
             .retain(|d| d.file == file || !d.file.ends_with(".ingot"));
     }
-    Ok(analysis)
 }
 
 /// The display path of the file `path` in the loaded build: `name/rel` for a

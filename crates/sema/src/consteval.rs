@@ -1550,6 +1550,9 @@ impl<'a, 'i> crate::interp::Host for Cx<'a, 'i> {
     }
 
     fn typed_body(&mut self, def: DefId) -> Option<crate::typed::TypedBody> {
+        // Even a cache hit here needs the preparation / constant facts of
+        // the callee to exist in the next check.
+        self.observed_bodies.extend(&self.typing);
         if let Some(b) = self.d.bodies.get(&def) {
             return Some(b.clone());
         }
@@ -1581,6 +1584,7 @@ impl<'a, 'i> crate::interp::Host for Cx<'a, 'i> {
         expr: ExprId,
         ty: crate::ty::TypeId,
     ) -> Option<crate::typed::TypedBody> {
+        self.observed_bodies.extend(&self.typing);
         if let Some(b) = self.d.expr_bodies.get(&(owner, expr)) {
             return Some(b.clone());
         }

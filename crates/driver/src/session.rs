@@ -1,0 +1,270 @@
+//! Check and query requests in one editor share the last analysis of each
+//! recently used package and target. Always load first: an unopened module,
+//! a dependency or std may change on disk without an overlay notification.
+
+use crate::files;
+use crate::loader::{LoadedGraph, LoadedPackage};
+use crate::pipeline::{self, Analysis, BodyCache, Options};
+use std::collections::VecDeque;
+use std::io;
+use std::path::{Path, PathBuf};
+
+// Fits an all-target check and the current package. A project with many open
+// packages may miss more often, but editing cannot retain unbounded revisions.
+const CAPACITY: usize = 4;
+
+struct Entry {
+    path: PathBuf,
+    graph: LoadedGraph,
+    std: Option<LoadedPackage>,
+    bodies: BodyCache,
+    analysis: Analysis,
+}
+
+#[derive(Default)]
+pub(crate) struct Cache {
+    entries: VecDeque<Entry>,
+    parses: pipeline::ParseCache,
+    #[cfg(test)]
+    hits: usize,
+    #[cfg(test)]
+    misses: usize,
+}
+
+/// The CLI always uses the one-shot pipeline. Editor requests may borrow
+/// the retained analysis, using the same output code in either case.
+pub(crate) enum Session {
+    Once(Option<Box<Analysis>>),
+    Editor(Cache),
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::Editor(Cache::default())
+    }
+}
+
+impl Session {
+    pub(crate) fn analyze(&mut self, path: &Path, options: &Options) -> io::Result<&mut Analysis> {
+        match self {
+            Self::Once(slot) => {
+                *slot = None;
+                Ok(slot.insert(Box::new(pipeline::analyze_path_with(path, options)?)))
+            }
+            Self::Editor(cache) => cache.analyze(path, options),
+        }
+    }
+}
+
+impl Cache {
+    /// A query may populate the declaration table's memoized type properties.
+    /// Its speculative edits must use a separate, one-shot analysis.
+    fn analyze(&mut self, path: &Path, options: &Options) -> io::Result<&mut Analysis> {
+        debug_assert_eq!(options.roots, ingot_cfg::instances::Roots::Check);
+        let (graph, only) = pipeline::load_path(path, options)?;
+        let std = pipeline::load_std_for_graph(&graph, options)?;
+        let path = files::normalize(path);
+        let previous = self
+            .entries
+            .iter()
+            .position(|e| e.path == path && e.analysis.target == options.target)
+            .and_then(|i| self.entries.remove(i));
+
+        let entry = match previous {
+            Some(entry)
+                if entry.graph == graph && entry.std == std && entry.analysis.only_file == only =>
+            {
+                #[cfg(test)]
+                {
+                    self.hits += 1;
+                }
+                entry
+            }
+            previous => {
+                #[cfg(test)]
+                {
+                    self.misses += 1;
+                }
+                let mut bodies = previous
+                    .filter(|old| old.std == std && same_packages(&old.graph, &graph))
+                    .map(|e| e.bodies)
+                    .unwrap_or_default();
+                let mut analysis = pipeline::analyze_graph_incremental(
+                    graph.clone(),
+                    std.clone(),
+                    options,
+                    &mut bodies,
+                    &mut self.parses,
+                )?;
+                pipeline::select_file(&mut analysis, options, only);
+                // Queries read the front end. BodyCache already owns the
+                // graphs needed for the next revision.
+                analysis.cfgs = Default::default();
+                analysis.removed_cfgs = Default::default();
+                analysis.extra_cfgs = Vec::new();
+                analysis.cost = Vec::new();
+                analysis.instances = Vec::new();
+                Entry {
+                    path,
+                    graph,
+                    std,
+                    bodies,
+                    analysis,
+                }
+            }
+        };
+        self.entries.truncate(CAPACITY - 1);
+        self.entries.push_front(entry);
+        Ok(&mut self.entries.front_mut().unwrap().analysis)
+    }
+}
+
+// Body reuse is limited to edits within a stable package graph. Every
+// manifest, module set, dependency edge and file identity must still agree.
+// The body cache separately checks the resolved declarations and uses.
+fn same_packages(old: &LoadedGraph, new: &LoadedGraph) -> bool {
+    old.root == new.root
+        && old.workspace == new.workspace
+        && old.checked == new.checked
+        && old.order == new.order
+        && old.diagnostics == new.diagnostics
+        && old.extra_sources == new.extra_sources
+        && old.deps == new.deps
+        && old.root_manifest == new.root_manifest
+        && old.root_manifest_source == new.root_manifest_source
+        && old.packages.len() == new.packages.len()
+        && old.packages.iter().zip(&new.packages).all(|(a, b)| {
+            a.root == b.root
+                && a.package_name == b.package_name
+                && a.manifest == b.manifest
+                && a.modules == b.modules
+                && !a.manifest_failed
+                && !b.manifest_failed
+                && a.sources.files.len() == b.sources.files.len()
+                && a.sources.iter().zip(b.sources.iter()).all(|(a, b)| {
+                    a.absolute == b.absolute
+                        && a.path == b.path
+                        && (a.path.ends_with(".ingot") || a.text == b.text)
+                })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{commands, files::Overlays, query};
+    use std::fs;
+    use std::time::Instant;
+
+    fn fixture(label: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("ingot-session-{}-{label}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("ingot.toml"), "name = \"app\"\n").unwrap();
+        fs::write(
+            root.join("main.ingot"),
+            "fn identity(value: i64) -> i64 { return value; }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("other.ingot"),
+            "fn other() -> i64 { return 1; }\n",
+        )
+        .unwrap();
+        root.canonicalize().unwrap()
+    }
+
+    fn cache(session: &Session) -> &Cache {
+        let Session::Editor(cache) = session else {
+            unreachable!()
+        };
+        cache
+    }
+
+    #[test]
+    fn checks_and_editor_queries_share_one_verified_analysis() {
+        let dir = fixture("editor");
+        let file = dir.join("main.ingot");
+        let at = format!("{}:1:13", file.display());
+        let mut session = Session::default();
+        let mut overlays = Overlays::default();
+        let check = |session: &mut Session, overlays: &Overlays| {
+            commands::check_in(session, &dir, None, false, overlays).exit
+        };
+        assert_eq!(check(&mut session, &overlays), 0);
+        assert!(cache(&session).parses.parsed >= 2);
+        for kind in ["type", "def", "refs", "complete", "symbols"] {
+            let result = query::run_in(
+                &mut session,
+                kind,
+                Some(&at),
+                file.to_str(),
+                None,
+                &overlays,
+                Instant::now(),
+            );
+            assert_eq!(result.exit, 0, "{kind}: {:?}", result.lines);
+        }
+        let rename = query::rename_in(
+            &mut session,
+            &at,
+            Some("x"),
+            &overlays,
+            true,
+            Instant::now(),
+        );
+        assert_eq!(rename.exit, 0, "{:?}", rename.lines);
+        // A preview never replaces the actual document's analysis.
+        overlays.insert(&dir.with_extension("ingot"), "fn unrelated(".into());
+        assert_eq!(check(&mut session, &overlays), 0);
+        assert_eq!((cache(&session).hits, cache(&session).misses), (7, 1));
+
+        // Equal-length changes to an unopened sibling must invalidate even
+        // if the filesystem reports the same mtime.
+        let sibling = dir.join("other.ingot");
+        fs::write(&sibling, "fn other() -> i64 { return x; }\n").unwrap();
+        assert_eq!(check(&mut session, &overlays), 1);
+        assert_eq!(cache(&session).parses.parsed, 1);
+        assert_eq!((cache(&session).hits, cache(&session).misses), (7, 2));
+        overlays.insert(&sibling, "fn other() -> i64 { return 1; }\n".into());
+        assert_eq!(check(&mut session, &overlays), 0);
+        assert_eq!(cache(&session).parses.parsed, 1);
+
+        overlays.insert(
+            &file,
+            "fn identity(value: i64) -> i64 { let result = value + 2; return result; }\n".into(),
+        );
+        assert_eq!(check(&mut session, &overlays), 0);
+        let work = cache(&session).entries[0].bodies.work();
+        assert_eq!((work.checked, work.reused), (1, 1));
+        assert_eq!(cache(&session).parses.parsed, 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cache_eviction_and_target_separation() {
+        let dir = fixture("eviction");
+        let mut session = Session::default();
+        let overlays = Overlays::default();
+        let all = |session: &mut Session| commands::check_in(session, &dir, None, true, &overlays);
+        assert_eq!(all(&mut session).exit, 0);
+        assert_eq!(all(&mut session).exit, 0);
+        assert_eq!((cache(&session).hits, cache(&session).misses), (3, 3));
+        for name in ["main.ingot", "other.ingot"] {
+            assert_eq!(
+                commands::check_in(&mut session, &dir.join(name), None, false, &overlays).exit,
+                0
+            );
+        }
+        let c = cache(&session);
+        assert_eq!(c.entries.len(), CAPACITY);
+        assert_eq!(c.misses, 5);
+        assert!(
+            c.entries
+                .iter()
+                .all(|e| e.path != dir || e.analysis.target != ingot_sema::target::TARGETS[0])
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

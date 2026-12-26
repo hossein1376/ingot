@@ -75,35 +75,44 @@ pub fn position_to_offset(text: &str, line: u32, character: u32, encoding: Encod
     let Some((start, end)) = line_bounds(text, line as usize) else {
         return text.len();
     };
-    let content = &text[start..end];
-    let byte = match encoding {
+    let (byte, _) = column_offset(&text[start..end], character, encoding);
+    start + byte
+}
+
+/// A cursor may be clamped. A text edit must not silently rewrite a
+/// different character if its range splits a code point or is stale.
+pub(crate) fn edit_offset(
+    text: &str,
+    line: u32,
+    character: u32,
+    encoding: Encoding,
+) -> Option<usize> {
+    let (start, end) = line_bounds(text, line as usize)?;
+    let (byte, exact) = column_offset(&text[start..end], character, encoding);
+    exact.then_some(start + byte)
+}
+
+fn column_offset(content: &str, character: u32, encoding: Encoding) -> (usize, bool) {
+    let wanted = character as usize;
+    match encoding {
         Encoding::Utf8 => {
-            let mut byte = (character as usize).min(content.len());
+            let mut byte = wanted.min(content.len());
             while !content.is_char_boundary(byte) {
                 byte -= 1;
             }
-            byte
+            (byte, byte == wanted)
         }
         Encoding::Utf16 => {
-            let wanted = character as usize;
-            let mut units = 0usize;
-            let mut byte = content.len();
+            let mut units = 0;
             for (i, ch) in content.char_indices() {
-                if units >= wanted {
-                    byte = i;
-                    break;
+                if units + ch.len_utf16() > wanted {
+                    return (i, units == wanted);
                 }
-                let next = units + ch.len_utf16();
-                if next > wanted {
-                    byte = i;
-                    break;
-                }
-                units = next;
+                units += ch.len_utf16();
             }
-            byte
+            (content.len(), units == wanted)
         }
-    };
-    start + byte
+    }
 }
 
 #[cfg(test)]
@@ -170,6 +179,18 @@ mod tests {
         assert_eq!(offset_to_position(text, 6, Encoding::Utf8), (1, 2));
         assert_eq!(position_to_offset(text, 1, 2, Encoding::Utf8), 5);
         assert_eq!(position_to_offset(text, 2, 0, Encoding::Utf8), 7);
+    }
+
+    #[test]
+    fn edits_require_exact_positions_and_exclude_crlf() {
+        let text = "a😀\r\nb";
+        for (encoding, end) in [(Encoding::Utf8, 5), (Encoding::Utf16, 3)] {
+            assert_eq!(edit_offset(text, 0, 2, encoding), None);
+            assert_eq!(edit_offset(text, 0, end, encoding), Some(5));
+            assert_eq!(edit_offset(text, 0, end + 1, encoding), None);
+            assert_eq!(edit_offset(text, 1, 0, encoding), Some(7));
+            assert_eq!(edit_offset(text, 2, 0, encoding), None);
+        }
     }
 
     #[test]

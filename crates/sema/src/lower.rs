@@ -397,6 +397,7 @@ impl<'r, 'a> Lowerer<'r, 'a> {
     }
 
     fn lower_fn(&mut self, f: &ast::FnDecl, def: DefId, abi: Option<String>) -> hir::FnItem {
+        let start = hir::FnArenas::next(&self.pkg);
         let generics = self.push_generics(&f.generics);
         let state = self.enter_body(false);
         let mut params = Vec::new();
@@ -440,6 +441,7 @@ impl<'r, 'a> Lowerer<'r, 'a> {
         self.exit_body(state);
         self.pop_generics();
         hir::FnItem {
+            arenas: start..hir::FnArenas::next(&self.pkg),
             def,
             name: f.name.clone(),
             name_span: f.name_span,
