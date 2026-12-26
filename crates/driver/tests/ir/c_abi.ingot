@@ -124,6 +124,11 @@ export fn ig_big(b: Big) -> Big {
 }
 
 pub fn main(env: &Env) {
+    ig_exercise();
+}
+
+// The Linux object test enters from a C main before process startup is ported.
+export fn ig_exercise() {
     @static_assert(@sizeof(Tiny) == 3 && @sizeof(Mixed) == 12, "small records");
     @static_assert(@sizeof(Big) == 32 && @alignof(Big) == 8, "indirect record");
     let t = Tiny.{ x: -7, y: 241, on: true };

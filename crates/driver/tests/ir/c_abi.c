@@ -1,4 +1,4 @@
-// Independent Apple arm64 prototypes for the calls in c_abi.ingot.
+// Independent LP64 prototypes for the calls in c_abi.ingot.
 #include <assert.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -32,7 +32,7 @@ Tiny c_tiny(Tiny t, signed char x, unsigned short y, _Bool on) {
     return (Tiny){x, t.y, on};
 }
 
-// Leave one register free in each class, too few for the next record.
+// Too few registers for the next record on Apple arm64.
 Mixed c_words(long a, long b, long c, long d, long e, long f, long g,
               Mixed m, signed char x, Tiny t) {
     assert(a + b + c + d + e + f + g == 28);

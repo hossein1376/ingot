@@ -1,7 +1,9 @@
-//! §29 on Apple arm64. Keep a record's register class as **one** LLVM
-//! argument so that LLVM can spill the whole group on register exhaustion.
-//! The same description drives declarations, definitions and all C calls.
+//! §29. The same signature drives declarations, definitions and all C
+//! calls, including indirect calls. Apple arm64 keeps the register group
+//! together. System V AMD64 splits it only when the whole group fits.
 use super::*;
+
+mod sysv;
 
 #[derive(Clone, Debug)]
 pub(super) struct Signature {
@@ -21,9 +23,13 @@ enum Pass {
     Coerce {
         ll: String,
         size: u64,
+        /// A pair is returned as one LLVM struct but accepted as two arguments.
+        pair: Option<[String; 2]>,
     },
-    /// Private caller copy on input, hidden x8 result pointer on output.
+    /// Private caller copy on input, hidden result pointer on output.
+    /// byval means the copy itself is passed in the stack arguments.
     Indirect {
+        byval: bool,
         ll: String,
         size: u64,
         align: u64,
@@ -53,7 +59,19 @@ impl Signature {
             args.push(match p {
                 Pass::Ignore => continue,
                 Pass::Scalar { ll, ext } if attrs && !ext.is_empty() => format!("{ll} {ext}"),
+                Pass::Coerce {
+                    pair: Some(parts), ..
+                } => {
+                    args.extend(parts.iter().cloned());
+                    continue;
+                }
                 Pass::Scalar { ll, .. } | Pass::Coerce { ll, .. } => ll.clone(),
+                Pass::Indirect {
+                    byval: true,
+                    ll,
+                    align,
+                    ..
+                } if attrs => format!("ptr byval({ll}) align {align}"),
                 Pass::Indirect { .. } => "ptr".into(),
             });
         }
@@ -75,22 +93,22 @@ impl Codegen<'_> {
         ret: TypeId,
         variadic: bool,
     ) -> Result<Signature, BuildError> {
+        let mut regs = sysv::Registers::new();
         Ok(Signature {
-            result: self.c_pass(ret, true)?,
+            result: self.c_pass(ret, true, &mut regs)?,
             params: params
-                .map(|ty| self.c_pass(ty, false))
+                .map(|ty| self.c_pass(ty, false, &mut regs))
                 .collect::<Result<_, _>>()?,
             variadic,
         })
     }
 
-    fn c_pass(&mut self, ty: TypeId, result: bool) -> Result<Pass, BuildError> {
-        match self.target {
-            llvm::NativeTarget::DarwinArm64(_) => self.apple_arm64_pass(ty, result),
-        }
-    }
-
-    fn apple_arm64_pass(&mut self, ty: TypeId, result: bool) -> Result<Pass, BuildError> {
+    fn c_pass(
+        &mut self,
+        ty: TypeId,
+        result: bool,
+        regs: &mut sysv::Registers,
+    ) -> Result<Pass, BuildError> {
         let ty = self.resolve_ty(ty);
         let types = &self.program.decls.types;
         let ext = match types.kind(ty) {
@@ -117,38 +135,61 @@ impl Codegen<'_> {
                 if layout.align > 8 {
                     return self.ni("over-aligned C record");
                 }
-                let ll = if size <= 32
-                    && let Some((float, count)) = self.hfa(ty)?
-                    && size == count * u64::from(float.bits() / 8)
-                {
-                    let elem = if float == FloatTy::F32 {
-                        "float"
-                    } else {
-                        "double"
-                    };
-                    format!("[{count} x {elem}]")
-                } else if size <= 8 {
-                    if result {
-                        format!("i{}", size * 8)
-                    } else {
-                        "i64".into()
+                return match self.target {
+                    llvm::NativeTarget::DarwinArm64(_) => {
+                        self.apple_arm64_record(ty, result, layout)
                     }
-                } else if size <= 16 {
-                    "[2 x i64]".into()
-                } else {
-                    return Ok(Pass::Indirect {
-                        ll: self.llvm_ty(ty)?,
-                        size,
-                        align: layout.align,
-                    });
+                    llvm::NativeTarget::LinuxAmd64(_) => self.sysv_record(ty, result, layout, regs),
                 };
-                return Ok(Pass::Coerce { ll, size });
             }
             _ => return self.ni(format!("C ABI of {}", self.type_display(ty))),
         };
+        if !result && matches!(self.target, llvm::NativeTarget::LinuxAmd64(_)) {
+            regs.scalar(matches!(types.kind(ty), TyKind::Float(_)));
+        }
         Ok(Pass::Scalar {
             ll: self.llvm_ty(ty)?,
             ext,
+        })
+    }
+
+    fn apple_arm64_record(
+        &mut self,
+        ty: TypeId,
+        result: bool,
+        layout: Layout,
+    ) -> Result<Pass, BuildError> {
+        let size = layout.size;
+        let ll = if size <= 32
+            && let Some((float, count)) = self.hfa(ty)?
+            && size == count * u64::from(float.bits() / 8)
+        {
+            let elem = if float == FloatTy::F32 {
+                "float"
+            } else {
+                "double"
+            };
+            format!("[{count} x {elem}]")
+        } else if size <= 8 {
+            if result {
+                format!("i{}", size * 8)
+            } else {
+                "i64".into()
+            }
+        } else if size <= 16 {
+            "[2 x i64]".into()
+        } else {
+            return Ok(Pass::Indirect {
+                byval: false,
+                ll: self.llvm_ty(ty)?,
+                size,
+                align: layout.align,
+            });
+        };
+        Ok(Pass::Coerce {
+            ll,
+            size,
+            pair: None,
         })
     }
 
@@ -197,7 +238,9 @@ impl FnGen<'_, '_> {
                 }
                 return Ok(v);
             }
-            Pass::Indirect { ll, size, align } => (self.alloca(ll, *align), *size),
+            Pass::Indirect {
+                ll, size, align, ..
+            } => (self.alloca(ll, *align), *size),
             Pass::Coerce { size, .. } => (self.zeroed_bytes(size.next_multiple_of(8), 8), *size),
             Pass::Ignore => unreachable!(),
         };
@@ -231,7 +274,7 @@ impl FnGen<'_, '_> {
             Pass::Ignore => {}
             Pass::Scalar { ll, .. } => self.emit(format!("store {ll} {v}, ptr {dst}")),
             Pass::Indirect { size, .. } => self.move_bytes(v, dst, *size),
-            Pass::Coerce { ll, size } => {
+            Pass::Coerce { ll, size, .. } => {
                 let slot = self.alloca(ll, 8);
                 self.emit(format!("store {ll} {v}, ptr {slot}"));
                 self.copy_region(&slot, 0, dst, 0, *size);
@@ -244,8 +287,25 @@ impl FnGen<'_, '_> {
         let mut arg = usize::from(matches!(sig.result, Pass::Indirect { .. }));
         for (p, &local) in sig.params.iter().zip(&self.body.cfg.params) {
             if !matches!(p, Pass::Ignore) {
-                self.c_unpack(p, &format!("%arg{arg}"), &format!("%l{local}"));
+                let mut value = format!("%arg{arg}");
                 arg += 1;
+                if let Pass::Coerce {
+                    ll,
+                    pair: Some([lo, hi]),
+                    ..
+                } = p
+                {
+                    let first = self.fresh_tmp();
+                    self.emit(format!(
+                        "{first} = insertvalue {ll} poison, {lo} {value}, 0"
+                    ));
+                    value = self.fresh_tmp();
+                    self.emit(format!(
+                        "{value} = insertvalue {ll} {first}, {hi} %arg{arg}, 1"
+                    ));
+                    arg += 1;
+                }
+                self.c_unpack(p, &value, &format!("%l{local}"));
             }
         }
     }
@@ -300,13 +360,25 @@ impl FnGen<'_, '_> {
         }
         for (p, op) in sig.params.iter().zip(args) {
             if !matches!(p, Pass::Ignore) {
-                values.push(self.c_pack(p, op)?);
+                let value = self.c_pack(p, op)?;
+                if let Pass::Coerce {
+                    ll, pair: Some(_), ..
+                } = p
+                {
+                    for index in 0..2 {
+                        let field = self.fresh_tmp();
+                        self.emit(format!("{field} = extractvalue {ll} {value}, {index}"));
+                        values.push(field);
+                    }
+                } else {
+                    values.push(value);
+                }
             }
         }
         let mut target = callee.to_owned();
         if sig.variadic {
-            // Darwin varargs after the fixed prefix go on the stack. E1602
-            // ensures those operands have already been promoted.
+            // E1602 requires promoted scalar extras. The explicit function
+            // type lets LLVM handle the platform's variadic calling sequence.
             types.pop();
             target = format!("({}) {callee}", sig.params_ll(false).join(", "));
             for op in &args[sig.params.len()..] {

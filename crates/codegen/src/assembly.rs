@@ -40,7 +40,7 @@ pub fn optimized_assembly(
     file: &str,
     name: &str,
 ) -> Result<String, String> {
-    let mut cg = lower(program, task_stack, true).map_err(|e| e.to_string())?;
+    let mut cg = lower(program, task_stack, OutputKind::Report).map_err(|e| e.to_string())?;
     let mut selected = BTreeMap::new();
     for (_, cfg) in cg.program.cfgs.iter() {
         if cg.program.sources.get(cfg.file).path == file

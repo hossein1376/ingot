@@ -120,24 +120,26 @@ entry points in agreement.
 
 ### Local Linux tests
 
-On Apple silicon with [Apple container](https://github.com/apple/container)
-and Rosetta installed, run the following from the repository root.
+On Apple silicon with [Apple container](https://github.com/apple/container),
+Rosetta and Homebrew's `llvm@22` installed, run the following from the
+repository root.
 
 ```sh
 container system start
 scripts/test_linux.sh
 ```
 
-The script copies the current compiler sources, standard library and
-conformance inputs into a disposable `linux/amd64` container. The initial
-image download needs network access. The tests run offline and use the
-container's own build directory. Run `container system stop` when finished
-if you started the service for this test.
+The script uses the Mac's LLVM to emit Linux ELF objects for both CPU
+profiles in both modes. In a disposable `linux/amd64` container, GNU
+`readelf` inspects the objects and GCC compiles the C side independently.
+It links shared objects and position-independent executables for both
+profiles. Rosetta runs only the baseline tests. Use matching hardware for
+Zen 4 execution and performance measurements.
 
-This exercises the Rust compiler under Linux, including host selection,
-target queries, package checking and refusal of unsupported builds. Running
-Ingot executables on Linux requires the Linux backend and runtime. Use
-matching hardware for instruction coverage and benchmarks.
+The container also builds the Rust compiler and tests host selection,
+package checking and diagnostics without LLVM installed. The first image
+download needs network access. The tests run offline with no host mounts.
+Run `container system stop` afterward if you started it for this test.
 
 ## The back end
 
@@ -149,14 +151,15 @@ check its root and all transitive calls, including generated helpers.
 |---|---|
 | `check`, `cost --fast` | Concrete source functions, tests and initializers in checked packages |
 | `build`, `run` | Root entry point and exports, plus required runtime helpers |
+| `build --emit=obj` | Root `main` if present, exports and their dependencies, without process startup |
 | `test` | Test blocks of the root package or requested module |
 | `bench` | Matching benchmark blocks of the root package or requested module |
 | `asm` | Native build roots for an executable. For a library, discover instances from concrete functions and retain the requested instances |
 | `cost` | Checked roots for source costs. Native build roots for optimization, or concrete functions in a library without `main` |
 
 Both native modes use the same LLVM IR. `--fast` selects `-O0` and the
-default selects `-O2`. Use upstream LLVM 22 from Homebrew's `llvm@22`.
-Apple's system clang uses a different IR dialect.
+default selects `-O2`. Use upstream LLVM 22 from Homebrew's `llvm@22` on
+macOS or `clang-22` on Linux. Apple's system clang uses a different IR dialect.
 
 - Follow the [code generation requirements](docs/impl/pipeline.md#7-code-generation-requirements)
   for overflow, pointer arithmetic, floating point and aliasing. Avoid
@@ -164,8 +167,10 @@ Apple's system clang uses a different IR dialect.
   A shared reference to a value with interior mutability can observe writes.
 - Closures carry their captures. Dynamic interface values pair a data pointer
   with a method table. Foreign calls, exports and callbacks use the
-  [M4 C ABI classifier](crates/codegen/src/c_abi.rs). Worker argument records
-  have [separate eligibility rules](docs/impl/pipeline.md#worker-eligibility-for-spawn).
+  [same signature](crates/codegen/src/c_abi.rs) for each platform, including
+  [System V AMD64 register allocation](crates/codegen/src/c_abi/sysv.rs).
+  Worker argument records have
+  [separate eligibility rules](docs/impl/pipeline.md#worker-eligibility-for-spawn).
 - For output differences, trace the [format parser](crates/sema/src/format.rs),
   [field lowering](crates/codegen/src/format.rs), [structural printers](crates/codegen/src/show.rs)
   and [runtime writers](docs/std/rt.md#1-core). Preserve single evaluation,

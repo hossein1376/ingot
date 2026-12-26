@@ -175,8 +175,8 @@ libs = ["vulkan-1"]
 * `--target NAME` selects one of the listed targets and defaults to the host.
   On x86-64 Linux the default is `x86_64-linux-baseline`. Select Zen 4 explicitly.
   `ingot check --all-targets` type-checks every listed target without requiring
-  libraries from the other systems. `ingot targets` reports native build support
-  and missing prerequisites for each profile.
+  libraries from the other systems. `ingot targets` reports object emission,
+  executable support and missing prerequisites for each profile.
 * There is one language and two pipelines. `ingot build` optimizes. `ingot build --fast`
   compiles quickly with little optimization, for the edit-and-test loop. `ingot test`
   uses the `--fast` pipeline unless given `--opt`. Both have identical semantics, traps
@@ -298,7 +298,7 @@ zstd = { git = "https://example.com/zstd-ingot", rev = "4f1c...", hash = "sha256
   relative to the workspace root, however they are reached, and a diagnostic two
   members share is reported once.
 * **`[link]` is the union** over every package in the build, without duplicates,
-  in package order. The build summary lists the result. Native builds and tests
+  in package order. The build summary lists the result. Executable builds and tests
   link the selected target's `libs` and `frameworks`. Use system names such as
   `libs = ["z"]` and `frameworks = ["Accelerate"]`. Empty names, paths, flags
   and response files are E1701. The linker checks availability, so `check` and
@@ -314,9 +314,14 @@ zstd = { git = "https://example.com/zstd-ingot", rev = "4f1c...", hash = "sha256
   per package. `ingot = "0.4"` states the oldest compiler
   a package works with, as `MAJOR.MINOR`, compared as two numbers (E1710 when the
   compiler is older, E1701 when the value has another form).
-* **Output.** `ingot build` produces an executable. A C-callable library is deferred
-  (rationale section 12). Every Ingot symbol is local to the executable; only the
-  `export fn`s and the entry are global. Two `export fn`s with one name in a build are
+* **Output.** `ingot build` produces an executable by default. On a target with
+  object support, `ingot build --emit=obj` stops before linking and produces
+  a position-independent relocatable object. It requires a root `main` or
+  an `export fn`. Only exported functions expose a C interface. The object
+  retains an ordinary `main` under its mangled name with hidden visibility.
+  Packaging a C-callable library is deferred (rationale section 12).
+  In an executable only the `export fn`s and the entry are global.
+  Two `export fn`s with one name in a build are
   E1711, at the second in declaration order (packages by name, then modules by path,
   then position; pipeline.md §2); a package should prefix its exported names,
   and `std` uses `ingot_rt_`.

@@ -1,16 +1,16 @@
 //! Apple arm64 link driver, SDK discovery and Mach-O debug bundle.
 
-use super::{HOST, LinkError, LinkInputs, NativeTarget, Target, Work, find, run};
+use super::{HOST, LinkError, LinkInputs, NativeTarget, Target, Work, run};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub(super) fn missing_requirements(target: Target) -> Vec<String> {
+pub(super) fn missing_requirements(target: Target, has_llvm: bool) -> Vec<String> {
     if !HOST.is_some_and(|h| h.platform == target.platform) {
         return vec!["the macOS arm64 host toolchain".into()];
     }
     let mut missing = Vec::new();
-    if find().is_err() {
+    if !has_llvm {
         missing.push("the pinned LLVM 22 clang".into());
     }
     if macos_sdk().is_none() {

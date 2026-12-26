@@ -129,7 +129,7 @@ conformance suite.
 
 ## 3. Building and running
 
-### `ingot build [--fast] [--target T] [-o PATH]`
+### `ingot build [--fast] [--target T] [--emit=obj] [-o PATH]`
 
 Prints diagnostics as `check` does, then a summary with `artifact` (the path written)
 and `target`.
@@ -141,6 +141,18 @@ contains qualified function names, package-relative lines and columns,
 source types, parameters and scoped locals. Use `--fast` to inspect values
 that optimization can remove. See [M4 source debugging](pipeline.md#m4-source-debugging)
 for how LLDB displays slices, enum payloads and generic records.
+
+For either x86-64 Linux profile, `--emit=obj` writes a relocatable ELF
+object and its LLVM input. The default paths are `target/ingot/NAME.o`
+and `target/ingot/NAME.ll`. With `-o dir/name.o` they become `dir/name.o`
+and `dir/name.ll`. LLVM 22 on the host is sufficient. The compiler skips
+linking and leaves external C references for the consumer to resolve.
+
+An object must contain a root `main` or an `export fn`. Its ordinary
+`main` keeps the Ingot calling convention. A C program calls
+[exported functions](pipeline.md#system-v-amd64-c-abi). The object supplies
+no process entry. A dependency on the system runtime, including task
+scheduling or stream I/O, fails the build with status 2.
 
 ### `ingot run [--fast] [-- ARGS]`
 
@@ -437,11 +449,11 @@ An enum has `tag` (`type`, `offset`, `size`) and `variants`, each with its paylo
 
 ### `ingot targets`
 
-One `{"type":"target","name":N,"host":B,"build":K,"missing":[...]}` per target the
-compiler supports. `build` is true when everything a build for that target needs was
-found (the pinned `clang`, the system's linker inputs, a sysroot for another system),
-and `missing` names what was not. A target the back end cannot build for yet has
-`build` false and `"code generation for this target"` in `missing`.
+One `{"type":"target","name":N,"host":B,"build":K,"object":O,"missing":[...]}`
+per target. `build` indicates executable support and `missing` lists
+the outstanding executable requirements. `object` indicates whether
+`build --emit=obj` is available on this host. A Linux profile can have
+`object` true while its executable runtime and linker are still missing.
 The `host` flag identifies the profile selected by default on a recognized
 host, even when native builds are unavailable. On x86-64 Linux that profile
 is `x86_64-linux-baseline`. If no host profile matches, all `host` flags are

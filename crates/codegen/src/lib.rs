@@ -59,6 +59,8 @@ pub enum BuildError {
     Link(String),
     /// A build has no `main`. The driver turns this into E1704.
     NoEntryPoint,
+    /// An object has neither a mangled entry nor a C export.
+    NoObjectRoots,
     /// Reading or writing a file failed.
     Io(String),
     /// A compiler invariant was broken.
@@ -72,6 +74,9 @@ impl fmt::Display for BuildError {
             BuildError::Toolchain(message) => write!(f, "{message}"),
             BuildError::Link(message) => write!(f, "linking failed: {message}"),
             BuildError::NoEntryPoint => write!(f, "the package has no `main`"),
+            BuildError::NoObjectRoots => {
+                write!(f, "object build requires a root main or an export fn")
+            }
             BuildError::Io(message) => write!(f, "{message}"),
             BuildError::Internal(message) => write!(f, "internal compiler error: {message}"),
         }
@@ -136,17 +141,39 @@ pub struct Artifact {
 
 /// Emit the program's IR text. Deterministic: the same `Program` gives the same bytes.
 pub fn emit(program: Program<'_>) -> Result<String, BuildError> {
-    lower(program, None, false)?.finish()
+    lower(program, None, OutputKind::Executable)?.finish()
+}
+
+/// System runtime availability and ABI selection are independent. An
+/// object deliberately omits process startup even on a native host.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutputKind {
+    Executable,
+    Report,
+    Object,
 }
 
 fn lower(
     program: Program<'_>,
     task_stack: Option<u64>,
-    report: bool,
+    output: OutputKind,
 ) -> Result<Codegen<'_>, BuildError> {
-    let target = llvm::NativeTarget::resolve(program.target).ok_or_else(|| {
-        BuildError::NotImplemented(format!("building for {} (T-steps)", program.target))
-    })?;
+    let target = match output {
+        OutputKind::Object => {
+            if program.test_build {
+                return Err(BuildError::NotImplemented(
+                    "emitting a test harness as an object".into(),
+                ));
+            }
+            llvm::NativeTarget::object(program.target).ok_or_else(|| {
+                BuildError::NotImplemented(format!("emitting an object for {}", program.target))
+            })?
+        }
+        OutputKind::Executable | OutputKind::Report => llvm::NativeTarget::resolve(program.target)
+            .ok_or_else(|| {
+                BuildError::NotImplemented(format!("building for {} (T-steps)", program.target))
+            })?,
+    };
     if program.decls.target.name != program.target {
         return Err(BuildError::Internal(
             "lowering a program checked for a different target".into(),
@@ -163,9 +190,32 @@ fn lower(
             "the checked package is unknown".to_string(),
         ));
     }
-    let mut cg = Codegen::new(program, target, task_stack.unwrap_or(1 << 20));
-    cg.run(report)?;
+    let mut cg = Codegen::new(program, target, output, task_stack.unwrap_or(1 << 20));
+    cg.run()?;
     Ok(cg)
+}
+
+/// Emit the package's exports and optional mangled main, without startup or
+/// a system runtime. External C symbols remain for the consumer to resolve.
+pub fn build_object(
+    program: Program<'_>,
+    output: PathBuf,
+    fast: bool,
+) -> Result<Artifact, BuildError> {
+    let cg = lower(program, None, OutputKind::Object)?;
+    let target = cg.target;
+    let ir = cg.finish()?;
+    prepare_output(&output)?;
+    llvm::emit_object(ir.as_bytes(), &output, fast, target)?;
+    Ok(Artifact { ir, path: output })
+}
+
+fn prepare_output(output: &std::path::Path) -> Result<(), BuildError> {
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| BuildError::Io(format!("could not create {}: {e}", parent.display())))?;
+    }
+    Ok(())
 }
 
 /// Emit, write the IR next to the artifact, and link it with the pinned `clang`.
@@ -175,7 +225,7 @@ pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, B
             "link target differs from the checked program".into(),
         ));
     }
-    let cg = lower(program, options.task_stack, false)?;
+    let cg = lower(program, options.task_stack, OutputKind::Executable)?;
     let target = cg.target;
     // Only stack-switch assembly depends on reachability. Manifest libraries
     // and frameworks apply even when no scheduler code is linked.
@@ -185,10 +235,7 @@ pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, B
         &[]
     };
     let ir = cg.finish()?;
-    if let Some(parent) = options.output.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| BuildError::Io(format!("could not create {}: {e}", parent.display())))?;
-    }
+    prepare_output(&options.output)?;
     llvm::link_module(
         ir.as_bytes(),
         &options.output,
@@ -323,6 +370,7 @@ fn find_module_item(sema: &Sema, module: &str, name: &str) -> Option<DefId> {
 struct Codegen<'p> {
     program: Program<'p>,
     target: llvm::NativeTarget,
+    output: OutputKind,
     /// The substitution of the body being emitted (concrete `Self` for a method).
     subst: Subst,
     bodies: BTreeMap<String, Body>,
@@ -373,7 +421,12 @@ struct Codegen<'p> {
 }
 
 impl<'p> Codegen<'p> {
-    fn new(program: Program<'p>, target: llvm::NativeTarget, task_stack: u64) -> Codegen<'p> {
+    fn new(
+        program: Program<'p>,
+        target: llvm::NativeTarget,
+        output: OutputKind,
+        task_stack: u64,
+    ) -> Codegen<'p> {
         // LLVM can turn an equality-only memcmp into bcmp. Keep the ordinary
         // element loop if the program claims either C symbol. Builtins are
         // emitted before calls, so the extern declaration map is not yet full.
@@ -388,6 +441,7 @@ impl<'p> Codegen<'p> {
         Codegen {
             task_stack,
             target,
+            output,
             subst: Subst::new(),
             program,
             bodies: BTreeMap::new(),
@@ -437,35 +491,35 @@ impl<'p> Codegen<'p> {
         matches!(self.program.decls.types.kind(ty), TyKind::Int(IntTy::U8))
     }
 
-    fn run(&mut self, report: bool) -> Result<(), BuildError> {
-        let library = report && !self.program.test_build && self.main_def().is_err();
-        // The compiler's runtime entry points are roots of an executable even
-        // though phase 11a's source roots cannot name them.
-        self.rt_start = find_module_item(self.program.sema, "std.sys.rt", "start")
-            .ok_or_else(|| BuildError::Internal("std.sys.rt.start is missing".to_string()))?;
-        self.rt_start_tasks = find_module_item(self.program.sema, "std.sys.rt", "start_tasks")
-            .ok_or_else(|| BuildError::Internal("std.sys.rt.start_tasks is missing".to_string()))?;
-        self.rt_trap = find_module_item(self.program.sema, "std.sys.rt", "trap")
-            .ok_or_else(|| BuildError::Internal("std.sys.rt.trap is missing".to_string()))?;
-        if self.program.test_build {
-            let sema = self.program.sema;
-            let bench = self
-                .program
-                .instances
-                .iter()
-                .any(|i| matches!(sema.def(i.key.owner).kind, DefKind::Test { bench: true }));
-            let start = if bench { "bench_start" } else { "test_start" };
-            self.rt_test_start = find_module_item(sema, "std.sys.rt", start)
-                .ok_or_else(|| BuildError::Internal(format!("std.sys.rt.{start} is missing")))?;
-        }
+    fn run(&mut self) -> Result<(), BuildError> {
+        let library = match self.output {
+            OutputKind::Object => true,
+            OutputKind::Report => !self.program.test_build && self.main_def().is_err(),
+            OutputKind::Executable => false,
+        };
         let bodies = self.collect_instances()?;
+        if self.output == OutputKind::Object {
+            // Emit only actual roots. An ordinary main retains its Ingot ABI;
+            // no Linux process entry is synthesized by the object backend.
+            let main = self.main_def().ok();
+            self.main_symbol = bodies
+                .iter()
+                .find(|b| {
+                    Some(b.sig.def) == main && b.cfg.key.body == ingot_cfg::model::BodyKey::Item
+                })
+                .map(|b| b.symbol.clone());
+            if self.main_symbol.is_none() && !bodies.iter().any(|b| b.sig.mods.export) {
+                return Err(BuildError::NoObjectRoots);
+            }
+        }
         // Measure reachability before synthesizing diagnostic printers:
         // they share Writer's implementation but always write synchronously.
         // User @format calls introduce their own stream use during emission.
-        let streams = self.symbols.contains_key(&self.rt_key("stream_route")?)
-            || bodies
-                .iter()
-                .any(|body| body.cfg.stream_formats().next().is_some());
+        let streams = self.output != OutputKind::Object
+            && (self.symbols.contains_key(&self.rt_key("stream_route")?)
+                || bodies
+                    .iter()
+                    .any(|body| body.cfg.stream_formats().next().is_some()));
         self.pool = concurrency::worker::classify(self, &bodies);
         if !self.program.test_build && !library {
             self.find_main()?;
@@ -545,6 +599,54 @@ impl<'p> Codegen<'p> {
         mangle_key(self.program.decls, self.program.sema, key)
     }
 
+    fn add_entry_roots(
+        &mut self,
+        queue: &mut Vec<InstanceKey>,
+        seen: &mut BTreeSet<InstanceKey>,
+    ) -> Result<(), BuildError> {
+        // The compiler's runtime entry points are roots of an executable even
+        // though phase 11a's source roots cannot name them.
+        self.rt_start = find_module_item(self.program.sema, "std.sys.rt", "start")
+            .ok_or_else(|| BuildError::Internal("std.sys.rt.start is missing".to_string()))?;
+        self.rt_start_tasks = find_module_item(self.program.sema, "std.sys.rt", "start_tasks")
+            .ok_or_else(|| BuildError::Internal("std.sys.rt.start_tasks is missing".to_string()))?;
+        self.rt_trap = find_module_item(self.program.sema, "std.sys.rt", "trap")
+            .ok_or_else(|| BuildError::Internal("std.sys.rt.trap is missing".to_string()))?;
+        if self.program.test_build {
+            let sema = self.program.sema;
+            let bench = self
+                .program
+                .instances
+                .iter()
+                .any(|i| matches!(sema.def(i.key.owner).kind, DefKind::Test { bench: true }));
+            let start = if bench { "bench_start" } else { "test_start" };
+            self.rt_test_start = find_module_item(sema, "std.sys.rt", start)
+                .ok_or_else(|| BuildError::Internal(format!("std.sys.rt.{start} is missing")))?;
+        }
+        let start = InstanceKey {
+            owner: self.rt_start,
+            body: InstanceBody::Item,
+            subst: Subst::new(),
+        };
+        let trap = InstanceKey {
+            owner: self.rt_trap,
+            body: InstanceBody::Item,
+            subst: Subst::new(),
+        };
+        let mut roots = vec![start, trap];
+        if self.program.test_build {
+            roots.push(InstanceKey {
+                owner: self.rt_test_start,
+                body: InstanceBody::Item,
+                subst: Subst::new(),
+            });
+        }
+        for key in roots {
+            self.add_runtime_root(key, queue, seen);
+        }
+        Ok(())
+    }
+
     fn collect_instances(&mut self) -> Result<Vec<Body>, BuildError> {
         let mut queue: Vec<InstanceKey> = Vec::new();
         let mut seen: BTreeSet<InstanceKey> = BTreeSet::new();
@@ -572,26 +674,8 @@ impl<'p> Codegen<'p> {
                 queue.push(key);
             }
         }
-        let start = InstanceKey {
-            owner: self.rt_start,
-            body: InstanceBody::Item,
-            subst: Subst::new(),
-        };
-        let trap = InstanceKey {
-            owner: self.rt_trap,
-            body: InstanceBody::Item,
-            subst: Subst::new(),
-        };
-        let mut roots = vec![start, trap];
-        if self.program.test_build {
-            roots.push(InstanceKey {
-                owner: self.rt_test_start,
-                body: InstanceBody::Item,
-                subst: Subst::new(),
-            });
-        }
-        for key in roots {
-            self.add_runtime_root(key, &mut queue, &mut seen);
+        if self.output != OutputKind::Object {
+            self.add_entry_roots(&mut queue, &mut seen)?;
         }
         // A `static` or `const` initializer can hold a function address. It has no
         // CFG, so phase 11a's call walk does not see it; add the function instance
@@ -640,6 +724,15 @@ impl<'p> Codegen<'p> {
         while at < queue.len() {
             let key = queue[at].clone();
             at += 1;
+            // Reject platform hooks even for an external function used only
+            // as a value. No Darwin runtime dependencies may leak into ELF.
+            if self.output == OutputKind::Object {
+                let sema = self.program.sema;
+                let module = &sema.module(sema.def(key.owner).module).path;
+                if module.starts_with("std.sys.") {
+                    return self.ni(format!("Linux runtime ({module})"));
+                }
+            }
             let Some(cfg) = find_cfg(self.program.cfgs, self.program.extra_cfgs, &key) else {
                 if matches!(
                     key.body,
@@ -666,6 +759,9 @@ impl<'p> Codegen<'p> {
                     || waitable
                     || Self::cfg_uses_scheduler(&cfg))
             {
+                if self.output == OutputKind::Object {
+                    return self.ni("Linux runtime (tasks)");
+                }
                 self.uses_scheduler = true;
                 for root in self.scheduler_roots()? {
                     self.add_runtime_root(root, &mut queue, &mut seen);
@@ -1042,13 +1138,25 @@ impl<'p> Codegen<'p> {
             out.push('\n');
         }
         out.push('\n');
+        // Keep the ordinary site/operand ABI. A strong Linux runtime
+        // definition can replace this fail-stop fallback at link time.
+        if self.output == OutputKind::Object && !self.sites.is_empty() {
+            out.push_str("declare void @llvm.trap()\n");
+            out.push_str("define weak void @ingot.rt.trap(ptr, i64, i64, i64) cold noinline noreturn nounwind #0 {\n  call void @llvm.trap()\n  unreachable\n}\n\n");
+        }
         for function in &self.functions {
             out.push_str(function);
             out.push('\n');
         }
-        out.push_str(
-            "attributes #0 = { \"probe-stack\"=\"inline-asm\" \"stack-probe-size\"=\"16384\" }\n",
-        );
+        let page = self.target.profile().platform.page_size;
+        // ELF needs unwind tables independently of strippable DWARF (§29).
+        let unwind = match self.target {
+            llvm::NativeTarget::LinuxAmd64(_) => "uwtable ",
+            llvm::NativeTarget::DarwinArm64(_) => "",
+        };
+        out.push_str(&format!(
+            "attributes #0 = {{ {unwind}\"probe-stack\"=\"inline-asm\" \"stack-probe-size\"=\"{page}\" }}\n"
+        ));
         if !self.metadata.is_empty() {
             out.push('\n');
             for meta in &self.metadata {
@@ -7625,6 +7733,9 @@ impl<'a, 'p> FnGen<'a, 'p> {
 
 impl<'p> Codegen<'p> {
     fn trap_symbol(&self) -> Result<String, BuildError> {
+        if self.output == OutputKind::Object {
+            return Ok("ingot.rt.trap".into());
+        }
         let key = InstanceKey {
             owner: self.rt_trap,
             body: InstanceBody::Item,
@@ -8994,6 +9105,10 @@ impl<'a, 'p> FnGen<'a, 'p> {
         }
         let linkage = if self.body.sig.mods.export {
             ""
+        } else if self.cg.output == OutputKind::Object
+            && self.cg.main_symbol.as_ref() == Some(&self.body.symbol)
+        {
+            "hidden "
         } else {
             "internal "
         };

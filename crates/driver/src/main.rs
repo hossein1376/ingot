@@ -13,7 +13,7 @@ use std::time::Instant;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let json = has_flag(&args, "--json");
+    let json = has_flag(driver_args(&args), "--json");
     let started = Instant::now();
     let code = match run(&args) {
         Ok(code) => code,
@@ -36,18 +36,38 @@ fn main() -> ExitCode {
 const USAGE: &str = "usage: ingot <check|fix|fmt|query|rename|api|cost|asm|audit|explain|layout|targets|deps|build|run|test|bench|serve|conformance> [options] [path]";
 const RENAME: &str = "ingot rename FILE:LINE:COL NEW [--dry-run] [--json]";
 const REFS: &str = "ingot query refs FILE:LINE:COL [--json]";
+const BUILD: &str = "ingot build [--target NAME] [--emit=obj] [--fast] [-o OUTPUT] [PATH]";
 const ASM: &str = "ingot asm FILE --fn NAME";
 const BENCH: &str = "ingot bench [PATH] [--filter TEXT] [--iterations N] [--json]";
+
+/// Arguments after `run --` belong to the program, even when they look
+/// like compiler options.
+fn driver_args(args: &[String]) -> &[String] {
+    if args.first().is_some_and(|a| a == "run")
+        && let Some(i) = args.iter().position(|a| a == "--")
+    {
+        return &args[..i];
+    }
+    args
+}
 
 fn run(args: &[String]) -> Result<u8, String> {
     let Some(command) = args.first().map(String::as_str) else {
         return Err(USAGE.into());
     };
     if matches!(command, "help" | "--help" | "-h") {
-        println!("{USAGE}\n  {ASM}\n  {BENCH}\n  {REFS}\n  {RENAME}");
+        println!("{USAGE}\n  {BUILD}\n  {ASM}\n  {BENCH}\n  {REFS}\n  {RENAME}");
         return Ok(0);
     }
-    let json = has_flag(args, "--json");
+    let options = driver_args(args);
+    if command != "build"
+        && options
+            .iter()
+            .any(|a| a == "--emit" || a.starts_with("--emit="))
+    {
+        return Err("`--emit=obj` is only supported by `ingot build`".into());
+    }
+    let json = has_flag(options, "--json");
     match command {
         "check" => {
             let all_targets = has_flag(args, "--all-targets");
@@ -339,6 +359,11 @@ fn run(args: &[String]) -> Result<u8, String> {
             Ok(output.exit)
         }
         "build" => {
+            validate_options(
+                args,
+                &["--target", "-o"],
+                &["--fast", "--emit=obj", "--json"],
+            )?;
             let target = flag_value(args, "--target")?;
             let output = flag_value(args, "-o")?;
             let fast = has_flag(args, "--fast");
@@ -347,15 +372,16 @@ fn run(args: &[String]) -> Result<u8, String> {
                 &path,
                 target.as_deref(),
                 output.map(PathBuf::from),
+                has_flag(args, "--emit=obj"),
                 fast,
                 json,
             )
         }
         "run" => {
-            if has_flag(args, "--target") {
+            if has_flag(options, "--target") {
                 return Err("`run` has no `--target`; it builds for the host target".to_string());
             }
-            let fast = has_flag(args, "--fast");
+            let fast = has_flag(options, "--fast");
             let mut options = pipeline::Options {
                 roots: ingot_cfg::instances::Roots::Build,
                 ..pipeline::Options::default()
@@ -630,6 +656,7 @@ fn build_command(
     path: &std::path::Path,
     target: Option<&str>,
     output: Option<PathBuf>,
+    object: bool,
     fast: bool,
     json: bool,
 ) -> Result<u8, String> {
@@ -695,7 +722,12 @@ fn build_command(
         return Ok(2);
     }
     let root = package_root(path);
-    let built = match build::build_analysis(&mut analysis, &root, output.as_deref(), fast) {
+    let result = if object {
+        build::build_object(&mut analysis, &root, output.as_deref(), fast)
+    } else {
+        build::build_analysis(&mut analysis, &root, output.as_deref(), fast)
+    };
+    let built = match result {
         Ok(built) => built,
         Err(ingot_codegen::BuildError::NoEntryPoint) => {
             print_no_entry(&analysis, json);

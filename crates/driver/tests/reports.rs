@@ -454,7 +454,14 @@ fn targets_reports_the_same_host_that_check_selects() {
                 _ => None,
             })
             .unwrap();
-        if name != "aarch64-macos-m4" {
+        let object = target.get("object").and_then(|v| v.as_bool()).unwrap();
+        let linux = name.starts_with("x86_64-linux-");
+        assert_eq!(object, linux && ingot_codegen::llvm::find().is_ok());
+        if linux {
+            assert!(!build);
+            assert!(missing.iter().any(|s| s.contains("Linux runtime")));
+            assert_eq!(missing.iter().any(|s| s.contains("LLVM 22")), !object);
+        } else if name != "aarch64-macos-m4" {
             assert!(!build);
             assert!(missing.contains(&"code generation for this target".to_string()));
         } else if expected != Some(name.as_str()) {

@@ -10,6 +10,12 @@ mod darwin;
 /// The candidate paths of the pinned `clang`, in order. Apple's `/usr/bin/clang`
 /// reads a different textual IR and is never one of them.
 pub fn candidates() -> Vec<PathBuf> {
+    if cfg!(target_os = "linux") {
+        return vec![
+            PathBuf::from("/usr/lib/llvm-22/bin/clang"),
+            PathBuf::from("/usr/bin/clang-22"),
+        ];
+    }
     vec![
         PathBuf::from("/opt/homebrew/opt/llvm@22/bin/clang"),
         PathBuf::from("/usr/local/opt/llvm@22/bin/clang"),
@@ -19,14 +25,20 @@ pub fn candidates() -> Vec<PathBuf> {
 /// Find the pinned clang. The message names what was found, so a user can install
 /// the right toolchain.
 pub fn find() -> Result<PathBuf, String> {
-    for path in candidates() {
+    let install = if cfg!(target_os = "linux") {
+        "install clang-22"
+    } else {
+        "install Homebrew's `llvm@22`"
+    };
+    let paths = candidates();
+    for path in &paths {
         if path.is_file() {
-            let version = version_of(&path)?;
+            let version = version_of(path)?;
             if version.0 == 22 {
-                return Ok(path);
+                return Ok(path.clone());
             }
             return Err(format!(
-                "the LLVM 22 toolchain is required, but {} is LLVM {}.{}.{}; install Homebrew's `llvm@22`",
+                "the LLVM 22 toolchain is required, but {} is LLVM {}.{}.{}; {install}",
                 path.display(),
                 version.0,
                 version.1,
@@ -34,10 +46,11 @@ pub fn find() -> Result<PathBuf, String> {
             ));
         }
     }
-    Err(
-        "the LLVM 22 toolchain is required, but /opt/homebrew/opt/llvm@22/bin/clang and /usr/local/opt/llvm@22/bin/clang were not found; install Homebrew's `llvm@22`"
-            .to_string(),
-    )
+    Err(format!(
+        "the LLVM 22 toolchain is required, but {} and {} were not found; {install}",
+        paths[0].display(),
+        paths[1].display()
+    ))
 }
 
 fn version_of(path: &Path) -> Result<(u32, u32, u32), String> {
@@ -77,11 +90,12 @@ impl From<std::io::Error> for LinkError {
 }
 
 /// An implemented native backend, including its supported ABI, object
-/// pipeline and system runtime. An additional backend needs its own match
+/// pipeline. An additional backend needs its own match
 /// arms for toolchain requirements and link/debug publication.
 #[derive(Clone, Copy)]
 pub(super) enum NativeTarget {
     DarwinArm64(Target),
+    LinuxAmd64(Target),
 }
 
 impl NativeTarget {
@@ -99,20 +113,36 @@ impl NativeTarget {
                 DebugFormat::Dsym,
                 CpuFlag::Mcpu(_),
             ) => Some(Self::DarwinArm64(t)),
+            (
+                Abi::SystemVAMD64,
+                Object::Elf,
+                Linker::Gnu,
+                DebugFormat::Dwarf,
+                CpuFlag::March(_),
+            ) => Some(Self::LinuxAmd64(t)),
             _ => None,
         }
     }
 
-    /// Cross-host toolchains are not yet supported. Gate IR-only lowering
-    /// and standalone linking the same way as ordinary builds.
+    /// Only executable builds can use the process entry, runtime and linker.
     pub(super) fn resolve(name: &str) -> Option<Self> {
-        let backend = Self::implemented(name)?;
-        (backend.profile().platform == HOST?.platform).then_some(backend)
+        match Self::implemented(name)? {
+            backend @ Self::DarwinArm64(t) if t.platform == HOST?.platform => Some(backend),
+            _ => None,
+        }
+    }
+
+    /// PIC object builds need LLVM but no target sysroot or runtime.
+    pub(super) fn object(name: &str) -> Option<Self> {
+        match Self::implemented(name)? {
+            backend @ Self::LinuxAmd64(_) => Some(backend),
+            Self::DarwinArm64(_) => None,
+        }
     }
 
     pub(super) fn profile(self) -> Target {
         match self {
-            Self::DarwinArm64(t) => t,
+            Self::DarwinArm64(t) | Self::LinuxAmd64(t) => t,
         }
     }
 
@@ -124,10 +154,19 @@ impl NativeTarget {
     }
 }
 
-pub fn missing_requirements(name: &str) -> Vec<String> {
+/// Whether --emit=obj is available and what executable builds still lack.
+/// The caller probes LLVM once for the entire target listing.
+pub fn availability(name: &str, has_llvm: bool) -> (bool, Vec<String>) {
     match NativeTarget::implemented(name) {
-        None => vec!["code generation for this target".into()],
-        Some(NativeTarget::DarwinArm64(t)) => darwin::missing_requirements(t),
+        None => (false, vec!["code generation for this target".into()]),
+        Some(NativeTarget::DarwinArm64(t)) => (false, darwin::missing_requirements(t, has_llvm)),
+        Some(NativeTarget::LinuxAmd64(_)) => {
+            let mut missing = vec!["Linux runtime and executable linking".into()];
+            if !has_llvm {
+                missing.push("the pinned LLVM 22 clang".into());
+            }
+            (has_llvm, missing)
+        }
     }
 }
 
@@ -257,6 +296,37 @@ pub fn link(
     link_module(&std::fs::read(ir)?, output, fast, target, inputs, false)
 }
 
+pub(super) fn emit_object(
+    ir: &[u8],
+    output: &Path,
+    fast: bool,
+    target: NativeTarget,
+) -> Result<(), LinkError> {
+    let parent = artifact_parent(output);
+    let clang = find().map_err(LinkError::Toolchain)?;
+    let work = Work::new(parent)?;
+    work.compile(&clang, ir, fast, target, false)?;
+    let lock = std::fs::File::open(parent)?;
+    lock.lock()?;
+    publish_ir(&work, output)?;
+    std::fs::rename(work.0.join("module.o"), output)?;
+    Ok(())
+}
+
+fn artifact_parent(output: &Path) -> &Path {
+    output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+fn publish_ir(work: &Work, output: &Path) -> Result<(), LinkError> {
+    if output.with_extension("ll") != output {
+        std::fs::rename(work.0.join("module.ll"), output.with_extension("ll"))?;
+    }
+    Ok(())
+}
+
 pub(super) fn link_module(
     ir: &[u8],
     output: &Path,
@@ -266,10 +336,7 @@ pub(super) fn link_module(
     save_ir: bool,
 ) -> Result<(), LinkError> {
     use std::fs;
-    let parent = output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let parent = artifact_parent(output);
     let name = output
         .file_name()
         .ok_or_else(|| LinkError::Link("missing executable name".into()))?;
@@ -280,6 +347,11 @@ pub(super) fn link_module(
     let result = Path::new("bin").join(name);
     let debug = match target {
         NativeTarget::DarwinArm64(_) => darwin::link(&clang, &work, target, &result, inputs)?,
+        NativeTarget::LinuxAmd64(_) => {
+            return Err(LinkError::Toolchain(
+                "Linux executable linking is not implemented".into(),
+            ));
+        }
     };
 
     // Serialize only publication. Never link from another writer's .ll or
@@ -289,8 +361,8 @@ pub(super) fn link_module(
     if let Some(bundle) = debug {
         publish(&work.0.join("bin").join(&bundle), &parent.join(&bundle))?;
     }
-    if save_ir && output.with_extension("ll") != output {
-        fs::rename(work.0.join("module.ll"), output.with_extension("ll"))?;
+    if save_ir {
+        publish_ir(&work, output)?;
     }
     fs::rename(work.0.join(result), output)?;
     Ok(())
@@ -316,21 +388,26 @@ mod tests {
     fn lowering_and_linking_require_a_native_backend() {
         for t in ingot_sema::target::PROFILES {
             let backend = NativeTarget::implemented(t.name);
-            assert_eq!(backend.is_some(), t.platform.abi == Abi::AppleArm64);
+            assert_eq!(backend.is_some(), t.platform.abi != Abi::MicrosoftX64);
+            assert_eq!(
+                NativeTarget::object(t.name).is_some(),
+                t.platform.abi == Abi::SystemVAMD64
+            );
             if let Some(backend) = backend {
                 let mut command = Command::new("clang");
                 backend.configure(&mut command);
-                assert!(
-                    command
-                        .get_args()
-                        .eq(["--target=arm64-apple-macosx14.0.0", "-mcpu=apple-m4"])
-                );
-                assert_eq!(NativeTarget::resolve(t.name).is_some(), HOST == Some(t));
-            } else {
-                assert_eq!(
-                    missing_requirements(t.name),
-                    ["code generation for this target"]
-                );
+                let march = match t.cpu {
+                    "m4" => "-mcpu=apple-m4",
+                    "znver4" => "-march=znver4",
+                    "baseline" => "-march=x86-64",
+                    _ => unreachable!(),
+                };
+                let triple = format!("--target={}", t.platform.triple);
+                assert!(command.get_args().eq([triple.as_str(), march]));
+            }
+            let executable = t.platform.abi == Abi::AppleArm64 && HOST == Some(t);
+            assert_eq!(NativeTarget::resolve(t.name).is_some(), executable);
+            if !executable {
                 // Even the standalone IR linker must refuse these targets
                 // before trying to read the file or launch an executable.
                 assert!(matches!(

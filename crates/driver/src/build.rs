@@ -4,7 +4,7 @@ use crate::pipeline::Analysis;
 use ingot_codegen::{BuildError, BuildOptions};
 use std::path::{Path, PathBuf};
 
-/// A linked executable and the IR text it came from.
+/// An object or linked executable and the IR text it came from.
 #[derive(Clone, Debug)]
 pub struct Built {
     pub artifact: PathBuf,
@@ -27,6 +27,41 @@ pub fn build_analysis(
     build_analysis_as(analysis, root, output, fast, false)
 }
 
+fn package_name(analysis: &Analysis) -> Result<String, BuildError> {
+    let Some(front) = analysis.front_end.as_ref() else {
+        return Err(BuildError::Internal(
+            "the front end produced no result to build".to_string(),
+        ));
+    };
+    let package = front
+        .resolved
+        .sema
+        .packages
+        .get(front.checked)
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "app".to_string());
+    Ok(package)
+}
+
+/// Emit a relocatable. With no linking, no manifest libraries or runtime
+/// assembly are added and no target SDK is needed.
+pub fn build_object(
+    analysis: &mut Analysis,
+    root: &Path,
+    output: Option<&Path>,
+    fast: bool,
+) -> Result<Built, BuildError> {
+    let package = package_name(analysis)?;
+    let path = output
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_artifact(root, &format!("{package}.o")));
+    let result = ingot_codegen::build_object(program(analysis, false)?, path, fast)?;
+    Ok(Built {
+        artifact: result.path,
+        ir: result.ir,
+    })
+}
+
 /// The default artifact of `ingot test`: next to the program's, under a name the
 /// program's executable cannot have.
 pub fn default_test_artifact(root: &Path, package: &str) -> PathBuf {
@@ -42,18 +77,7 @@ pub fn build_analysis_as(
     fast: bool,
     tests: bool,
 ) -> Result<Built, BuildError> {
-    let Some(front) = analysis.front_end.as_ref() else {
-        return Err(BuildError::Internal(
-            "the front end produced no result to build".to_string(),
-        ));
-    };
-    let package = front
-        .resolved
-        .sema
-        .packages
-        .get(front.checked)
-        .map(|p| p.name.clone())
-        .unwrap_or_else(|| "app".to_string());
+    let package = package_name(analysis)?;
     let path = output.map(Path::to_path_buf).unwrap_or_else(|| {
         if tests {
             default_test_artifact(root, &package)

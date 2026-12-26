@@ -3037,7 +3037,7 @@ pub fn main(env: &Env) {
 }
 
 #[test]
-fn check_only_targets_refuse_builds_without_writing_artifacts() {
+fn unsupported_executables_refuse_builds_without_writing_artifacts() {
     let dir = package(
         "build-target",
         "name = \"app\"\n",
@@ -3060,6 +3060,84 @@ fn check_only_targets_refuse_builds_without_writing_artifacts() {
             "a refused target wrote an artifact"
         );
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn linux_elf_objects_are_reproducible_and_have_no_process_entry() {
+    let dir = package(
+        "elf",
+        "name = \"app\"\n",
+        "import std.Env;\npub fn main(env: &Env) -> u8 { return env.args[0][0]; }\n",
+    );
+    let path = dir.join("target/ingot/app.o");
+    for target in ["x86_64-linux-baseline", "x86_64-linux-znver4"] {
+        let args = ["build", "--emit=obj", "--target", target, "--json"];
+        let first = ingot(&args, &dir);
+        // The offline compiler-host image ships GCC but no pinned LLVM.
+        if cfg!(target_os = "linux") && ingot_codegen::llvm::find().is_err() {
+            assert_eq!(first.status.code(), Some(2), "{first:?}");
+            assert!(stdout(&first).contains("LLVM 22"), "{first:?}");
+            assert!(!path.exists() && !path.with_extension("ll").exists());
+            continue;
+        }
+        assert!(first.status.success(), "{first:?}");
+        assert!(stdout(&first).contains(&format!("\"target\":\"{target}\"")));
+        assert!(stdout(&first).contains("target/ingot/app.o"));
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(&bytes[..6], b"\x7fELF\x02\x01");
+        assert_eq!(&bytes[16..20], &[1, 0, 62, 0]); // ET_REL, EM_X86_64
+        let ir = fs::read_to_string(path.with_extension("ll")).unwrap();
+        assert!(ir.contains("target triple = \"x86_64-unknown-linux-gnu\""));
+        assert!(ir.contains("define hidden ") && ir.contains("call void @ingot.rt.trap("));
+        assert!(ir.contains("define weak void @ingot.rt.trap("));
+        assert!(ir.contains("\"stack-probe-size\"=\"4096\""));
+        for absent in ["@main(", "apple-m4", "llvm.aarch64", "std.sys.macos"] {
+            assert!(!ir.contains(absent), "unexpected {absent}");
+        }
+        let other = dir.join("different.o");
+        let mut args = args.to_vec();
+        args.extend(["-o", other.to_str().unwrap()]);
+        let second = ingot(&args, &dir);
+        assert!(second.status.success(), "{second:?}");
+        assert_eq!(fs::read(&other).unwrap(), bytes);
+        assert_eq!(fs::read_to_string(other.with_extension("ll")).unwrap(), ir);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn linux_elf_rejects_missing_roots_platform_hooks_and_unsupported_outputs() {
+    let dir = package("elf-refuse", "name = \"app\"\n", "pub fn helper() {}\n");
+    let args = ["build", "--emit=obj", "--target", "x86_64-linux-baseline"];
+    let empty = ingot(&args, &dir);
+    assert_eq!(empty.status.code(), Some(2), "{empty:?}");
+    assert!(stderr(&empty).contains("export fn"), "{empty:?}");
+    fs::write(
+        dir.join("main.ingot"),
+        "import std.Env;\npub fn main(env: &Env) { env.stderr.write_all(\"ok\") catch _ => {}; }\n",
+    )
+    .unwrap();
+    let runtime = ingot(&args, &dir);
+    assert_eq!(runtime.status.code(), Some(2), "{runtime:?}");
+    assert!(stderr(&runtime).contains("Linux runtime"), "{runtime:?}");
+    for target in ["x86_64-windows-znver4", "aarch64-macos-m4"] {
+        let other = ingot(&["build", "--emit=obj", "--target", target], &dir);
+        assert_eq!(other.status.code(), Some(2), "{other:?}");
+        assert!(stderr(&other).contains("object"), "{other:?}");
+    }
+    let unknown = ingot(&["build", "--emit=bogus"], &dir);
+    assert_eq!(unknown.status.code(), Some(2), "{unknown:?}");
+    for command in ["run", "test", "bench"] {
+        let misuse = Command::new(env!("CARGO_BIN_EXE_ingot"))
+            .current_dir(&dir)
+            .args([command, "--emit=obj"])
+            .output()
+            .unwrap();
+        assert_eq!(misuse.status.code(), Some(2), "{misuse:?}");
+        assert!(stderr(&misuse).contains("--emit=obj"), "{misuse:?}");
+    }
+    assert!(!dir.join("target").exists());
     fs::remove_dir_all(dir).unwrap();
 }
 

@@ -98,13 +98,23 @@ printf 'pear\nkiwi\n' | target/number
 | Target profile | Available commands |
 |---|---|
 | `aarch64-macos-m4` | Check, build, run, test, benchmark and inspect assembly |
-| `x86_64-linux-baseline` | Check only, 128-bit SIMD (SSE2) |
-| `x86_64-linux-znver4` | Check only |
+| `x86_64-linux-baseline` | Check and emit ELF objects, 128-bit SIMD (SSE2) |
+| `x86_64-linux-znver4` | Check and emit ELF objects for Zen 4 |
 | `x86_64-windows-znver4` | Check only |
 
-On x86-64 Linux, `ingot check` defaults to the baseline profile. Select
-`--target x86_64-linux-znver4` to check code that requires Zen 4 features.
-On Apple silicon, you can [test the Linux compiler locally](COMPILER.md#local-linux-tests).
+On x86-64 Linux the default profile is the baseline. With LLVM 22 installed,
+you can emit a [System V AMD64](docs/impl/pipeline.md#system-v-amd64-c-abi)
+object on Linux or macOS without a Linux SDK.
+
+```sh
+target/release/ingot build --emit=obj --target x86_64-linux-baseline \
+    crates/driver/tests/ir/sysv.ingot -o target/sysv.o
+```
+
+This example needs the [C test driver](crates/driver/tests/ir/sysv.c) and
+its companion objects to run. The [local Linux tests](COMPILER.md#local-linux-tests)
+build and link them on Apple silicon. Standalone Linux executables and
+programs that use the system runtime are still in development.
 
 See the [target model](docs/04-hardware.md#24-targets) for CPU features and
 layout guarantees. The [specification](docs/README.md) also describes
@@ -128,7 +138,7 @@ features under development.
   inlining, loop vectorization and stack frames. Inspect optimized code with
   [`asm`](docs/impl/tools.md#ingot-asm-file---fn-name) and measure
   [`bench` blocks](docs/impl/tools.md#ingot-bench-path---filter-text---iterations-n)
-  with per-iteration timings and available hardware counters. Native builds include
+  with per-iteration timings and available hardware counters. M4 builds include
   source locations in a matching `.dSYM` bundle.
 
 ## Examples

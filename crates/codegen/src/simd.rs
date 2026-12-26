@@ -345,7 +345,53 @@ impl FnGen<'_, '_> {
     ) -> Result<(String, String), BuildError> {
         match self.cg.target {
             llvm::NativeTarget::DarwinArm64(_) => self.neon_lookup(table, idx),
+            llvm::NativeTarget::LinuxAmd64(_) => self.portable_lookup(table, idx),
         }
+    }
+
+    /// No target instruction required. Mask the index before extraction
+    /// (even out-of-range lanes must never produce poison), then select zero.
+    fn portable_lookup(
+        &mut self,
+        table: &Operand,
+        idx: &Operand,
+    ) -> Result<(String, String), BuildError> {
+        let table_ty = self.operand_ty(table)?;
+        let idx_ty = self.operand_ty(idx)?;
+        let types = &self.cg.program.decls.types;
+        let (TyKind::Vector(_, size), TyKind::Vector(_, count)) =
+            (types.kind(table_ty), types.kind(idx_ty))
+        else {
+            return Err(BuildError::Internal(
+                "expected byte vectors for @lookup".into(),
+            ));
+        };
+        let (size, count) = (*size, *count);
+        let (bytes, table_ll) = self.value(table)?;
+        let (indices, ll) = self.value(idx)?;
+        let mut out = "poison".to_string();
+        for lane in 0..count {
+            let index = self.fresh_tmp();
+            let valid = self.fresh_tmp();
+            let pos = self.fresh_tmp();
+            let byte = self.fresh_tmp();
+            let value = self.fresh_tmp();
+            let next = self.fresh_tmp();
+            self.emit(format!(
+                "{index} = extractelement {ll} {indices}, i32 {lane}"
+            ));
+            self.emit(format!("{valid} = icmp ult i8 {index}, {size}"));
+            self.emit(format!("{pos} = and i8 {index}, {}", size - 1));
+            self.emit(format!(
+                "{byte} = extractelement {table_ll} {bytes}, i8 {pos}"
+            ));
+            self.emit(format!("{value} = select i1 {valid}, i8 {byte}, i8 0"));
+            self.emit(format!(
+                "{next} = insertelement {ll} {out}, i8 {value}, i32 {lane}"
+            ));
+            out = next;
+        }
+        Ok((out, ll))
     }
 
     fn neon_lookup(

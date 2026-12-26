@@ -33,7 +33,7 @@ pub fn optimized_costs(
     program: Program<'_>,
     task_stack: Option<u64>,
 ) -> Result<Vec<OptimizedCost>, BuildError> {
-    let mut cg = lower(program, task_stack, true)?;
+    let mut cg = lower(program, task_stack, OutputKind::Report)?;
     let index = Index::new(&cg);
     if index.frames.is_empty() {
         return Ok(Vec::new());

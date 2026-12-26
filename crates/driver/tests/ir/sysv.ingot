@@ -1,0 +1,125 @@
+// The C driver both calls these exports and supplies the callees. Keep the
+// sentinels after spilled arguments so a partial register assignment is visible.
+copy struct Pair[T: Copy] {
+    x: T,
+    y: T,
+}
+
+copy struct Triple {
+    a: Pair[f32],
+    b: f32,
+}
+
+copy struct FpInt {
+    f: f64,
+    n: i32,
+}
+
+copy struct IntFp {
+    n: i32,
+    f: f64,
+}
+
+copy struct Large {
+    p: Pair[i64],
+    z: i64,
+}
+
+extern "c" {
+    fn c_gp(a: i64, b: i64, c: i64, d: i64, p: Pair[i64], tail: i64) -> Large;
+    fn c_fp(
+        a: f64,
+        b: f64,
+        c: f64,
+        d: f64,
+        e: f64,
+        f: f64,
+        g: f64,
+        p: Pair[f64],
+        tail: f64,
+    ) -> Pair[f64];
+    fn c_mixed(
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        p: FpInt,
+        tail: f64,
+    ) -> FpInt;
+    fn c_triple(t: Triple) -> Triple;
+}
+
+export fn ig_gp(
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+    p: Pair[i64],
+    tail: i64,
+) -> Large {
+    // The hidden result pointer consumes one of the six integer registers.
+    let v = unsafe("the C driver supplies the matching prototype") {
+        c_gp(d, c, b, a, p, tail)
+    };
+    return Large.{ p: v.p, z: v.z +% tail };
+}
+
+export fn ig_fp(
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    e: f64,
+    f: f64,
+    g: f64,
+    p: Pair[f64],
+    tail: f64,
+) -> Pair[f64] {
+    let v = unsafe("the C driver supplies the matching prototype") {
+        c_fp(g, f, e, d, c, b, a, p, tail)
+    };
+    return Pair[f64].{ x: v.y, y: v.x };
+}
+
+export fn ig_mixed(
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+    e: i64,
+    f: i64,
+    p: FpInt,
+    tail: f64,
+) -> FpInt {
+    let v = unsafe("the C driver supplies the matching prototype") {
+        c_mixed(f, e, d, c, b, a, p, tail)
+    };
+    return FpInt.{ f: v.f + tail, n: v.n };
+}
+
+export fn ig_callback(p: IntFp, cb: extern fn(FpInt) -> IntFp) -> FpInt {
+    let v = unsafe("a live callback provided by the C driver") {
+        cb(FpInt.{ f: p.f, n: p.n })
+    };
+    return FpInt.{ f: v.f, n: v.n };
+}
+
+export fn ig_triple(t: Triple) -> Triple {
+    let v = unsafe("the C driver supplies the matching prototype") {
+        c_triple(t)
+    };
+    return Triple.{ a: v.a, b: v.b + t.b };
+}
+
+export fn ig_lookup(index: u8) -> u8 {
+    let table = @iota(u8x64) +% @splat(u8x64, 1);
+    let bytes = @bits([16]u8, @lookup(table, @splat(u8x16, index)));
+    return bytes[0];
+}
+
+export fn ig_at(index: i64) -> i64 {
+    let data = [2]i64.{ 43, 67 };
+    return data[index];
+}

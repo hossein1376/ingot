@@ -684,6 +684,39 @@ to link [C](../../crates/driver/tests/ir/c_abi.c) and
 [Ingot](../../crates/driver/tests/ir/c_abi.ingot) compiled separately
 at both optimization levels.
 
+### System V AMD64 C ABI
+
+The Linux profiles share the [System V AMD64 calling convention](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex).
+The [classifier](../../crates/codegen/src/c_abi/sysv.rs) handles the
+naturally aligned scalars and records allowed by [§29](../04-hardware.md#29-foreign-functions).
+It walks nested fields at their layout offsets, ignoring empty fields.
+Each occupied eight-byte part of a small record needs an integer register
+if it contains any integer, boolean or pointer. Otherwise one SSE register
+holds a double, a float or a pair of floats.
+
+| Record | Argument | Result |
+|---|---|---|
+| Empty | Omitted | `void` |
+| Up to 16 bytes | One LLVM argument per occupied part if the whole record fits | One carrier or a pair returned together |
+| Larger | Stack copy via typed `byval` | Leading typed `sret` pointer in `rdi` |
+
+Count six integer and eight SSE argument registers. Reserve the hidden
+result pointer first. If a record needs more registers than remain in
+either class, pass the entire record on the stack. Subsequent arguments
+can still use the remaining registers. The same signature drives exports,
+imports, callbacks and the fixed prefix of variadic calls.
+
+**ELF objects.** `build --emit=obj` stops at phase 13. LLVM emits PIC
+with `-march=x86-64` or `-march=znver4`, a 4096-byte stack probe interval,
+DWARF lines and unwind tables. Checks still call the
+[trap entry](../std/rt.md#1-core) with the source site and three operands.
+Objects that need it define a weak `ingot.rt.trap` that terminates with
+`llvm.trap`. A strong definition can provide diagnostics and an exit
+status. The [local Linux tests](../../COMPILER.md#local-linux-tests)
+override it to verify a bounds failure and link independent
+[C](../../crates/driver/tests/ir/sysv.c) and
+[Ingot](../../crates/driver/tests/ir/sysv.ingot) callers in both modes.
+
 ### Worker eligibility for `par for`
 
 For an ordinary range or slice, the M4 back end inspects the checked
