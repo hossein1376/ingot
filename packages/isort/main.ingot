@@ -1,0 +1,73 @@
+import std.io.LineErr;
+import std.io.LineReader;
+import std.io.Reader;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.list.List;
+import std.mem.AllocFail;
+import std.mem.Allocator;
+import std.sort;
+import std.str.Str;
+
+/// An in-memory collection of owned byte lines. Only the allocator is
+/// retained, so each input can be closed as soon as read returns.
+pub linear struct Lines[A: Allocator] {
+    allocator: A,
+    rows: List[Str[A], A],
+}
+
+impl[A: Allocator] Lines[A] {
+    pub fn init(allocator: A) -> Lines[A] {
+        return Lines[A].{
+            allocator: allocator,
+            rows: List[Str[A], A].init(allocator),
+        };
+    }
+
+    /// Number of stored lines, counting all duplicates.
+    pub fn len(self: &Lines[A]) -> i64 {
+        return self.rows.len();
+    }
+
+    /// Append a separate input through EOF, stripping LF only. A final
+    /// nonempty line needs no LF. On error all previously appended lines
+    /// remain owned here, and the reader may have read ahead.
+    pub fn read(self: &mut Lines[A], input: &Reader) -> void ! LineErr {
+        var source = LineReader[A].init(input, self.allocator);
+        defer { source.deinit(); }
+        while let .some(line) = try source.next() {
+            let row = try Str[A].from_bytes(self.allocator, line);
+            self.rows.push_or_return(row) catch e => {
+                let AllocFail[Str[A]].{ error, value } = e;
+                value.deinit();
+                fail .alloc(error);
+            };
+        }
+    }
+
+    /// Sort globally by unsigned bytes, then emit LF after every output
+    /// row. Reverse and unique affect only emission. A write error can
+    /// leave a prefix in the output. The caller owns flushing.
+    pub fn write_sorted(
+        self: &mut Lines[A],
+        output: &Writer,
+        reverse: bool,
+        unique: bool,
+    ) -> void ! WriteErr {
+        sort.unstable(self.rows.items_mut());
+        let rows = self.rows.items();
+        for k in 0..rows.len {
+            let i = if reverse { rows.len - 1 - k } else { k };
+            let line = rows[i].bytes();
+            if unique && i > 0 && rows[i - 1].eq(line) {
+                continue;
+            }
+            try output.write_all(line);
+            try output.write_all("\n");
+        }
+    }
+
+    pub fn deinit(self: Lines[A]) {
+        self.rows.deinit_with(fn [](row: Str[A]) { row.deinit(); });
+    }
+}

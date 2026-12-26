@@ -1310,6 +1310,11 @@ fn itee_runs_its_transfer_and_cli_tests_in_both_pipelines() {
 }
 
 #[test]
+fn isort_runs_its_line_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/isort", 5)]);
+}
+
+#[test]
 fn igrep_runs_its_matcher_and_cli_tests_in_both_pipelines() {
     check_package_tests(&[("packages/igrep", 4), ("examples/igrep", 4)]);
 }

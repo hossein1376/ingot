@@ -670,6 +670,13 @@ orders bytes lexicographically. The [`igrep` directory walk](examples/igrep/path
 uses the comparator form to sort just the newly appended paths, replacing
 its private heap and spare string.
 
+## `isort` phase 3. Owned byte lines
+
+[`Lines[A]`](packages/isort/README.md#using-the-library) copies each
+record from a borrowed reader into an owned string. Files can close
+between reads. Sorting is global across inputs, and descending or
+unique output leaves all records available for another write.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

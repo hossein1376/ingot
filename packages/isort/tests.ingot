@@ -1,0 +1,153 @@
+import isort.Lines;
+import std.fs.Fs;
+import std.io.LineErr;
+import std.mem.Allocator;
+import std.mem.FixedBuf;
+import std.mem.Heap;
+import std.mem.eq;
+
+// Reuse the same path between calls. Stored records must be independent
+// of the input descriptor, its read-ahead buffer and the underlying file.
+fn append[A: Allocator](
+    lines: &mut Lines[A],
+    fs: &Fs,
+    data: []u8,
+) -> void ! LineErr {
+    let out = fs.create("input") catch _ => { @panic("create"); };
+    out.writer().write_all(data) catch _ => { @panic("write"); };
+    out.close() catch _ => { @panic("close writer"); };
+    let file = fs.open("input") catch _ => { @panic("open"); };
+    defer {
+        file.close() catch _ => { @panic("close reader"); };
+    }
+    try lines.read(file.reader());
+}
+
+fn expect[A: Allocator](
+    lines: &mut Lines[A],
+    fs: &Fs,
+    reverse: bool,
+    unique: bool,
+    expected: []u8,
+) {
+    let out = fs.create("out") catch _ => { @panic("create"); };
+    lines.write_sorted(out.writer(), reverse, unique) catch _ => {
+        @panic("write");
+    };
+    out.close() catch _ => { @panic("close writer"); };
+    let file = fs.open("out") catch _ => { @panic("open"); };
+    defer {
+        file.close() catch _ => { @panic("close reader"); };
+    }
+    var at: i64 = 0;
+    var buf: [512]u8 = @zero;
+    loop {
+        let n = file.read(&mut buf[..]) catch _ => { @panic("read"); };
+        if n == 0 {
+            break;
+        }
+        @assert(at + n <= expected.len && eq(&buf[..n], expected[at..at + n]));
+        at += n;
+    }
+    @assert(at == expected.len);
+}
+
+test "global binary order, blank lines and duplicate runs across independent inputs" {
+    let env = @test_env().env;
+    var lines = Lines[Heap].init(env.heap);
+    defer { lines.deinit(); }
+    try append(&mut lines, env.fs, "");
+    @assert(lines.len() == 0);
+    expect(&mut lines, env.fs, false, false, "");
+    try append(&mut lines, env.fs, "a\n\n\n\xff\na");
+    try append(&mut lines, env.fs, "\0x\na\r\na\n\xff\n");
+    @assert(lines.len() == 9);
+    expect(&mut lines, env.fs, false, true, "\n\0x\na\na\r\n\xff\n");
+    expect(&mut lines, env.fs, true, true, "\xff\na\r\na\n\0x\n\n");
+    @assert(lines.len() == 9);
+    expect(
+        &mut lines,
+        env.fs,
+        false,
+        false,
+        "\n\n\0x\na\na\na\na\r\n\xff\n\xff\n",
+    );
+    expect(
+        &mut lines,
+        env.fs,
+        true,
+        false,
+        "\xff\n\xff\na\r\na\na\na\n\0x\n\n\n",
+    );
+}
+
+test "long lines span multiple reads and keep their last byte without LF" {
+    let env = @test_env().env;
+    var lines = Lines[Heap].init(env.heap);
+    defer { lines.deinit(); }
+    var data: [16400]u8 = @zero;
+    data[16398] = 'z';
+    data[16399] = '\n';
+    try append(&mut lines, env.fs, &data[..]);
+    data[16398] = 'a';
+    try append(&mut lines, env.fs, &data[..16399]);
+    @assert(lines.len() == 2);
+    var expected: [32800]u8 = @zero;
+    expected[16398] = 'a';
+    expected[16399] = '\n';
+    expected[32798] = 'z';
+    expected[32799] = '\n';
+    expect(&mut lines, env.fs, false, true, &expected[..]);
+}
+
+fn oom(result: Result[void, LineErr]) {
+    match result {
+        .err(.alloc(.out_of_memory)) => {}
+        else => { @panic("expected allocation failure"); }
+    }
+}
+
+test "a failed row copy or list insertion retains no rejected record" {
+    let fs = @test_env().env.fs;
+    var storage: [1]u8 = @zero;
+    let a = FixedBuf.init(&mut storage[..]);
+    var lines = Lines[&FixedBuf].init(&a);
+    defer { lines.deinit(); }
+    oom(append(&mut lines, fs, "ab\n"));
+    @assert(lines.len() == 0 && a.used() == 0);
+    // The one byte fits, but the list's first block does not.
+    oom(append(&mut lines, fs, "a\n"));
+    @assert(lines.len() == 0 && a.used() == 1);
+}
+
+test "spill allocation failure leaves prior rows usable" {
+    let fs = @test_env().env.fs;
+    var storage: [512]u8 = @zero;
+    let a = FixedBuf.init(&mut storage[..]);
+    var lines = Lines[&FixedBuf].init(&a);
+    defer { lines.deinit(); }
+    var data: [8194]u8 = @zero;
+    data[0] = 'x';
+    data[1] = '\n';
+    oom(append(&mut lines, fs, &data[..]));
+    @assert(lines.len() == 1);
+    expect(&mut lines, fs, false, false, "x\n");
+}
+
+test "a read failure is distinct from EOF and keeps prior inputs" {
+    let env = @test_env().env;
+    var lines = Lines[Heap].init(env.heap);
+    defer { lines.deinit(); }
+    try append(&mut lines, env.fs, "y\nx");
+    // A directory opens on macOS, but reading bytes from it fails.
+    let dir = try env.fs.open(".");
+    defer {
+        dir.close() catch _ => { @panic("close directory"); };
+    }
+    match lines.read(dir.reader()) {
+        .err(.read(.failed)) => {}
+        else => { @panic("expected read error"); }
+    }
+    @assert(lines.len() == 2);
+    expect(&mut lines, env.fs, false, false, "x\ny\n");
+}
