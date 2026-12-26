@@ -29,12 +29,12 @@ a finished stack. `par for` and `map_reduce` still run inline.
   Joins, mutexes and scope waits ignore cancellation. A scope waits for
   its active count to reach zero before reclaiming unjoined results, since
   a sibling may hold the handle.
-* If the root is parked and the ready queue is empty, T13 reports the
+* If no task can run or wake on a real deadline, T13 reports the
   waiting tasks and their reasons. Standard streams still use synchronous
   I/O, which can block the entire worker.
 
 The guard page does not yet translate faults into T11. Package stack size
-overrides, deadlines, selectable channels, seeded task scheduling and
+overrides, selectable channels, seeded task scheduling and
 parallel workers remain open.
 
 ## Native selection
@@ -64,6 +64,20 @@ first choice. Rejection sampling avoids modulo bias. A single remaining
 arm needs no random draw. The test seed reproduces poll order for the
 same sequence of readiness events. Task dispatch is still FIFO.
 
+## Timers
+
+[`Clock.after` and `Clock.after_ms`](time.md#3-clock) compute the
+deadline once during preparation. Each round records the earliest
+pending deadline. Waking schedules a fresh poll of the same operations.
+The dispatcher checks for expired deadlines while running other tasks.
+If no task is ready, it can sleep until the earliest real deadline,
+including when a parent is [waiting to join a sleeping child](../../conformance/concurrency/timer.ingot).
+
+Tests start with a manual clock at zero. Only `@test_env().clock.step`
+advances it. A test with every task waiting and no task left to step
+time reaches T13. The [driver tests](../../crates/driver/tests/test_cmd.rs)
+exercise both that case and repeated selection with a separate stepping task.
+
 ## Three stages
 
 Each stage runs real programs, so each is a step that ends with tests passing (COMPILER.md
@@ -82,9 +96,9 @@ steps R2, R3 and R4).
    records are a list in its `ScopeState`. The current task is found through the OS
    thread-local slot from the start, so stages 2 and 3 change no caller.
 2. **Parking** (R3). The single-worker implementation above covers stacks,
-   the switch, blocking channels, wait queues and T13. The remaining design
-   includes tickets for `select` (03-concurrency §21, `rt.md` §3), timers,
-   the test clock and T11 (stack exhaustion). **`--seed N`** is this stage with
+   the switch, blocking channels, wait queues, `select`, timers,
+   the test clock and T13. Channel registrations and T11 (stack
+   exhaustion) remain open. The full **`--seed N`** design runs this stage with
    every choice taken from a documented generator: which record runs at a spawn and at
    a park, and the order `select` polls its arms. New tests: a channel between two
    tasks, a `select` with a timer on the test clock, a deadlock trap, a

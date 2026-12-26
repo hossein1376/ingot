@@ -5,6 +5,12 @@ is not the same thing as monotonic time: a wall clock may jump because of an NTP
 adjustment or a manual step, while `Instant` may not go backwards. The two therefore
 have different types.
 
+**Native status.** [`std.time`](../../std/time.ingot) implements `Duration`,
+`Instant`, `Clock.monotonic`, both waitable timers and manual monotonic time
+in tests. The [dispatcher](sched.md#timers) uses monotonic nanoseconds on
+macOS. A delay beyond the representable range saturates at the last tick.
+`Timestamp`, `Clock.wall` and the wall-clock part of §4 remain planned.
+
 ## 1. `Duration`
 
 ```ingot

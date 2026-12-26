@@ -23,8 +23,10 @@ import std.sys.macos.os_close;
 import std.sys.macos.os_exit;
 import std.sys.macos.os_ignore_sigpipe;
 import std.sys.macos.os_map;
+import std.sys.macos.os_monotonic_ns;
 import std.sys.macos.os_open;
 import std.sys.macos.os_select_seed;
+import std.sys.macos.os_sleep_ns;
 import std.sys.macos.os_tls_create;
 import std.sys.macos.os_tls_get;
 import std.sys.macos.os_tls_set;
@@ -381,6 +383,7 @@ pub(pkg) fn test_start(env: &Env, tests: []fn(&testing.TestEnv) -> i32) -> i32 {
         gpu: .none,
     };
     let clock = testing.ManualClock.init();
+    manual_ns.store(0, .relaxed);
     let t = testing.TestEnv.init(&own, &clock, env.args[2]);
     let run = tests[index];
     let status = run(&t);
@@ -478,6 +481,8 @@ struct Sched {
     cached: i64,
     random: u64,
     seeded: bool,
+    /// Minimum deadline among parked selects. Recomputed on removal.
+    earliest: ?i64,
 }
 
 /// The address of the `Sched` of this process, or 0 before `start_tasks` has made it.
@@ -990,6 +995,35 @@ copy enum Event {
     cancel,
 }
 
+// Each test runs in a fresh process. The single worker observes real
+// monotonic time until test_start installs a manual clock at tick zero.
+static manual_ns: Atomic[i64] = Atomic[i64].init(-1);
+
+pub(pkg) fn monotonic_ns() -> i64 {
+    let manual = manual_ns.load(.relaxed);
+    return if manual < 0 { os_monotonic_ns() } else { manual };
+}
+
+pub(pkg) fn step_time(ns: i64) {
+    let manual = manual_ns.load(.relaxed);
+    if manual >= 0 && ns > 0 {
+        manual_ns.store(manual +| ns, .relaxed);
+    }
+}
+
+fn include_deadline(s: *mut Sched, cx: *u8) {
+    unsafe("s is the dispatcher, cx is the parked select's live WaitCx, frozen until that task resumes") {
+        if let .some(deadline) = (cx as *WaitCx).*.deadline_ns() {
+            if let .some(previous) = s.*.earliest {
+                if previous <= deadline {
+                    return;
+                }
+            }
+            s.*.earliest = .some(deadline);
+        }
+    }
+}
+
 // There is one worker and no preemption. No switch is possible between
 // checking a condition and recording the wait. In particular no channel
 // or scheduler lock is held over a switch.
@@ -1001,8 +1035,24 @@ fn park(event: Event, key: *u8) {
         task.*.key = key;
         task.*.state = task_parked;
         s.*.waiting.push(task);
+        if event == .select_wait {
+            include_deadline(s, key);
+        }
         if is_null(task.*.home) {
             while task.*.state == task_parked {
+                // Expire deadlines even while other work is ready. Only
+                // sleep when idle; a manual clock needs a runnable stepper.
+                if let .some(deadline) = s.*.earliest {
+                    let now = monotonic_ns();
+                    if now >= deadline {
+                        wake(.select_wait, null_bytes() as *u8);
+                        continue;
+                    }
+                    if s.*.ready.len == 0 && manual_ns.load(.relaxed) < 0 {
+                        os_sleep_ns(deadline - now);
+                        continue;
+                    }
+                }
                 let next = s.*.ready.pop();
                 if is_null(next) {
                     deadlock(s.*.waiting.len);
@@ -1025,24 +1075,37 @@ fn canceled(task: *mut TaskRecord) -> bool {
 
 // Move every matching waiter to ready in arrival order. Retrying the
 // operation decides who commits: a waiter canceled after waking cannot
-// consume the sole notification. Cancellation affects only channel waits.
+// consume the sole notification. Cancellation wakes channels and selects;
+// only operations which observe it commit a cancellation result.
 fn wake(event: Event, key: *u8) {
     let s = sched();
     if is_null(s) {
         return;
     }
     unsafe("on this worker, the waiting list holds only live parked tasks and cannot change except through this loop") {
+        let now = if event == .select_wait { monotonic_ns() } else { 0 };
+        s.*.earliest = .none;
         let n = s.*.waiting.len;
         for _ in 0..n {
             let task = s.*.waiting.pop();
             let on = task.*.event;
             let ready = if event == .cancel {
-                (on == .readable || on == .writable) && canceled(task)
+                (on == .readable
+                    || on == .writable
+                    || on == .select_wait) && canceled(task)
+            } else if on == .select_wait {
+                match (task.*.key as *WaitCx).*.deadline_ns() {
+                    .some(deadline) => event == .select_wait && deadline <= now,
+                    .none => false,
+                }
             } else {
                 on == event && task.*.key == key
             };
             if !ready {
                 s.*.waiting.push(task);
+                if on == .select_wait {
+                    include_deadline(s, task.*.key);
+                }
             } else if is_null(task.*.home) {
                 // The root is already on the dispatcher stack.
                 task.*.state = task_running;
@@ -1569,8 +1632,8 @@ fn run_select(arms: []mut SelectArm, has_else: bool) -> i64 {
         if has_else {
             return -1;
         }
-        // With no registered event this task cannot become runnable.
-        // Let other tasks run, then report T13 when none can progress.
-        park(.select_wait, null_bytes() as *u8);
+        // The stack stays live while parked. Only the waiting queue can
+        // read this context, and removal retires the entire round.
+        park(.select_wait, &cx as *WaitCx as *u8);
     }
 }

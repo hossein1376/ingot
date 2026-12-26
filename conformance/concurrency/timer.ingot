@@ -1,0 +1,33 @@
+//! expect: run
+//! section: 18, 21, 35
+
+import std.Env;
+import std.time.Clock;
+import std.time.Duration;
+import std.time.TimerErr;
+
+fn delay(clock: &Clock) -> bool {
+    clock.after_ms(2) catch _ => { return false; };
+    return true;
+}
+
+pub fn main(env: &Env) -> void ! TimerErr {
+    let clock = env.clock;
+    try clock.after_ms(-1);
+    let start = clock.monotonic();
+    select {
+        _ = try clock.after_ms(2) => {}
+        _ = try clock.after_ms(60000) => { @panic("late timer chosen"); }
+    }
+    @assert(clock.monotonic().duration_since(start).as_millis() >= 2);
+    scope s {
+        // With the parent parked on join, the only remaining wake
+        // source is the child's deadline.
+        let child = spawn delay(clock) in s;
+        @assert(child.join());
+    }
+    select {
+        _ = try clock.after(Duration.zero()) => {}
+        else => { @panic("zero duration should be ready"); }
+    }
+}

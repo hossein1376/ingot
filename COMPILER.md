@@ -18,7 +18,7 @@ The compiler currently checks `aarch64-macos-m4`, `x86_64-linux-znver4` and
 implements B4 vector arithmetic, masks and loads, B5 sequential and SIMD kernel
 dispatch and reductions, `std.par.Split` and deterministic `map_reduce`. The M4
 [scheduler](docs/std/sched.md) parks tasks on one worker. The
-[conformance passing list](conformance/README.md) contains all 839 cases.
+[conformance passing list](conformance/README.md) contains all 840 cases.
 The M4 runtime supports [standard input](docs/std/plan.md#standard-input),
 [standard output and formatting](docs/std/plan.md#standard-output-and-formatting),
 [files and directories](docs/std/fs.md), text conversions and hashing.
@@ -588,7 +588,8 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R2 inline channels | — | Bounded `Chan` with `try_send`, `try_recv`, close and cleanup of linear values | [Owned Base64 blocks](examples/b64/blocks.ingot) and [channel transfer](conformance/concurrency/channel_transfer.ingot) |
 | R3 parking | — | Guarded stacks and [M4 switch](std/sys/switch.s), ready and wait queues, blocking channels, mutexes, joins, scope waits and T13 wait lists | [Single-worker scheduler](docs/std/sched.md) and [Base64 worker](examples/b64/blocks.ingot) |
 | R3 selection | — | Native `waitable fn` preparation, typed polling, `select`, `else` and seeded arm order | [Scheduler](docs/std/sched.md#native-selection) and [mixed results](conformance/concurrency/select_ready.ingot) |
-| Remaining R3, R4 | — | Configurable stacks, T11, timers, selectable channels, seeded task scheduling, workers and `exec.par` | new concurrency run tests |
+| R3 timers | — | Monotonic time, park deadlines and manual test time | [Clock](docs/std/time.md) and [native waits](conformance/concurrency/timer.ingot) |
+| Remaining R3, R4 | — | Configurable stacks, T11, selectable channels, seeded task scheduling, workers and `exec.par` | new concurrency run tests |
 | R5 standard output | — | Synchronous writers for stdout and stderr, scalar and structural formatting, integer radices and hex bytes | [JSON CLI](crates/driver/tests/cli.rs) and [formatting tests](crates/driver/tests/test_cmd.rs) |
 | R5 field widths | — | Shared format-string parser, integer and byte-slice alignment, sign-aware integer zero padding | [Parser](crates/sema/src/format.rs) and [native field examples](conformance/format/format_width.ingot) |
 | R5 buffered output | — | Linear `BufferedWriter`, native formatting through `&Writer`, explicit flush and terminal write errors | [Output semantics](docs/std/plan.md#buffered-output) and [`hexview`](packages/hexview/README.md#buffered-output) |

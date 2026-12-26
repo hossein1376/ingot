@@ -106,7 +106,8 @@ fn capability_types_have_no_public_field() {
         ("mem.ingot", &["Heap", "Vm"]),
         ("fs.ingot", &["Fs", "File", "Dir", "WriteFile"]),
         ("net.ingot", &["Net"]),
-        ("time.ingot", &["Clock"]),
+        ("time.ingot", &["Clock", "Instant", "Duration"]),
+        ("testing.ingot", &["ManualClock"]),
         ("rand.ingot", &["Rand"]),
         (
             "io.ingot",
@@ -171,8 +172,7 @@ fn capability_constructors_are_package_private() {
     // `task.ingot` has real bodies since R2b (`Scope`, `Task.join`), checked the same way.
     // Only std may construct capabilities and wrap or close raw descriptors.
     // Clients open paths through Fs and close the File, WriteFile or Dir. `testing.ingot`
-    // (B3) has constructors that take their parts, and a private `unit` that gives the
-    // `void` value of `TestEnv`'s private field; nothing else.
+    // lets tests step the manual clock, while only the runtime can construct it.
     for file in [
         "main.ingot",
         "fs.ingot",
@@ -233,8 +233,16 @@ fn capability_constructors_are_package_private() {
                     | (Some("LineReader"), "init" | "next" | "deinit") => f.mods.public,
                     _ => !f.mods.pkg && !f.mods.public,
                 }
+            } else if file == "time.ingot" {
+                match (owner, f.name.as_str()) {
+                    (Some("Clock"), "init") => internal,
+                    (Some("Clock"), "monotonic" | "after" | "after_ms") => f.mods.public,
+                    (Some("Clock"), _) => !f.mods.public && !f.mods.pkg,
+                    _ => true,
+                }
             } else if file == "testing.ingot" {
                 (f.name == "init" && internal)
+                    || (owner == Some("ManualClock") && f.name == "step" && f.mods.public)
                     || (f.name == "unit" && !f.mods.pkg && !f.mods.public && f.params.is_empty())
             } else {
                 f.name == "init" && internal && f.params.is_empty()

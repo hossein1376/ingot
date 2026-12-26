@@ -67,15 +67,32 @@ pub fn canceled() -> bool {
 
 /// What a `std.task.Wait` operation's `poll` is given (spec sections 21 and 22).
 /// The runtime fills it; safe code cannot make one.
-pub struct WaitCx {}
+pub struct WaitCx {
+    deadline: ?i64,
+}
 
 impl WaitCx {
     pub(pkg) fn init() -> WaitCx {
-        return WaitCx.{};
+        return WaitCx.{ deadline: .none };
     }
 
     pub fn canceled(self: &WaitCx) -> bool {
         return rt.task_canceled();
+    }
+
+    /// Request another poll at this absolute monotonic deadline. The
+    /// earliest request across the whole round wins.
+    pub fn until(self: &mut WaitCx, deadline_ns: i64) {
+        if let .some(previous) = self.deadline {
+            if previous <= deadline_ns {
+                return;
+            }
+        }
+        self.deadline = .some(deadline_ns);
+    }
+
+    pub(pkg) fn deadline_ns(self: &WaitCx) -> ?i64 {
+        return self.deadline;
     }
 }
 

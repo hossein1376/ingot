@@ -835,6 +835,54 @@ test "trace" { try trace(); }
 }
 
 #[test]
+fn manual_timer_deadlock_and_stepped_select_in_both_pipelines() {
+    let dir = scratch("manual-timer");
+    write(&dir, "ingot.toml", "name = \"timer_client\"\n");
+    write(
+        &dir,
+        "main.ingot",
+        r#"
+import std.testing.ManualClock;
+import std.time.Duration;
+
+fn step(control: &ManualClock) {
+    control.step(Duration.from_nanos(7000000));
+}
+
+test "select the earlier timer" {
+    let t = @test_env();
+    let clock = t.env.clock;
+    let start = clock.monotonic();
+    for _ in 0..16 {
+        scope s {
+            spawn step(t.clock) in s;
+            select {
+                _ = try clock.after_ms(60000) => { @panic("late winner"); }
+                _ = try clock.after_ms(7) => {}
+            }
+        }
+    }
+    @assert(clock.monotonic().duration_since(start).as_millis() == 112);
+}
+
+test "manual time cannot advance by itself" {
+    try @test_env().env.clock.after_ms(1);
+}
+"#,
+    );
+    for opt in BOTH {
+        let run = ingot_test(&dir, &["--seed", "76"], opt);
+        assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+        let cases = run.tests();
+        assert_eq!(cases.len(), 2, "{}", run.stdout);
+        assert_eq!(text(cases[0], "status"), "ok", "{}", run.stdout);
+        assert_eq!(text(cases[1], "status"), "trapped", "{}", run.stdout);
+        assert_eq!(text(cases[1].get("trap").unwrap(), "code"), "T13");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_seed_that_is_not_a_number_is_a_named_failure() {
     let dir = fixture("badseed");
     let output = command(&["test", "--json", "--seed", "soon"], &dir)

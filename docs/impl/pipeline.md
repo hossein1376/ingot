@@ -638,7 +638,7 @@ so that earlier work does not rule it out.
 ## 11. Known gaps in this document
 
 * The [runtime boundary](../std/rt.md) and [single-worker scheduler](../std/sched.md)
-  cover task parking. Cross-worker synchronization, work stealing, timers
+  cover task parking and timers. Cross-worker synchronization, work stealing
   and task-aware I/O remain open.
 * [Sequential and masked SIMD dispatch](kernels.md) use the checked kernel
   CFG. The structured representation for Metal Shading Language and SPIR-V

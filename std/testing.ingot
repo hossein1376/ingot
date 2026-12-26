@@ -1,6 +1,8 @@
 // std.testing (spec sections 32 and 35): what `@test_env()` gives a `test` block.
 
 import std.Env;
+import std.sys.rt;
+import std.time.Duration;
 
 /// The test harness's environment. Only `std.sys.rt.test_start` builds one.
 pub struct TestEnv {
@@ -30,6 +32,11 @@ impl ManualClock {
     /// Not public API: the constructor `std.sys.rt.test_start` calls (rt.md §1).
     pub(pkg) fn init() -> ManualClock {
         return ManualClock.{};
+    }
+
+    /// Advance the test's monotonic clock. A negative step does nothing.
+    pub fn step(self: &ManualClock, d: Duration) {
+        rt.step_time(d.as_nanos());
     }
 }
 

@@ -327,6 +327,13 @@ impl Checker<'_, '_, '_> {
     /// arguments from the argument types alone (section 5.6). Returns `None` after
     /// reporting.
     pub(crate) fn apply_call(&mut self, t: &CallTarget, site: &CallSite<'_>) -> Option<CallResult> {
+        // Phase 8 needs a waitable's concrete operation type, which is
+        // inferred from its body. Library bodies normally stay lazy until
+        // instance discovery, so type just this preparation on demand.
+        if t.sig.mods.waitable && !self.cx.is_checked(self.cx.pkg_of(t.def)) {
+            use crate::interp::Host;
+            self.cx.typed_body(t.def);
+        }
         let generics = self.cx.d.generics_of(t.def).to_vec();
         let mut binders: Vec<DefId> = generics.iter().map(|g| g.def).collect();
         binders.extend(t.extra_binders.iter().copied());

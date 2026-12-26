@@ -739,6 +739,13 @@ operations without replacement and commits only the first ready result.
 The [test driver](crates/driver/tests/test_cmd.rs) checks replay across
 the two builds, including seeds that differ only above bit 31.
 
+## `ifollow` phase 2. Clocks and deadlines
+
+[Waitable timers](docs/std/time.md) let one task sleep while others
+run. The [scheduler](docs/std/sched.md#timers) distinguishes a real
+deadline from a deadlock. Tests control time explicitly, including when
+several timers compete in a `select`.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
@@ -793,7 +800,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 | Area | What remains |
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
-| Runtime (R3–R4) | Add stack configuration, T11, timers, selectable channels and seeded task scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
+| Runtime (R3–R4) | Add stack configuration, T11, selectable channels and seeded task scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
 | Library (R5) | Finish §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 

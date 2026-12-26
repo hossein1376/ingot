@@ -1,4 +1,182 @@
-// std.time (spec section 35). A capability type: no public field.
+// std.time: monotonic time and waitable timers (section 35).
+
+import std.sys.rt;
+import std.task.Wait;
+import std.task.WaitCx;
+
+const min_i64: i64 = -9223372036854775808;
+const nanos_per_ms: i64 = 1000000;
+const nanos_per_sec: i64 = 1000000000;
+
+/// A signed span of time. Converting to coarser units truncates toward zero.
+pub copy struct Duration {
+    nanos: i64,
+}
+
+impl Duration {
+    pub fn zero() -> Duration {
+        return Duration.from_nanos(0);
+    }
+
+    pub fn from_nanos(nanos: i64) -> Duration {
+        return Duration.{ nanos: nanos };
+    }
+
+    pub fn from_micros(micros: i64) -> ?Duration {
+        return Duration.from_nanos(micros).checked_mul(1000);
+    }
+
+    pub fn from_millis(millis: i64) -> ?Duration {
+        return Duration.from_nanos(millis).checked_mul(nanos_per_ms);
+    }
+
+    pub fn from_secs(secs: i64) -> ?Duration {
+        return Duration.from_nanos(secs).checked_mul(nanos_per_sec);
+    }
+
+    pub fn as_nanos(self: Duration) -> i64 {
+        return self.nanos;
+    }
+
+    pub fn as_micros(self: Duration) -> i64 {
+        return self.nanos / 1000;
+    }
+
+    pub fn as_millis(self: Duration) -> i64 {
+        return self.nanos / nanos_per_ms;
+    }
+
+    pub fn as_secs(self: Duration) -> i64 {
+        return self.nanos / nanos_per_sec;
+    }
+
+    pub fn is_negative(self: Duration) -> bool {
+        return self.nanos < 0;
+    }
+
+    pub fn checked_add(self: Duration, other: Duration) -> ?Duration {
+        let n = self.nanos +% other.nanos;
+        if (other.nanos > 0 && n < self.nanos)
+            || (other.nanos < 0 && n > self.nanos) {
+            return .none;
+        }
+        return .some(Duration.from_nanos(n));
+    }
+
+    pub fn checked_sub(self: Duration, other: Duration) -> ?Duration {
+        let n = self.nanos -% other.nanos;
+        if (other.nanos > 0 && n > self.nanos)
+            || (other.nanos < 0 && n < self.nanos) {
+            return .none;
+        }
+        return .some(Duration.from_nanos(n));
+    }
+
+    pub fn checked_mul(self: Duration, n: i64) -> ?Duration {
+        let product = self.nanos *% n;
+        // A nonzero factor must divide the product back exactly.
+        // MIN / -1 cannot fit and its fallback cannot equal MIN.
+        if n != 0 && @div_or(product, n, 0) != self.nanos {
+            return .none;
+        }
+        return .some(Duration.from_nanos(product));
+    }
+
+    pub fn checked_div(self: Duration, n: i64) -> ?Duration {
+        if n == 0 || (self.nanos == min_i64 && n == -1) {
+            return .none;
+        }
+        return .some(Duration.from_nanos(self.nanos / n));
+    }
+
+    pub fn saturating_add(self: Duration, other: Duration) -> Duration {
+        return Duration.from_nanos(self.nanos +| other.nanos);
+    }
+
+    pub fn saturating_sub(self: Duration, other: Duration) -> Duration {
+        return Duration.from_nanos(self.nanos -| other.nanos);
+    }
+
+    pub fn saturating_mul(self: Duration, n: i64) -> Duration {
+        return Duration.from_nanos(self.nanos *| n);
+    }
+
+    pub fn abs(self: Duration) -> Duration {
+        if self.is_negative() {
+            return Duration.zero().saturating_sub(self);
+        }
+        return self;
+    }
+}
+
+impl Eq for Duration {
+    fn eq(self: &Duration, other: &Duration) -> bool {
+        return self.nanos == other.nanos;
+    }
+}
+
+impl Ord for Duration {
+    fn cmp(self: &Duration, other: &Duration) -> Ordering {
+        return self.nanos.cmp(&other.nanos);
+    }
+}
+
+/// A point on the monotonic clock. Only compare points from the same clock.
+pub copy struct Instant {
+    ticks: i64,
+}
+
+impl Instant {
+    /// Zero for an earlier point and saturating for very large spans.
+    pub fn duration_since(self: Instant, earlier: Instant) -> Duration {
+        if self.ticks < earlier.ticks {
+            return Duration.zero();
+        }
+        return Duration.from_nanos(self.ticks -| earlier.ticks);
+    }
+
+    pub fn checked_duration_since(
+        self: Instant,
+        earlier: Instant,
+    ) -> ?Duration {
+        if self.ticks < earlier.ticks {
+            return .none;
+        }
+        return Duration
+            .from_nanos(self.ticks)
+            .checked_sub(Duration.from_nanos(earlier.ticks));
+    }
+
+    pub fn checked_add(self: Instant, d: Duration) -> ?Instant {
+        let t = Duration.from_nanos(self.ticks).checked_add(d) orelse {
+            return .none;
+        };
+        return .some(Instant.{ ticks: t.nanos });
+    }
+
+    pub fn checked_sub(self: Instant, d: Duration) -> ?Instant {
+        let t = Duration.from_nanos(self.ticks).checked_sub(d) orelse {
+            return .none;
+        };
+        return .some(Instant.{ ticks: t.nanos });
+    }
+}
+
+impl Eq for Instant {
+    fn eq(self: &Instant, other: &Instant) -> bool {
+        return self.ticks == other.ticks;
+    }
+}
+
+impl Ord for Instant {
+    fn cmp(self: &Instant, other: &Instant) -> Ordering {
+        return self.ticks.cmp(&other.ticks);
+    }
+}
+
+pub copy enum TimerErr: u8 {
+    canceled,
+}
 
 pub struct Clock {}
 
@@ -6,4 +184,157 @@ impl Clock {
     pub(pkg) fn init() -> Clock {
         return Clock.{};
     }
+
+    pub fn monotonic(self: &Clock) -> Instant {
+        return Instant.{ ticks: rt.monotonic_ns() };
+    }
+
+    /// Prepare the deadline once. Nonpositive delays are ready immediately
+    /// and unrepresentably distant deadlines saturate at the last tick.
+    pub waitable fn after(self: &Clock, delay: Duration) -> void ! TimerErr {
+        return Timer.{ deadline: self.monotonic().ticks +| delay.nanos };
+    }
+
+    pub waitable fn after_ms(self: &Clock, ms: i64) -> void ! TimerErr {
+        return Timer.{
+            deadline: self.monotonic().ticks +| (ms *| nanos_per_ms),
+        };
+    }
+}
+
+struct Timer {
+    deadline: i64,
+}
+
+fn done() -> void {}
+
+impl Wait for Timer {
+    type Output = Result[void, TimerErr];
+
+    fn poll(self: &mut Timer, cx: &mut WaitCx) -> ?Result[void, TimerErr] {
+        if cx.canceled() {
+            return .some(.err(.canceled));
+        }
+        if rt.monotonic_ns() >= self.deadline {
+            return .some(.ok(done()));
+        }
+        cx.until(self.deadline);
+        return .none;
+    }
+}
+
+test "duration scales and truncates signed units" {
+    let d = Duration.from_nanos(-1234567890);
+    @assert(d.is_negative() && d.as_micros() == -1234567);
+    @assert(d.as_millis() == -1234 && d.as_secs() == -1);
+    let a = Duration.from_micros(1000000) orelse @panic("micros");
+    let b = Duration.from_millis(1000) orelse @panic("millis");
+    let c = Duration.from_secs(1) orelse @panic("seconds");
+    @assert(a.eq(&b) && b.eq(&c) && a.cmp(&d) == .greater);
+    if let .some(_) = Duration.from_secs(9223372037) {
+        @panic("seconds overflow");
+    }
+    if let .some(_) = Duration.from_millis(-9223372036855) {
+        @panic("millis overflow");
+    }
+    if let .some(_) = Duration.from_micros(9223372036854776) {
+        @panic("micros overflow");
+    }
+}
+
+test "checked and saturating arithmetic at signed limits" {
+    let min = Duration.from_nanos(min_i64);
+    let max = Duration.from_nanos(9223372036854775807);
+    let one = Duration.from_nanos(1);
+    @assert(min.abs().eq(&max) && max.abs().eq(&max));
+    @assert(max.saturating_add(one).eq(&max));
+    @assert(min.saturating_sub(one).eq(&min));
+    @assert(max.saturating_mul(-2).eq(&min));
+    @assert(min.saturating_mul(-1).eq(&max));
+    if let .some(_) = max.checked_add(one) {
+        @panic("add overflow");
+    }
+    if let .some(_) = min.checked_sub(one) {
+        @panic("sub overflow");
+    }
+    for factor in [3]i64.{ -1, 2, 3 } {
+        if let .some(_) = min.checked_mul(factor) {
+            @panic("mul overflow");
+        }
+    }
+    for divisor in [2]i64.{ 0, -1 } {
+        if let .some(_) = min.checked_div(divisor) {
+            @panic("invalid division");
+        }
+    }
+    let half = min.checked_div(2) orelse @panic("halve");
+    let twice = half.checked_mul(2) orelse @panic("double");
+    @assert(twice.eq(&min));
+    let zero = min.checked_mul(0) orelse @panic("zero product");
+    @assert(zero.eq(&Duration.zero()));
+}
+
+test "instant differences and signed offsets are bounded" {
+    let first = Instant.{ ticks: min_i64 };
+    let last = Instant.{ ticks: 9223372036854775807 };
+    let one = Duration.from_nanos(1);
+    @assert(first.cmp(&last) == .less);
+    @assert(last.duration_since(first).as_nanos() == 9223372036854775807);
+    @assert(first.duration_since(last).as_nanos() == 0);
+    if let .some(_) = last.checked_duration_since(first) {
+        @panic("difference overflow");
+    }
+    if let .some(_) = first.checked_duration_since(last) {
+        @panic("negative difference");
+    }
+    if let .some(_) = first.checked_sub(one) {
+        @panic("below range");
+    }
+    if let .some(_) = last.checked_add(one) {
+        @panic("above range");
+    }
+    let next = first.checked_add(one) orelse @panic("add");
+    let back = next.checked_sub(one) orelse @panic("subtract");
+    @assert(back.eq(&first));
+    let d = next.checked_duration_since(first) orelse @panic("difference");
+    @assert(d.eq(&one));
+}
+
+test "manual clock advances only on positive steps and wakes the earliest timer" {
+    let t = @test_env();
+    let clock = t.env.clock;
+    t.clock.step(Duration.from_nanos(-5));
+    @assert(clock.monotonic().ticks == 0);
+    try clock.after_ms(min_i64);
+    try clock.after(Duration.zero());
+    select {
+        _ = try clock.after_ms(9223372036854775807) => { @panic("future"); }
+        else => {}
+    }
+    scope s {
+        spawn t.clock.step(Duration.from_nanos(5)) in s;
+        select {
+            _ = try clock.after_ms(10) => { @panic("late"); }
+            _ = try clock.after(Duration.from_nanos(5)) => {}
+        }
+    }
+    @assert(clock.monotonic().ticks == 5);
+    t.clock.step(Duration.from_nanos(9223372036854775807));
+    @assert(clock.monotonic().ticks == 9223372036854775807);
+}
+
+test "canceling an outer scope wakes a timer and beats immediate readiness" {
+    let clock = @test_env().env.clock;
+    scope outer {
+        spawn outer.cancel() in outer;
+        scope inner {
+            for ms in [2]i64.{ 100, 0 } {
+                match clock.after_ms(ms) {
+                    .err(.canceled) => {}
+                    else => { @panic("timer should be canceled"); }
+                }
+            }
+        }
+    }
+    @assert(clock.monotonic().ticks == 0);
 }

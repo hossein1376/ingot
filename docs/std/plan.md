@@ -20,8 +20,9 @@ The following modules have implementations.
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
 | [io](../../std/io.ingot) | Synchronous streams through `Reader.read` and `Writer.write_all`, [copying](#stream-copy), [buffered line reading](#buffered-line-reading) and [buffered output](#buffered-output) |
 | [fs](fs.md) | Byte paths, linear files and directories, borrowed readers, writers and entry names, isolated test roots |
+| [time](time.md) | Durations, monotonic instants, waitable timers and a manually stepped test clock |
 
-Timers and sockets remain open.
+Sockets remain open.
 
 ### Mutable slices
 
@@ -236,11 +237,9 @@ both process streams and buffered streams. See the [`hexview` example](../../pac
 
 ## 1. Modules
 
-**`std.time`.** Designed in `time.md`: `Clock`, `Instant`, `Duration`, `Timestamp` and
-timers. Needs the monotonic clock and the park deadline from `rt`, and the manual clock
-from `@test_env`. Review 2 settled the test-clock step (`TestEnv.clock`) and the
-fallible waitable timer (`try` in a `select` arm). The design is complete.
-The current parking implementation has no deadlines.
+**`std.time`.** The [timer API](time.md#3-clock) supports direct waits
+and `select`. The [scheduler](sched.md#timers) handles deadlines,
+cancellation and manually stepped test time.
 
 **`std.sys`.** The `unsafe` OS layer: `std.sys.macos`, `std.sys.linux`,
 `std.sys.windows` behind one internal interface. Needs `when @target.os`, `extern`,

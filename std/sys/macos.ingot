@@ -8,6 +8,8 @@ import std.fs.OpenErr;
 import std.io.ReadErr;
 
 extern "c" {
+    fn clock_gettime_nsec_np(clock: i32) -> u64;
+    fn nanosleep(request: *i64, remaining: *mut i64) -> i32;
     fn arc4random() -> u32;
     fn openat(dir: i32, path: *u8, flags: i32, ...) -> i32;
     fn fcntl(fd: i32, op: i32, ...) -> i32;
@@ -74,6 +76,25 @@ pub(pkg) fn os_ignore_sigpipe() {
 // sys/errno.h: retry only a failed operation interrupted by a signal.
 // A positive short count is progress, even with a stale errno.
 const eintr: i32 = 4;
+
+pub(pkg) fn os_monotonic_ns() -> i64 {
+    unsafe("Darwin time.h defines CLOCK_MONOTONIC as 6, with time in nanoseconds") {
+        return @sat(i64, clock_gettime_nsec_np(6));
+    }
+}
+
+/// Sleep for at most one day at a time. After either an interruption or
+/// a normal wake the dispatcher checks the absolute monotonic deadline.
+pub(pkg) fn os_sleep_ns(delay: i64) {
+    let ns = if delay > 86400000000000 { 86400000000000 } else { delay };
+    let ts = [2]i64.{ ns / 1000000000, ns % 1000000000 };
+    unsafe("Darwin LP64 timespec is two i64 fields. ts lives for this call and the remaining-time output is optional") {
+        if nanosleep(&ts[0] as *i64, @wrap(u64, 0) as *mut i64) != 0
+            && __error().* != eintr {
+            @panic("nanosleep failed");
+        }
+    }
+}
 
 // sys/syslimits.h and sys/fcntl.h. O_RDONLY is zero. PATH_MAX includes
 // the terminating NUL. Keep these details out of std.fs.

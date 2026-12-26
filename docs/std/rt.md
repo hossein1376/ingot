@@ -274,8 +274,13 @@ directory and passes them to Clang when the module references `ingot_switch`.
 
 The [single-worker implementation](sched.md#native-selection) uses
 the package-private operations in §2 and a mutable array of arm descriptors
-for `run_select`. The interfaces below describe the longer-term design,
-including tickets and deadlines. A second worker or a foreign callback
+for `run_select`. A parked task lends its stack `WaitCx` to the dispatcher.
+Its optional deadline reserves no sentinel, so both zero and the largest
+`i64` are valid ticks. The dispatcher sleeps only when no task can run and
+rechecks the absolute deadline after waking or receiving an interrupt.
+
+The interfaces below describe the longer-term design including tickets.
+A second worker or a foreign callback
 could signal during registration, so the current check followed by
 enqueueing on the same worker would then need synchronization.
 
