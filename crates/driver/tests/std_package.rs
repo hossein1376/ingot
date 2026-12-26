@@ -52,7 +52,7 @@ fn std_resolves_without_a_diagnostic() {
         analysis.not_implemented
     );
     assert!(!analysis.not_implemented.contains(&UNCHECKED.to_string()));
-    assert_eq!(analysis.files, 21);
+    assert_eq!(analysis.files, 22);
 }
 
 #[test]
@@ -104,13 +104,13 @@ fn capability_types_have_no_public_field() {
     for (file, names) in [
         ("main.ingot", &["Vars"][..]),
         ("mem.ingot", &["Heap", "Vm"]),
-        ("fs.ingot", &["Fs", "File", "Dir"]),
+        ("fs.ingot", &["Fs", "File", "Dir", "WriteFile"]),
         ("net.ingot", &["Net"]),
         ("time.ingot", &["Clock"]),
         ("rand.ingot", &["Rand"]),
         (
             "io.ingot",
-            &["Reader", "Writer", "LineReader", "BufferedWriter"],
+            &["Reader", "Writer", "LineReader", "BufferedWriter", "FileId"],
         ),
         ("gpu.ingot", &["Device"]),
     ] {
@@ -170,7 +170,7 @@ fn capability_constructors_are_package_private() {
     // neither is in this list: their bodies are what the `test` blocks of `std` check.
     // `task.ingot` has real bodies since R2b (`Scope`, `Task.join`), checked the same way.
     // Only std may construct capabilities and wrap or close raw descriptors.
-    // Clients open paths through Fs and close the resulting File or Dir. `testing.ingot`
+    // Clients open paths through Fs and close the File, WriteFile or Dir. `testing.ingot`
     // (B3) has constructors that take their parts, and a private `unit` that gives the
     // `void` value of `TestEnv`'s private field; nothing else.
     for file in [
@@ -207,8 +207,12 @@ fn capability_constructors_are_package_private() {
             if file == "fs.ingot" {
                 match (owner, f.name.as_str()) {
                     (Some("Fs"), "init" | "rooted") => internal,
-                    (Some("Fs"), "open" | "open_node")
+                    (
+                        Some("Fs"),
+                        "open" | "open_node" | "create_new" | "open_write" | "create" | "append",
+                    )
                     | (Some("File"), "read" | "reader" | "close")
+                    | (Some("WriteFile"), "writer" | "truncate_regular" | "close")
                     | (Some("Dir"), "next" | "open_node" | "close") => f.mods.public,
                     _ => !f.mods.pkg && !f.mods.public,
                 }
@@ -216,11 +220,12 @@ fn capability_constructors_are_package_private() {
                 // Buffered wrappers borrow an existing stream. Only the
                 // runtime can create the underlying reader or writer.
                 match (owner, f.name.as_str()) {
-                    (Some("Reader" | "Writer"), "init") | (Some("Reader"), "from_fd" | "close") => {
-                        internal
-                    }
-                    (Some("Reader"), "read")
-                    | (Some("Writer"), "write_all")
+                    (Some("Reader" | "Writer"), "init" | "close")
+                    | (Some("Reader"), "from_fd")
+                    | (Some("Writer"), "truncate_regular") => internal,
+                    (None, "copy")
+                    | (Some("Reader"), "read" | "regular_file")
+                    | (Some("Writer"), "write_all" | "same_file")
                     | (
                         Some("BufferedWriter"),
                         "init" | "writer" | "flush" | "finish" | "discard",

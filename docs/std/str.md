@@ -76,3 +76,7 @@ The same as `List[u8, A]`, from which they are derived (list.md §3 states the l
   by contents. The [`Hash` implementation](hash.md) writes the same
   length and bytes as `a.bytes().hash(state)`. A table can look up an
   owned key using the incoming line before deciding whether to copy it.
+- **D3. Byte order.** `a.cmp(&b)` compares the bytes as unsigned values
+  in lexicographic order. A proper prefix sorts before the longer string.
+  Embedded zeroes participate in the comparison. `.equal` agrees with
+  `Eq` regardless of capacity or allocation address.

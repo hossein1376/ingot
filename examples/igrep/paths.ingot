@@ -6,6 +6,7 @@ import std.list.List;
 import std.mem.AllocErr;
 import std.mem.AllocFail;
 import std.mem.Heap;
+import std.sort;
 import std.str.Str;
 
 pub(pkg) type Paths = List[Str[Heap], Heap];
@@ -40,7 +41,7 @@ pub(pkg) fn append_children(
 ) -> void ! ListErr {
     let start = stack.len();
     // Even if listing fails midway, keep the names already read.
-    defer { sort(heap, stack.items_mut()[start..]); }
+    defer { sort.unstable_by(stack.items_mut()[start..], reverse); }
     while let .some(name) = try dir.next() {
         let entry = try child(heap, path, name);
         stack.push_or_return(entry) catch e => {
@@ -51,51 +52,9 @@ pub(pkg) fn append_children(
     }
 }
 
-fn less(a: &Str[Heap], b: &Str[Heap]) -> bool {
-    let x = a.bytes();
-    let y = b.bytes();
-    return x.cmp(&y) == .less;
-}
-
-// Arbitrary indices need not be disjoint. Use a separate empty string
-// for the transfer so that each swap has two independent borrows.
-fn exchange(paths: []mut Str[Heap], a: i64, b: i64, tmp: &mut Str[Heap]) {
-    @swap(tmp, &mut paths[a]);
-    @swap(tmp, &mut paths[b]);
-    @swap(tmp, &mut paths[a]);
-}
-
-// In-place heapsort. A min-heap puts the byte-smallest path at the
-// end of the slice, ready for the next pop.
-fn sift(paths: []mut Str[Heap], start: i64, tmp: &mut Str[Heap]) {
-    var parent = start;
-    while parent < paths.len / 2 {
-        var c = parent * 2 + 1;
-        if c + 1 < paths.len && less(&paths[c + 1], &paths[c]) {
-            c += 1;
-        }
-        if !less(&paths[c], &paths[parent]) {
-            break;
-        }
-        exchange(paths, parent, c, tmp);
-        parent = c;
-    }
-}
-
-fn sort(heap: Heap, paths: []mut Str[Heap]) {
-    var tmp = Str[Heap].init(heap);
-    defer { tmp.deinit(); }
-    var i = paths.len / 2;
-    while i > 0 {
-        i -= 1;
-        sift(paths, i, &mut tmp);
-    }
-    var end = paths.len;
-    while end > 1 {
-        end -= 1;
-        exchange(paths, 0, end, &mut tmp);
-        sift(paths[..end], 0, &mut tmp);
-    }
+// Put the byte-smallest path at the end, ready for the next pop.
+fn reverse(a: &Str[Heap], b: &Str[Heap]) -> Ordering {
+    return b.cmp(a);
 }
 
 test "pending paths pop in byte order and keep the previous stack prefix" {
@@ -113,7 +72,7 @@ test "pending paths pop in byte order and keep the previous stack prefix" {
             @panic("out of memory");
         };
     }
-    sort(heap, paths.items_mut()[1..]);
+    sort.unstable_by(paths.items_mut()[1..], reverse);
     let last = [6]u8.{ 'r', 'o', 'o', 't', '/', 255 };
     let ordered = [6][]u8.{
         "root/.hidden",

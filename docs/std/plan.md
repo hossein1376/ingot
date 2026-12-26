@@ -11,6 +11,7 @@ The following modules have implementations.
 | [core](../../std/core.ingot) | Slice iteration, shared reborrowing, [disjoint mutable halves and element swaps](#mutable-slices), option `take` |
 | [mem](../../std/mem.ingot) | `Heap`, `Vm`, `Arena`, `FixedBuf`, `Box`, `copy`, `fill` and `eq` |
 | [list](../../std/list.ingot) and [str](../../std/str.ingot) | Allocator-backed `List` and `Str` |
+| [sort](../../std/sort.ingot) | [In-place unstable sorting](#sorting) with `Ord` or a comparator |
 | [text](text.md) | UTF-8 validation and scalar encoding, decimal conversion for `i64` and finite `f64` |
 | [hash](hash.md) | Allocation-free 64-bit hashing, byte keys and native structural `Hash` methods |
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex`, `Guard` and [blocking and nonblocking channels](sync.md#6-chant-a) |
@@ -36,6 +37,22 @@ The only raw construction is in `split_at_mut`. For distinct indices,
 `swap` splits at the larger index and uses `@swap` between the smaller
 index in the left half and element zero of the right half. This keeps
 the checker's conservative rule for two indices of the same slice.
+
+### Sorting
+
+`std.sort.unstable(xs)` orders a mutable slice by `Ord`.
+`std.sort.unstable_by(xs, compare)` accepts a `FnMut(&T, &T) -> Ordering`.
+Use a consistent total order. Equal elements can change their relative
+order. The comparator may keep state, for example to count comparisons.
+The [directory walk](../../examples/igrep/paths.ingot) reverses the
+arguments to the comparison so that popping from the stack yields the
+smallest [byte string](str.md#decisions) first.
+
+Both functions use an in-place heapsort. Building a max-heap and
+repeatedly moving the root to the end takes O(n log n) comparisons in
+the worst case and constant auxiliary space. Comparisons borrow the
+elements. Every exchange uses `swap`, so linear elements can be sorted
+without a spare value, allocation, `Copy` or `Discard`.
 
 ### Standard input
 
@@ -284,9 +301,8 @@ Remaining work includes `chunks_mut`, `zip`, `enumerate`, `sum`, `try_each`,
 iteration helpers. Needs `@target.simd_bits`, `@lanes`, `@load`/`@store` and the vector
 builtins. It has no runtime dependency. No language gap beyond the builtin reference.
 
-**`std.sort`.** Stable and unstable sorting over slices and `Split`. Needs `std.mem`
-(for scratch space) and `std.par` for the parallel form. Comparisons use `Ord`; the
-sort is generic over `T: Ord` and is linear in the scratch it takes. No language gap.
+**`std.sort`.** [Sequential unstable sorting](#sorting) is available.
+Stable sorting with scratch space and parallel sorting over `Split` remain open.
 
 **`std.math`.** Correctly rounded elementary functions with the same bits on every
 target. Needs scalar floating point and the compiler's math library; `@fma` is explicit.

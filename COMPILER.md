@@ -599,6 +599,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | B6 variadic calls | — | M4 direct calls to variadic C functions with promoted scalar arguments | [Mixed arguments](conformance/decls/variadic_scalars.ingot) and [LLVM tests](crates/driver/tests/codegen_ir.rs) |
 | R5 text conversions | — | UTF-8 validation and encoding, signed decimal integers and finite binary64 parsing and printing | [`std.text`](std/text.ingot), [JSON library](packages/json/README.md) and [external client](conformance/programs/json_client/main.ingot) |
 | R5 hashing | — | Allocation-free `Hasher`, generated structural methods and dispatch through `T: Hash` and `&dyn Hash` | [`std.hash`](docs/std/hash.md) and [byte-key client](crates/driver/tests/hash.rs) |
+| R5 sorting | — | In-place sorting of linear values through `Ord` or `FnMut`, byte ordering for `Str` | [`std.sort`](docs/std/plan.md#sorting) and [directory walk](examples/igrep/paths.ingot) |
 | B6, B7, remaining R5 | — | The full C ABI; line tables and the optimizer cost items; further `io`, `fmt`, `fs`, `net` | their tests |
 | T2, T3, G1 | — | Initial Linux and Windows native profiles; additional portable and specialized profiles; Metal and Vulkan | the suite on each target |
 

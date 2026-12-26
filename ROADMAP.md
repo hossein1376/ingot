@@ -662,6 +662,14 @@ permit reuse after the last child access. [Live aliases](conformance/borrows/spl
 still exclude the original slice. Swapping borrowed elements keeps their
 referents protected without making scalar referents loan holders themselves.
 
+## `isort` phase 2. Sequential sorting
+
+[`std.sort`](docs/std/plan.md#sorting) orders a mutable slice in place
+by `Ord` or a stateful comparator. [`Str`](docs/std/str.md#decisions)
+orders bytes lexicographically. The [`igrep` directory walk](examples/igrep/paths.ingot)
+uses the comparator form to sort just the newly appended paths, replacing
+its private heap and spare string.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

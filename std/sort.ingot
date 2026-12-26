@@ -1,0 +1,101 @@
+// Sequential in-place heapsort.
+
+/// Order the elements by Ord, with no guarantee about the order of ties.
+pub fn unstable[T: Ord](xs: []mut T) {
+    unstable_by(xs, fn [](a: &T, b: &T) -> Ordering { return a.cmp(b); });
+}
+
+/// Sort by a total order supplied by the caller. Equal elements may move
+/// relative to one another. Uses O(n log n) comparisons, constant extra
+/// space, and no allocations. Only swaps elements, even for linear T.
+pub fn unstable_by[T, F: FnMut(&T, &T) -> Ordering](xs: []mut T, compare: F) {
+    // Build a max-heap bottom-up, then move each maximum into the
+    // sorted suffix. In both phases only the root at start needs repair.
+    var start = xs.len / 2;
+    var end = xs.len;
+    while end > 1 {
+        if start > 0 {
+            start -= 1;
+        } else {
+            end -= 1;
+            xs.swap(0, end);
+        }
+
+        // Only form child indices for internal nodes, so even child + 1
+        // fits in i64. Every swap descends regardless of comparison results.
+        var parent = start;
+        while parent < end / 2 {
+            var child = parent * 2 + 1;
+            if child + 1 < end && compare(&xs[child], &xs[child + 1]) == .less {
+                child += 1;
+            }
+            if compare(&xs[parent], &xs[child]) != .less {
+                break;
+            }
+            xs.swap(parent, child);
+            parent = child;
+        }
+    }
+}
+
+test "unstable sorts empty, singleton and duplicate keys in a subslice" {
+    var data = [9]i64.{ 99, 3, -2, 5, 3, 0, -2, 1, -99 };
+    let xs = &mut data[1..8];
+    unstable(xs[..0]);
+    unstable(xs[..1]);
+    unstable(xs);
+    let expected = [9]i64.{ 99, -2, -2, 0, 1, 3, 3, 5, -99 };
+    @assert(data.eq(&expected));
+}
+
+linear struct Ticket {
+    value: i64,
+}
+
+test "unstable_by moves linear values with a stateful descending comparator" {
+    var tickets = [4]Ticket.{
+        Ticket.{ value: 2 },
+        Ticket.{ value: 4 },
+        Ticket.{ value: 1 },
+        Ticket.{ value: 3 },
+    };
+    var comparisons: i64 = 0;
+    unstable_by(
+        &mut tickets[..],
+        fn [&mut comparisons](a: &Ticket, b: &Ticket) -> Ordering {
+            comparisons.* += 1;
+            return b.value.cmp(&a.value);
+        },
+    );
+    @assert(comparisons > 0);
+    for i, t in tickets {
+        let Ticket.{ value } = t;
+        @assert(value == 4 - i);
+    }
+}
+
+test "unstable_by sorts borrowed bytes without changing the originals" {
+    let a = [2]u8.{ 0, 255 };
+    let b = [1]u8.{ 0 };
+    var words = [4][]u8.{ "x", &a[..], "", &b[..] };
+    unstable_by(
+        &mut words[..],
+        fn [](x: &[]u8, y: &[]u8) -> Ordering { return x.cmp(y); },
+    );
+    @assert(words[0].len == 0);
+    @assert(words[1].len == 1 && words[1][0] == 0);
+    @assert(words[2].len == 2 && words[2][1] == 255);
+    @assert(words[3][0] == 'x');
+}
+
+test "unstable_by preserves a permutation even for inconsistent comparisons" {
+    var xs = [5]i64.{ 0, 1, 2, 3, 4 };
+    unstable_by(
+        &mut xs[..],
+        fn [](a: &i64, b: &i64) -> Ordering { return .less; },
+    );
+    unstable(&mut xs[..]);
+    for i, x in xs {
+        @assert(i == x);
+    }
+}

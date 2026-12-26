@@ -20,6 +20,14 @@ impl[A: Allocator] Eq for Str[A] {
     }
 }
 
+impl[A: Allocator] Ord for Str[A] {
+    fn cmp(self: &Str[A], other: &Str[A]) -> Ordering {
+        let a = self.bytes();
+        let b = other.bytes();
+        return a.cmp(&b);
+    }
+}
+
 impl[A: Allocator] Hash for Str[A] {
     fn hash(self: &Str[A], state: &mut Hasher) {
         state.write(self.bytes());
@@ -344,4 +352,19 @@ test "Str equality and hashing use only its bytes" {
     b.hash(&mut right);
     bytes.write(a.bytes());
     @assert(left.finish() == right.finish() && left.finish() == bytes.finish());
+}
+
+test "Str ordering compares unsigned bytes and shorter prefixes first" {
+    let heap = @test_env().env.heap;
+    let a = try Str[Heap].from_bytes(heap, "a");
+    defer { a.deinit(); }
+    var b = try Str[Heap].from_bytes(heap, "a");
+    defer { b.deinit(); }
+    @assert(a.cmp(&b) == .equal);
+    try b.push(0);
+    @assert(a.cmp(&b) == .less);
+    @assert(b.cmp(&a) == .greater);
+    b.clear();
+    try b.push(255);
+    @assert(a.cmp(&b) == .less);
 }
