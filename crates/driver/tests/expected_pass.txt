@@ -156,6 +156,7 @@ concurrency/spawn_result_not_send.ingot
 concurrency/spawn_results.ingot
 concurrency/spawn_statement.ingot
 concurrency/spawn_statement_not_void.ingot
+concurrency/stack_exhausted.ingot
 concurrency/task_borrows_outer_array.ingot
 concurrency/task_borrows_scope_array.ingot
 concurrency/task_borrows_scope_local.ingot

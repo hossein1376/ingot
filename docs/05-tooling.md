@@ -152,6 +152,12 @@ libs = ["vulkan-1"]
   number the compiler reads (a `version` key may exist for people). See section 33.2.
 * `targets` lists the targets the package supports. A manifest without it, and a
   file with no manifest, support all targets recognized by the compiler.
+* `[runtime] task_stack` sets the usable stack of each spawned task.
+  The executable or test package supplies the setting for the whole program.
+  The default is `"1MiB"`. Use decimal digits followed immediately by
+  `B`, `KiB`, `MiB` or `GiB`. The current M4 runtime requires a positive
+  multiple of 16 KiB below 2^62 bytes. Invalid settings give E1701.
+  The runtime reserves one extra guard page. See [task stacks](std/sched.md#task-stacks).
 * A build is deterministic: the same sources, compiler and target give the same bytes.
 * `--target NAME` selects one of the listed targets and defaults to the host. `ingot
   check --all-targets` type-checks every listed target, which needs nothing from the

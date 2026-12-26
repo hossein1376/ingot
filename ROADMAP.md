@@ -770,6 +770,14 @@ exercises a non-word-sized field and overlapping array assignment.
 The [benchmark](packages/ifollow/README.md#benchmark) measures quiet CPU
 time, append latency, throughput, shutdown and peak RSS.
 
+## `jsonlcheck` phase 1. Task stack budgets
+
+The [root manifest](docs/05-tooling.md#33-packages-and-builds) sets the
+stack reservation for spawned tasks. The [M4 runtime](docs/std/sched.md#task-stacks)
+reports T11 on a child guard fault and T12 on task allocation failure.
+Tests cover recursive calls on recycled stacks and a [single frame
+larger than the default reservation](conformance/concurrency/stack_exhausted.ingot).
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
@@ -824,7 +832,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 | Area | What remains |
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
-| Runtime (R3–R4) | Add stack configuration, T11 and seeded task scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
+| Runtime (R3–R4) | Add seeded task scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
 | Library (R5) | Finish §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 
@@ -867,10 +875,10 @@ implemented.
 6. **B4–B5 in progress.** Native vector loads, masks, arithmetic and
    reductions work. Kernels run on `exec.seq` and `exec.simd`. Explicit
    vector writes and indexed memory builtins remain open.
-7. **R2 complete.** Atomics, `Cell`, `Mutex`, `Guard`, scopes, spawning, joining,
-   cancellation and `par for` over ranges, slices and `Split` work on one thread. Tasks
-   share a stack and chunks execute in order. Task stacks, workers and kqueue I/O
-   remain open.
+7. **R3 in progress.** The [scheduler](docs/std/sched.md) runs tasks on separate
+   stacks on one worker. Channels, timers, `select` and cancellation can wake
+   parked tasks. Parallel loops still execute chunks in order. Additional workers
+   and kqueue I/O remain open.
 8. **Tools.** Packages, workspaces, dependencies, `check`, `fix`, `fmt`, reports,
    cost analysis, queries and the language server work. The server implements a
    subset of the [tool protocol](docs/impl/tools.md). Open work includes line

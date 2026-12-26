@@ -105,6 +105,8 @@ pub struct BuildOptions {
     pub output: PathBuf,
     /// Target-specific assembly paths resolved against std's manifest.
     pub std_asm: Vec<PathBuf>,
+    /// Validated usable stack bytes per spawned task, excluding the guard.
+    pub task_stack: Option<u64>,
 }
 
 /// A successful build.
@@ -116,10 +118,10 @@ pub struct Artifact {
 
 /// Emit the program's IR text. Deterministic: the same `Program` gives the same bytes.
 pub fn emit(program: Program<'_>) -> Result<String, BuildError> {
-    lower(program)?.finish()
+    lower(program, None)?.finish()
 }
 
-fn lower(program: Program<'_>) -> Result<Codegen<'_>, BuildError> {
+fn lower(program: Program<'_>, task_stack: Option<u64>) -> Result<Codegen<'_>, BuildError> {
     if program.target != "aarch64-macos-m4" {
         return Err(BuildError::NotImplemented(format!(
             "building for {} (T-steps)",
@@ -137,14 +139,14 @@ fn lower(program: Program<'_>) -> Result<Codegen<'_>, BuildError> {
             "the checked package is unknown".to_string(),
         ));
     }
-    let mut cg = Codegen::new(program);
+    let mut cg = Codegen::new(program, task_stack.unwrap_or(1 << 20));
     cg.run()?;
     Ok(cg)
 }
 
 /// Emit, write the IR next to the artifact, and link it with the pinned `clang`.
 pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, BuildError> {
-    let cg = lower(program)?;
+    let cg = lower(program, options.task_stack)?;
     // Programs without a reachable stack switch need only their IR. Use
     // the actual extern declarations, including those from runtime helpers.
     let asm = if cg.externs.contains_key("ingot_switch") {
@@ -330,12 +332,13 @@ struct Codegen<'p> {
     /// Some body opens a `scope`, spawns or runs a `par for`: the entry is
     /// `rt.start_tasks` and the scheduler's entry points are roots (rt.md §1, D1).
     uses_scheduler: bool,
+    task_stack: u64,
     /// The thunks and chunk functions already written, by symbol.
     synthetic: BTreeSet<String>,
 }
 
 impl<'p> Codegen<'p> {
-    fn new(program: Program<'p>) -> Codegen<'p> {
+    fn new(program: Program<'p>, task_stack: u64) -> Codegen<'p> {
         // LLVM can turn an equality-only memcmp into bcmp. Keep the ordinary
         // element loop if the program claims either C symbol. Builtins are
         // emitted before calls, so the extern declaration map is not yet full.
@@ -348,6 +351,7 @@ impl<'p> Codegen<'p> {
                         .is_some_and(|s| s.mods.export))
         });
         Codegen {
+            task_stack,
             target: program.target.to_string(),
             subst: Subst::new(),
             program,
@@ -418,8 +422,8 @@ impl<'p> Codegen<'p> {
         } else {
             self.emit_entry()?;
         }
-        // Printers and hash methods discover runtime dependencies as they
-        // are generated. Only emit the helpers each program actually uses.
+        // Printers, hash methods and runtime callbacks discover dependencies
+        // as they are generated. Only emit helpers each program uses.
         loop {
             self.generate_printers()?;
             if self.runtime_helpers.is_empty() {
@@ -438,13 +442,17 @@ impl<'p> Codegen<'p> {
 
     fn runtime_helper(&mut self, name: &str) -> Result<String, BuildError> {
         let key = self.rt_key(name)?;
+        Ok(self.queue_runtime_helper(key))
+    }
+
+    fn queue_runtime_helper(&mut self, key: InstanceKey) -> String {
         if let Some(symbol) = self.symbols.get(&key) {
-            return Ok(global_ref(symbol));
+            return global_ref(symbol);
         }
         let symbol = self.symbol_for_key(&key);
         self.symbols.insert(key.clone(), symbol.clone());
         self.runtime_helpers.insert(key);
-        Ok(global_ref(&symbol))
+        global_ref(&symbol)
     }
 
     fn emit_bodies(&mut self, bodies: Vec<Body>) -> Result<(), BuildError> {
@@ -560,7 +568,6 @@ impl<'p> Codegen<'p> {
         // has no scope or spawn. Match the runtime definition, not its spelling
         // in user code.
         let park_channel = find_module_item(self.program.sema, "std.sys.rt", "park_channel");
-        let resume_task = find_module_item(self.program.sema, "std.sys.rt", "resume_task");
         let mut bodies = Vec::new();
         let mut at = 0;
         while at < queue.len() {
@@ -597,12 +604,6 @@ impl<'p> Codegen<'p> {
                     .ok_or_else(|| BuildError::Internal("missing select poll instance".into()))?;
                 self.add_instance(poll, &mut queue, &mut seen)?;
                 self.add_runtime_root(self.rt_key("run_select")?, &mut queue, &mut seen);
-            }
-            // Mutex-only programs can reach the switch through the contention
-            // path without starting the scheduler. Its trampoline is supplied
-            // by address to assembly, so the walk of direct calls misses it.
-            if Some(key.owner) == resume_task {
-                self.add_runtime_root(self.rt_key("run_task")?, &mut queue, &mut seen);
             }
             let sig = self.body_sig(&key, &cfg)?;
             let symbol = self
@@ -4416,6 +4417,23 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 })
             }
             Const::Fn { fn_ref, .. } => {
+                // Compiler-added runtime roots have no phase 11a function-value
+                // edges. They pass callbacks by address to assembly and the OS.
+                // Keep checked packages subject to normal instance discovery.
+                if let Some(key) = ingot_cfg::instances::callee_key(
+                    self.cg.program.sema,
+                    self.cg.program.decls,
+                    fn_ref,
+                    &self.cg.subst,
+                ) && !self
+                    .cg
+                    .program
+                    .checked_packages
+                    .contains(&self.cg.def_package(key.owner))
+                    && self.cg.program.sema.def(key.owner).kind == DefKind::Fn
+                {
+                    return Ok((self.cg.queue_runtime_helper(key), "ptr".to_string()));
+                }
                 let (symbol, _, _, _) = self.cg.resolve_fn(fn_ref)?;
                 Ok((global_ref(&symbol), "ptr".to_string()))
             }
@@ -9012,16 +9030,21 @@ impl<'p> Codegen<'p> {
             .fn_sig(self.start_def())
             .cloned()
             .ok_or_else(|| BuildError::Internal("no signature for rt.start".to_string()))?;
-        if start_sig.params.len() != 4 {
+        if start_sig.params.len() != 4 + usize::from(self.uses_scheduler) {
             return Err(BuildError::Internal(
-                "the runtime entry does not have four parameters".to_string(),
+                "wrong number of runtime entry parameters".to_string(),
             ));
         }
+        let stack = if self.uses_scheduler {
+            format!(", i64 {}", self.task_stack)
+        } else {
+            String::new()
+        };
         let mut out = String::new();
         out.push_str("define i32 @main(i32 %argc, ptr %argv, ptr %envp) nounwind #0 {\n");
         out.push_str("entry:\n");
         out.push_str(&format!(
-            "  call void {start}(i32 %argc, ptr %argv, ptr %envp, ptr @_I.entry)\n"
+            "  call void {start}(i32 %argc, ptr %argv, ptr %envp, ptr @_I.entry{stack})\n"
         ));
         out.push_str("  unreachable\n");
         out.push_str("}\n");

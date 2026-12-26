@@ -22,10 +22,12 @@ import std.sync.Atomic;
 import std.sys.macos.os_close;
 import std.sys.macos.os_exit;
 import std.sys.macos.os_ignore_sigpipe;
+import std.sys.macos.os_install_stack_guard;
 import std.sys.macos.os_map;
 import std.sys.macos.os_monotonic_ns;
 import std.sys.macos.os_open;
 import std.sys.macos.os_select_seed;
+import std.sys.macos.os_set_active_stack;
 import std.sys.macos.os_sleep_ns;
 import std.sys.macos.os_tls_create;
 import std.sys.macos.os_tls_get;
@@ -477,6 +479,7 @@ struct Sched {
     ready: Queue,
     waiting: Queue,
     worker_sp: *mut u8,
+    stack_size: i64,
     stacks: *mut u8,
     cached: i64,
     random: u64,
@@ -645,8 +648,20 @@ pub(pkg) fn start_tasks(
     argv: *mut *mut u8,
     envp: *mut *mut u8,
     entry: fn(&Env) -> i32,
+    stack_size: i64,
 ) -> never {
+    // The guard and LLVM's probe stride must agree with this machine.
+    // Validate here too before using the value supplied by generated code.
+    let page = Vm.init().page_size();
+    if page != 16384
+        || stack_size <= 0
+        || stack_size > (1 << 62) - page
+        || stack_size % page != 0
+        || !os_install_stack_guard() {
+        no_task_memory();
+    }
     var state: Sched = @zero;
+    state.stack_size = stack_size;
     var root = TaskRecord.{
         prev: null_task(),
         next: null_task(),
@@ -856,7 +871,6 @@ extern "c" {
     fn ingot_switch(save: *mut *mut u8, stack: *mut u8, entry: *u8) -> void;
 }
 
-const stack_size: i64 = 1048576;
 const cache_limit: i64 = 32;
 
 fn take_stack(s: *mut Sched) -> *mut u8 {
@@ -868,6 +882,9 @@ fn take_stack(s: *mut Sched) -> *mut u8 {
             return cached;
         }
     }
+    let stack_size = unsafe("s is the live scheduler with one validated stack size") {
+        s.*.stack_size
+    };
     let vm = Vm.init();
     let page = vm.page_size();
     let base = vm.reserve(page + stack_size) catch _ => { no_task_memory(); };
@@ -889,7 +906,7 @@ fn recycle_stack(s: *mut Sched, stack: *mut u8) {
         } else {
             let vm = Vm.init();
             let page = vm.page_size();
-            vm.release(@offset(stack, -page), page + stack_size);
+            vm.release(@offset(stack, -page), page + s.*.stack_size);
         }
     }
 }
@@ -928,12 +945,14 @@ fn resume_task(root: *mut TaskRecord, task: *mut TaskRecord) {
         if is_null(task.*.stack) {
             let stack = take_stack(s);
             task.*.stack = stack;
-            task.*.sp = @offset(stack, stack_size);
+            task.*.sp = @offset(stack, s.*.stack_size);
             start = &entry as *Entry as *u8;
         }
         task.*.state = task_running;
         set_current(task);
+        os_set_active_stack(task.*.stack);
         ingot_switch(&mut s.*.worker_sp as *mut *mut u8, task.*.sp, start);
+        os_set_active_stack(null_bytes());
         set_current(root);
         if task.*.state == task_finished {
             recycle_stack(s, task.*.stack);

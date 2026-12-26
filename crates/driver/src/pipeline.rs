@@ -102,6 +102,8 @@ pub struct Analysis {
     pub extra_cfgs: Vec<ingot_cfg::Cfg>,
     /// The `[link]` tables of the build's packages, unioned in package order.
     pub link: BTreeMap<String, crate::manifest::Link>,
+    /// Unlike link inputs, this is set only by the executable's own package.
+    pub task_stack: Option<u64>,
     /// A workspace root that is not a package: `check` runs over its members, but
     /// `build` is a named failure (05 §33.2).
     pub workspace_root_without_package: bool,
@@ -590,6 +592,9 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
         instances,
         extra_cfgs,
         link,
+        task_stack: graph
+            .root
+            .and_then(|i| graph.packages[i].manifest.as_ref()?.task_stack),
         workspace_root_without_package: graph.workspace.is_some() && graph.root.is_none(),
     })
 }

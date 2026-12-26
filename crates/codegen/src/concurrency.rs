@@ -18,10 +18,9 @@ use ingot_cfg::model::{
     BodyKey, CfgId, CfgKey, CfgLocal, Local, PlaceUse, SelectOp, SelectOperation,
 };
 
-/// The scheduler entry points and the root task's start function. The
-/// stack switch trampoline is added separately when its caller is reached.
-const SCHEDULER_ROOTS: [&str; 7] = [
-    "no_start",
+/// Scheduler entry points. Function-valued callbacks are discovered
+/// when emitting the body that takes their address.
+const SCHEDULER_ROOTS: [&str; 6] = [
     "start_tasks",
     "scope_enter",
     "scope_cancel",

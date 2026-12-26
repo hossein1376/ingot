@@ -1,0 +1,25 @@
+//! expect: run
+//! exit: 101
+//! stderr: <runtime>:0:0: trap T11: stack exhausted
+//! section: 16.1, 18, 23
+
+import std.Env;
+
+// The frame exceeds the entire default task stack. The prologue must
+// probe through the guard even when the body only needs one byte.
+noinline fn touch(xs: []mut u8, i: i64) -> u8 {
+    xs[i] = 42;
+    return xs[0];
+}
+
+noinline fn large(i: i64) -> u8 {
+    var data: [1572864]u8 = @zero;
+    return touch(&mut data[..], i);
+}
+
+pub fn main(env: &Env) -> u8 {
+    scope s {
+        let task = spawn large(env.args.len) in s;
+        return task.join();
+    }
+}

@@ -13,7 +13,7 @@ stack until the root's condition changes. Children switch back to this
 dispatcher on suspension and completion. Only the dispatcher recycles
 a finished stack. `par for` and `map_reduce` still run inline.
 
-* Each child gets a 1 MiB stack with a guard page on first dispatch. The
+* Each child gets a [stack](#task-stacks) with a guard page on first dispatch. The
   worker keeps up to 32 idle stacks and releases the excess. The
   [Darwin arm64 switch](../../std/sys/switch.s) saves the callee-saved
   registers, stack pointer and floating-point environment.
@@ -33,9 +33,21 @@ a finished stack. `par for` and `map_reduce` still run inline.
   waiting tasks and their reasons. Standard streams still use synchronous
   I/O, which can block the entire worker.
 
-The guard page does not yet translate faults into T11. Package stack size
-overrides, seeded task scheduling and
-parallel workers remain open.
+## Task stacks
+
+The root package's [`task_stack` setting](../05-tooling.md#33-packages-and-builds)
+controls the reservation for every spawned task, including those in
+dependencies. A cached stack stays with the scheduler that allocated it.
+The default is 1 MiB of usable space plus one 16 KiB guard page on M4.
+The root itself runs on the process stack.
+
+LLVM probes large frames at each page. A [frame larger than the
+reservation](../../conformance/concurrency/stack_exhausted.ingot)
+must therefore hit the guard. The macOS runtime handles that fault
+on an alternate signal stack, writes T11 and exits with status 101.
+Failure to obtain task memory is T12. The [driver tests](../../crates/driver/tests/test_cmd.rs)
+exercise both traps and recursion on a reused stack. Optimized and fast
+builds can require different amounts of stack space for the same call.
 
 ## Native selection
 
@@ -116,8 +128,8 @@ steps R2, R3 and R4).
    thread-local slot from the start, so stages 2 and 3 change no caller.
 2. **Parking** (R3). The single-worker implementation above covers stacks,
    the switch, blocking channels, wait queues, `select`, timers,
-   selectable receives, the test clock and T13. T11 (stack
-   exhaustion) remains open. The full **`--seed N`** design runs this stage with
+   selectable receives, the test clock, T11 and T13.
+   The full **`--seed N`** design runs this stage with
    every choice taken from a documented generator: which record runs at a spawn and at
    a park, and the order `select` polls its arms. New tests: a channel between two
    tasks, a `select` with a timer on the test clock, a deadlock trap, a

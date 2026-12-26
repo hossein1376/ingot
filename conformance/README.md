@@ -167,8 +167,8 @@ subranges and reuses their parents after the last child access.
 overlapping swaps, a local escaping through one half and retained loans.
 
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **843 cases**.
-The determinism check runs `ingot check --json` three times on 800 entries,
+all **844 cases**.
+The determinism check runs `ingot check --json` three times on 801 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -255,13 +255,14 @@ expects `accept`.
 
 ## What is covered
 
-The 843 cases comprise 176 `accept`, 476 `reject`, 125 `run`, 6 `trap` and 60 `cost`.
+The 844 cases comprise 176 `accept`, 476 `reject`, 126 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 
 The table counts explicit diagnostic and trap markers, including those in cases
 that still fail. A `run` case can also check a trap through its expected stderr,
-as [mutex_deadlock](concurrency/mutex_deadlock.ingot) does for T13.
+as [stack_exhausted](concurrency/stack_exhausted.ingot) does for T11 and
+[mutex_deadlock](concurrency/mutex_deadlock.ingot) does for T13.
 
 | Group | Codes with a test | Codes without one |
 |---|---|---|

@@ -6,6 +6,7 @@
 import std.fs.CreateErr;
 import std.fs.OpenErr;
 import std.io.ReadErr;
+import std.sync;
 
 extern "c" {
     fn clock_gettime_nsec_np(clock: i32) -> u64;
@@ -24,6 +25,10 @@ extern "c" {
     fn write(fd: i32, buf: *u8, len: i64) -> i64;
     fn __error() -> *i32;
     fn signal(sig: i32, handler: *u8) -> *u8;
+    fn sigaltstack(stack: *SignalStack, old: *mut SignalStack) -> i32;
+    fn sigaction(sig: i32, action: *u8, old: *mut u8) -> i32;
+    fn raise(sig: i32) -> i32;
+    fn _exit(status: i32) -> never;
     fn exit(status: i32) -> never;
     fn mmap(
         addr: *mut u8,
@@ -70,6 +75,93 @@ const sc_pagesize: i32 = 29;
 pub(pkg) fn os_ignore_sigpipe() {
     unsafe("SIG_IGN uses no callback and installs the process-wide disposition") {
         _ = signal(13, @wrap(u64, 1) as *u8);
+    }
+}
+
+// Darwin arm64, sys/signal.h: stack_t (24 bytes) and struct sigaction
+// (16 bytes). The SA_SIGINFO callback has the scalar Darwin C ABI.
+struct SignalStack {
+    base: *mut u8,
+    size: i64,
+    flags: i32,
+}
+
+struct SignalAction {
+    handler: fn(i32, *u8, *u8) -> void,
+    mask: u32,
+    flags: i32,
+}
+
+const sigbus: i32 = 10;
+const sigsegv: i32 = 11;
+const sigstksz: i64 = 131072;
+
+// The single worker publishes the low writable address only around a
+// switch into a child. Aligned atomic u64 loads are lock-free on arm64.
+static active_stack: sync.Atomic[u64] = sync.Atomic[u64].init(0);
+static old_actions: sync.Atomic[u64] = sync.Atomic[u64].init(0);
+
+pub(pkg) fn os_set_active_stack(low: *mut u8) {
+    active_stack.store(low as u64, .release);
+}
+
+// Keep both previous dispositions above the alternate stack in one
+// process-lifetime mapping. The scheduler is installed exactly once.
+pub(pkg) fn os_install_stack_guard() -> bool {
+    let base = os_map(sigstksz + 32);
+    if base as u64 == @wrap(u64, -1) {
+        return false;
+    }
+    let stack = SignalStack.{ base: base, size: sigstksz, flags: 0 };
+    let action = SignalAction.{
+        handler: stack_fault,
+        mask: 0,
+        flags: 0x0041, // SA_SIGINFO | SA_ONSTACK
+    };
+    let old = @offset(base, sigstksz);
+    old_actions.store(old as u64, .release);
+    unsafe("the alternate stack and saved sigaction records outlive every task; Darwin copies each descriptor before returning") {
+        let act = &action as *SignalAction as *u8;
+        return sigaltstack(
+            &stack as *SignalStack,
+            @wrap(u64, 0) as *mut SignalStack,
+        )
+            == 0
+            && sigaction(sigbus, act, old) == 0
+            && sigaction(sigsegv, act, @offset(old, 16)) == 0;
+    }
+}
+
+// Runs on the alternate stack. Do not use the ordinary trap machinery,
+// allocation, task state, locks or exit handlers here. A guard fault
+// needs BOTH an address in the active guard and the interrupted sp at
+// that guard. Allow a pre-indexed save before sp has been decremented.
+fn stack_fault(sig: i32, info: *u8, context: *u8) {
+    let low = active_stack.load(.acquire);
+    unsafe("Darwin arm64 SA_SIGINFO supplies siginfo_t.si_addr at 24 and ucontext_t.uc_mcontext at 48; __ss.__sp is at 264 in the machine context") {
+        let addr = (@offset(info, 24) as *u64).*;
+        if low != 0 && addr < low && addr >= low -% 16384 {
+            let machine = (@offset(context, 48) as **u8).*;
+            let sp = (@offset(machine, 264) as *u64).*;
+            if sp >= low -% 16384 && sp <= low +% 512 {
+                let line = "<runtime>:0:0: trap T11: stack exhausted\n";
+                _ = write(2, line.ptr, line.len);
+                _exit(101);
+            }
+        }
+        // Deliver unrelated signals under the disposition they had on
+        // entry. The current signal remains blocked until this returns.
+        let old = old_actions.load(.acquire) as *u8;
+        let prior = if sig == sigbus { old } else { @offset(old, 16) };
+        // SIG_IGN survives exec. Ignoring a user signal must not
+        // uninstall the guard handler for the next synchronous fault.
+        if (prior as *u64).* == 1 {
+            return;
+        }
+        if sigaction(sig, prior, @wrap(u64, 0) as *mut u8) != 0
+            || raise(sig) != 0 {
+            _exit(128 +% sig);
+        }
     }
 }
 

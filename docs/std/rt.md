@@ -81,8 +81,10 @@ also returns 2. The [filesystem capability](fs.md) uses that directory's
 descriptor for all opens. Entry points that create environments are package
 private so a test cannot obtain the process capability by calling `start`.
 
-`start` builds the process's `Env` from `argc`, `argv` and `envp`, installs the
-guard-page handler, and calls `entry` once. It exits with status 101 after `trap` and
+`start` builds the process's `Env` from `argc`, `argv` and `envp` and calls
+`entry` once. On M4 only `start_tasks` installs the [child stack guard
+handler](sched.md#task-stacks). LLVM emits the inline probes in place of
+the `stack_probe` call shown above. The process exits with status 101 after `trap` and
 with the status `entry` returns otherwise. `entry` is generated per package: it prints
 `error: ...` for a returned error in the structural form of that error's type, then
 returns 1. `start` itself performs no formatting and allocates nothing from an
@@ -227,6 +229,7 @@ pub(pkg) fn start_tasks(
     argv: *mut *mut u8,
     envp: *mut *mut u8,
     entry: fn(&Env) -> i32,
+    stack_size: i64,
 ) -> never
 ```
 
@@ -265,9 +268,9 @@ must not call the general heap. A `scope` whose state is left without `scope_wai
 compiler bug, not a user-visible condition.
 
 On M4 the compiler selects `start_tasks` for a reachable `park_channel` or `run_select`
-even in a program without a `scope`. It also includes `run_task` when it
-discovers `resume_task`, since the dispatcher passes that entry by address
-to assembly. A mutex-only program can reach this code through its contention
+even in a program without a `scope`. Lowering a runtime function value
+also queues its body. This covers both the assembly switch's `run_task`
+entry and the OS stack-fault callback. A mutex-only program can reach the switch through its contention
 path. The driver resolves assembly paths against the standard library
 directory and passes them to Clang when the module references `ingot_switch`.
 

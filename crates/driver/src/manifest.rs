@@ -100,8 +100,25 @@ pub struct Manifest {
     pub deps: Vec<Dependency>,
     pub overrides: Vec<Dependency>,
     pub workspace: Option<Workspace>,
-    pub task_stack: Option<String>,
+    /// Usable bytes per spawned task in an executable rooted at this package.
+    pub task_stack: Option<u64>,
     pub link: BTreeMap<String, Link>,
+}
+
+/// All targets must accept a manifest for the native runtime. Its 16 KiB
+/// page must fit once more below the stack within Vm.reserve's 2^62 limit.
+fn task_stack_bytes(text: &str) -> Option<u64> {
+    const PAGE: u64 = 16 << 10;
+    let (digits, unit) = text.split_at(text.bytes().take_while(u8::is_ascii_digit).count());
+    let scale = match unit {
+        "B" => 1,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        _ => return None,
+    };
+    let bytes = digits.parse::<u64>().ok()?.checked_mul(scale)?;
+    (bytes > 0 && bytes.is_multiple_of(PAGE) && bytes <= (1 << 62) - PAGE).then_some(bytes)
 }
 
 impl Manifest {
@@ -860,7 +877,18 @@ pub fn parse_with(source: &Source, is_std: bool) -> (Manifest, Vec<Diagnostic>) 
                 };
                 for (rkey, rspan, rvalue) in &table.entries {
                     match rkey.as_str() {
-                        "task_stack" => manifest.task_stack = c.string(rkey, *rspan, rvalue),
+                        "task_stack" => {
+                            if let Some(text) = c.string(rkey, *rspan, rvalue) {
+                                manifest.task_stack = task_stack_bytes(&text);
+                                if manifest.task_stack.is_none() {
+                                    c.error(
+                                        "E1701",
+                                        "`task_stack` must be a positive multiple of 16 KiB below 2^62 bytes, written as decimal digits followed by B, KiB, MiB or GiB".into(),
+                                        rvalue.span,
+                                    );
+                                }
+                            }
+                        }
                         other => c.unknown("runtime", other, *rspan),
                     }
                 }
@@ -983,11 +1011,54 @@ mod tests {
         assert_eq!(m.targets.len(), 3);
         assert_eq!(m.deps.len(), 2);
         assert_eq!(m.deps[0].path(), Some("../csv"));
-        assert_eq!(m.task_stack.as_deref(), Some("1MiB"));
+        assert_eq!(m.task_stack, Some(1 << 20));
         assert_eq!(m.ingot.map(|v| (v.major, v.minor)), Some((0, 1)));
         assert_eq!(m.version.as_deref(), Some("1.2.3"));
         assert_eq!(m.link["aarch64-macos-m4"].frameworks, vec!["Metal"]);
         assert_eq!(m.link["x86_64-windows-znver4"].libs, vec!["vulkan-1"]);
+    }
+
+    #[test]
+    fn task_stack_units_limits_and_alignment() {
+        for (value, size) in [
+            ("16384B", 16384),
+            ("128KiB", 128 << 10),
+            ("4MiB", 4 << 20),
+            ("1GiB", 1 << 30),
+            ("4611686018427371520B", (1 << 62) - 16384),
+        ] {
+            let (m, codes) = check(&format!(
+                "name = \"testapp\"\n[runtime]\ntask_stack = \"{value}\"\n"
+            ));
+            assert!(codes.is_empty(), "{value}: {codes:?}");
+            assert_eq!(m.task_stack, Some(size));
+        }
+        for value in [
+            "",
+            "B",
+            "0B",
+            "15KiB",
+            "16385B",
+            "17KiB",
+            "-16KiB",
+            "+16KiB",
+            "1 MiB",
+            "1MB",
+            "1mib",
+            "1.0MiB",
+            "16384",
+            "16_KiB",
+            "4294967296GiB",
+            "17179869185GiB",
+            "18446744073709551616B",
+        ] {
+            let (m, codes) = check(&format!(
+                "name = \"testapp\"\n[runtime]\ntask_stack = \"{value}\"\n"
+            ));
+            assert_eq!(codes.len(), 1, "{value}: {codes:?}");
+            assert_eq!(codes[0].0, "E1701");
+            assert_eq!(m.task_stack, None);
+        }
     }
 
     #[test]

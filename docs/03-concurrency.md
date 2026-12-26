@@ -368,10 +368,11 @@ This section is normative only where it says "must".
   runtime's fault handler moves down as the stack grows. On Windows the runtime also
   updates the thread's recorded stack bounds at every task switch, which the system
   needs for exception dispatch. Stacks never move, so borrows into a stack stay valid.
-  The default reservation is 1 MiB and is set per package (`[runtime] task_stack`).
-  Whole-program compilation lets the compiler bound the stack a task needs when its
-  call graph has no recursion or indirect calls, and the runtime then reserves that
-  bound instead.
+  The default reservation is 1 MiB and the root package can change it with
+  [`[runtime] task_stack`](05-tooling.md#33-packages-and-builds). The current
+  [M4 scheduler](std/sched.md#task-stacks) uses this budget for every child.
+  A future whole-program analysis could infer a smaller bound when the
+  call graph has no recursion or indirect calls.
 * **Blocking.** Parking a task switches stacks in user space and saves only callee-saved
   registers. I/O uses kqueue on macOS, io_uring on Linux and I/O completion ports on
   Windows, behind one `std.io` API: a call that parks the task and returns the result.

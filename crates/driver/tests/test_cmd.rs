@@ -835,6 +835,75 @@ test "trace" { try trace(); }
 }
 
 #[test]
+fn task_stack_budget_applies_to_cached_stacks_recursion_and_large_frames() {
+    let dir = scratch("task-stack");
+    write(
+        &dir,
+        "main.ingot",
+        concat!(
+            include_str!("../../../conformance/concurrency/stack_exhausted.ingot"),
+            r#"
+noinline fn recurse(n: i64) -> i64 {
+    var bytes: [4096]u8 = @zero;
+    _ = touch(&mut bytes[..], n);
+    if n == 0 {
+        return bytes[0] as i64;
+    }
+    let count = recurse(n - 1);
+    return count + (bytes[n] as i64);
+}
+
+test "recycle before recursion" {
+    scope s {
+        for _ in 0..40 {
+            let child = spawn recurse(2) in s;
+            @assert(child.join() == 126);
+        }
+        let deep = spawn recurse(100) in s;
+        @assert(deep.join() == 4242);
+    }
+}
+
+test "single large frame" {
+    scope s {
+        let child = spawn large(1) in s;
+        @assert(child.join() == 0);
+    }
+}
+"#,
+        ),
+    );
+    for (size, exhausted) in [("128KiB", true), ("4MiB", false)] {
+        write(
+            &dir,
+            "ingot.toml",
+            &format!("name = \"stacks\"\n[runtime]\ntask_stack = \"{size}\"\n"),
+        );
+        for opt in BOTH {
+            let run = ingot_test(&dir, &[], opt);
+            assert_eq!(
+                run.code,
+                i32::from(exhausted),
+                "{}{}",
+                run.stdout,
+                run.stderr
+            );
+            let cases = run.tests();
+            assert_eq!(cases.len(), 2, "{}", run.stdout);
+            for case in cases {
+                if exhausted {
+                    assert_eq!(text(case, "status"), "trapped", "{}", run.stdout);
+                    assert_eq!(text(case.get("trap").unwrap(), "code"), "T11");
+                } else {
+                    assert_eq!(text(case, "status"), "ok", "{}", run.stdout);
+                }
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn manual_timer_deadlock_and_stepped_select_in_both_pipelines() {
     let dir = scratch("manual-timer");
     write(&dir, "ingot.toml", "name = \"timer_client\"\n");
@@ -1768,6 +1837,60 @@ fn scripted_io(sites: &[(&str, &str)], script: &str) -> (PathBuf, PathBuf) {
     let app = dir.join("app");
     write(&app, "ingot.toml", "name = \"prog\"\n");
     (std, app)
+}
+
+#[test]
+fn task_stack_reservation_failure_in_run_is_t12() {
+    let (std, dir) = scripted_io(
+        &[("p = ", "mmap")],
+        r#"
+// Deny the first task stack (256 KiB plus its guard). The scheduler's
+// task records and unrelated reservations still use real VM.
+static failed: Atomic[i64] = Atomic[i64].init(0);
+
+unsafe fn scripted_mmap(
+    addr: *mut u8, len: i64, prot: i32, flags: i32, fd: i32, offset: i64,
+) -> *mut u8 {
+    if len == 262144 + 16384 && failed.swap(1, .relaxed) == 0 {
+        return @wrap(u64, -1) as *mut u8;
+    }
+    unsafe("forward the original VM reservation unchanged") {
+        return mmap(addr, len, prot, flags, fd, offset);
+    }
+}
+"#,
+    );
+    write(
+        &dir,
+        "ingot.toml",
+        "name = \"prog\"\n[runtime]\ntask_stack = \"256KiB\"\n",
+    );
+    write(
+        &dir,
+        "main.ingot",
+        r#"import std.Env;
+
+fn child() {}
+
+pub fn main(env: &Env) {
+    _ = env;
+    scope s { spawn child() in s; }
+}
+"#,
+    );
+    for opt in BOTH {
+        let mut cmd = command(&["run"], &dir);
+        if !opt {
+            cmd.arg("--fast");
+        }
+        let run = cmd.env("INGOT_STD", &std).output().unwrap();
+        assert_eq!(run.status.code(), Some(101), "{run:?}");
+        assert_eq!(
+            run.stderr,
+            b"<runtime>:0:0: trap T12: no memory for a task\n"
+        );
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
 #[test]

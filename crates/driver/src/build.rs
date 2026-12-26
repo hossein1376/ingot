@@ -76,6 +76,7 @@ pub fn build_analysis_as(
         fast,
         output: path,
         std_asm,
+        task_stack: analysis.task_stack,
     };
     let result = {
         let program = ingot_codegen::Program {
