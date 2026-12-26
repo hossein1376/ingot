@@ -1,0 +1,4 @@
+name = "iwc_cli"
+
+[deps]
+iwc = { path = "../../packages/iwc" }

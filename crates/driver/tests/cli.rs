@@ -1829,6 +1829,94 @@ fn pgm_reference(pixels: &[u8], w: usize, h: usize, max: u8) -> Vec<u8> {
     out
 }
 
+#[test]
+fn iwc_counts_binary_streams_across_windows_in_both_pipelines() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/iwc");
+    let dir = scratch("iwc");
+    let exe = dir.join("iwc");
+    let file = dir.join("-data");
+    let mut bytes: Vec<u8> = (0..=255).cycle().take(65537).collect();
+    // The last word before the window boundary continues into a short tail.
+    bytes.resize((4 << 20) + 23, b'x');
+    bytes.extend(b"\r\n\0tail");
+    fs::write(&file, &bytes).unwrap();
+    let lines = bytes.iter().filter(|&&b| b == b'\n').count();
+    let words = bytes
+        .split(|b| matches!(b, 9..=13 | 32))
+        .filter(|piece| !piece.is_empty())
+        .count();
+    let expected = format!("{lines} {words} {}\n", bytes.len());
+    let usage = concat!(
+        "usage: iwc [--mode scalar|partitioned|chunked] [--chunk BYTES] ",
+        "[--workers N] [--timing] [--lines] [--words] [--bytes] [--] [FILE|-]\n"
+    );
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        expect_filter(pipe_through(&exe, b""), 0, b"0 0 0\n", "");
+        expect_filter(pipe_through(&exe, &bytes), 0, expected.as_bytes(), "");
+        for mode in ["scalar", "partitioned", "chunked"] {
+            let run = Command::new(&exe)
+                .current_dir(&dir)
+                .args([
+                    "--mode",
+                    mode,
+                    "--chunk",
+                    "4093",
+                    "--workers",
+                    "4",
+                    "--",
+                    "-data",
+                ])
+                .output()
+                .unwrap();
+            expect_filter(run, 0, expected.as_bytes(), "");
+        }
+
+        let run = Command::new(&exe)
+            .args(["--bytes", "--words", "--timing", "--workers", "1", "-"])
+            .stdin(fs::File::open(&file).unwrap())
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, format!("{words} {}\n", bytes.len()).as_bytes());
+        let timing = std::str::from_utf8(&run.stderr).unwrap();
+        let ns = timing
+            .strip_prefix("count_ns=")
+            .unwrap()
+            .strip_suffix('\n')
+            .unwrap();
+        assert!(ns.parse::<u64>().unwrap() > 0);
+        let scalar = Command::new(&exe)
+            .env("INGOT_KERNEL_WORKERS", "invalid")
+            .args(["--scalar", "--lines"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        expect_filter(scalar, 0, format!("{lines}\n").as_bytes(), "");
+
+        for args in [
+            &["--chunk"][..],
+            &["--mode", "unknown"],
+            &["--chunk", "0"],
+            &["--chunk", "9223372036854775808"],
+            &["--workers", "65"],
+            &["--workers", "-1"],
+            &["not-found", "-"],
+        ] {
+            let run = Command::new(&exe).args(args).output().unwrap();
+            expect_filter(run, 4, b"", usage);
+        }
+        let missing = Command::new(&exe)
+            .current_dir(&dir)
+            .args(["--timing", "missing"])
+            .output()
+            .unwrap();
+        expect_filter(missing, 6, b"", "iwc: missing: file not found\n");
+        check_filter_stream_errors("iwc", &exe, &[], &dir, &file);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 // Model the initial cloud and all interactions without the CLI's scratch buffer.
 fn nbody_reference(count: usize, steps: usize) -> Vec<[f64; 5]> {
     let mut seed = 1u64;

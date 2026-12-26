@@ -29,8 +29,9 @@ The example below shows the language design. It still needs `std.simd` and
 [the streaming join](examples/ijoin/main.ingot),
 [the log follower](examples/ifollow/main.ingot),
 [the JSON Lines validator](examples/jsonlcheck/main.ingot),
-[the Mandelbrot renderer](examples/mandel/main.ingot) and
-[the N-body simulator](examples/nbody/main.ingot).
+[the Mandelbrot renderer](examples/mandel/main.ingot),
+[the N-body simulator](examples/nbody/main.ingot) and
+[the streaming word counter](examples/iwc/main.ingot).
 
 ```ingot
 import std.Env;
@@ -522,6 +523,22 @@ target/release/ingot test packages/nbody
 target/release/ingot test --opt packages/nbody
 target/release/ingot test examples/nbody
 target/release/ingot test --opt examples/nbody
+```
+
+The [`iwc` CLI](examples/iwc/main.ingot) counts lines, words and bytes
+from stdin or one file. It uses `std.par.map_reduce` by default.
+See the [CLI contract](packages/iwc/README.md#command-line-use) and
+[benchmark](packages/iwc/README.md#benchmark) for the scalar and explicit
+partition alternatives.
+
+```sh
+target/release/ingot build examples/iwc -o target/iwc
+printf 'one two\nthree' | target/iwc
+target/iwc --workers 4 --timing README.md
+target/release/ingot test packages/iwc
+target/release/ingot test --opt packages/iwc
+target/release/ingot test examples/iwc
+target/release/ingot test --opt examples/iwc
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

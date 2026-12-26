@@ -1,0 +1,385 @@
+import iwc.CountErr;
+import iwc.Summary;
+import iwc.chunked;
+import iwc.partitioned;
+import iwc.scan;
+import std.Env;
+import std.fs.OpenErr;
+import std.io.Reader;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.mem.Arena;
+import std.mem.eq;
+import std.par.set_kernel_workers;
+import std.text.parse_i64;
+import std.time.Duration;
+import std.time.Instant;
+
+copy enum Mode {
+    scalar,
+    partitioned,
+    chunked,
+}
+
+copy struct Options {
+    mode: Mode,
+    chunk: i64,
+    workers: ?i64,
+    timing: bool,
+    lines: bool,
+    words: bool,
+    bytes: bool,
+    path: []u8,
+}
+
+fn mode(name: []u8) -> ?Mode {
+    if eq(name, "scalar") {
+        return .some(.scalar);
+    }
+    if eq(name, "partitioned") {
+        return .some(.partitioned);
+    }
+    if eq(name, "chunked") {
+        return .some(.chunked);
+    }
+    return .none;
+}
+
+fn options(args: [][]u8) -> ?Options from args {
+    var opts = Options.{
+        mode: .chunked,
+        chunk: 65536,
+        workers: .none,
+        timing: false,
+        lines: false,
+        words: false,
+        bytes: false,
+        path: "-",
+    };
+    var i: i64 = 1;
+    while i < args.len {
+        let flag = args[i];
+        if flag.len <= 1 || flag[0] != '-' {
+            break;
+        }
+        i += 1;
+        if eq(flag, "--") {
+            break;
+        }
+        if eq(flag, "--timing") {
+            opts.timing = true;
+        } else if eq(flag, "--lines") {
+            opts.lines = true;
+        } else if eq(flag, "--words") {
+            opts.words = true;
+        } else if eq(flag, "--bytes") {
+            opts.bytes = true;
+        } else if eq(flag, "--mode") && i < args.len {
+            opts.mode = mode(args[i]) orelse { return .none; };
+            i += 1;
+        } else if (eq(flag, "--chunk") || eq(flag, "--workers"))
+            && i < args.len {
+            let value = args[i];
+            i += 1;
+            if value.len == 0 || value[0] == '+' || value[0] == '-' {
+                return .none;
+            }
+            let n = parse_i64(value) catch _ => { return .none; };
+            if n == 0 {
+                return .none;
+            }
+            if eq(flag, "--chunk") {
+                opts.chunk = n;
+            } else if n <= 64 {
+                opts.workers = .some(n);
+            } else {
+                return .none;
+            }
+        } else if flag[1] == '-' {
+            opts.mode = mode(flag[2..]) orelse { return .none; };
+        } else {
+            return .none;
+        }
+    }
+    if args.len - i > 1 {
+        return .none;
+    }
+    if i < args.len {
+        opts.path = args[i];
+    }
+    if !opts.lines && !opts.words && !opts.bytes {
+        opts.lines = true;
+        opts.words = true;
+        opts.bytes = true;
+    }
+    return .some(opts);
+}
+
+fn usage(env: &Env) -> u8 {
+    env.stderr.write_all(
+        "usage: iwc [--mode scalar|partitioned|chunked] [--chunk BYTES] [--workers N] [--timing] [--lines] [--words] [--bytes] [--] [FILE|-]\n",
+    ) catch _ => {};
+    return 4;
+}
+
+fn open_error(e: OpenErr) -> []u8 from static {
+    match e {
+        .not_found => { return "file not found"; }
+        .denied => { return "permission denied"; }
+        .invalid_path => { return "invalid path"; }
+        .too_long => { return "path too long"; }
+        .failed => { return "failed to open"; }
+    }
+}
+
+fn file_error(env: &Env, path: []u8, message: []u8) -> u8 {
+    @format(env.stderr, "iwc: {}: {}\n", path, message) catch _ => {};
+    return 6;
+}
+
+fn allocation_failed(env: &Env) -> u8 {
+    env.stderr.write_all("iwc: allocation failed\n") catch _ => {};
+    return 3;
+}
+
+fn merge_window(
+    total: &mut Summary,
+    data: []u8,
+    opts: Options,
+    slots: []mut Summary,
+) -> void ! CountErr {
+    match opts.mode {
+        .scalar => { try total.merge(scan(data)); }
+        .chunked => { try total.merge(try chunked(data, opts.chunk)); }
+        .partitioned => {
+            // Each batch needs at most one slot per chunk. Saturating
+            // the product still covers a full window for very wide chunks.
+            for batch in data.chunks(opts.chunk *| slots.len) {
+                try total.merge(try partitioned(batch, opts.chunk, slots));
+            }
+        }
+    }
+}
+
+const window: i64 = 4 * 1024 * 1024;
+
+fn count(env: &Env, input: &Reader, opts: Options) -> (Summary, Duration) ! u8 {
+    let max_slots: i64 = if opts.mode == .partitioned { 1024 } else { 0 };
+    let arena = Arena.init(
+        env.vm,
+        window + max_slots * @sizeof(Summary),
+    ) catch _ => { fail allocation_failed(env); };
+    defer { arena.deinit(); }
+    let zero: u8 = 0;
+    let buf = arena.alloc_slice(window, zero) catch _ => {
+        fail allocation_failed(env);
+    };
+    var total: Summary = @zero;
+    let slots = arena.alloc_slice(max_slots, total) catch _ => {
+        fail allocation_failed(env);
+    };
+    var elapsed = Duration.zero();
+    loop {
+        // A short read is not EOF. Coalesce before distributing work.
+        var used: i64 = 0;
+        while used < buf.len {
+            let n = input.read(buf[used..]) catch _ => {
+                if eq(opts.path, "-") {
+                    env.stderr.write_all(
+                        "iwc: failed to read stdin\n",
+                    ) catch _ => {};
+                    fail 6;
+                }
+                fail file_error(env, opts.path, "failed to read");
+            };
+            if n == 0 {
+                break;
+            }
+            used += n;
+        }
+        if used == 0 {
+            break;
+        }
+        let start: ?Instant = if opts.timing {
+            .some(env.clock.monotonic())
+        } else {
+            .none
+        };
+        merge_window(&mut total, buf.shared()[..used], opts, slots) catch e => {
+            match e {
+                .overflow => {
+                    env.stderr.write_all("iwc: count overflow\n") catch _ => {};
+                    fail 2;
+                }
+                else => { @panic("invalid counting configuration"); }
+            }
+        };
+        if let .some(begin) = start {
+            elapsed = elapsed.saturating_add(
+                env.clock.monotonic().duration_since(begin),
+            );
+        }
+        if used < buf.len {
+            break;
+        }
+    }
+    return (total, elapsed);
+}
+
+fn collect(env: &Env, opts: Options) -> (Summary, Duration) ! u8 {
+    if eq(opts.path, "-") {
+        return try count(env, env.stdin, opts);
+    }
+    let file = env.fs.open(opts.path) catch e => {
+        fail file_error(env, opts.path, open_error(e));
+    };
+    let result = count(env, file.reader(), opts) catch code => {
+        file.close() catch _ => {
+            _ = file_error(env, opts.path, "failed to close");
+        };
+        fail code;
+    };
+    file.close() catch _ => {
+        fail file_error(env, opts.path, "failed to close");
+    };
+    return result;
+}
+
+fn emit(out: &Writer, opts: Options, total: Summary) -> void ! WriteErr {
+    if opts.lines {
+        try @format(out, "{}", total.lines);
+    }
+    if opts.words {
+        if opts.lines {
+            try out.write_all(" ");
+        }
+        try @format(out, "{}", total.words);
+    }
+    if opts.bytes {
+        if opts.lines || opts.words {
+            try out.write_all(" ");
+        }
+        try @format(out, "{}", total.bytes);
+    }
+    try out.write_all("\n");
+}
+
+pub fn main(env: &Env) -> u8 {
+    let opts = options(env.args) orelse { return usage(env); };
+    if let .some(n) = opts.workers {
+        if opts.mode != .scalar && !set_kernel_workers(n) {
+            return usage(env);
+        }
+    }
+    let (total, elapsed) = collect(env, opts) catch code => { return code; };
+    emit(env.stdout, opts, total) catch _ => {
+        env.stderr.write_all("iwc: failed to write stdout\n") catch _ => {};
+        return 5;
+    };
+    if opts.timing {
+        @format(env.stderr, "count_ns={}\n", elapsed.as_nanos()) catch _ => {};
+    }
+    return 0;
+}
+
+test "defaults, overrides, field selection and option terminator" {
+    let args = [14][]u8.{
+        "iwc",
+        "--partitioned",
+        "--mode",
+        "scalar",
+        "--bytes",
+        "--lines",
+        "--chunk",
+        "0005",
+        "--workers",
+        "64",
+        "--timing",
+        "--bytes",
+        "--",
+        "--chunked",
+    };
+    let defaults = options(&args[..1]) orelse @panic("defaults");
+    @assert(defaults.mode == .chunked && defaults.chunk == 65536);
+    @assert(defaults.lines && defaults.words && defaults.bytes);
+    @assert(!defaults.timing && eq(defaults.path, "-"));
+    let part = options(&args[..2]) orelse @panic("alias");
+    @assert(part.mode == .partitioned);
+    let opts = options(&args[..]) orelse @panic("overrides");
+    @assert(opts.mode == .scalar && opts.chunk == 5);
+    @assert(opts.lines && !opts.words && opts.bytes);
+    @assert((opts.workers orelse 0) == 64 && opts.timing);
+    @assert(eq(opts.path, "--chunked"));
+}
+
+test "invalid sizes, modes and extra operands" {
+    for pair in [9]([]u8, []u8).{
+        ("--mode", "par"),
+        ("--chunk", "0"),
+        ("--chunk", "+1"),
+        ("--chunk", "-1"),
+        ("--chunk", "9223372036854775808"),
+        ("--workers", "0"),
+        ("--workers", "65"),
+        ("--workers", "2x"),
+        ("-x", "-"),
+    } {
+        let args = [3][]u8.{ "iwc", pair.0, pair.1 };
+        for n in 2..4 {
+            if let .some(_) = options(&args[..n]) {
+                @panic("invalid option accepted");
+            }
+        }
+    }
+    let extra = [3][]u8.{ "iwc", "-", "--words" };
+    if let .some(_) = options(&extra[..]) {
+        @panic("more than one input");
+    }
+}
+
+test "all modes merge word fragments across batches and windows" {
+    let args = [1][]u8.{ "iwc" };
+    var opts = options(&args[..]) orelse @panic("defaults");
+    var slots: [2]Summary = @zero;
+    let data: []u8 = "a\0b\n \xffxxx\tq\x0c\rzz\n";
+    for selected in [3]Mode.{ .scalar, .partitioned, .chunked } {
+        opts.mode = selected;
+        for n in [3]i64.{ 1, 3, 9223372036854775807 } {
+            opts.chunk = n;
+            var total: Summary = @zero;
+            for part in data.chunks(7) {
+                try merge_window(&mut total, part, opts, &mut slots[..]);
+            }
+            @assert(total.lines == 2 && total.words == 4 && total.bytes == 16);
+        }
+    }
+}
+
+test "selected fields appear once in canonical order" {
+    let args = [4][]u8.{ "iwc", "--bytes", "--lines", "--lines" };
+    let opts = options(&args[..]) orelse @panic("flags");
+    let fs = @test_env().env.fs;
+    let out = try fs.create("counts");
+    {
+        errdefer {
+            out.close() catch _ => {};
+        }
+        try emit(out.writer(), opts, scan("one two\n"));
+    }
+    try out.close();
+    let file = try fs.open("counts");
+    defer {
+        file.close() catch _ => { @panic("close"); };
+    }
+    let want: []u8 = "1 8\n";
+    var buf: [8]u8 = @zero;
+    var used: i64 = 0;
+    while used < buf.len {
+        let n = try file.read(&mut buf[used..]);
+        if n == 0 {
+            break;
+        }
+        used += n;
+    }
+    @assert(eq(&buf[..used], want));
+}

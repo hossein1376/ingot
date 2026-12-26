@@ -920,6 +920,15 @@ to restore the exact midpoint tree. The [Rocq model](proofs/core/kernel-pool.md#
 checks that schedule without assuming associativity. The [native test](conformance/concurrency/map_reduce_workers.ingot)
 covers odd splits, short tails, worker reuse and floating-point cancellation.
 
+## `iwc` phase 4. Streaming CLI and scaling
+
+The [CLI](examples/iwc/main.ingot) reads stdin or one file in 4 MiB
+windows and defaults to `map_reduce`. The [benchmark](packages/iwc/README.md#benchmark)
+checks every mode against independent byte counts. On 256 MiB of
+text the default reduction counted 3.86× faster than scalar with four
+workers and 7.05× faster with twelve. End-to-end speedups were 2.66×
+and 3.48×. On 1 MiB four workers counted faster than twelve.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

@@ -1546,8 +1546,8 @@ fn check_package_tests(sources: &[(&str, i64)]) {
 }
 
 #[test]
-fn iwc_runs_its_counting_tests_in_both_pipelines() {
-    check_package_tests(&[("packages/iwc", 6)]);
+fn iwc_runs_its_counting_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/iwc", 6), ("examples/iwc", 4)]);
 }
 
 #[test]
@@ -2214,6 +2214,11 @@ unsafe fn scripted_mmap(
 #[test]
 fn mandel_reports_a_failed_pixel_reservation_before_writing_a_header() {
     check_frame_reservation_failure("mandel", &[]);
+}
+
+#[test]
+fn iwc_reports_a_failed_window_reservation_before_counting() {
+    check_frame_reservation_failure("iwc", &["--timing"]);
 }
 
 #[test]
@@ -3074,6 +3079,31 @@ unsafe fn scripted_close(fd: i32) -> i32 {
 }
 "#,
     )
+}
+
+#[test]
+fn iwc_withholds_counts_and_timing_on_late_input_errors() {
+    let (std, dir) = scripted_input_failures();
+    // Arm an error after the first complete window has been counted.
+    write(&dir, "read", &"@".repeat(4 << 20));
+    write(&dir, "close", "count me\n");
+    for opt in BOTH {
+        let cmd = scripted_example("iwc", &std, &dir, opt);
+        for name in ["read", "close"] {
+            let run = Command::new(cmd.get_program())
+                .current_dir(&dir)
+                .args(["--timing", name])
+                .output()
+                .unwrap();
+            assert_eq!(run.status.code(), Some(6), "{run:?}");
+            assert!(run.stdout.is_empty(), "{run:?}");
+            assert_eq!(
+                run.stderr,
+                format!("iwc: {name}: failed to {name}\n").as_bytes()
+            );
+        }
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
 #[test]

@@ -244,6 +244,14 @@ fn map_reduce_checks_both_callbacks_at_each_call_site() {
 }
 
 #[test]
+fn iwc_both_parallel_paths_share_the_pool() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/iwc");
+    let ir = ir_at(&source);
+    assert!(function_of(&ir, "chunked").contains("std.sys.rt.pool_map_reduce"));
+    assert!(function_of(&ir, "partitioned").contains(".par_for_pool\"("));
+}
+
+#[test]
 fn nbody_step_uses_ordinary_pool_chunks() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/nbody");
     let ir = ir_at(&source);
