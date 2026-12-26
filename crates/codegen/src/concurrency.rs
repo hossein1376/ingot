@@ -580,18 +580,25 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let (scope_v, _) = self.value(scope)?;
         let scope_ty = self.scope_pointee(scope)?;
         let state = self.scope_state_at(&scope_v, scope_ty)?;
-        let launch = if self
+        let decision = self
             .cg
             .pool
             .spawns
             .get(&self.body.symbol)
-            .is_some_and(|sites| sites.contains(&self.block_index))
-        {
-            self.emit("; spawn: pool-eligible");
+            .and_then(|sites| sites.get(&self.block_index))
+            .copied();
+        if let Some(d) = decision {
+            self.emit(format!(
+                "; spawn: {} reason={} polls_cancellation={}",
+                d.route(),
+                d.reason.name(),
+                d.polls_cancellation
+            ));
+        }
+        let launch = if decision.is_some_and(|d| d.pool_eligible()) {
             self.cg.runtime_helper("task_spawn_pool")?;
             "task_spawn_pool"
         } else {
-            self.emit("; spawn: cooperative");
             "task_spawn"
         };
         let task_ref = self

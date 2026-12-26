@@ -557,7 +557,7 @@ The initial subset admits direct, nongeneric user functions with
 numeric data, small aggregates, slices and borrows. Unknown operations
 or types, unsafe blocks and calls into `std` stay on the caller.
 
-The [classifier](../../crates/codegen/src/concurrency/worker.rs) limits
+The [classifier](../../crates/cfg/src/worker.rs) limits
 aggregate expansion to 32 components and estimates stack cost across
 the call tree. Its 128 KiB budget includes 16 KiB for the wrapper and
 runtime. It charges for frames, local components and CFG operations,
@@ -590,7 +590,7 @@ and a user-defined `Split`.
 ### Worker eligibility for `spawn`
 
 After the ordinary scope, `Send`, `Sync` and borrow checks, the
-[classifier](../../crates/codegen/src/concurrency/worker.rs) considers
+[shared classifier](../../crates/cfg/src/worker.rs) considers
 direct calls from safe nongeneric bodies. The callee must be a safe,
 nongeneric user function with up to 16 parameters. It may receive
 numbers, booleans or slices of those scalars and return a scalar
@@ -610,6 +610,13 @@ with the same thunk and result layout as `task_spawn`. The runtime
 [selects the route](../std/sched.md#spawn-workers) before posting.
 A helper receives a complete argument record. It never evaluates
 arguments or calls the parent.
+
+[`ingot cost`](tools.md#spawn-cost-details) reports the static decision,
+including a reason for keeping a spawn cooperative. The analysis
+distinguishes a direct or transitive call to `std.task.canceled` from
+operations that can yield or park. A user function with that name has
+no special meaning. Polling still runs cooperatively until the runtime
+can supply cancellation state to CPU workers.
 
 ## 8. The runtime boundary
 

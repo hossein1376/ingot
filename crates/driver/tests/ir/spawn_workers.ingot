@@ -56,6 +56,50 @@ fn foreign() -> i32 {
     unsafe("getpid takes no arguments") { return getpid(); }
 }
 
+fn poll() -> bool {
+    return task.canceled();
+}
+
+fn polls_helper() -> bool {
+    return poll();
+}
+
+fn yields_and_polls() -> bool {
+    pause();
+    return poll();
+}
+
+fn polling() {
+    scope s {
+        let a = spawn task.canceled() in s;
+        let b = spawn poll() in s;
+        let c = spawn polls_helper() in s;
+        let d = spawn yields_and_polls() in s;
+        @assert(!a.join());
+        @assert(!b.join());
+        @assert(!c.join());
+        @assert(!d.join());
+    }
+}
+
+// Small frames still exceed the cumulative budget when calls are
+// repeated on each level. The estimate must charge each call site.
+fn level1(x: i64) -> i64 {
+    return twice(twice(twice(twice(x))));
+}
+
+fn level2(x: i64) -> i64 {
+    return level1(level1(level1(level1(x))));
+}
+
+fn level3(x: i64) -> i64 {
+    return level2(level2(level2(level2(x))));
+}
+
+fn pair() -> (i64, i64) {
+    return (2, 3);
+}
+
 fn fallback(f: fn(i64) -> i64) {
     scope s {
         let rec = spawn recursive(2) in s;
@@ -64,6 +108,10 @@ fn fallback(f: fn(i64) -> i64) {
         let gen = spawn generic.[i64](4) in s;
         let pid = spawn foreign() in s;
         spawn calls_pause() in s;
+        let deep = spawn level3(0) in s;
+        let tuple = spawn pair() in s;
+        @assert(deep.join() == 0);
+        @assert(tuple.join().0 == 2);
         @assert(rec.join() == 0);
         @assert(big.join() == 1);
         @assert(ptr.join() == 6);
@@ -78,4 +126,5 @@ pub fn main(env: &Env) {
     numeric(&src[..], &mut dst[..]);
     @assert(dst[0] == 3 && dst[1] == 8);
     fallback(twice);
+    polling();
 }

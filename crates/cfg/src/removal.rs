@@ -73,6 +73,8 @@ pub struct CostItem {
     pub bytes: Option<u64>,
     /// `alloc`: the static type of the callee's one `Allocator` argument.
     pub allocator: Option<String>,
+    /// The static worker route of a task spawn, before runtime admission.
+    pub spawn: Option<crate::worker::SpawnEligibility>,
 }
 
 /// The result of phase 10 for a package.
@@ -307,6 +309,7 @@ impl Engine<'_> {
                     through: None,
                     bytes: None,
                     allocator: None,
+                    spawn: None,
                 });
             }
             analysis.diagnostics.extend(step.diagnostics);

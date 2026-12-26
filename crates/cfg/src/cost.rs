@@ -18,8 +18,14 @@ use std::collections::BTreeMap;
 /// The large-value threshold in §31: a copy is reported when it is larger than 64 bytes.
 const COPY_THRESHOLD: u64 = 64;
 
-pub fn cost_items(decls: &mut Declarations, sema: &Sema, cfgs: &Cfgs) -> Vec<CostItem> {
+pub fn cost_items(
+    decls: &mut Declarations,
+    sema: &Sema,
+    cfgs: &Cfgs,
+    checked: &[usize],
+) -> Vec<CostItem> {
     let mut items = Vec::new();
+    let workers = crate::worker::WorkerBodies::new(sema, checked, cfgs.iter().map(|(_, cfg)| cfg));
     for (id, cfg) in cfgs.iter() {
         let mut sizes = BTreeMap::new();
         let defs = temp_defs(cfg);
@@ -44,8 +50,18 @@ pub fn cost_items(decls: &mut Declarations, sema: &Sema, cfgs: &Cfgs) -> Vec<Cos
                         }
                     }
                 }
-                Terminator::Spawn { args, .. } => {
-                    items.push(item(id, cfg, CostKind::TaskSpawn, block.term_span));
+                Terminator::Spawn { target, args, .. } => {
+                    let mut row = item(id, cfg, CostKind::TaskSpawn, block.term_span);
+                    let owner = cfg.key.owner;
+                    let generic = !decls.generics_of(owner).is_empty()
+                        || sema
+                            .def(owner)
+                            .parent
+                            .is_some_and(|p| !decls.generics_of(p).is_empty());
+                    let unsafe_ = cfg.key.body == BodyKey::Item
+                        && decls.fn_sig(owner).is_some_and(|sig| sig.mods.unsafe_);
+                    row.spawn = Some(workers.spawn(decls, target, generic, unsafe_).0);
+                    items.push(row);
                     for arg in args {
                         if let Some(ty) = operand_type(decls, cfg, arg) {
                             add_copy(decls, id, cfg, ty, block.term_span, &mut sizes, &mut items);
@@ -83,6 +99,7 @@ fn item(id: CfgId, cfg: &Cfg, kind: CostKind, span: Span) -> CostItem {
         through: None,
         bytes: None,
         allocator: None,
+        spawn: None,
     }
 }
 
@@ -252,8 +269,9 @@ fn parks_on_lock(q: &str) -> bool {
     )
 }
 
-fn is_park_entry(decls: &Declarations, sema: &Sema, def: DefId) -> bool {
-    park_path(&source_path(decls, sema, def))
+pub(crate) fn park_call(decls: &Declarations, sema: &Sema, def: DefId) -> bool {
+    let path = source_path(decls, sema, def);
+    park_path(&path) || parks_on_lock(&path)
 }
 
 fn park_path(q: &str) -> bool {
@@ -367,8 +385,7 @@ fn term_park(
         }
         Terminator::Call { target, .. } => {
             if let CallTarget::Fn { fn_ref, .. } = target
-                && (is_park_entry(decls, sema, fn_ref.def)
-                    || parks_on_lock(&source_path(decls, sema, fn_ref.def)))
+                && park_call(decls, sema, fn_ref.def)
             {
                 return true;
             }

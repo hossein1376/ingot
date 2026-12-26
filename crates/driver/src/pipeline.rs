@@ -442,7 +442,8 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
         cost.extend(ingot_cfg::cost::cost_items(
             &mut bodies.declarations,
             &output.sema,
-            &cfgs,
+            &removed_cfgs,
+            &checked_feed,
         ));
         cost.sort_by(|a, b| {
             (a.fn_name.clone(), a.file, a.span.start, a.span.end, a.kind).cmp(&(

@@ -280,13 +280,37 @@ inside the package, with `"pub(pkg)"` in `modifiers`:
 | `copy` | `bytes` |
 | `not_inlined` | `callee`, `reason` |
 | `loop` | `vectorized`, `bits` when vectorized, `reason` when not |
-| `task_spawn`, `lock`, `park_point` | none |
+| `task_spawn` | [`route`, `reason` and `polls_cancellation`](#spawn-cost-details) |
+| `lock`, `park_point` | none |
 | `frame` | `bytes` |
 
 The first three rows and the concurrency row are the same in both build pipelines.
 `not_inlined`, `loop` and `frame` come from the optimizing pipeline and are absent with
 `--fast` (§31). Until B7, `ingot cost` reports the check, `alloc`, `indirect_call`,
 `copy`, `task_spawn`, `lock` and `park_point` rows only.
+
+#### Spawn cost details
+
+`ingot cost --fn ipack.pipeline.transform examples/ipack` reports both
+block transforms. Add `--json` for the three fields on each existing
+`task_spawn` row. The decision applies to the call site. It uses the
+same [eligibility checks](pipeline.md#worker-eligibility-for-spawn)
+as native lowering.
+
+* `route` is `pool-eligible` or `cooperative`. A pool-eligible call can
+  still run locally because of configuration, seeded scheduling, a
+  small stack, unavailable workers or a full queue.
+* `reason` explains the decision. `compute` identifies eligible numeric
+  work. `polling` identifies an otherwise eligible body that reads
+  `std.task.canceled()`. `yield_or_park` indicates a scheduling operation.
+  `indirect`, `generic`, `recursion`, `unsafe_or_foreign` and `unavailable`
+  identify calls the compiler cannot admit. `abi` describes the spawn
+  signature, `unsupported_data` a type in the body, `budget` the stack
+  estimate and `unsupported` any other operation outside the subset.
+* `polls_cancellation` is true when the analysis finds a cancellation
+  poll directly or through the helpers it follows. An opaque call
+  remains ineligible even if the analysis found no poll. A function
+  can both poll and yield. In that case the yield takes precedence.
 
 ### `ingot audit [PATH]`
 

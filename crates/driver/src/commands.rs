@@ -355,6 +355,16 @@ pub fn cost(path: &Path, function: Option<&str>, overlays: &Overlays) -> Output 
             line.push_str(",\"allocator\":");
             json_string(&mut line, allocator);
         }
+        if let Some(decision) = item.spawn {
+            line.push_str(",\"route\":");
+            json_string(&mut line, decision.route());
+            line.push_str(",\"reason\":");
+            json_string(&mut line, decision.reason.name());
+            line.push_str(&format!(
+                ",\"polls_cancellation\":{}",
+                decision.polls_cancellation
+            ));
+        }
         line.push('}');
         lines.push(line);
         let pos = analysis
@@ -364,14 +374,23 @@ pub fn cost(path: &Path, function: Option<&str>, overlays: &Overlays) -> Output 
             .map(|source| source.position(item.span.start));
         match pos {
             Some(pos) => human.push_str(&format!(
-                "{} {}:{}:{}\n",
+                "{} {}:{}:{}",
                 item.kind.name(),
                 file,
                 pos.line,
                 pos.col
             )),
-            None => human.push_str(&format!("{} {}\n", item.kind.name(), item.fn_name)),
+            None => human.push_str(&format!("{} {}", item.kind.name(), item.fn_name)),
         }
+        if let Some(decision) = item.spawn {
+            human.push_str(&format!(
+                " route={} reason={} polls_cancellation={}",
+                decision.route(),
+                decision.reason.name(),
+                decision.polls_cancellation
+            ));
+        }
+        human.push('\n');
     }
     let mut not_implemented = analysis.not_implemented.clone();
     not_implemented.sort();

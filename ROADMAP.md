@@ -1095,6 +1095,14 @@ givens, no solution, a unique solution and multiple solutions. An
 checked 160 records, including eight generated puzzles selected for
 their higher search cost. Both builds agreed on all 81,526 visits.
 
+## `isudoku` phase 2. Explain worker eligibility
+
+[`ingot cost`](docs/impl/tools.md#spawn-cost-details) reports a route,
+reason and cancellation polling flag per spawn site. The compiler
+recognizes polling through a helper and distinguishes it from a
+scheduling operation in either call order. This phase preserves the
+existing execution routes.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

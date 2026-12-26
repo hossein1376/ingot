@@ -440,6 +440,90 @@ fn cost_prints_diagnostics_and_filters_to_one_file() {
     );
 }
 
+#[test]
+fn cost_explains_spawn_routes_in_a_library_without_a_main() {
+    use ingot_diag::json::{self, Json};
+
+    // A local name matching the std item must remain an ordinary call.
+    // Polling before or after a yield cannot override the blocking effect.
+    let dir = package(
+        "spawn-cost",
+        "name = \"demo\"\n",
+        r#"import std.task;
+fn canceled() -> bool { return false; }
+fn poll() -> bool { return task.canceled(); }
+fn nested() -> bool { return poll(); }
+fn pauses() -> bool { task.yield(); return poll(); }
+fn both() -> bool { let value = poll(); task.yield(); return value; }
+
+pub fn probes() {
+    scope s {
+        let a = spawn canceled() in s;
+        let b = spawn poll() in s;
+        let c = spawn nested() in s;
+        let d = spawn pauses() in s;
+        let e = spawn both() in s;
+        _ = a.join();
+        _ = b.join();
+        _ = c.join();
+        _ = d.join();
+        _ = e.join();
+    }
+}
+"#,
+    );
+    let out = ingot(&["cost", "--json", "--fn", "demo.probes"], &dir);
+    assert!(out.status.success(), "{out:?}");
+    let rows: Vec<_> = stdout(&out)
+        .lines()
+        .map(|s| json::parse(s).unwrap())
+        .filter(|r| r.get("kind").and_then(Json::as_str) == Some("task_spawn"))
+        .collect();
+    let expected = [
+        ("pool-eligible", "compute", false),
+        ("cooperative", "polling", true),
+        ("cooperative", "polling", true),
+        ("cooperative", "yield_or_park", true),
+        ("cooperative", "yield_or_park", true),
+    ];
+    let plain = ingot(&["cost", "--fn", "demo.probes"], &dir);
+    assert!(plain.status.success(), "{plain:?}");
+    let human = stdout(&plain);
+    let lines: Vec<_> = human
+        .lines()
+        .filter(|line| line.contains("task_spawn"))
+        .collect();
+    assert_eq!(rows.len(), expected.len(), "{rows:?}");
+    assert_eq!(lines.len(), expected.len(), "{human}");
+    for ((item, line), (route, reason, polls)) in rows.iter().zip(lines).zip(expected) {
+        assert_eq!(item.get("fn").and_then(Json::as_str), Some("demo.probes"));
+        assert_eq!(
+            item.get("route").and_then(Json::as_str),
+            Some(route),
+            "{item:?}"
+        );
+        assert_eq!(
+            item.get("reason").and_then(Json::as_str),
+            Some(reason),
+            "{item:?}"
+        );
+        assert_eq!(
+            item.get("polls_cancellation").and_then(Json::as_bool),
+            Some(polls),
+            "{item:?}"
+        );
+        assert!(
+            line.contains(&format!("route={route}"))
+                && line.contains(&format!("reason={reason}"))
+                && line.contains(&format!("polls_cancellation={polls}")),
+            "{line}"
+        );
+    }
+    let filtered = ingot(&["cost", "--json", "--fn", "demo.poll"], &dir);
+    assert!(filtered.status.success() && !stdout(&filtered).contains("task_spawn"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn build_native(source: &Path, exe: &Path, fast: bool) {
     let mut build = Command::new(env!("CARGO_BIN_EXE_ingot"));
     build.arg("build");

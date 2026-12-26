@@ -146,8 +146,39 @@ fn only_small_transitively_nonparking_direct_spawns_reach_the_service() {
     assert_eq!(numeric.matches(".task_spawn_pool\"(").count(), 2);
     assert!(function_of(&ir, "twice").contains(".pool_trap\"("));
     let fallback = function_of(&ir, "fallback");
-    assert_eq!(fallback.matches("; spawn: cooperative").count(), 6);
+    let reasons = [
+        "recursion",
+        "unsupported_data",
+        "indirect",
+        "generic",
+        "unsafe_or_foreign",
+        "yield_or_park",
+        "budget",
+        "abi",
+    ];
+    assert_eq!(
+        fallback.matches("; spawn: cooperative").count(),
+        reasons.len()
+    );
+    for reason in reasons {
+        assert!(
+            fallback.contains(&format!(
+                "; spawn: cooperative reason={reason} polls_cancellation=false"
+            )),
+            "{reason}"
+        );
+    }
     assert!(!fallback.contains(".task_spawn_pool\"("));
+
+    let polling = function_of(&ir, "polling");
+    assert_eq!(
+        polling
+            .matches("; spawn: cooperative reason=polling polls_cancellation=true")
+            .count(),
+        3
+    );
+    assert!(polling.contains("; spawn: cooperative reason=yield_or_park polls_cancellation=true"));
+    assert!(!polling.contains(".task_spawn_pool\"("));
 
     // Scheduler-only binaries need no thread or queue startup.
     let driver = Path::new(env!("CARGO_MANIFEST_DIR"));
