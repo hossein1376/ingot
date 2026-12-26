@@ -1195,6 +1195,37 @@ fn leak(fs: &Fs, path: []u8) -> void ! OpenErr {
 }
 
 #[test]
+fn e1003_only_defers_join_for_a_void_result() {
+    expect(
+        "task_cleanup",
+        "\
+import std.mem.Box;
+import std.mem.Heap;
+
+fn unit() {}
+fn number() -> i64 { return 7; }
+fn owned(b: Box[i64, Heap]) -> Box[i64, Heap] { return b; }
+
+fn leak(b: Box[i64, Heap]) {
+    scope s {
+        let a = spawn unit() in s;
+        let n = spawn number() in s;
+        let h = spawn owned(b) in s;
+        a.wait();
+        n.wait();
+        h.wait();
+    }
+}
+",
+        &[
+            "E1003 `a` is not consumed `a` fix=`\n        defer { a.join(); }`",
+            "E1003 `n` is not consumed; consuming functions: join `n`",
+            "E1003 `h` is not consumed; consuming functions: join `h`",
+        ],
+    );
+}
+
+#[test]
 fn e1003_only_suggests_methods_whose_impl_bounds_hold() {
     expect(
         "bounded_consumer",

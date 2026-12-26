@@ -49,9 +49,10 @@ fn first_line(fs: &Fs, path: []u8, out: []mut u8) -> i64 ! IoErr {
 ```
 
 * A linear value that is still owned at the end of its scope, on any path, is an error.
-  When the type has exactly one consuming function that takes nothing else and cannot
-  fail, the fix inserts the `defer` that calls it. Otherwise the diagnostic lists the
-  candidates, because a fix that swallows a close error is not one to apply blindly.
+  When exactly one consuming method takes no other arguments and returns
+  infallible `void`, the fix inserts the `defer` that calls it. Otherwise
+  the diagnostic lists the candidates. For example, joining a task can
+  yield another linear value that requires its own cleanup.
 * A value consumed inside a `defer` block counts as consumed at scope exit. Until then it
   can be borrowed, but not moved. `errdefer` counts for the error exits only, so the
   usual pattern for "hand it to the caller on success, clean up on failure" checks.

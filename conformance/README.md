@@ -113,6 +113,9 @@ iterator and a similarly named user interface.
 [Native selection](concurrency/select_ready.ingot) checks direct,
 indirect and spawned waits, `else`, chosen errors, argument order and
 arms with borrowed and linear results.
+[Task completion](concurrency/task_wait.ingot) exercises repeated waits
+and multiple arms borrowing the same handle. [Linear handle checks](concurrency/task_wait_linear.ingot)
+reject losing an unjoined handle or waiting after joining.
 [Channel transfer](concurrency/channel_transfer.ingot) exchanges boxes in a
 canceled scope and drains a closed channel. [Bounds](concurrency/channel_bounds.ingot)
 and [ownership](concurrency/channel_ownership.ingot) cover element and allocator
@@ -167,7 +170,7 @@ subranges and reuses their parents after the last child access.
 overlapping swaps, a local escaping through one half and retained loans.
 
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **854 cases**.
+all **856 cases**.
 The determinism check runs `ingot check --json` three times on 811 entries,
 excluding standalone fix results.
 
@@ -255,7 +258,7 @@ expects `accept`.
 
 ## What is covered
 
-The 854 cases comprise 177 `accept`, 478 `reject`, 132 `run`, 6 `trap` and 61 `cost`.
+The 856 cases comprise 177 `accept`, 479 `reject`, 133 `run`, 6 `trap` and 61 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

@@ -967,6 +967,16 @@ With 256 clients the concurrent server delivered 2.42× the sequential
 throughput. A slow reader delayed a second client's probe for 108 ms
 in sequential mode and 0.14 ms in concurrent mode.
 
+## `ifetch` phase 1. Selectable task completion
+
+[`Task.wait()`](docs/std/sched.md#selecting-on-task-completion)
+borrows the handle while polling. A later join takes the result.
+The [checker](docs/impl/checker.md#61-returns) tracks input loans
+through preparation even when the selected output is owned. The
+[echo server](examples/iechod/main.ingot) now races its service
+task against a deadline and joins it on either path. It no longer
+needs a completion channel for the deadline.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

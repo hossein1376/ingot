@@ -2,6 +2,7 @@
 // only way to make a `Scope` and `spawn` the only way to make a `Task`: the compiler
 // builds both, so their fields are private and a program cannot construct either.
 
+import std.mem.Box;
 import std.mem.Heap;
 import std.sync.Atomic;
 import std.sync.Cell;
@@ -42,6 +43,12 @@ pub linear struct Task[R] {
 }
 
 impl[R] Task[R] {
+    /// Wait for completion without reading the result or consuming the
+    /// handle. Like join, this does not observe cancellation.
+    pub waitable fn wait(self: &Task[R]) -> void {
+        return Completion[R].{ handle: self };
+    }
+
     /// Waits for the task, moves its result out and recycles the task record. Does not
     /// observe cancellation (spec section 22).
     pub fn join(self: Task[R]) -> R from self {
@@ -53,6 +60,25 @@ impl[R] Task[R] {
         };
         rt.task_join(task);
         return value;
+    }
+}
+
+struct Completion[R] {
+    handle: &Task[R],
+}
+
+fn unit() {}
+
+impl[R] Wait for Completion[R] {
+    type Output = void;
+
+    fn poll(self: &mut Completion[R], cx: &mut WaitCx) -> ?void {
+        let task = self.handle.task;
+        if rt.task_complete(task) {
+            return .some(unit());
+        }
+        cx.completion = task.record as *u8;
+        return .none;
     }
 }
 
@@ -76,11 +102,16 @@ pub fn yield() {
 pub struct WaitCx {
     deadline: ?i64,
     channel: *u8,
+    completion: *u8,
 }
 
 impl WaitCx {
     pub(pkg) fn init() -> WaitCx {
-        return WaitCx.{ deadline: .none, channel: @wrap(u64, 0) as *u8 };
+        return WaitCx.{
+            deadline: .none,
+            channel: @wrap(u64, 0) as *u8,
+            completion: @wrap(u64, 0) as *u8,
+        };
     }
 
     pub fn canceled(self: &WaitCx) -> bool {
@@ -110,6 +141,12 @@ impl WaitCx {
         let channel = self.channel;
         self.channel = @wrap(u64, 0) as *u8;
         return channel;
+    }
+
+    pub(pkg) fn take_completion(self: &mut WaitCx) -> *u8 {
+        let completion = self.completion;
+        self.completion = @wrap(u64, 0) as *u8;
+        return completion;
     }
 }
 
@@ -281,5 +318,72 @@ test "yielding children finish exactly once across stack and record reuse" {
             }
         }
         @assert(count.load(.relaxed) == i * 64);
+    }
+}
+
+fn echo_box(gate: &Chan[bool, Heap], value: Box[i64, Heap]) -> Box[i64, Heap] {
+    _ = gate.recv() catch _ => { @panic("gate"); };
+    return value;
+}
+
+test "a losing task wait and repeated waits preserve a linear result for join" {
+    let heap = @test_env().env.heap;
+    let gate = try Chan[bool, Heap].init(heap, 1);
+    defer { gate.deinit(); }
+    let value = try Box[i64, Heap].init(heap, 123);
+    scope s {
+        let h = spawn echo_box(&gate, value) in s;
+        select {
+            _ = h.wait() => { @panic("gate closed"); }
+            else => {}
+        }
+        select {
+            _ = h.wait() => { @panic("gate closed"); }
+            timer = @test_env().env.clock.after_ms(0) => {
+                _ = timer catch _ => { @panic("timer canceled"); };
+            }
+        }
+        gate.send(true) catch _ => { @panic("gate"); };
+        h.wait();
+        h.wait();
+        @assert(h.join().into_inner() == 123);
+    }
+}
+
+test "task wait mixed with receive and timer retires all registrations" {
+    let env = @test_env().env;
+    let q = try Chan[i64, Heap].init(env.heap, 1);
+    defer { q.deinit(); }
+    // Let task records be reused while the same channel stays live.
+    for i in 1..33 {
+        scope s {
+            let h = spawn square(i) in s;
+            select {
+                _ = h.wait() => {}
+                _ = h.wait() => {}
+                message = q.recv() => {
+                    _ = message catch _ => { @panic("receive failed"); };
+                    @panic("unexpected receive");
+                }
+                timer = env.clock.after_ms(9999) => {
+                    _ = timer catch _ => { @panic("timer canceled"); };
+                    @panic("timer");
+                }
+            }
+            @assert(h.join() == i * i);
+        }
+        try q.send(i);
+        @assert(try q.recv() == i);
+    }
+}
+
+test "task wait requires completion even in a canceled scope" {
+    let seen = Atomic[i64].init(0);
+    scope s {
+        let h = spawn watch(&seen) in s;
+        s.cancel();
+        h.wait();
+        @assert(seen.load(.acquire) == 1);
+        h.join();
     }
 }

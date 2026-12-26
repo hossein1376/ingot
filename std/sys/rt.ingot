@@ -576,6 +576,9 @@ fn deadlock(waiting: i64) -> never {
                 .select_wait => {
                     let set = at.*.key as *WaitSet;
                     if set.*.arms.len == 1
+                        && set.*.arms[0].completion as u64 != 0 {
+                        write_bytes(": task wait\n");
+                    } else if set.*.arms.len == 1
                         && set.*.arms[0].channel as u64 != 0 {
                         write_bytes(": channel receive\n");
                     } else {
@@ -1383,12 +1386,16 @@ pub(pkg) fn wake_mutex(key: *u8) {
     wake(.unlocked, key);
 }
 
+pub(pkg) fn task_complete(task: TaskRef) -> bool {
+    unsafe("the borrowed or joining Task keeps its task record live until task_join") {
+        return task.record.*.state == task_finished;
+    }
+}
+
 /// Wait without consuming the handle or observing cancellation.
 pub fn task_wait(task: TaskRef) -> void {
-    unsafe("this handle keeps its task record live until task_join") {
-        while task.record.*.state != task_finished {
-            park(.joined, task.record as *u8);
-        }
+    while !task_complete(task) {
+        park(.joined, task.record as *u8);
     }
 }
 
@@ -1843,8 +1850,9 @@ copy struct SelectArm {
     poll: fn(*mut u8, &mut WaitCx, *mut u8) -> bool,
     result: *mut u8,
     index: i64,
-    // Address identity only. Never dereferenced. Null for non-receives.
+    // Address identities only, never dereferenced. Null when unused.
     channel: *u8,
+    completion: *u8,
 }
 
 struct WaitSet {
@@ -1854,9 +1862,14 @@ struct WaitSet {
 
 impl WaitSet {
     fn matches(self: &WaitSet, event: Event, key: *u8, now: i64) -> bool {
-        if event == .readable {
+        if event == .readable || event == .joined {
             for arm in self.arms {
-                if arm.channel == key {
+                let registered = if event == .readable {
+                    arm.channel
+                } else {
+                    arm.completion
+                };
+                if registered == key {
                     return true;
                 }
             }
@@ -1902,12 +1915,13 @@ fn run_select(arms: []mut SelectArm, has_else: bool) -> i64 {
                 return arm.index;
             }
             arms[n].channel = cx.take_channel();
+            arms[n].completion = cx.take_completion();
         }
         if has_else {
             return -1;
         }
         // No peer can run between a nonblocking poll and park on this
-        // worker. All channel keys have been refreshed this round. The
+        // worker. All arm keys have been refreshed this round. The
         // stack and its operation borrows stay live until removal.
         let set = WaitSet.{ arms: arms.shared(), deadline: cx.deadline_ns() };
         park(.select_wait, &set as *WaitSet as *u8);

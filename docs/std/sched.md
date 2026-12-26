@@ -144,6 +144,25 @@ rounds, ownership conservation and registration cleanup. It assumes one
 worker and nonblocking polls. It does not verify generated code or the
 stack switch.
 
+## Selecting on task completion
+
+`Task.wait()` borrows a linear handle. A poll observes the finished bit
+on the retained task record. A miss records its address as a completion
+key, separate from the channel key. A child finishing with a live handle
+wakes direct joiners and wait sets interested in that record. One
+[wait set](../../conformance/concurrency/task_wait.ingot) can mention
+the same handle more than once. Any wake removes the entire entry
+before the caller polls again, including the losing registrations.
+
+A wait reads no result, keeps the handle live and can be repeated.
+Cancellation can prompt another poll. Completion still requires the
+child to return. The caller joins even after canceling the child's
+scope. Only the join moves the result out and releases the retained
+record. Reuse is safe because all waiting operations borrow the handle
+and the worker delivers completion notifications synchronously.
+The [Rocq proof](../../proofs/core/scheduler.md#waiting-for-task-completion)
+checks registration cleanup and result transfer under these assumptions.
+
 ## TCP readiness
 
 A program reaching `std.sys.rt.park_io` uses `start_tasks` even when

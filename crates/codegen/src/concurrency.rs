@@ -411,6 +411,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let result_offset = self.cg.field_offset(arm, "result")?.0;
         let index_offset = self.cg.field_offset(arm, "index")?.0;
         let channel_offset = self.cg.field_offset(arm, "channel")?.0;
+        let completion_offset = self.cg.field_offset(arm, "completion")?.0;
         let count = ops.iter().filter(|a| a.op.is_some()).count();
         let arms = self.alloca(&format!("[{count} x {ll}]"), layout.align);
         let mut cases = String::new();
@@ -440,6 +441,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 (poll_offset, poll),
                 (result_offset, result),
                 (channel_offset, "null".to_string()),
+                (completion_offset, "null".to_string()),
             ] {
                 let dest = self.ptr_at(&arms, base + offset);
                 self.emit(format!("store ptr {v}, ptr {dest}"));

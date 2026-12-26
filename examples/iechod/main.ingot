@@ -6,11 +6,7 @@ import std.mem.Heap;
 import std.mem.eq;
 import std.net.Ipv4Addr;
 import std.net.TcpListener;
-import std.sync.Chan;
-import std.task;
-import std.task.Scope;
 import std.text.parse_i64;
-import std.time.Clock;
 import std.time.Duration;
 
 copy struct Options {
@@ -112,42 +108,39 @@ fn options(args: [][]u8) -> ?Options {
     return .some(opts);
 }
 
-type Stop = Chan[bool, Heap];
-
-// The server closes done on early exit. Only a real deadline should
-// turn a cancellation into successful shutdown.
-fn alarm(s: &Scope, clock: &Clock, ms: i64, done: &Stop) -> bool {
-    select {
-        ended = done.recv() => {
-            _ = ended catch _ => { return false; };
-            return false;
-        }
-        timer = clock.after_ms(ms) => {
-            _ = timer catch _ => { return false; };
-            s.cancel();
-            return true;
-        }
-    }
+// An exclusive borrow can go to one child. The caller keeps ownership
+// of the listener and closes it after the scope has ended.
+fn service(
+    listener: &mut TcpListener,
+    heap: Heap,
+    config: Config,
+) -> void ! ServeErr {
+    try serve(&listener.*, heap, config);
 }
 
-fn run(env: &Env, listener: &TcpListener, opts: Options) -> void ! ServeErr {
+fn run(
+    env: &Env,
+    listener: &mut TcpListener,
+    opts: Options,
+) -> void ! ServeErr {
     let ms = opts.duration_ms orelse {
-        try serve(listener, env.heap, opts.config);
+        try service(listener, env.heap, opts.config);
         return;
     };
-    let done = Stop.init(env.heap, 1) catch _ => { fail .alloc; };
-    defer { done.deinit(); }
     scope s {
-        let timer = spawn alarm(s, env.clock, ms, &done) in s;
-        // Prepare the timer before accepting even a ready backlog.
-        task.yield();
-        let error: ?ServeErr = match serve(listener, env.heap, opts.config) {
-            .ok(_) => .none,
-            .err(e) => .some(e),
-        };
-        done.close();
-        let expired = timer.join();
-        if let .some(e) = error {
+        let child = spawn service(listener, env.heap, opts.config) in s;
+        var expired = false;
+        select {
+            _ = child.wait() => {}
+            timer = env.clock.after_ms(ms) => {
+                expired = match timer {
+                    .ok(_) => true,
+                    .err(_) => false,
+                };
+                s.cancel();
+            }
+        }
+        child.join() catch e => {
             match e {
                 .canceled => {
                     if expired {
@@ -157,7 +150,7 @@ fn run(env: &Env, listener: &TcpListener, opts: Options) -> void ! ServeErr {
                 else => {}
             }
             fail e;
-        }
+        };
     }
 }
 
@@ -185,7 +178,7 @@ fn report(env: &Env, e: ServeErr) -> u8 {
 
 pub fn main(env: &Env) -> u8 {
     let opts = options(env.args) orelse { return usage(env); };
-    let listener = env.net.listen(opts.address) catch e => {
+    var listener = env.net.listen(opts.address) catch e => {
         match e {
             .address_in_use => {
                 return error(env, 6, "address already in use");
@@ -199,7 +192,7 @@ pub fn main(env: &Env) -> u8 {
         status = error(env, 5, "failed to write stdout");
     };
     if status == 0 {
-        run(env, &listener, opts) catch e => { status = report(env, e); };
+        run(env, &mut listener, opts) catch e => { status = report(env, e); };
     }
     listener.close() catch _ => {
         let code = error(env, 7, "failed to close listener");

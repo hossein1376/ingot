@@ -21,8 +21,29 @@ struct S {
 }
 
 impl S {
+    // The operation borrows during polling even if its output is scalar.
+    waitable fn number(self: &S) -> i64 {
+        return Read.{ ptr: &self.n };
+    }
+
+    waitable fn invalid(self: &S) -> i64 {
+        let local = self.n;
+        return Read.{ ptr: &local }; //~ E1203
+    }
+
     waitable fn get(self: &S) -> &i64 from self {
         return Ready[&i64].{ v: .some(&self.n) };
+    }
+}
+
+struct Read {
+    ptr: &i64,
+}
+
+impl Wait for Read {
+    type Output = i64;
+    fn poll(self: &mut Read, cx: &mut WaitCx) -> ?i64 {
+        return .some(self.ptr.*);
     }
 }
 

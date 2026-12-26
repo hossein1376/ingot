@@ -264,8 +264,8 @@ parks while empty and fails with `.closed` once a closed channel has drained.
 Both check cancellation before each attempt, including after a wake.
 Cancellation returns `.canceled(v)` or `.canceled` without changing the
 queue. The [single-worker scheduler](std/sched.md#selecting-on-channels)
-supports direct calls and `select` over receives and timers. `Task.wait`
-and `Scope.canceled` below remain planned.
+supports direct calls and `select` over receives, timers and task
+completion. `Scope.canceled` below remains planned.
 
 **Waiting on several things.** A function declared `waitable fn` is an operation the
 scheduler can wait for without committing to it. `select` waits for the first of several:
@@ -341,7 +341,7 @@ operation that is not chosen is simply dropped (E1410 otherwise).
   these operations fail with their module's `.canceled` error instead of blocking: I/O,
   `Chan.send` and `Chan.recv`, and timers, on their own or as a `select` arm.
   CPU-bound code polls `task.canceled()`.
-* `Mutex.lock`, `Task.join` and the wait at the end of a scope do not observe
+* `Mutex.lock`, `Task.wait`, `Task.join` and the wait at the end of a scope do not observe
   cancellation. Each waits for something that is itself bound to finish.
 * Nothing is ever stopped from outside. A task ends by returning, so its `defer` blocks
   always run and linear values are always consumed.

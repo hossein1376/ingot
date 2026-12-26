@@ -386,6 +386,15 @@ For `return v`, and for `fail e`, where the value has a view type, each origin i
 | `Inner(p)` | `from p` or `from p.*`, or the result type mentions a type parameter that the type of `p` mentions | E1202, fix adds `p.*` |
 | `Self(s)` | `from s` | E1202 |
 
+**Waitable bodies with owned outputs.** When success and failure
+both carry no borrow, a preparation may still lend the caller an
+operation that borrows its inputs. The temporary keeps their origins
+through later arm preparation and polling. A loan on storage local to
+the preparation remains E1203. On a selected edge only a result that
+can carry a borrow needs origins. For example, `handle.wait()` keeps
+the handle borrowed through selection and lets the chosen arm join
+it. An output that can carry a borrow still needs its declared origins.
+
 **In a closure body** a returned view may hold any parameter or capture origin, because
 §13.5 assumes exactly that at the call. Only a loan on the body's own storage is an error
 (E1203).

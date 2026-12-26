@@ -1,0 +1,35 @@
+//! expect: run
+//! section: 10, 18, 21, 22
+
+import std.Env;
+import std.mem.AllocErr;
+import std.mem.Box;
+import std.mem.Heap;
+import std.task;
+
+fn make(heap: Heap, value: i64) -> Box[i64, Heap] ! AllocErr {
+    task.yield();
+    return try Box[i64, Heap].init(heap, value);
+}
+
+pub fn main(env: &Env) -> void {
+    for i in 0..128 {
+        scope s {
+            let a = spawn make(env.heap, i) in s;
+            let b = spawn make(env.heap, i + 1) in s;
+            // Duplicate interests and a losing arm must leave both handles live.
+            select {
+                _ = a.wait() => {}
+                _ = b.wait() => {}
+                _ = a.wait() => {}
+            }
+            a.wait();
+            a.wait();
+            let x = a.join() catch _ => { @panic("first allocation"); };
+            @assert(x.into_inner() == i);
+            b.wait();
+            let y = b.join() catch _ => { @panic("second allocation"); };
+            @assert(y.into_inner() == i + 1);
+        }
+    }
+}

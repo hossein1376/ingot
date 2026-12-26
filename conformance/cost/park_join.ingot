@@ -11,6 +11,7 @@ fn work(n: i64) -> i64 {
 fn run() -> i64 {
     scope s { //~ park_point
         let h = spawn work(1) in s; //~ task_spawn
+        h.wait(); //~ park_point
         return h.join(); //~ park_point
     }
 }

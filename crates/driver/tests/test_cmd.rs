@@ -1031,6 +1031,64 @@ test "manual time cannot advance by itself" {
 }
 
 #[test]
+fn task_wait_loses_to_timer_then_observes_canceled_child_in_both_pipelines() {
+    let dir = scratch("task-wait");
+    write(&dir, "ingot.toml", "name = \"wait_client\"\n");
+    write(
+        &dir,
+        "main.ingot",
+        r#"
+import std.sync.Chan;
+import std.mem.Heap;
+import std.task;
+import std.testing.ManualClock;
+import std.time.Duration;
+
+type Gate = Chan[i64, Heap];
+
+fn pending(gate: &Gate, clock: &ManualClock, value: i64) -> i64 {
+    task.yield();
+    clock.step(Duration.from_nanos(1000000));
+    match gate.recv() {
+        .err(.canceled) => { return value; }
+        else => { @panic("expected cancellation"); }
+    }
+}
+
+test "only joining takes the canceled child's result" {
+    let t = @test_env();
+    let gate = try Gate.init(t.env.heap, 1);
+    defer { gate.deinit(); }
+    for i in 0..128 {
+        scope s {
+            let child = spawn pending(&gate, t.clock, i) in s;
+            select {
+                _ = child.wait() => { @panic("early completion"); }
+                msg = gate.recv() => { _ = msg catch _ => -1; @panic("empty queue"); }
+                timer = t.env.clock.after_ms(1) => {
+                    _ = timer catch _ => { @panic("unexpected cancellation"); };
+                    s.cancel();
+                }
+            }
+            child.wait();
+            select {
+                _ = child.wait() => { @assert(child.join() == i); }
+                else => { @panic("lost completion"); }
+            }
+        }
+    }
+}
+"#,
+    );
+    for opt in BOTH {
+        let run = ingot_test(&dir, &["--seed", "173"], opt);
+        assert_eq!(run.code, 0, "opt={opt}: {}{}", run.stdout, run.stderr);
+        assert_eq!(int(run.summary(), "passed"), 1);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_seed_that_is_not_a_number_is_a_named_failure() {
     let dir = fixture("badseed");
     let output = command(&["test", "--json", "--seed", "soon"], &dir)

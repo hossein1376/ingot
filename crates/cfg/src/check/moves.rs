@@ -271,7 +271,7 @@ struct Leak {
 struct ConsumingMethod {
     name: String,
     span: Span,
-    fallible: bool,
+    can_defer: bool,
 }
 
 struct RawDiag {
@@ -1776,13 +1776,13 @@ impl<'a> Cx<'a> {
             return (who, Some(("add the bound `Discard`".to_string(), edit)));
         }
         let candidates = self.consuming_methods(ty);
-        // A fallible method is worth listing, but inserting a call to it
-        // would also require choosing how to handle the error (§10).
-        let mut infallible = candidates.iter().filter(|m| !m.fallible);
+        // List all consumers, but never decide how to handle a result or
+        // error on the user's behalf (§10).
+        let mut cleanup = candidates.iter().filter(|m| m.can_defer);
         if kind == LocalKind::User
             && let Some(name) = name
-            && let Some(only) = infallible.next()
-            && infallible.next().is_none()
+            && let Some(only) = cleanup.next()
+            && cleanup.next().is_none()
         {
             let method = &only.name;
             let edit = defer_edit(source, span, name, method);
@@ -1849,17 +1849,13 @@ impl<'a> Cx<'a> {
                 if param.name != "self" {
                     continue;
                 }
-                let method = ConsumingMethod {
-                    name,
-                    span: fn_sig.name_span,
-                    fallible: fn_sig.error.is_some(),
-                };
-                raw.push((method, param.ty, m.subst.clone()));
+                let result = fn_sig.error.is_none().then_some(fn_sig.ret);
+                raw.push((name, fn_sig.name_span, param.ty, result, &m.subst));
             }
         }
         let mut out = Vec::new();
-        for (method, self_ty, subst) in raw {
-            let self_ty = self.decls.types.subst(self_ty, &subst);
+        for (name, span, self_ty, result, subst) in raw {
+            let self_ty = self.decls.types.subst(self_ty, subst);
             if self_ty != ty {
                 continue;
             }
@@ -1869,7 +1865,14 @@ impl<'a> Cx<'a> {
             ) {
                 continue;
             }
-            out.push(method);
+            // Task[R].join, for example, is a cleanup only for R = void.
+            let can_defer = result
+                .is_some_and(|ret| self.decls.types.subst(ret, subst) == self.decls.types.void);
+            out.push(ConsumingMethod {
+                name,
+                span,
+                can_defer,
+            });
         }
         out.sort_by(|a, b| (a.span.start, &a.name).cmp(&(b.span.start, &b.name)));
         out.dedup_by(|a, b| a.span.start == b.span.start && a.name == b.name);

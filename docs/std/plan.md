@@ -16,7 +16,7 @@ The following modules have implementations.
 | [hash](hash.md) | Allocation-free 64-bit hashing, byte keys and native structural `Hash` methods |
 | [map](map.md) | Scalar open addressing, linear keys and values, fallible insertion and borrowed lookup |
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex`, `Guard`, [channels](sync.md#6-chant-a) and [selectable receives](sched.md#selecting-on-channels) |
-| [task](../../std/task.ingot) | `Scope`, cancellation and `Task.join` on one thread |
+| [task](../../std/task.ingot) | `Scope`, cancellation, [`Task.wait`](sched.md#selecting-on-task-completion) and `Task.join` on one thread |
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
 | [io](../../std/io.ingot) | Synchronous streams through `Reader.read` and `Writer.write_all`, [copying](#stream-copy), [buffered line reading](#buffered-line-reading) and [buffered output](#buffered-output) |
 | [fs](fs.md) | Byte paths, linear files and directories, borrowed readers, writers and entry names, isolated test roots |

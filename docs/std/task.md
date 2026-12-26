@@ -65,8 +65,8 @@ impl[R] Task[R] {
     /// Does not observe cancellation (section 22).
     pub fn join(self: Task[R]) -> R from self
 
-    /// Waits until the task is done without consuming the handle. The result is read
-    /// by `join`, which then returns at once.
+    /// Waits until the task is done without consuming the handle. Like
+    /// `join`, it ignores cancellation. A later `join` takes the result.
     pub waitable fn wait(self: &Task[R]) -> void
 }
 ```

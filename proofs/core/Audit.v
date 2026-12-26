@@ -1055,6 +1055,37 @@ Print Assumptions Scheduler.yield_peer.
 Check Scheduler.reuse_once.
 Print Assumptions Scheduler.reuse_once.
 
+(* Task completion selection and linear result ownership. *)
+Require TaskWait.
+Check TaskWait.pending_round.
+Print Assumptions TaskWait.pending_round.
+Check TaskWait.publication.
+Print Assumptions TaskWait.publication.
+Check TaskWait.no_registration.
+Print Assumptions TaskWait.no_registration.
+Check TaskWait.safe.
+Print Assumptions TaskWait.safe.
+Check TaskWait.live_wait.
+Print Assumptions TaskWait.live_wait.
+Check TaskWait.wake_once.
+Print Assumptions TaskWait.wake_once.
+Check TaskWait.completed.
+Print Assumptions TaskWait.completed.
+Check TaskWait.retired_clear.
+Print Assumptions TaskWait.retired_clear.
+Check TaskWait.reuse_clear.
+Print Assumptions TaskWait.reuse_clear.
+Check TaskWait.conservation.
+Print Assumptions TaskWait.conservation.
+Check TaskWait.borrowed_poll.
+Print Assumptions TaskWait.borrowed_poll.
+Check TaskWait.select_return.
+Print Assumptions TaskWait.select_return.
+Check TaskWait.publish_result.
+Print Assumptions TaskWait.publish_result.
+Check TaskWait.join_release.
+Print Assumptions TaskWait.join_release.
+
 (* One-shot I/O registration and stale event delivery. *)
 Require Kqueue.
 Check Kqueue.safe.

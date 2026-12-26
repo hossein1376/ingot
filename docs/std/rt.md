@@ -199,8 +199,8 @@ pub fn task_spawn(
 /// this, so the result is never read from a recycled record.
 pub fn task_join(task: TaskRef) -> void
 
-/// Waits for this task without consuming the handle. The `waitable` primitive behind
-/// `Task.wait`.
+/// Blocking completion check used by `Task.join`. `Task.wait` polls the
+/// same state with `task_complete` and registers through `run_select`.
 pub fn task_wait(task: TaskRef) -> void
 
 /// Waits for every task spawned in the scope. Does not observe cancellation.
@@ -270,7 +270,8 @@ The scheduler owns per-worker caches for task records and stacks. `task_spawn` a
 must not call the general heap. A `scope` whose state is left without `scope_wait` is a
 compiler bug, not a user-visible condition.
 
-On M4 the compiler selects `start_tasks` for a reachable `park_channel`, `task_yield` or `run_select`
+On M4 the compiler selects `start_tasks` for a reachable `park_channel`,
+`park_io`, `task_yield` or `run_select`
 even in a program without a `scope`. Lowering a runtime function value
 also queues its body. This covers both the assembly switch's `run_task`
 entry and the OS stack-fault callback. A mutex-only program can reach the switch through its contention
@@ -282,7 +283,8 @@ directory and passes them to Clang when the module references `ingot_switch`.
 The [single-worker implementation](sched.md#native-selection) uses
 the package-private operations in §2 and a mutable array of arm descriptors
 for `run_select`. A parked task lends the dispatcher a stack wait set with
-one possible channel key per arm and the earliest requested deadline.
+optional channel and task-completion keys per arm and the earliest
+requested deadline.
 Its optional deadline reserves no sentinel, so both zero and the largest
 `i64` are valid ticks. The dispatcher sleeps only when no task can run and
 rechecks the absolute deadline after waking or receiving an interrupt.

@@ -36,6 +36,46 @@ disjoint and release follows the scope and handle rules. It omits raw
 links in unqueued records, stack switching, code generation, scheduling
 probabilities, progress and multiple workers.
 
+## Waiting for task completion
+
+[TaskWait.v](TaskWait.v) models [Task.wait](../../std/task.ingot)
+on one worker. A completion poll tests membership in the finished list.
+It returns unit when ready. Cancellation may wake a selection to poll
+again but cannot make a task appear finished.
+
+The model reuses the [selection proof](channel.md#selecting-receives-and-timers)
+for the completion field of each arm. Other arms supply their readiness
+for this round and have no completion key. The channel field is separate.
+`pending_round` and `publication` show that a missed round with no
+`else` registers exactly its completion targets for any polling order.
+`no_registration` covers a winner or `else`, including a completion arm
+losing after an earlier miss.
+
+`safe` and `live_wait` keep both the parked observer and every watched
+record live. Completion wakes all matching observers. `wake_once` proves
+a single enqueue per observer and removal of its whole set, including
+duplicate arms. This also covers a wake by a competing arm. `completed`
+leaves no registration for the finished task. `reuse_clear` proves the
+same address starts its next lifetime unfinished with no old registration.
+
+For one linear handle, `history` tracks outstanding operations, writes
+to the result slot and moves out of it. `publish_result` allows completion
+during a borrow. `borrowed_poll` leaves the slot untouched.
+`select_return` ends only the dropped arm's loan and leaves no wake
+for the observer. `conservation` and `join_release` give
+exactly one transfer of the written value on join, with no remaining
+loans, before the scheduler can reuse the block.
+
+This assumes one genuine handle per observed task, a live scope, a
+shared borrow through the last poll or drop of each operation and an
+exclusive consuming join. The result history describes one handle
+lifetime. The compiler and runtime must keep that history paired with
+the same record, publish the result before notification and permit no
+switch between polling and parking or during completion cleanup.
+The proof omits forgotten handles, stack and result layout, unrelated
+arm effects, code generation and progress. It does not require a task
+to finish or its caller to join.
+
 ## One-shot I/O registrations
 
 [Kqueue.v](Kqueue.v) extends the single-worker scheduler with a view

@@ -310,6 +310,16 @@ struct RawDiag {
     edits: Vec<Edit>,
 }
 
+// A waitable with owned output (both success and error) has no public
+// result borrow to declare. Its temporary Wait may borrow its inputs until
+// selection. Unknown or view-valued outputs still require the usual checks.
+fn private_wait_borrows(decls: &mut Declarations, sig: &FnSig) -> bool {
+    sig.mods.waitable
+        && sig.from.is_empty()
+        && decls.props(sig.ret).owned().is_yes()
+        && sig.error.is_none_or(|e| decls.props(e).owned().is_yes())
+}
+
 struct Cx<'a> {
     sema: &'a Sema,
     decls: &'a mut Declarations,
@@ -672,7 +682,9 @@ impl<'a> Cx<'a> {
                             flow,
                             &Operand::Place(call.value.clone(), PlaceUse::Move),
                         );
-                        if let Some(root) = call.result.root() {
+                        if let Some(root) = call.result.root()
+                            && self.carries_local(root)
+                        {
                             edge.insert(root, set);
                         }
                     }
@@ -1570,6 +1582,14 @@ impl<'a> Cx<'a> {
             self.fix_blocked = true;
             self.emit_1203(&local_loans);
         }
+        // E1203 above still rejects a preparation borrowing its own locals.
+        if self
+            .sig
+            .as_ref()
+            .is_some_and(|sig| private_wait_borrows(self.decls, sig))
+        {
+            return;
+        }
         if self.suppress_1202 {
             if self.report {
                 self.needs.extend(missing);
@@ -1786,6 +1806,11 @@ impl<'a> Cx<'a> {
                 }
             }
             u_of.push((*t, u));
+        }
+        if private_wait_borrows(self.decls, &sig) && dest_ty.is_some_and(|t| self.carries(t)) {
+            // Conservatively retain every input through later preparations
+            // and polling. Only the selected public output survives select.
+            return self.value_result(flow, arg_sets, &OriginSet::new());
         }
         let mut result = OriginSet::new();
         for o in &sig.from {

@@ -1,0 +1,23 @@
+//! expect: reject
+//! section: 10, 18, 21
+
+import std.task.Task;
+import std.time.Clock;
+
+fn leak(handle: Task[i64]) { //~ E1003
+    handle.wait();
+}
+
+fn after_join(handle: Task[i64]) {
+    _ = handle.join();
+    handle.wait(); //~ E1001
+}
+
+fn join_during_prepare(handle: Task[i64], clock: &Clock) {
+    select {
+        _ = handle.wait() => {}
+        timer = clock.after_ms(handle.join()) => { //~ E1104
+            _ = timer catch _ => { return; };
+        }
+    }
+}
