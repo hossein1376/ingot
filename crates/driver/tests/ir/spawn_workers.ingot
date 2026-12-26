@@ -19,6 +19,8 @@ fn copy_one(a: []i64, b: []mut i64) {
 fn numeric(a: []i64, b: []mut i64) {
     scope s {
         let result = spawn calculate(a, b) in s;
+        let tuple = spawn pair() in s;
+        @assert(tuple.join().0 == 2);
         @assert(result.join());
     }
     scope s {
@@ -100,6 +102,10 @@ fn pair() -> (i64, i64) {
     return (2, 3);
 }
 
+fn borrow(xs: []u8) -> []u8 from xs {
+    return xs;
+}
+
 fn fallback(f: fn(i64) -> i64) {
     scope s {
         let rec = spawn recursive(2) in s;
@@ -109,9 +115,9 @@ fn fallback(f: fn(i64) -> i64) {
         let pid = spawn foreign() in s;
         spawn calls_pause() in s;
         let deep = spawn level3(0) in s;
-        let tuple = spawn pair() in s;
+        let view = spawn borrow("abc") in s;
         @assert(deep.join() == 0);
-        @assert(tuple.join().0 == 2);
+        @assert(view.join().len == 3);
         @assert(rec.join() == 0);
         @assert(big.join() == 1);
         @assert(ptr.join() == 6);

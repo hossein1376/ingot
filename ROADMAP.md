@@ -6,11 +6,9 @@ Work through these in order. Use [existing applications](README.md#examples)
 for regression tests and measurements.
 
 1. **Worker eligibility and I/O.**
-   - **R4c** — Extend the [worker classifier](crates/cfg/src/worker.rs) to
-     bounded aggregate arguments and results. Account for wrapper copies
-     and stack space. Exercise both pool and cooperative execution.
-   - **R4d** — Classify eligible concrete generic instances. Check the
-     generated route against `ingot cost` for each instance.
+   - **R4d** — Extend the [worker classifier](crates/cfg/src/worker.rs) to
+     concrete generic instances. Check the generated route against
+     `ingot cost` for each instance.
    - **R4e** — Add task-aware stream and file operations. Test cancellation,
      short transfers and buffer lifetimes while another task makes progress.
 2. **Linux native builds (T2).** Isolate target layout, ABI, object format,

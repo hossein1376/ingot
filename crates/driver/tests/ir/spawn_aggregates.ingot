@@ -1,0 +1,156 @@
+import std.Env;
+import std.task;
+
+copy struct Padded {
+    tag: u8,
+    value: i64,
+}
+
+linear struct Parcel {
+    items: [2]Padded,
+    weight: f64,
+}
+
+struct Empty {}
+
+fn step(item: Padded) -> Padded {
+    return Padded.{ tag: item.tag, value: item.value + 1 };
+}
+
+fn process(input: Parcel, dst: []mut Padded) -> (Parcel, bool) {
+    let Parcel.{ items, weight } = input;
+    dst[0] = step(items[0]);
+    return (Parcel.{ items: items, weight: weight * 2.0 }, task.canceled());
+}
+
+fn shuttle(input: [31]i64) -> [31]i64 {
+    return input;
+}
+
+fn empty(value: Empty) -> Empty {
+    return value;
+}
+
+fn eligible() {
+    let a = Padded.{ tag: 9, value: 42 };
+    let b = Padded.{ tag: 7, value: -5 };
+    let parcel = Parcel.{ items: [2]Padded.{ a, b }, weight: 2.5 };
+    var dst = [1]Padded.{ b };
+    var data: [31]i64 = @zero;
+    data[30] = 17;
+    scope s {
+        let x = spawn process(parcel, &mut dst[..]) in s;
+        let y = spawn shuttle(data) in s;
+        let z = spawn empty(Empty.{}) in s;
+        data[30] = 99;
+        x.wait();
+        let (out, canceled) = x.join();
+        let Parcel.{ items, weight } = out;
+        @assert(!canceled && weight == 5.0);
+        @assert(items[1].tag == 7 && items[1].value == -5);
+        @assert(y.join()[30] == 17);
+        _ = z.join();
+    }
+    @assert(data[30] == 99 && dst[0].value == 43 && dst[0].tag == 9);
+}
+
+struct Views {
+    slices: [1][]u8,
+}
+
+fn view(xs: []u8) -> Views from xs {
+    return Views.{ slices: [1][]u8.{ xs } };
+}
+
+fn length(rows: []Views) -> i64 {
+    return rows[0].slices[0].len;
+}
+
+extern "c" {
+    fn getpid() -> i32;
+}
+
+fn local_only(item: Padded) -> Padded {
+    unsafe("getpid takes no arguments") { _ = getpid(); }
+    return item;
+}
+
+fn peek(xs: [1](&i64, bool)) -> i64 {
+    return xs[0].0.*;
+}
+
+fn too_big(xs: [32]i64) -> i64 {
+    return xs[31];
+}
+
+struct Overaligned align(64) {
+    n: i64,
+}
+
+fn aligned(value: Overaligned) -> i64 {
+    return value.n;
+}
+
+// Each value separately fits, but many ABI copies across a direct
+// call chain must fit the same budget as the thunk and its own locals.
+fn many(a: [31]i64, b: [31]i64, c: [31]i64, d: [31]i64) -> i64 {
+    return a[0] + b[1] + c[2] + d[3];
+}
+
+fn repeated(xs: [31]i64) -> i64 {
+    return many(xs, xs, xs, xs)
+        + many(xs, xs, xs, xs)
+        + many(xs, xs, xs, xs)
+        + many(xs, xs, xs, xs);
+}
+
+// No callees. The thunk and the direct ABI copies together exceed
+// the stack budget even though each array fits the shape limit.
+fn wide(
+    _a: [31]i64,
+    _b: [31]i64,
+    _c: [31]i64,
+    _d: [31]i64,
+    _e: [31]i64,
+    _f: [31]i64,
+    _g: [31]i64,
+    _h: [31]i64,
+    _i: [31]i64,
+    _j: [31]i64,
+    _k: [31]i64,
+    last: [31]i64,
+) -> [31]i64 {
+    return last;
+}
+
+fn rejected() {
+    let n: i64 = 8;
+    let rows = [1]Views.{ view("data") };
+    let large: [32]i64 = @zero;
+    let xs: [31]i64 = @zero;
+    scope s {
+        let a = spawn view("hello") in s;
+        let b = spawn peek([1](&i64, bool).{ (&n, true) }) in s;
+        let c = spawn too_big(large) in s;
+        let d = spawn aligned(Overaligned.{ n: 23 }) in s;
+        let e = spawn repeated(xs) in s;
+        let f = spawn wide(xs, xs, xs, xs, xs, xs, xs, xs, xs, xs, xs, xs) in s;
+        let g = spawn length(&rows[..]) in s;
+        let h = spawn local_only(Padded.{ tag: 2, value: 123 }) in s;
+        @assert(a.join().slices[0].len == 5);
+        @assert(b.join() == 8);
+        @assert(c.join() == 0);
+        @assert(d.join() == 23);
+        @assert(e.join() == 0);
+        @assert(f.join()[30] == 0);
+        @assert(g.join() == 4);
+        @assert(h.join().value == 123);
+    }
+}
+
+pub fn main(env: &Env) {
+    for _ in 0..4 {
+        eligible();
+        rejected();
+    }
+}

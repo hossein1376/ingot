@@ -4,7 +4,7 @@
 
 use crate::model::*;
 use ingot_sema::defs::{DefId, Sema};
-use ingot_sema::sigs::{Declarations, ItemSig};
+use ingot_sema::sigs::{Declarations, FnSig, ItemSig};
 use ingot_sema::ty::{TyKind, TypeId};
 use ingot_sema::typed::{FnRef, FnSource, InterfaceVia};
 use std::collections::{BTreeMap, BTreeSet};
@@ -112,6 +112,7 @@ impl<'a> WorkerBodies<'a> {
             workers: self,
             decls,
             left: BUDGET,
+            spawn: false,
             active: BTreeSet::new(),
             helpers: BTreeSet::new(),
             decision: SpawnEligibility {
@@ -121,7 +122,7 @@ impl<'a> WorkerBodies<'a> {
         }
     }
 
-    /// Only the existing simple thunk ABI, after Send/Sync and lifetime checks.
+    /// After Send/Sync and lifetime checks, admit only bounded thunk records.
     pub fn spawn(
         &self,
         decls: &Declarations,
@@ -130,6 +131,7 @@ impl<'a> WorkerBodies<'a> {
         unsafe_: bool,
     ) -> (SpawnEligibility, BTreeSet<CfgKey>) {
         let mut check = self.check(decls);
+        check.spawn = true;
         check.left = SPAWN_BUDGET;
         if generic {
             check.reject(SpawnReason::Generic);
@@ -139,20 +141,13 @@ impl<'a> WorkerBodies<'a> {
         }
         if let CallTarget::Fn { fn_ref, .. } = target {
             if let Some(sig) = decls.fn_sig(fn_ref.def) {
-                let scalar = |ty| {
-                    matches!(
-                        decls.types.kind(ty),
-                        TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool
-                    )
-                };
-                if sig.error.is_some()
-                    || (sig.ret != decls.types.void && !scalar(sig.ret))
-                    || sig.params.len() > 16
-                    || !sig.params.iter().all(|p| match decls.types.kind(p.ty) {
-                        TyKind::Slice(_, ty) => scalar(*ty),
-                        _ => scalar(p.ty),
-                    })
-                {
+                if check.spawn_abi(sig) {
+                    // The 16 KiB reserve covers the thunk frame, record
+                    // pointer and scalar/descriptor staging. The argument
+                    // record itself lives off-stack. Additionally charge
+                    // each aggregate local and its transfer to/from the record.
+                    check.aggregate_copies(sig);
+                } else {
                     check.reject(SpawnReason::Abi);
                 }
             }
@@ -168,6 +163,7 @@ pub struct CheckBody<'a> {
     workers: &'a WorkerBodies<'a>,
     decls: &'a Declarations,
     left: usize,
+    spawn: bool,
     active: BTreeSet<DefId>,
     pub helpers: BTreeSet<CfgKey>,
     decision: SpawnEligibility,
@@ -197,18 +193,25 @@ impl CheckBody<'_> {
     // Count components conservatively through borrows, too. Decreasing
     // the limit on descent also rules out recursive aggregate types.
     pub fn parts(&self, ty: TypeId, limit: usize) -> Option<usize> {
+        self.shape(ty, limit, false)
+    }
+
+    // At the spawn boundary only a top-level slice parameter may
+    // carry a view. Inspect even the element of a zero-length array.
+    fn shape(&self, ty: TypeId, limit: usize, owned: bool) -> Option<usize> {
         let decls = self.decls;
         let mut left = limit.checked_sub(1)?;
         let mut field = |ty| {
-            left -= self.parts(ty, left)?;
+            left -= self.shape(ty, left, owned)?;
             Some(())
         };
         match decls.types.kind(ty) {
-            TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Void => {}
-            TyKind::Ref(_, ty) | TyKind::Slice(_, ty) => field(*ty)?,
+            TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool => {}
+            TyKind::Void if !owned => {}
+            TyKind::Ref(_, ty) | TyKind::Slice(_, ty) if !owned => field(*ty)?,
             TyKind::Array(ty, count) => {
                 let n = usize::try_from(count.as_len()?).ok()?;
-                let size = self.parts(*ty, left)?;
+                let size = self.shape(*ty, left, owned)?;
                 left = left.checked_sub(size.checked_mul(n)?)?;
             }
             TyKind::Tuple(types) => {
@@ -233,6 +236,42 @@ impl CheckBody<'_> {
         Some(limit - left)
     }
 
+    fn spawn_abi(&self, sig: &FnSig) -> bool {
+        let owned = |ty, limit| self.shape(ty, limit, true).is_some();
+        sig.error.is_none()
+            && sig.params.len() <= 16
+            && (sig.ret == self.decls.types.void || owned(sig.ret, MAX_PARTS))
+            && sig
+                .params
+                .iter()
+                .all(|p| match self.decls.types.kind(p.ty) {
+                    TyKind::Slice(_, elem) => owned(*elem, MAX_PARTS - 1),
+                    _ => owned(p.ty, MAX_PARTS),
+                })
+    }
+
+    // Reserve two materializations of each aggregate in the signature.
+    // Natural layout needs at most eight bytes per part, including
+    // padding. The 128-byte unit allows for scalarization and spills.
+    // Scalars and descriptors already have frame and local charges.
+    fn aggregate_copies(&mut self, sig: &FnSig) {
+        for ty in sig.params.iter().map(|p| p.ty).chain([sig.ret]) {
+            if matches!(
+                self.decls.types.kind(ty),
+                TyKind::Adt(..) | TyKind::Tuple(_) | TyKind::Array(..)
+            ) {
+                let Some(n) = self.parts(ty, MAX_PARTS) else {
+                    return self.reject(SpawnReason::UnsupportedData);
+                };
+                if self.left < 2 * n {
+                    self.left = 0;
+                    return self.reject(SpawnReason::Budget);
+                }
+                self.left -= 2 * n;
+            }
+        }
+    }
+
     // Keep inspecting calls after a rejection so a poll and a blocking
     // operation are reported independently of their order. Bound the walk
     // even for recursive call graphs, repeated calls and partial programs.
@@ -247,10 +286,15 @@ impl CheckBody<'_> {
             self.reject(UnsupportedData);
         }
         for local in &cfg.locals {
-            let n = self.parts(local.ty, MAX_PARTS).unwrap_or_else(|| {
+            let mut n = self.parts(local.ty, MAX_PARTS).unwrap_or_else(|| {
                 self.reject(UnsupportedData);
                 1
             });
+            // The element shape must pass the same bound, but a slice
+            // local holds only its pointer and length.
+            if self.spawn && matches!(self.decls.types.kind(local.ty), TyKind::Slice(..)) {
+                n = 2;
+            }
             if n > self.left {
                 self.reject(Budget);
                 return;
@@ -337,6 +381,12 @@ impl CheckBody<'_> {
         };
         if !self.active.insert(def) {
             return self.reject(Recursion);
+        }
+        if self.spawn {
+            // Each call site (including the thunk's call) needs ABI
+            // snapshot and transfer space for register-split and indirect
+            // aggregates, in addition to the callee's own locals.
+            self.aggregate_copies(sig);
         }
         self.helpers.insert(body.key);
         self.body(body);

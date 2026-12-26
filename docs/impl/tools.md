@@ -362,13 +362,15 @@ as native lowering.
 * `route` is `pool-eligible` or `cooperative`. A pool-eligible call can
   still run locally because of configuration, seeded scheduling, a
   small stack, unavailable workers or a full queue.
-* `reason` explains the decision. `compute` identifies eligible numeric
-  work. `polling` identifies an eligible body that reads
+* `reason` explains the decision. `compute` identifies eligible work
+  without cancellation polls. `polling` identifies an eligible body that reads
   `std.task.canceled()`. `yield_or_park` indicates a scheduling operation.
   `indirect`, `generic`, `recursion`, `unsafe_or_foreign` and `unavailable`
-  identify calls the compiler cannot admit. `abi` describes the spawn
-  signature, `unsupported_data` a type in the body, `budget` the stack
-  estimate and `unsupported` any other operation outside the subset.
+  identify calls the compiler cannot admit. `abi` covers unsupported
+  signatures, including an oversized argument or result. `unsupported_data`
+  covers a type in the body. `budget` means the combined stack estimate
+  exceeds the limit, even if every type fits individually. `unsupported`
+  covers other operations outside the subset.
 * `polls_cancellation` is true when the analysis finds a cancellation
   poll directly or through the helpers it follows. An opaque call
   remains ineligible even if the analysis found no poll. A function

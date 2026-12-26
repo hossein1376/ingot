@@ -680,15 +680,30 @@ and a user-defined `Split`.
 
 After the ordinary scope, `Send`, `Sync` and borrow checks, the
 [shared classifier](../../crates/cfg/src/worker.rs) considers
-direct calls from safe nongeneric bodies. The ordinary callee is a safe,
-nongeneric user function with up to 16 parameters. It may receive
-numbers, booleans or slices of those scalars and return a scalar
-or `void`. Fallible calls stay cooperative. Direct callees must pass
-the same body and type checks as [numeric loops](#worker-eligibility-for-par-for).
-The same stack estimate applies with a 256 KiB budget for spawns,
-including 16 KiB for the wrapper and runtime. This is half the default
-Darwin helper stack. The runtime keeps smaller task reservations on the
-cooperative path.
+direct calls from safe nongeneric bodies. The target must be a safe,
+nongeneric user function with up to 16 parameters and no error result.
+It can take and return numbers, booleans and nested aggregates of these
+values (tuples, fixed arrays and nongeneric user structs). Parameters
+can also be shared or mutable slices of these types. The result can
+also be `void`. Borrowed results, borrows inside aggregates and explicit
+type or field alignments keep the spawn cooperative.
+
+Each parameter and result may have up to 32 components, counting each
+container and its contents recursively. For example, in the
+[aggregate tests](../../crates/driver/tests/ir/spawn_aggregates.ingot)
+`[31]i64` fits and `[32]i64` exceeds the limit. A slice counts its
+descriptor and one element for this check. Only the descriptor is copied.
+
+Direct callees must pass the same body and type checks as
+[numeric loops](#worker-eligibility-for-par-for). The 256 KiB stack
+budget reserves 16 KiB for the runtime, thunk and scalar or slice
+transfers. For aggregate arguments and results the estimate also
+charges for copies between the task record and thunk locals, then
+for passing the values at each call site, including the thunk's call.
+The task record itself lives off the worker stack. The budget is
+half the default Darwin helper stack. Smaller task reservations
+keep execution cooperative.
+
 The only additional call allowed for `spawn` is `std.task.canceled()`,
 including as the direct spawn target. This reads a [worker cancellation
 flag](../std/sched.md#spawn-workers). Helpers cannot park, yield, walk

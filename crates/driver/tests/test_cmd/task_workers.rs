@@ -466,3 +466,94 @@ pub fn main(env: &Env) {
     }
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn task_workers_move_aggregates_and_agree_with_cost() {
+    let (std, dir) = isolated_std("aggregate-jobs");
+    // Trace actual helper executions. Exclude the submitter even if it
+    // ever starts invoking thunks through the same runtime entry point.
+    let pool = std.join("sys/jobs.ingot");
+    let source = fs::read_to_string(&pool).unwrap();
+    let site = "(job.start)(job.args);";
+    assert_eq!(source.matches(site).count(), 1);
+    fs::write(
+        pool,
+        source.replace(
+            site,
+            &format!(
+                r#"
+        if !macos.os_main_thread() {{ _ = macos.os_write_bytes(2, "j"); }}
+        {site}"#
+            ),
+        ),
+    )
+    .unwrap();
+
+    write(
+        &dir,
+        "main.ingot",
+        include_str!("../ir/spawn_aggregates.ingot"),
+    );
+    let expected = [
+        (
+            "eligible",
+            "pool-eligible",
+            &["polling", "compute", "compute"][..],
+        ),
+        (
+            "rejected",
+            "cooperative",
+            &[
+                "abi",
+                "abi",
+                "abi",
+                "abi",
+                "budget",
+                "budget",
+                "abi",
+                "unsafe_or_foreign",
+            ][..],
+        ),
+    ];
+    for opt in BOTH {
+        let exe = build(&dir, &std, opt);
+        let ir = fs::read_to_string(exe.with_extension("ll")).unwrap();
+        let mut cost = command(&["cost", "--json"], &dir);
+        if !opt {
+            cost.arg("--fast");
+        }
+        let out = super::Run::of(&cost.env("INGOT_STD", &std).output().unwrap(), true);
+        assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+        for (name, route, reasons) in expected {
+            let function = format!("prog.{name}");
+            let rows = out.lines.iter().filter(|r| {
+                r.get("kind").and_then(super::Json::as_str) == Some("task_spawn")
+                    && super::text(r, "fn") == function
+            });
+            let mut markers = ir
+                .split("\ndefine ")
+                .find(|f| f.lines().next().unwrap().contains(&format!(".{name}\"(")))
+                .expect("missing function")
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("; spawn: "));
+            assert_eq!(rows.clone().count(), reasons.len());
+            // Each group is straight-line code, so CFG block order and
+            // cost's source order coincide at each spawn in the group.
+            for (row, &reason) in rows.zip(reasons) {
+                assert_eq!(super::text(row, "route"), route);
+                assert_eq!(super::text(row, "reason"), reason);
+                let polls = row.get("polls_cancellation").unwrap().as_bool().unwrap();
+                assert_eq!(polls, reason == "polling");
+                let expected = format!("{route} reason={reason} polls_cancellation={polls}");
+                assert_eq!(markers.next(), Some(expected.as_str()), "{name}");
+            }
+            assert_eq!(markers.next(), None);
+        }
+        for (workers, expected) in [("1", 0), ("2", 12)] {
+            let run = run_workers(Command::new(&exe).env("INGOT_TASK_WORKERS", workers), "1");
+            assert!(run.status.success(), "{run:?}");
+            assert_eq!(run.stderr, vec![b'j'; expected]);
+        }
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
