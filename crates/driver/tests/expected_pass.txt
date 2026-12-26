@@ -104,6 +104,8 @@ concurrency/chunks.ingot
 concurrency/chunks_borrow.ingot
 concurrency/constant_par_for.ingot
 concurrency/constant_spawn.ingot
+concurrency/for_each.ingot
+concurrency/for_each_bounds.ingot
 concurrency/guard_not_send.ingot
 concurrency/join_keeps_borrow.ingot
 concurrency/lock_holds_owned_only.ingot

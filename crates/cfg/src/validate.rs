@@ -56,8 +56,11 @@ pub fn validate_all(cfgs: &Cfgs) -> Vec<String> {
     // `par for` body references.
     for (id, cfg) in cfgs.iter() {
         for (b, block) in cfg.blocks.iter().enumerate() {
-            if let Terminator::ParFor { body, .. } = &block.term
-                && !cfgs.has(*body)
+            if let Terminator::ParFor { body, stmt, .. } = &block.term
+                && seen_keys.get(&CfgKey {
+                    owner: cfg.key.owner,
+                    body: BodyKey::ParFor(*stmt),
+                }) != Some(body)
             {
                 errors.push(format!(
                     "cfg {} ({}): block {b}: par for body {} does not exist",

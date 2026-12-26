@@ -399,7 +399,11 @@ Lowering must do the following, because the checker's rules are stated on the re
   entry.
 * **`par for`** over a `Split` records the [generic runtime call](../std/rt.md#4-par-for)
   on the terminator. Instance discovery follows that call to the iterator's
-  `len`, `split_at` and `next` implementations. A `continue` targeting the
+  `len`, `split_at` and `next` implementations. The item callback is
+  identified by its enclosing definition, loop statement and concrete
+  substitution. This works across packages such as [`std.par.for_each`](../../std/par.ingot)
+  where a local CFG index belongs to a separate lowering pass.
+  A `continue` targeting the
   parallel loop exits the item callback through its ordinary cleanup path.
 * **`scope s { B }`** becomes: storage start of a local `σ: Scope`; `s = &σ`; `B`; the
   deferred code of the block; storage end of every local of `B`; a `scope_wait(σ)`

@@ -78,7 +78,7 @@ pub(crate) fn classify(cg: &mut Codegen<'_>, bodies: &[Body]) -> PoolPlan {
                 result.include(helpers);
             }
             let Terminator::ParFor {
-                body,
+                stmt,
                 iterand,
                 split: None,
                 ..
@@ -86,7 +86,15 @@ pub(crate) fn classify(cg: &mut Codegen<'_>, bodies: &[Body]) -> PoolPlan {
             else {
                 continue;
             };
-            let cfg = cg.program.cfgs.get(*body);
+            let item = InstanceKey {
+                owner: caller.cfg.key.owner,
+                body: InstanceBody::ParFor(*stmt),
+                subst: caller.subst.clone(),
+            };
+            let Some(body) = cg.symbols.get(&item).and_then(|name| cg.bodies.get(name)) else {
+                continue;
+            };
+            let cfg = &body.cfg;
             let mut check = workers.check(cg.program.decls);
             // Even a slice with an ignored item must be in our data subset.
             // Lowering snapshots a nonconstant iterand in a whole local.

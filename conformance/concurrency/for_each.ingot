@@ -1,0 +1,54 @@
+//! expect: run
+//! section: 8, 19
+
+import std.Env;
+import std.par.Split;
+import std.par.for_each;
+import std.sync.Atomic;
+
+fn visit[S: Split + Send + Discard, S.Item: Send, F: Sync + Fn(S.Item)](
+    xs: S,
+    f: F,
+) {
+    for_each(xs, f);
+}
+
+struct Record {
+    n: i64,
+}
+
+pub fn main(env: &Env) {
+    let seen = Atomic[u64].init(0);
+    let data: []u8 = "0123456";
+    var parts = data.chunks(2);
+    let first = parts.next() orelse @panic("missing first chunk");
+    @assert(first.len == 2 && first[0] == 48);
+    visit(
+        parts,
+        fn [&seen](chunk: []u8) {
+            for b in chunk {
+                let bit: u64 = 1 << (b - 48);
+                @assert((seen.or(bit, .relaxed) & bit) == 0);
+            }
+        },
+    );
+    @assert(seen.load(.relaxed) == 124);
+
+    var records = [3]Record.{
+        Record.{ n: 3 },
+        Record.{ n: 5 },
+        Record.{ n: 7 },
+    };
+    let sum = Atomic[i64].init(0);
+    visit(
+        (&records[..]).chunks(2),
+        fn [&sum](chunk: []Record) {
+            for i in 0..chunk.len {
+                _ = sum.add(chunk[i].n, .relaxed);
+            }
+        },
+    );
+    @assert(sum.load(.relaxed) == 15);
+    records[0].n = 4;
+    @assert(records[0].n == 4);
+}

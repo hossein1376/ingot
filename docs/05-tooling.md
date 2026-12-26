@@ -502,7 +502,7 @@ Only the shape is specified here. Each module gets its own document as it is des
 | `std.sync` | `Cell`, `Atomic`, `LoadOrder`, `StoreOrder`, `AtomicOrder`, `Mutex`, `RwLock`, `Once`, `Chan`, `WaitGroup`. Contents are `Owned` (section 13.6) |
 | `std.task`, `std.thread` | `Scope`, `Task`, `Wait`, `run`, `set_qos`, `yield`, `canceled`, `first_of`; `thread.spawn(s, f)` for a dedicated OS thread in a scope |
 | `std.testing` | `TestEnv`, `ManualClock`: what `@test_env()` gives a `test` or `bench` block (section 32) |
-| `std.par` | `Split`, `chunks`, `zip`, `sum`, `map_reduce`, `try_each`, `sort`, `Arenas` |
+| `std.par` | `Split`, `chunks`, [`for_each`](03-concurrency.md#192-visiting-each-item), `zip`, `sum`, `map_reduce`, `try_each`, `sort`, `Arenas` |
 | `std.simd` | native-width aliases (`simd.F32`, `simd.U8`, ...), chunked iteration helpers |
 | `std.exec`, `std.gpu` | executors, `Device`, `Queue`, `Buffer`, `Grid` |
 | `std.linalg` | dense vectors and matrices, `matmul` with target-specific implementations (such as SME and AVX-512) |

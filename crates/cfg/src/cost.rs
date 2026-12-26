@@ -353,7 +353,7 @@ pub fn instance_call_costs(
     instances: &crate::instances::Instances,
 ) -> Vec<CostItem> {
     use std::collections::{BTreeSet, VecDeque};
-    let mut direct = BTreeSet::new();
+    let mut direct = instances.par_for_callers.clone();
     let mut items = Vec::new();
     for (caller, span) in &instances.format_scratch {
         if let Some((id, cfg)) = cfg_for_key(cfgs, caller) {

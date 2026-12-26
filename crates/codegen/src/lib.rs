@@ -887,7 +887,7 @@ impl<'p> Codegen<'p> {
                 self.add_runtime_root(self.rt_key("run_select")?, queue, seen);
                 return Ok(());
             }
-            Terminator::ParFor { body, split, .. } => {
+            Terminator::ParFor { stmt, split, .. } => {
                 if let Some(f) = split {
                     let key = ingot_cfg::instances::callee_key(
                         self.program.sema,
@@ -899,15 +899,12 @@ impl<'p> Codegen<'p> {
                     self.add_instance(key, queue, seen)?;
                 }
                 // The per-item body of a `par for` is an instance of its own.
-                let owned = self.program.cfgs.get(*body);
-                if let ingot_cfg::BodyKey::ParFor(stmt) = owned.key.body {
-                    let key = InstanceKey {
-                        owner: caller_key.owner,
-                        body: InstanceBody::ParFor(stmt),
-                        subst: caller_key.subst.clone(),
-                    };
-                    self.add_instance(key, queue, seen)?;
-                }
+                let key = InstanceKey {
+                    owner: caller_key.owner,
+                    body: InstanceBody::ParFor(*stmt),
+                    subst: caller_key.subst.clone(),
+                };
+                self.add_instance(key, queue, seen)?;
                 return Ok(());
             }
             _ => return Ok(()),
@@ -2848,7 +2845,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 next,
             } => self.spawn(target, args, scope, dest.as_ref(), *next)?,
             Terminator::ParFor {
-                body,
+                stmt,
                 captures,
                 iterand,
                 split,
@@ -2858,7 +2855,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 next,
                 ..
             } => self.par_for(
-                *body,
+                *stmt,
                 captures,
                 iterand,
                 split.as_deref(),

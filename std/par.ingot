@@ -66,6 +66,17 @@ impl[T] Split for Chunks[T] {
     }
 }
 
+/// Consume the remaining items, calling the shared callback once for
+/// each. As with `par for`, callers must not rely on visitation order.
+pub fn for_each[S: Split + Send + Discard, S.Item: Send, F: Sync + Fn(S.Item)](
+    xs: S,
+    f: F,
+) {
+    par for item in xs {
+        f(item);
+    }
+}
+
 /// Map each item once and combine adjacent halves in left-to-right order.
 /// The identity is returned only for empty input. The tree depends only on
 /// the remaining length. Both callbacks are shared throughout the reduction.
@@ -125,6 +136,28 @@ pub(pkg) fn reduce_chunks[T: Sync, A: Owned + Send + Copy](
     let end = if hi == xs.len() { xs.rest.len } else { hi * xs.width };
     let part = xs.rest[start..end].chunks(xs.width);
     return reduce_part(part, hi - lo, map, combine);
+}
+
+test "for_each skips empty and exhausted iterators" {
+    let unexpected = fn [](chunk: []u8) { @panic("unexpected chunk"); };
+    for_each("".chunks(3), &unexpected);
+    var xs = "ab".chunks(3);
+    _ = xs.next();
+    for_each(xs, &unexpected);
+}
+
+test "for_each forwards borrowed chunks including a short tail" {
+    let calls = Atomic[i64].init(0);
+    let sizes = Atomic[i64].init(0);
+    for_each(
+        "abcde".chunks(2),
+        fn [&calls, &sizes](chunk: []u8) {
+            _ = calls.add(1, .relaxed);
+            _ = sizes.add(chunk.len, .relaxed);
+        },
+    );
+    @assert(calls.load(.relaxed) == 3);
+    @assert(sizes.load(.relaxed) == 5);
 }
 
 test "map_reduce returns the identity for empty input and only maps a singleton" {

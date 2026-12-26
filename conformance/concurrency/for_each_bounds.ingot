@@ -1,0 +1,35 @@
+//! expect: reject
+//! section: 8, 19
+
+import std.par.Split;
+import std.par.for_each;
+
+// The iterator itself is Send, even though its item cannot cross tasks.
+struct Pointers {}
+impl Iter for Pointers {
+    type Item = *u8;
+    fn next(self: &mut Pointers) -> ?*u8 {
+        return .none;
+    }
+}
+impl Split for Pointers {
+    fn len(self: &Pointers) -> i64 {
+        return 0;
+    }
+    fn split_at(self: Pointers, mid: i64) -> (Pointers, Pointers) {
+        return (self, Pointers.{});
+    }
+}
+
+fn bad(xs: []u8, ptr: *u8) {
+    let consume = fn [](p: *u8) {};
+    for_each(Pointers.{}, consume); //~ E0801
+    let shared = fn [ptr](chunk: []u8) { _ = ptr; };
+    for_each(xs.chunks(1), shared); //~ E0801
+    let byte = fn [](b: u8) {};
+    for_each(xs.chunks(1), byte); //~ E0801
+}
+
+fn missing[S: Split + Send + Discard, F: Sync + Fn(S.Item)](xs: S, f: F) {
+    for_each(xs, f); //~ E0801
+}

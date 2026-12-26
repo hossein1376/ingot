@@ -111,6 +111,9 @@ pub struct Instances {
     pub instances: Vec<Instance>,
     /// Call edges between instances: `(caller, callee, span in the caller)`.
     pub call_edges: Vec<(InstanceKey, InstanceKey, Span)>,
+    /// A linked or lazily lowered library CFG is not among the caller's
+    /// checked bodies. Retain its barrier effect for transitive cost rows.
+    pub(crate) par_for_callers: BTreeSet<InstanceKey>,
     /// Indirect calls revealed by substitution or implicit formatting.
     pub(crate) indirect_calls: Vec<(InstanceKey, Span, &'static str)>,
     /// Right-aligned fields whose pending prefix may outgrow inline storage.
@@ -164,6 +167,7 @@ pub fn discover(
         extra_cfgs: BTreeMap::new(),
         table_spans: BTreeMap::new(),
         call_edges: Vec::new(),
+        par_for_callers: BTreeSet::new(),
         indirect_calls: Vec::new(),
         format_scratch: Vec::new(),
         not_implemented: Vec::new(),
@@ -204,6 +208,7 @@ struct Discovery<'a> {
     table_spans: BTreeMap<InstanceKey, Span>,
     /// Explicit and implicit calls, excluding function values and coercions.
     call_edges: Vec<(InstanceKey, InstanceKey, Span)>,
+    par_for_callers: BTreeSet<InstanceKey>,
     indirect_calls: Vec<(InstanceKey, Span, &'static str)>,
     format_scratch: Vec<(InstanceKey, Span)>,
     not_implemented: Vec<String>,
@@ -432,6 +437,7 @@ impl<'a> Discovery<'a> {
         Instances {
             instances,
             call_edges,
+            par_for_callers: self.par_for_callers,
             indirect_calls: self.indirect_calls,
             format_scratch: self.format_scratch,
             diagnostics,
@@ -536,7 +542,8 @@ impl<'a> Discovery<'a> {
                         }
                     }
                 }
-                Terminator::ParFor { body, split, .. } => {
+                Terminator::ParFor { stmt, split, .. } => {
+                    self.par_for_callers.insert(key.clone());
                     // Walk the actual generic runtime body so user len,
                     // split_at and next implementations are reachable.
                     if let Some(f) = split
@@ -544,22 +551,10 @@ impl<'a> Discovery<'a> {
                     {
                         edges.push((callee, span));
                     }
-                    // Linked and on-demand bodies were lowered in separate
-                    // CFG sets. Their local ids cannot index the checked set.
-                    if !self.cfgs.has(*body) || self.cfgs.get(*body).key.owner != key.owner {
-                        self.not_implemented
-                            .push(format!("par for in separately lowered {}", cfg.name));
-                        continue;
-                    }
-                    let child_cfg = self.cfgs.get(*body);
                     edges.push((
                         InstanceKey {
                             owner: key.owner,
-                            body: match child_cfg.key.body {
-                                BodyKey::Closure(e) => InstanceBody::Closure(e),
-                                BodyKey::ParFor(s) => InstanceBody::ParFor(s),
-                                BodyKey::Item => InstanceBody::Item,
-                            },
+                            body: InstanceBody::ParFor(*stmt),
                             subst: subst.clone(),
                         },
                         span,

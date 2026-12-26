@@ -14,9 +14,7 @@
 //! indirect calls. Their typed poll thunks are instances of rt.poll_arm.
 
 use super::*;
-use ingot_cfg::model::{
-    BodyKey, CfgId, CfgKey, CfgLocal, Local, PlaceUse, SelectOp, SelectOperation,
-};
+use ingot_cfg::model::{BodyKey, CfgKey, CfgLocal, Local, PlaceUse, SelectOp, SelectOperation};
 
 pub(super) mod worker;
 
@@ -734,7 +732,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn par_for(
         &mut self,
-        body: CfgId,
+        stmt: ingot_sema::hir::StmtId,
         captures: &[Operand],
         iterand: &ParIterand,
         split: Option<&ingot_sema::typed::FnRef>,
@@ -743,20 +741,6 @@ impl<'a, 'p> FnGen<'a, 'p> {
         binds_index: bool,
         next: Block,
     ) -> Result<(), BuildError> {
-        let cfgs = self.cg.program.cfgs;
-        if !cfgs.has(body) {
-            return Err(BuildError::Internal(
-                "a `par for` whose body was dropped".to_string(),
-            ));
-        }
-        let item_cfg = cfgs.get(body);
-        let BodyKey::ParFor(stmt) = item_cfg.key.body else {
-            return Err(BuildError::Internal(
-                "a `par for` whose body is not a `par for` body".to_string(),
-            ));
-        };
-        let param_ty = |i: usize| item_cfg.local(item_cfg.params[i]).ty;
-        let tuple_ty = self.cg.resolve_ty(param_ty(0));
         let item_key = InstanceKey {
             owner: self.body.cfg.key.owner,
             body: InstanceBody::ParFor(stmt),
@@ -765,6 +749,13 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let item_symbol = self.cg.symbols.get(&item_key).cloned().ok_or_else(|| {
             BuildError::Internal("the body of a `par for` was not discovered".to_string())
         })?;
+        let item_body = self.cg.bodies.get(&item_symbol).ok_or_else(|| {
+            BuildError::Internal("the body of a `par for` was not emitted".to_string())
+        })?;
+        let item_cfg = item_body.cfg.key;
+        let item_sig = item_body.sig.clone();
+        let param_ty = |i: usize| item_sig.params[i].ty;
+        let tuple_ty = self.cg.resolve_ty(param_ty(0));
         if let Some(f) = split {
             self.emit("; par_for: inline");
             let ParIterand::Value(it) = iterand else {
@@ -904,14 +895,6 @@ impl<'a, 'p> FnGen<'a, 'p> {
             None => "0".to_string(),
         };
 
-        let item_sig = self
-            .cg
-            .bodies
-            .get(&item_symbol)
-            .map(|b| b.sig.clone())
-            .ok_or_else(|| {
-                BuildError::Internal("the body of a `par for` was not emitted".to_string())
-            })?;
         let chunk_key = InstanceKey {
             owner: self.body.cfg.key.owner,
             body: InstanceBody::ParForChunk(stmt),
@@ -942,7 +925,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         self.cg
             .emit_synthetic(chunk.clone(), cfg, |g| g.generate_chunk(&plan))?;
 
-        if self.cg.pool.contains(item_cfg.key, &Subst::new()) {
+        if self.cg.pool.contains(item_cfg, &Subst::new()) {
             self.emit("; par_for: pool-eligible");
             let pool = self.cg.runtime_helper("par_for_pool")?;
             self.emit(format!(

@@ -137,11 +137,14 @@ fn instruction(line: &str) -> &str {
     line.split_once(", !dbg !").map_or(line, |(op, _)| op)
 }
 
-/// The text of the function whose symbol ends in `.name`.
+/// Match a symbol's final name components, including a whole qualified
+/// name after the length prefix when the short name would be ambiguous.
 fn function_of<'a>(ir: &'a str, name: &str) -> &'a str {
+    let suffix = format!(".{name}\"");
+    let qualified = format!(":{name}\"");
     let start = ir
         .lines()
-        .position(|l| l.starts_with("define") && l.contains(&format!(".{name}\"")))
+        .position(|l| l.starts_with("define") && (l.contains(&suffix) || l.contains(&qualified)))
         .unwrap_or_else(|| panic!("no function `{name}` in the IR"));
     let from: usize = ir.lines().take(start).map(|l| l.len() + 1).sum();
     let len = ir[from..].find("\n}\n").expect("an unterminated function");
@@ -333,7 +336,7 @@ fn nbody_step_uses_ordinary_pool_chunks() {
     let step = function_of(&ir, "step");
     assert!(step.contains(".par_for_pool\"("));
     assert!(!step.contains(".par_for_range\"("));
-    let update = function_of(&ir, "update");
+    let update = function_of(&ir, "nbody.update");
     assert!(update.contains("@llvm.sqrt.f64"));
     assert!(update.contains(".pool_trap\"("));
 }

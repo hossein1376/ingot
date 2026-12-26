@@ -5989,6 +5989,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         let next = self.new_block();
         self.term(Terminator::ParFor {
             body: body_id,
+            stmt,
             body_name,
             captures: capture_ops,
             capture_places,

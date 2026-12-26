@@ -192,6 +192,36 @@ A negative length or inconsistent child lengths trap T08. A missing or
 extra item in a leaf, including a nonempty iterator reporting zero items,
 traps T09.
 
+### 19.2 Visiting each item
+
+[`std.par.for_each(xs, f)`](../std/par.ingot) consumes the remaining
+items of a `Split`. On normal return every item has been passed to
+`f` exactly once and every call has finished. Empty or exhausted
+iterators make no calls. The order is unspecified.
+
+```ingot
+import std.par.for_each;
+import std.sync.Atomic;
+
+fn count_newlines(bytes: []u8) -> i64 {
+    let lines = Atomic[i64].init(0);
+    for_each(bytes.chunks(4096), fn [&lines](chunk: []u8) {
+        var n: i64 = 0;
+        for b in chunk {
+            if b == 10 { n += 1; }
+        }
+        _ = lines.add(n, .relaxed);
+    });
+    return lines.load(.relaxed);
+}
+```
+
+The iterator requires `S: Split + Send + Discard`, the item requires
+`S.Item: Send` and the shared callback requires `F: Sync + Fn(S.Item)`.
+An item may borrow from the source or be [linear](../conformance/concurrency/par_for_split.ingot).
+The callback takes it by value and must consume a linear item on every path.
+The library uses `par for` with its [current inline execution for `Split`](std/rt.md#4-par-for).
+
 ## 20. `Send` and `Sync`
 
 | Property | Meaning |

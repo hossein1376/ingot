@@ -347,6 +347,13 @@ The file argument and the fully qualified name in `--fn` filter both kinds of
 results. Output is ordered by function and source position. The summary's
 `checks` field counts all displayed cost rows.
 
+A `park_point` marks a place where execution may park. It follows call
+edges across packages. For example, calling
+[`std.par.for_each`](../03-concurrency.md#192-visiting-each-item) reaches
+a `par for` loop. A generic caller can have several concrete instances
+and a single `park_point` at the shared source location. This row says
+nothing about which worker executes the callback.
+
 #### Optimized costs
 
 By default, a successful check also runs the M4 optimizing compiler through

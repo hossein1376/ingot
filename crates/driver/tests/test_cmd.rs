@@ -603,6 +603,72 @@ test "equal invalid" { exchange(2, 2); }
 }
 
 #[test]
+fn for_each_split_instances_run_inline_and_report_both_callers() {
+    let dir = scratch("for-each");
+    let src = include_str!("../../../conformance/concurrency/for_each.ingot");
+    write(&dir, "for_each.ingot", src);
+
+    for opt in BOTH {
+        let mut build = command(&["build", "for_each.ingot", "-o", "run"], &dir);
+        let mut cost = command(&["cost", "--json", "for_each.ingot"], &dir);
+        if !opt {
+            build.arg("--fast");
+            cost.arg("--fast");
+        }
+        let out = build.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let out = Command::new(dir.join("run")).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+
+        // The two substitutions of the same library loop need different
+        // runtime and callback instances, even though its CFG is shared.
+        let ir = fs::read_to_string(dir.join("run.ll")).unwrap();
+        for element in ["u8", "for_each.Record[]"] {
+            let chunks = format!("std.par.Chunks[[{element}]]");
+            let body = ir
+                .split("\ndefine ")
+                .find(|body| {
+                    let header = body.lines().next().unwrap();
+                    header.contains("std.par.for_each")
+                        && !header.contains("{par for")
+                        && header.contains(&chunks)
+                })
+                .expect("missing specialized for_each");
+            assert!(body.contains("; par_for: inline"), "{body}");
+            let dispatch = body
+                .lines()
+                .find(|line| line.contains("std.sys.rt.par_for_split"))
+                .unwrap();
+            assert!(dispatch.contains("std.par.for_each.{par for"), "{dispatch}");
+            assert_eq!(dispatch.matches(&chunks).count(), 2, "{dispatch}");
+        }
+        assert!(!ir.contains(".par_for_pool"));
+
+        // Cost rows are per source use. The wrapper's single call to
+        // for_each can park, as can each concrete call to the wrapper.
+        let run = Run::of(&cost.output().unwrap(), true);
+        assert_eq!(run.code, 0, "{} {}", run.stdout, run.stderr);
+        let mut parks = Vec::new();
+        for row in run.lines.iter().filter(|row| ty(row) == "cost") {
+            let kind = text(row, "kind");
+            assert_ne!(kind, "task_spawn");
+            if kind == "park_point" {
+                let call = covered(row.get("span").unwrap(), src);
+                parks.push((text(row, "fn"), call));
+            }
+        }
+        assert_eq!(parks.len(), 3, "{}", run.stdout);
+        assert_eq!(parks[0].0, "for_each.main");
+        assert!(parks[0].1.starts_with("visit(") && parks[0].1.contains("parts,"));
+        assert_eq!(parks[1].0, "for_each.main");
+        assert!(parks[1].1.starts_with("visit(") && parks[1].1.contains("&records"));
+        assert_eq!(parks[2].0, "for_each.visit");
+        assert_eq!(parks[2].1, "for_each(xs, f);");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn split_rejects_invalid_chunk_sizes_boundaries_and_iterator_lengths() {
     let dir = scratch("split-contract");
     write(&dir, "ingot.toml", "name = \"bad_split\"\n");

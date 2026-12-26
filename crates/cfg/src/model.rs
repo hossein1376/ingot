@@ -637,7 +637,11 @@ pub enum Terminator {
         ops: Vec<SelectOp>,
     },
     ParFor {
+        /// Local to this lowering's CFG set (ownership checks and dumps).
         body: CfgId,
+        /// Stable child identity within the owner, including across
+        /// independently lowered library CFGs with overlapping local ids.
+        stmt: StmtId,
         /// The body's qualified dump name.
         body_name: String,
         /// The captured outer locals, each as a shared borrow, in field order.

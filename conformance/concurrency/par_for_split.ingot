@@ -3,6 +3,7 @@
 
 import std.Env;
 import std.par.Split;
+import std.par.for_each;
 import std.par.map_reduce;
 import std.sync.Atomic;
 
@@ -88,4 +89,16 @@ pub fn main(env: &Env) {
     @assert(seen.load(.relaxed) == 2047);
     @assert(joins.load(.relaxed) == 10);
     @assert(splits.load(.relaxed) == 12);
+
+    let redeemed = Atomic[u64].init(0);
+    let last = Tickets.{ start: 3, end: 8, grain: 1, splits: &splits };
+    for_each(
+        last,
+        fn [&redeemed](ticket: Ticket) {
+            let Ticket.{ id } = ticket;
+            let bit: u64 = 1 << id;
+            @assert((redeemed.or(bit, .relaxed) & bit) == 0);
+        },
+    );
+    @assert(redeemed.load(.relaxed) == 248);
 }
