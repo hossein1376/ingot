@@ -151,8 +151,8 @@ allocation. A failure can leave a prefix on the stream, so retrying the
 whole operation can duplicate bytes.
 
 The M4 bootstrap runtime writes synchronously. A blocked write can stall
-the single runtime thread. Parking, deadlines and cancellation belong to
-the later scheduler work. See [the runtime boundary](rt.md#1-core) for
+the single runtime thread. A [timer](sched.md#timers) cannot interrupt
+a synchronous write. See [the runtime boundary](rt.md#1-core) for
 the process-wide broken-pipe policy.
 
 The compiler checks format strings against [§35](../05-tooling.md).

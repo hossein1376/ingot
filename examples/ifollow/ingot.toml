@@ -1,0 +1,4 @@
+name = "ifollow_cli"
+
+[deps]
+ifollow = { path = "../../packages/ifollow" }

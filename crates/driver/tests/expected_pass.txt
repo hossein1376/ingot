@@ -93,6 +93,7 @@ concurrency/cell_not_sync.ingot
 concurrency/channel_bounds.ingot
 concurrency/channel_cancel.ingot
 concurrency/channel_deadlock.ingot
+concurrency/channel_large.ingot
 concurrency/channel_ownership.ingot
 concurrency/channel_transfer.ingot
 concurrency/channel_waiters.ingot

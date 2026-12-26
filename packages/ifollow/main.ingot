@@ -1,0 +1,404 @@
+import std.fs.File;
+import std.fs.Fs;
+import std.fs.OpenErr;
+import std.io.BufferedWriter;
+import std.io.FileId;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.Heap;
+import std.str.Str;
+import std.sync.Atomic;
+import std.sync.Chan;
+import std.time.Clock;
+import std.time.Duration;
+
+/// Paths in errors are zero-based operand indices.
+pub copy enum FollowErr {
+    invalid,
+    open: (i64, OpenErr),
+    not_regular: i64,
+    same_file: i64,
+    read: i64,
+    close: i64,
+    alloc: from AllocErr,
+    write: from WriteErr,
+    canceled,
+}
+
+const block: i64 = 8192;
+
+enum Event {
+    opened: (i64, FileId),
+    data: (i64, bool, i64, [block]u8),
+    caught_up,
+    failed: FollowErr,
+}
+
+type Events = Chan[Event, Heap];
+type Gate = Chan[bool, Heap];
+type Fragments = List[Str[Heap], Heap];
+
+fn open(fs: &Fs, i: i64, path: []u8) -> File ! FollowErr {
+    let node = fs.open_node(path) catch e => { fail .open((i, e)); };
+    match node {
+        .file(file) => { return file; }
+        .dir(dir) => {
+            dir.close() catch _ => { fail .close(i); };
+        }
+        .other => {}
+    }
+    fail .not_regular(i);
+}
+
+// Every file stays in the task that opened it. No reads before the
+// coordinator checks *all* identities and broadcasts by closing the gate.
+fn produce(
+    i: i64,
+    file: &File,
+    clock: &Clock,
+    poll: Duration,
+    gate: &Gate,
+    events: &Events,
+) {
+    let id = file.reader().regular_file() catch _ => {
+        events.send(.failed(.read(i))) catch _ => {};
+        return;
+    };
+    let regular = id orelse {
+        events.send(.failed(.not_regular(i))) catch _ => {};
+        return;
+    };
+    events.send(.opened((i, regular))) catch _ => { return; };
+    match gate.recv() {
+        .err(.closed) => {}
+        .err(.canceled) | .ok(_) => { return; }
+    }
+
+    // Report EOF once initially and once after each burst. Repeated
+    // empty polls must leave the coordinator's idle deadline alone.
+    var reading = true;
+    var bytes: [block]u8 = @zero;
+    loop {
+        let n = file.read(&mut bytes[..]) catch _ => {
+            events.send(.failed(.read(i))) catch _ => {};
+            return;
+        };
+        if n > 0 {
+            events.send(.data((i, !reading, n, bytes))) catch _ => { return; };
+            reading = true;
+        } else {
+            if reading {
+                events.send(.caught_up) catch _ => { return; };
+                reading = false;
+            }
+            clock.after(poll) catch _ => { return; };
+        }
+    }
+}
+
+fn worker(
+    fs: &Fs,
+    i: i64,
+    path: []u8,
+    clock: &Clock,
+    poll: Duration,
+    gate: &Gate,
+    events: &Events,
+    close_error: &Atomic[i64],
+) {
+    let file = open(fs, i, path) catch e => {
+        events.send(.failed(e)) catch _ => {};
+        return;
+    };
+    produce(i, &file, clock, poll, gate, events);
+    // Shutdown cancels every blocking operation. Report a close error
+    // without sending or requiring any more work from the coordinator.
+    file.close() catch _ => { close_error.store(i, .release); };
+}
+
+fn receive(
+    events: &Events,
+    clock: &Clock,
+    idle: ?Duration,
+) -> ?Event ! FollowErr {
+    let timeout = idle orelse {
+        let event = events.recv() catch _ => { fail .canceled; };
+        return .some(event);
+    };
+    select {
+        r = events.recv() => {
+            let event = r catch _ => { fail .canceled; };
+            return .some(event);
+        }
+        timer = clock.after(timeout) => {
+            _ = timer catch _ => { fail .canceled; };
+            // Ties are randomized by select. Already queued data wins.
+            return events.try_recv() catch _ => { fail .canceled; };
+        }
+    }
+}
+
+// Only unterminated bytes need to be copied to persistent storage.
+fn emit(
+    out: &BufferedWriter,
+    path: []u8,
+    fragment: &mut Str[Heap],
+    heap: Heap,
+    bytes: []u8,
+) -> void ! FollowErr {
+    var start: i64 = 0;
+    let writer = out.writer();
+    for i in 0..bytes.len {
+        if bytes[i] == '\n' {
+            try writer.write_all(path);
+            try writer.write_all("\t");
+            if !fragment.is_empty() {
+                try writer.write_all(fragment.bytes());
+                // Keep small buffers for the next row, but a single long line
+                // must not set a permanent high-water mark for this file.
+                if fragment.capacity() > block {
+                    let old = @replace(fragment, Str[Heap].init(heap));
+                    old.deinit();
+                } else {
+                    fragment.clear();
+                }
+            }
+            try writer.write_all(bytes[start..i + 1]);
+            start = i + 1;
+        }
+    }
+    if start > 0 {
+        try out.flush();
+    }
+    try fragment.append(bytes[start..]);
+}
+
+fn coordinate(
+    paths: [][]u8,
+    out: &BufferedWriter,
+    heap: Heap,
+    clock: &Clock,
+    idle: ?Duration,
+    gate: &Gate,
+    events: &Events,
+) -> void ! FollowErr {
+    for _ in 0..paths.len {
+        let event = events.recv() catch _ => { fail .canceled; };
+        match event {
+            .opened((i, id)) => {
+                if try out.writer().same_file(.some(id)) {
+                    fail .same_file(i);
+                }
+            }
+            .failed(e) => { fail e; }
+            else => { @panic("data before startup"); }
+        }
+    }
+    var fragments = try Fragments.with_capacity(heap, paths.len);
+    defer {
+        fragments.deinit_with(fn [](frag: Str[Heap]) { frag.deinit(); });
+    }
+    for _ in 0..paths.len {
+        fragments.push_or_return(Str[Heap].init(heap)) catch e => {
+            e.value.deinit();
+            fail .alloc(e.error);
+        };
+    }
+    gate.close();
+
+    // Count sources still reading. Each one reports its initial EOF and
+    // then pairs each new burst with exactly one EOF. FIFO order keeps
+    // the idle timer disabled while any observed burst is incomplete.
+    var behind = paths.len;
+    loop {
+        let timeout = if behind == 0 { idle } else { .none };
+        let event = try receive(events, clock, timeout) orelse { break; };
+        match event {
+            .failed(e) => { fail e; }
+            .opened(_) => { @panic("duplicate startup"); }
+            .caught_up => { behind -= 1; }
+            .data((i, new_burst, n, bytes)) => {
+                if new_burst {
+                    behind += 1;
+                }
+                try emit(
+                    out,
+                    paths[i],
+                    fragments.get_mut(i),
+                    heap,
+                    &bytes[..n],
+                );
+            }
+        }
+    }
+    for i in 0..paths.len {
+        let fragment = fragments.get_mut(i);
+        if !fragment.is_empty() {
+            try emit(out, paths[i], fragment, heap, "\n");
+        }
+    }
+}
+
+/// Follow append-only files from byte zero, tagging records with the
+/// original operand and a tab. Flush incomplete lines only on normal
+/// idle expiry. An absent timeout follows until canceled or an error.
+pub fn follow(
+    fs: &Fs,
+    clock: &Clock,
+    heap: Heap,
+    output: &Writer,
+    paths: [][]u8,
+    poll: Duration,
+    idle: ?Duration,
+) -> void ! FollowErr {
+    if paths.len == 0 || poll.as_nanos() <= 0 {
+        fail .invalid;
+    }
+    if let .some(timeout) = idle {
+        if timeout.as_nanos() <= 0 {
+            fail .invalid;
+        }
+    }
+    for path in paths {
+        if path.len == 0 {
+            fail .invalid;
+        }
+        for b in path {
+            if b == '\t' || b == '\n' {
+                fail .invalid;
+            }
+        }
+    }
+
+    let events = Events.init(heap, 4) catch _ => {
+        fail .alloc(.out_of_memory);
+    };
+    defer { events.deinit(); }
+    let gate = Gate.init(heap, 1) catch _ => { fail .alloc(.out_of_memory); };
+    defer { gate.deinit(); }
+    var buf: [16384]u8 = @zero;
+    let out = BufferedWriter.init(output, &mut buf[..]);
+    defer { out.discard(); }
+    let close_error = Atomic[i64].init(-1);
+    scope s {
+        defer { s.cancel(); }
+        for i in 0..paths.len {
+            spawn worker(
+                fs,
+                i,
+                paths[i],
+                clock,
+                poll,
+                &gate,
+                &events,
+                &close_error,
+            ) in s;
+        }
+        try coordinate(paths, &out, heap, clock, idle, &gate, &events);
+    }
+    let failed = close_error.load(.acquire);
+    if failed >= 0 {
+        fail .close(failed);
+    }
+}
+
+test "queued data beats an idle deadline and manual time wakes an empty queue" {
+    let t = @test_env();
+    let events = try Events.init(t.env.heap, 1);
+    defer { events.deinit(); }
+    let tick = Duration.from_nanos(10);
+    for _ in 0..16 {
+        try events.send(.caught_up);
+        let event = try receive(
+            &events,
+            t.env.clock,
+            .some(Duration.zero()),
+        ) orelse @panic("lost event");
+        match event {
+            .caught_up => {}
+            else => { @panic("wrong event"); }
+        }
+    }
+    scope s {
+        spawn t.clock.step(tick) in s;
+        if let .some(_) = try receive(&events, t.env.clock, .some(tick)) {
+            @panic("idle timeout expected");
+        }
+    }
+}
+
+test "a burst after EOF completes a binary fragment and idle flushes the last one" {
+    let t = @test_env();
+    let env = t.env;
+    let file = try env.fs.create("log");
+    try file.close();
+    let input = try env.fs.open("log");
+    defer {
+        input.close() catch _ => { @panic("close input"); };
+    }
+    let id = try input.reader().regular_file() orelse @panic("file identity");
+    let events = try Events.init(env.heap, 5);
+    defer { events.deinit(); }
+    let gate = try Gate.init(env.heap, 1);
+    defer { gate.deinit(); }
+    var bytes: [block]u8 = @zero;
+    bytes[0] = 'x';
+    try events.send(.opened((0, id)));
+    try events.send(.data((0, false, 2, bytes)));
+    try events.send(.caught_up);
+    bytes[0] = 255;
+    bytes[1] = '\r';
+    bytes[2] = '\n';
+    bytes[3] = '\n';
+    bytes[4] = 'y';
+    try events.send(.data((0, true, 5, bytes)));
+    try events.send(.caught_up);
+
+    let names = [1][]u8.{ "log" };
+    let output = try env.fs.create("out");
+    var scratch: [8]u8 = @zero;
+    let out = BufferedWriter.init(output.writer(), &mut scratch[..]);
+    let tick = Duration.from_nanos(10);
+    scope s {
+        spawn t.clock.step(tick) in s;
+        coordinate(
+            &names[..],
+            &out,
+            env.heap,
+            env.clock,
+            .some(tick),
+            &gate,
+            &events,
+        ) catch _ => { @panic("coordinate"); };
+    }
+    out.discard();
+    try output.close();
+    let result = try env.fs.open("out");
+    defer {
+        result.close() catch _ => { @panic("close result"); };
+    }
+    let expected = "log\tx\0\xff\r\nlog\t\nlog\ty\n";
+    let n = try result.read(&mut bytes[..]);
+    @assert(n == expected.len && (&bytes[..n]).eq(&expected));
+}
+
+test "a completed long line releases oversized storage before the next fragment" {
+    let env = @test_env().env;
+    let file = try env.fs.create("out");
+    defer {
+        file.close() catch _ => { @panic("close"); };
+    }
+    var scratch: [128]u8 = @zero;
+    let out = BufferedWriter.init(file.writer(), &mut scratch[..]);
+    defer { out.discard(); }
+    var fragment = Str[Heap].init(env.heap);
+    defer { fragment.deinit(); }
+    let zeros: [block]u8 = @zero;
+    try emit(&out, "src", &mut fragment, env.heap, &zeros[..]);
+    try emit(&out, "src", &mut fragment, env.heap, "x");
+    @assert(fragment.len() == block + 1);
+    try emit(&out, "src", &mut fragment, env.heap, "\nnext");
+    @assert(fragment.eq("next") && fragment.capacity() <= block);
+}

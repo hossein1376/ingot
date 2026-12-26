@@ -25,8 +25,9 @@ The example below shows the language design. It still needs `std.simd` and
 [fixed-string search](examples/igrep/main.ingot),
 [the hex dump CLI](examples/hexview/main.ingot),
 [the stream duplicator](examples/itee/main.ingot),
-[the line sorter](examples/isort/main.ingot) and
-[the streaming join](examples/ijoin/main.ingot).
+[the line sorter](examples/isort/main.ingot),
+[the streaming join](examples/ijoin/main.ingot) and
+[the log follower](examples/ifollow/main.ingot).
 
 ```ingot
 import std.Env;
@@ -155,7 +156,7 @@ can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
 masked dispatch and reductions. Remaining work includes explicit vector stores
 and indexed memory builtins, the full C ABI, networking, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **842 cases**.
+contains all **843 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.
@@ -448,6 +449,24 @@ target/release/ingot test packages/ijoin
 target/release/ingot test --opt packages/ijoin
 target/release/ingot test examples/ijoin
 target/release/ingot test --opt examples/ijoin
+```
+
+The [`ifollow` CLI](examples/ifollow/main.ingot) reads append-only files
+from byte zero and prints each path and line separated by a tab. It
+keeps following until interrupted unless `--idle-ms` sets a deadline.
+See the [CLI contract](packages/ifollow/README.md#command-line-use),
+[library](packages/ifollow/README.md#using-the-library) and
+[benchmark](packages/ifollow/README.md#benchmark).
+
+```sh
+target/release/ingot build examples/ifollow -o target/ifollow
+printf 'listening\n' > target/server.log
+printf 'ready\n' > target/worker.log
+target/ifollow --poll-ms 20 --idle-ms 500 target/server.log target/worker.log
+target/release/ingot test packages/ifollow
+target/release/ingot test --opt packages/ifollow
+target/release/ingot test examples/ifollow
+target/release/ingot test --opt examples/ifollow
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

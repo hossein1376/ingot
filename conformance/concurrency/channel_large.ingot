@@ -1,0 +1,65 @@
+//! expect: run
+//! section: 10, 18, 21
+
+import std.Env;
+import std.mem.Heap;
+import std.sync.Chan;
+import std.sync.ChanErr;
+import std.sync.RecvErr;
+
+type Block = [8193]u8;
+
+// A large and deliberately non-word-sized field inside a tuple, inside a
+// variant, crossing a task stack and the optional Result from a poll.
+enum Event {
+    chunk: (i64, Block, bool),
+    finished,
+}
+
+type Queue = Chan[Event, Heap];
+
+fn transmit(q: &Queue) {
+    // Rebuild an array using its own fields before overwriting it.
+    var pair: [2]Block = @zero;
+    pair[0][8192] = 41;
+    pair[1][0] = 42;
+    pair = [2]Block.{ pair[1], pair[0] };
+    @assert(pair[0][0] == 42 && pair[1][8192] == 41);
+    var bytes: Block = @zero;
+    for i in 0..bytes.len {
+        bytes[i] = @wrap(u8, i + 1);
+    }
+    for n in 0..4 {
+        bytes[8192] = @wrap(u8, n);
+        q.send(.chunk((n, bytes, true))) catch _ => { @panic("send"); };
+    }
+    q.send(.finished) catch _ => { @panic("closed"); };
+}
+
+fn receive(q: &Queue) -> Event ! RecvErr {
+    return try q.recv();
+}
+
+pub fn main(env: &Env) -> void ! ChanErr {
+    let q = try Queue.init(env.heap, 1);
+    defer { q.deinit(); }
+    scope s {
+        spawn transmit(&q) in s;
+        for n in 0..4 {
+            let event = receive(&q) catch _ => { @panic("receive"); };
+            match event {
+                .chunk((index, bytes, end)) => {
+                    @assert(index == n && end && bytes[8192] == @wrap(u8, n));
+                    for i in 0..8192 {
+                        @assert(bytes[i] == @wrap(u8, i + 1));
+                    }
+                }
+                .finished => { @panic("early finish"); }
+            }
+        }
+        match q.recv() {
+            .ok(.finished) => {}
+            else => { @panic("missing finish"); }
+        }
+    }
+}

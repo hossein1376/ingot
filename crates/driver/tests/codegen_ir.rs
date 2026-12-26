@@ -139,6 +139,37 @@ fn function_of<'a>(ir: &'a str, name: &str) -> &'a str {
 }
 
 #[test]
+fn large_channel_payloads_use_bulk_transfers_through_poll_and_result() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/concurrency/channel_large.ingot");
+    let ir = ir_at(&source);
+    // A word-by-word copy here created thousands of temporaries and
+    // exhausted a 1 MiB worker stack in the fast pipeline.
+    let send = function_of(&ir, "transmit");
+    for op in ["@llvm.memmove", "@llvm.memset"] {
+        assert!(
+            send.lines()
+                .any(|line| line.contains(op) && line.contains("i64 8193,"))
+        );
+    }
+    let array = ir
+        .lines()
+        .find_map(|line| line.strip_suffix(" = type [8193 x i8]"))
+        .expect("byte array type");
+    let array_load = format!("load {array},");
+    for body in ir.split("\ndefine ").skip(1) {
+        let function = body.split_once("\n}").unwrap().0;
+        let words = function.matches("load i64, ptr ").count();
+        assert!(
+            words < 8193 / 8,
+            "expanded a full block into {words} word loads in {}",
+            function.lines().next().unwrap()
+        );
+        assert!(!function.contains(&array_load));
+    }
+}
+
+#[test]
 fn seq_dispatch_checks_coverage_outside_the_kernel() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kernels/seq.ingot");
     let ir = ir_at(&source);

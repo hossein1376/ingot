@@ -1,0 +1,184 @@
+import ifollow.FollowErr;
+import ifollow.follow;
+import std.Env;
+import std.fs.OpenErr;
+import std.mem.eq;
+import std.time.Duration;
+
+copy struct Options {
+    paths: [][]u8,
+    poll: Duration,
+    idle: ?Duration,
+}
+
+fn positive_ms(bytes: []u8) -> ?Duration {
+    var n: i64 = 0;
+    for b in bytes {
+        if b < '0' || b > '9' {
+            return .none;
+        }
+        n = n * 10 + ((b - '0') as i64);
+        if n > 9223372036854 {
+            return .none;
+        }
+    }
+    if n == 0 {
+        return .none;
+    }
+    return Duration.from_millis(n);
+}
+
+fn options(args: [][]u8) -> ?Options from args {
+    var i: i64 = 1;
+    var poll = Duration.from_nanos(100000000);
+    var idle: ?Duration = .none;
+    while i < args.len {
+        let opt = args[i];
+        if eq(opt, "--") {
+            i += 1;
+            break;
+        }
+        if opt.len <= 1 || opt[0] != '-' {
+            break;
+        }
+        i += 1;
+        if i == args.len {
+            return .none;
+        }
+        let delay = positive_ms(args[i]) orelse { return .none; };
+        if eq(opt, "--poll-ms") {
+            poll = delay;
+        } else if eq(opt, "--idle-ms") {
+            idle = .some(delay);
+        } else {
+            return .none;
+        }
+        i += 1;
+    }
+    if i >= args.len {
+        return .none;
+    }
+    return .some(Options.{ paths: args[i..], poll: poll, idle: idle });
+}
+
+fn usage(env: &Env) -> u8 {
+    env.stderr.write_all(
+        "usage: ifollow [--poll-ms N] [--idle-ms N] [--] FILE...\n",
+    ) catch _ => {};
+    return 4;
+}
+
+fn open_error(e: OpenErr) -> []u8 from static {
+    match e {
+        .not_found => { return "file not found"; }
+        .denied => { return "permission denied"; }
+        .invalid_path => { return "invalid path"; }
+        .too_long => { return "path too long"; }
+        .failed => { return "failed to open"; }
+    }
+}
+
+fn report(env: &Env, paths: [][]u8, e: FollowErr) -> u8 {
+    let (i, message) = match e {
+        .invalid => { return usage(env); }
+        .alloc(_) => {
+            env.stderr.write_all("ifollow: allocation failed\n") catch _ => {};
+            return 3;
+        }
+        .write(_) => {
+            env.stderr.write_all(
+                "ifollow: failed to write stdout\n",
+            ) catch _ => {};
+            return 5;
+        }
+        .same_file(at) => {
+            @format(
+                env.stderr,
+                "ifollow: {}: input and stdout are the same file\n",
+                paths[at],
+            ) catch _ => {};
+            return 5;
+        }
+        .canceled => {
+            env.stderr.write_all("ifollow: canceled\n") catch _ => {};
+            return 6;
+        }
+        .open((at, reason)) => (at, open_error(reason)),
+        .read(at) => (at, "failed to read"),
+        .close(at) => (at, "failed to close"),
+        .not_regular(at) => (at, "not a regular file"),
+    };
+    @format(env.stderr, "ifollow: {}: {}\n", paths[i], message) catch _ => {};
+    return 6;
+}
+
+pub fn main(env: &Env) -> u8 {
+    let opts = options(env.args) orelse { return usage(env); };
+    follow(
+        env.fs,
+        env.clock,
+        env.heap,
+        env.stdout,
+        opts.paths,
+        opts.poll,
+        opts.idle,
+    ) catch e => { return report(env, opts.paths, e); };
+    return 0;
+}
+
+test "poll defaults to 100 ms and the first operand stops options" {
+    let args = [3][]u8.{ "ifollow", "log", "--poll-ms" };
+    let opts = options(&args[..]) orelse @panic("options");
+    @assert(opts.poll.as_millis() == 100);
+    @assert(opts.paths.len == 2 && eq(opts.paths[1], "--poll-ms"));
+    if let .some(_) = opts.idle {
+        @panic("idle defaults to none");
+    }
+}
+
+test "repeated options, upper bound and literal dash names" {
+    let args = [10][]u8.{
+        "ifollow",
+        "--idle-ms",
+        "1",
+        "--poll-ms",
+        "003",
+        "--idle-ms",
+        "9223372036854",
+        "--",
+        "-x",
+        "-",
+    };
+    let opts = options(&args[..]) orelse @panic("options");
+    let idle = opts.idle orelse @panic("idle");
+    @assert(opts.poll.as_millis() == 3 && idle.as_millis() == 9223372036854);
+    @assert(
+        opts.paths.len == 2 && eq(opts.paths[0], "-x") && eq(
+            opts.paths[1],
+            "-",
+        ),
+    );
+}
+
+test "positive decimal milliseconds and at least one file are required" {
+    let bad = [7][]u8.{
+        "",
+        "0",
+        "-1",
+        "1s",
+        "+3",
+        "9223372036855",
+        "99999999999999999999999",
+    };
+    for value in bad {
+        if let .some(_) = positive_ms(value) {
+            @panic("bad duration");
+        }
+    }
+    let missing = [3][]u8.{ "ifollow", "--idle-ms", "1" };
+    for n in 1..4 {
+        if let .some(_) = options(&missing[..n]) {
+            @panic("missing operand");
+        }
+    }
+}

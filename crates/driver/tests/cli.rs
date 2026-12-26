@@ -1160,6 +1160,163 @@ fn ijoin_matches_bytes_and_reports_both_streams_in_both_pipelines() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+// These children should stop on their own, even if a worker is sleeping
+// or blocked sending. Drain any large output separately before calling.
+fn finish_follow(mut child: std::process::Child) -> Output {
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(10) {
+            let _ = child.kill();
+            panic!("ifollow failed to exit: {:?}", child.wait_with_output());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn ifollow_streams_appends_and_releases_workers_in_both_pipelines() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ifollow");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("ifollow");
+    let exe = dir.join("ifollow");
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(&exe);
+        cmd.current_dir(&dir)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    };
+    fs::write(dir.join("empty"), b"").unwrap();
+    fs::hard_link(dir.join("empty"), dir.join("alias")).unwrap();
+    fs::write(dir.join("busy"), b"x\n".repeat(100_000)).unwrap();
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        fs::write(dir.join("a log"), b"first\npar").unwrap();
+        fs::write(dir.join("-b"), b"other\n").unwrap();
+        let mut child = run(&["--poll-ms", "5", "--idle-ms", "400", "--", "a log", "-b"])
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let (tx, rx) = mpsc::channel();
+        // Wait for both workers to publish a line before appending. No
+        // ordering is assumed between sources, even in the initial read.
+        std::thread::scope(|s| {
+            let reader = s.spawn(move || {
+                let mut initial = [Vec::new(), Vec::new()];
+                for line in &mut initial {
+                    stdout.read_until(b'\n', line).unwrap();
+                }
+                tx.send(initial).unwrap();
+                let mut rest = Vec::new();
+                stdout.read_to_end(&mut rest).unwrap();
+                rest
+            });
+            let Ok(mut initial) = rx.recv_timeout(Duration::from_secs(10)) else {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("no startup records");
+            };
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join("a log"))
+                .unwrap();
+            file.write_all(b"tial\r\n\n\0\xff\n").unwrap();
+            let long = vec![b'x'; 65537];
+            file.write_all(&long).unwrap();
+            file.write_all(b"\ntail").unwrap();
+            let mut second = fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join("-b"))
+                .unwrap();
+            second.write_all(b"late\n").unwrap();
+            expect_filter(finish_follow(child), 0, b"", "");
+            initial.sort();
+            assert_eq!(
+                initial,
+                [b"-b\tother\n".to_vec(), b"a log\tfirst\n".to_vec()]
+            );
+            let rest = reader.join().unwrap();
+            let mut a = Vec::new();
+            let mut b = Vec::new();
+            for row in rest.split_inclusive(|&byte| byte == b'\n') {
+                if let Some(value) = row.strip_prefix(b"a log\t") {
+                    a.extend_from_slice(value);
+                } else {
+                    b.extend_from_slice(row.strip_prefix(b"-b\t").unwrap());
+                }
+            }
+            assert_eq!(
+                a,
+                [b"partial\r\n\n\0\xff\n".as_slice(), &long, b"\ntail\n"].concat()
+            );
+            assert_eq!(b, b"late\n");
+        });
+
+        let usage = "usage: ifollow [--poll-ms N] [--idle-ms N] [--] FILE...\n";
+        for args in [
+            &[][..],
+            &["--bad"],
+            &["--idle-ms", "0", "empty"],
+            &["--poll-ms", "-1", "empty"],
+            &["--idle-ms", "9223372036855", "empty"],
+            &["bad\tpath"],
+            &["bad\npath"],
+        ] {
+            expect_filter(finish_follow(run(args).spawn().unwrap()), 4, b"", usage);
+        }
+        // An open failure in one task must prevent every other task from
+        // publishing data. With no idle timeout, only cancellation can exit.
+        for (name, reason) in [("absent", "file not found"), (".", "not a regular file")] {
+            expect_filter(
+                finish_follow(run(&["busy", name]).spawn().unwrap()),
+                6,
+                b"",
+                &format!("ifollow: {name}: {reason}\n"),
+            );
+        }
+        let alias = fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("alias"))
+            .unwrap();
+        let out = run(&["--idle-ms", "10", "empty"])
+            .stdout(alias)
+            .spawn()
+            .unwrap();
+        expect_filter(
+            finish_follow(out),
+            5,
+            b"",
+            "ifollow: empty: input and stdout are the same file\n",
+        );
+
+        // A real idle deadline should interrupt much longer poll timers.
+        let idle = run(&["--poll-ms", "60000", "--idle-ms", "20", "empty"])
+            .spawn()
+            .unwrap();
+        expect_filter(finish_follow(idle), 0, b"", "");
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let pipe = run(&["empty", "busy"]).stdout(writer).spawn().unwrap();
+        expect_filter(
+            finish_follow(pipe),
+            5,
+            b"",
+            "ifollow: failed to write stdout\n",
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn igrep_cli_matches_literal_bytes_in_files_and_stdin_in_both_pipelines() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/igrep");

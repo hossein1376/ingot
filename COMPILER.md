@@ -18,7 +18,7 @@ The compiler currently checks `aarch64-macos-m4`, `x86_64-linux-znver4` and
 implements B4 vector arithmetic, masks and loads, B5 sequential and SIMD kernel
 dispatch and reductions, `std.par.Split` and deterministic `map_reduce`. The M4
 [scheduler](docs/std/sched.md) parks tasks on one worker. The
-[conformance passing list](conformance/README.md) contains all 842 cases.
+[conformance passing list](conformance/README.md) contains all 843 cases.
 The M4 runtime supports [standard input](docs/std/plan.md#standard-input),
 [standard output and formatting](docs/std/plan.md#standard-output-and-formatting),
 [files and directories](docs/std/fs.md), text conversions and hashing.
@@ -590,6 +590,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R3 selection | — | Native `waitable fn` preparation, typed polling, `select`, `else` and seeded arm order | [Scheduler](docs/std/sched.md#native-selection) and [mixed results](conformance/concurrency/select_ready.ingot) |
 | R3 timers | — | Monotonic time, park deadlines and manual test time | [Clock](docs/std/time.md) and [native waits](conformance/concurrency/timer.ingot) |
 | R3 selectable receives | — | Channel and timer registration, cancellation and retry | [Linear values](conformance/concurrency/select_channel.ingot) and [Rocq model](proofs/core/channel.md) |
+| R3 log follower | — | Scoped file tasks, bounded backpressure and idle shutdown | [`ifollow`](packages/ifollow/README.md) and [large channel payloads](conformance/concurrency/channel_large.ingot) |
 | Remaining R3, R4 | — | Configurable stacks, T11, seeded task scheduling, workers and `exec.par` | new concurrency run tests |
 | R5 standard output | — | Synchronous writers for stdout and stderr, scalar and structural formatting, integer radices and hex bytes | [JSON CLI](crates/driver/tests/cli.rs) and [formatting tests](crates/driver/tests/test_cmd.rs) |
 | R5 field widths | — | Shared format-string parser, integer and byte-slice alignment, sign-aware integer zero padding | [Parser](crates/sema/src/format.rs) and [native field examples](conformance/format/format_width.ingot) |

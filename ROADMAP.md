@@ -755,6 +755,21 @@ checks duplicate arms, competing queues and cancellation after a wake.
 The [Rocq model](proofs/core/ChannelSelect.v) covers the first winning
 poll, conservation across retries and removal of stale registrations.
 
+## `ifollow` phase 4. Standalone log follower
+
+The [CLI](examples/ifollow/main.ingot) follows append-only files from
+byte zero. The [library](packages/ifollow/main.ingot) opens each file
+in its own task, checks every source against the writer before reading
+and selects between tagged data and idle expiry. Empty polls leave
+the deadline alone. A four-slot queue bounds the data in transit.
+
+The first fast build exhausted the task stack sending an 8 KiB block.
+Native lowering now uses bulk operations for large aggregate fields,
+construction, payload copies and indirect result handling. A [regression](conformance/concurrency/channel_large.ingot)
+exercises a non-word-sized field and overlapping array assignment.
+The [benchmark](packages/ifollow/README.md#benchmark) measures quiet CPU
+time, append latency, throughput, shutdown and peak RSS.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

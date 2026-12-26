@@ -1433,6 +1433,11 @@ fn ijoin_runs_its_index_and_cli_tests_in_both_pipelines() {
 }
 
 #[test]
+fn ifollow_runs_its_follower_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/ifollow", 5), ("examples/ifollow", 3)]);
+}
+
+#[test]
 fn igrep_runs_its_matcher_and_cli_tests_in_both_pipelines() {
     check_package_tests(&[("packages/igrep", 4), ("examples/igrep", 4)]);
 }
@@ -2505,22 +2510,22 @@ unsafe fn scripted_close(fd: i32) -> i32 {
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
-#[test]
-fn ijoin_checks_read_allocation_and_close_failures_on_both_sides() {
-    let (std, dir) = scripted_io(
+fn scripted_input_failures() -> (PathBuf, PathBuf) {
+    scripted_io(
         &[
             ("let n = ", "read"),
             ("p = ", "malloc"),
             ("return ", "close"),
         ],
         r#"
-static fail_read: Atomic[i64] = Atomic[i64].init(0);
+static fail_read: Atomic[i32] = Atomic[i32].init(-1);
 static fail_alloc: Atomic[i64] = Atomic[i64].init(0);
-static fail_close: Atomic[i64] = Atomic[i64].init(0);
+static fail_close: Atomic[i32] = Atomic[i32].init(-1);
 
 fn scripted_read(fd: i32, buf: *mut u8, len: i64) -> i64 {
     unsafe("the caller provides a writable buffer and errno belongs to this thread") {
-        if fail_read.swap(0, .relaxed) != 0 {
+        if fail_read.load(.relaxed) == fd {
+            fail_read.store(-1, .relaxed);
             let errno = __error() as *mut i32;
             errno.* = 5;
             return -1;
@@ -2529,13 +2534,13 @@ fn scripted_read(fd: i32, buf: *mut u8, len: i64) -> i64 {
         // Only the first byte of the selected fixture arms a failure.
         if n > 0 {
             if buf.* == '@' {
-                fail_read.store(1, .relaxed);
+                fail_read.store(fd, .relaxed);
             }
             if buf.* == '!' {
                 fail_alloc.store(1, .relaxed);
             }
             if buf.* == 'c' {
-                fail_close.store(1, .relaxed);
+                fail_close.store(fd, .relaxed);
             }
         }
         return n;
@@ -2554,14 +2559,52 @@ unsafe fn scripted_malloc(size: i64) -> *mut u8 {
 unsafe fn scripted_close(fd: i32) -> i32 {
     unsafe("close the file once before reporting failure") {
         let status = close(fd);
-        if fail_close.swap(0, .relaxed) != 0 {
+        if fail_close.load(.relaxed) == fd {
+            fail_close.store(-1, .relaxed);
             return -1;
         }
         return status;
     }
 }
 "#,
-    );
+    )
+}
+
+#[test]
+fn ifollow_reports_input_failures_and_cancels_the_other_worker() {
+    let (std, dir) = scripted_input_failures();
+    write(&dir, "quiet", "");
+    write(&dir, "read", "@");
+    write(&dir, "close", "c\n");
+    write(&dir, "oom", &"!".repeat(65537));
+    for opt in BOTH {
+        let cmd = scripted_example("ifollow", &std, &dir, opt);
+        for (name, code, output, diagnostic) in [
+            ("read", 6, "", "ifollow: read: failed to read\n"),
+            (
+                "close",
+                6,
+                "close\tc\n",
+                "ifollow: close: failed to close\n",
+            ),
+            ("oom", 3, "", "ifollow: allocation failed\n"),
+        ] {
+            let run = Command::new(cmd.get_program())
+                .current_dir(&dir)
+                .args(["--poll-ms", "5", "--idle-ms", "50", "quiet", name])
+                .output()
+                .unwrap();
+            assert_eq!(run.status.code(), Some(code), "{run:?}");
+            assert_eq!(run.stdout, output.as_bytes(), "{run:?}");
+            assert_eq!(run.stderr, diagnostic.as_bytes(), "{run:?}");
+        }
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn ijoin_checks_read_allocation_and_close_failures_on_both_sides() {
+    let (std, dir) = scripted_input_failures();
     write(&dir, "good", "a\t1\nc\t2\n@\t3\n!\t4\n");
     write(&dir, "read", "@\tx\n");
     write(&dir, "close", "c\tx\n");

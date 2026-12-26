@@ -1,0 +1,84 @@
+import ifollow.follow;
+import std.fs.Fs;
+import std.mem.eq;
+import std.time.Duration;
+
+fn put(fs: &Fs, name: []u8, bytes: []u8) {
+    let file = fs.create(name) catch _ => { @panic("create"); };
+    file.writer().write_all(bytes) catch _ => { @panic("write"); };
+    file.close() catch _ => { @panic("close"); };
+}
+
+fn expect(fs: &Fs, name: []u8, expected: []u8) {
+    let file = fs.open(name) catch _ => { @panic("open"); };
+    defer {
+        file.close() catch _ => { @panic("close"); };
+    }
+    var buf: [128]u8 = @zero;
+    var at: i64 = 0;
+    loop {
+        let n = file.read(&mut buf[..]) catch _ => { @panic("read"); };
+        if n == 0 {
+            break;
+        }
+        @assert(at + n <= expected.len && eq(expected[at..at + n], &buf[..n]));
+        at += n;
+    }
+    @assert(at == expected.len);
+}
+
+test "all files must open and pass identity checks before output" {
+    let env = @test_env().env;
+    let fs = env.fs;
+    put(fs, "ready", "ready\n");
+    put(fs, "out", "unchanged");
+    let out = try fs.append("out");
+    let poll = Duration.from_nanos(1);
+    let missing = [2][]u8.{ "ready", "missing" };
+    match follow(
+        fs,
+        env.clock,
+        env.heap,
+        out.writer(),
+        &missing[..],
+        poll,
+        .none,
+    ) {
+        .err(.open((1, .not_found))) => {}
+        else => { @panic("missing file"); }
+    }
+    let same = [2][]u8.{ "ready", "out" };
+    match follow(
+        fs,
+        env.clock,
+        env.heap,
+        out.writer(),
+        &same[..],
+        poll,
+        .none,
+    ) {
+        .err(.same_file(1)) => {}
+        else => { @panic("output alias"); }
+    }
+    try out.close();
+    expect(fs, "out", "unchanged");
+}
+
+test "delimiter bytes are invalid in tags, even before opening a file" {
+    let env = @test_env().env;
+    for bad in [3][]u8.{ "", "bad\tname", "bad\nname" } {
+        let paths = [2][]u8.{ "missing", bad };
+        match follow(
+            env.fs,
+            env.clock,
+            env.heap,
+            env.stdout,
+            &paths[..],
+            Duration.from_nanos(1),
+            .none,
+        ) {
+            .err(.invalid) => {}
+            else => { @panic("bad tag"); }
+        }
+    }
+}

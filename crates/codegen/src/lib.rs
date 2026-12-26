@@ -2428,6 +2428,13 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     let op = value.ok_or_else(|| {
                         BuildError::Internal("an optional return without a value".to_string())
                     })?;
+                    if r.payload_area >= BULK_BYTES
+                        && let Operand::Place(place, _) = op
+                    {
+                        let addr = self.place_addr(place)?;
+                        self.return_tagged(&r, &addr);
+                        return Ok(());
+                    }
                     let (v, vll) = self.value(op)?;
                     let align = self.cg.layout(self.body.sig.ret)?.align;
                     let tmp = self.alloca(&vll, align);
@@ -2458,6 +2465,11 @@ impl<'a, 'p> FnGen<'a, 'p> {
                         let op = value.ok_or_else(|| {
                             BuildError::Internal("a return without a payload".to_string())
                         })?;
+                        if let Some((size, _)) = self.bulk_layout(op, payload_ty)? {
+                            self.store_bulk(op, "%res", size)?;
+                            self.emit(format!("ret {} {tag_text}", r.tag_ll));
+                            return Ok(());
+                        }
                         let (v, vll) = self.value(op)?;
                         if Some(vll.as_str()) != payload_ll.as_deref() {
                             return Err(BuildError::Internal(format!(
@@ -2504,16 +2516,26 @@ impl<'a, 'p> FnGen<'a, 'p> {
         self.emit(format!("ret {{ {}, i64 }} {out}", r.tag_ll));
     }
 
-    /// A zeroed byte slot of `size` bytes. Used for the one-register result payload.
+    /// A zeroed byte slot for a register spill or an indirect result payload.
     fn zeroed_bytes(&mut self, size: u64, align: u64) -> String {
         let slot = self.alloca(&format!("[{size} x i8]"), align.max(1));
-        self.emit(format!("store [{size} x i8] zeroinitializer, ptr {slot}"));
+        if size >= BULK_BYTES {
+            self.clear_bytes(&slot, size);
+        } else {
+            self.emit(format!("store [{size} x i8] zeroinitializer, ptr {slot}"));
+        }
         slot
     }
 
     /// Copy `len` bytes from `src + src_off` to `dst + dst_off`, with align 1 so no
     /// alignment claim is made. `len` is a compile-time size.
     fn copy_region(&mut self, src: &str, src_off: u64, dst: &str, dst_off: u64, len: u64) {
+        if len >= BULK_BYTES {
+            let from = self.ptr_at(src, src_off);
+            let to = self.ptr_at(dst, dst_off);
+            self.move_bytes(&from, &to, len);
+            return;
+        }
         let mut done = 0u64;
         while done < len {
             let left = len - done;
@@ -2715,6 +2737,17 @@ impl<'a, 'p> FnGen<'a, 'p> {
         {
             let addr = self.place_addr(place)?;
             self.store_bulk(op, &addr, size)?;
+        } else if let Rvalue::Aggregate {
+            kind, ty, fields, ..
+        } = value
+            && let Some((size, _)) = self.cg.aggregate_size(*ty)?
+            && size >= BULK_BYTES
+        {
+            // Materialize the entire RHS before touching a destination
+            // that can overlap one or more of its fields.
+            let (tmp, _) = self.aggregate_slot(kind, *ty, fields)?;
+            let addr = self.place_addr(place)?;
+            self.move_bytes(&tmp, &addr, size);
         } else {
             let (v, ll) = self.rvalue(value, ty)?;
             let addr = self.place_addr(place)?;
@@ -4397,13 +4430,46 @@ impl<'a, 'p> FnGen<'a, 'p> {
         ty: TypeId,
         fields: &[Operand],
     ) -> Result<(String, String), BuildError> {
+        let (tmp, ll) = self.aggregate_slot(kind, ty, fields)?;
+        let out = self.fresh_tmp();
+        self.emit(format!("{out} = load {ll}, ptr {tmp}"));
+        Ok((out, ll))
+    }
+
+    fn aggregate_field(&mut self, tmp: &str, offset: u64, op: &Operand) -> Result<(), BuildError> {
+        if matches!(op, Operand::Place(..) | Operand::Const(Const::Zero { .. })) {
+            let ty = self.operand_ty(op)?;
+            if let Some((size, _)) = self.bulk_layout(op, ty)? {
+                let addr = self.ptr_at(tmp, offset);
+                return self.store_bulk(op, &addr, size);
+            }
+        }
+        let (v, ll) = self.value(op)?;
+        let addr = self.fresh_tmp();
+        self.emit(format!(
+            "{addr} = getelementptr i8, ptr {tmp}, i64 {offset}"
+        ));
+        self.emit(format!("store {ll} {v}, ptr {addr}"));
+        Ok(())
+    }
+
+    fn aggregate_slot(
+        &mut self,
+        kind: &AggregateKind,
+        ty: TypeId,
+        fields: &[Operand],
+    ) -> Result<(String, String), BuildError> {
         let ty = self.cg.resolve_ty(ty);
         let ll = self.cg.llvm_ty(ty)?;
-        let align = self.cg.layout(ty)?.align;
+        let (size, align) = self.cg.local_layout(ty)?;
         self.cg.type_info(ty)?;
         let info = self.cg.types[&ty].clone();
         let tmp = self.alloca(&ll, align);
-        self.emit(format!("store {ll} zeroinitializer, ptr {tmp}"));
+        if size >= BULK_BYTES {
+            self.clear_bytes(&tmp, size);
+        } else {
+            self.emit(format!("store {ll} zeroinitializer, ptr {tmp}"));
+        }
         match (kind, &info.shape) {
             (
                 AggregateKind::Struct(_) | AggregateKind::Tuple | AggregateKind::Closure(_),
@@ -4415,18 +4481,17 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     ));
                 }
                 for (i, op) in fields.iter().enumerate() {
-                    let (v, fll) = self.value(op)?;
-                    let addr = self.fresh_tmp();
-                    self.emit(format!(
-                        "{addr} = getelementptr i8, ptr {tmp}, i64 {}",
-                        infos[i].offset
-                    ));
-                    self.emit(format!("store {fll} {v}, ptr {addr}"));
+                    self.aggregate_field(&tmp, infos[i].offset, op)?;
                 }
             }
             (AggregateKind::Array, Shape::Array { elem, len, .. }) => {
                 let elem_ll = self.cg.llvm_ty(*elem)?;
                 for (i, op) in fields.iter().enumerate() {
+                    if let Some((size, _)) = self.bulk_layout(op, *elem)? {
+                        let addr = self.ptr_at(&tmp, i as u64 * size);
+                        self.store_bulk(op, &addr, size)?;
+                        continue;
+                    }
                     let (v, fll) = self.value(op)?;
                     let addr = self.fresh_tmp();
                     self.emit(format!(
@@ -4459,16 +4524,11 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     BuildError::Internal("a variant index out of range".to_string())
                 })?;
                 let _ = tag;
-                if let Some(payload) = variant.payload {
-                    let (v, pll) = self.value(fields.first().ok_or_else(|| {
+                if variant.payload.is_some() {
+                    let op = fields.first().ok_or_else(|| {
                         BuildError::Internal("a variant with no payload value".to_string())
-                    })?)?;
-                    let addr = self.fresh_tmp();
-                    self.emit(format!(
-                        "{addr} = getelementptr i8, ptr {tmp}, i64 {payload_offset}"
-                    ));
-                    self.emit(format!("store {pll} {v}, ptr {addr}"));
-                    let _ = payload;
+                    })?;
+                    self.aggregate_field(&tmp, *payload_offset, op)?;
                 } else {
                     self.emit(format!("store ptr null, ptr {tmp}"));
                 }
@@ -4489,23 +4549,16 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 let _ = tag_ty;
                 let tag_text = int_literal(tag, variant.tag);
                 self.emit(format!("store {tag} {tag_text}, ptr {tmp}"));
-                if let Some(payload) = variant.payload {
-                    let (v, pll) = self.value(fields.first().ok_or_else(|| {
+                if variant.payload.is_some() {
+                    let op = fields.first().ok_or_else(|| {
                         BuildError::Internal("a variant with no payload value".to_string())
-                    })?)?;
-                    let addr = self.fresh_tmp();
-                    self.emit(format!(
-                        "{addr} = getelementptr i8, ptr {tmp}, i64 {payload_offset}"
-                    ));
-                    self.emit(format!("store {pll} {v}, ptr {addr}"));
-                    let _ = payload;
+                    })?;
+                    self.aggregate_field(&tmp, *payload_offset, op)?;
                 }
             }
             _ => return self.cg.ni("this aggregate (B2)"),
         }
-        let out = self.fresh_tmp();
-        self.emit(format!("{out} = load {ll}, ptr {tmp}"));
-        Ok((out, ll))
+        Ok((tmp, ll))
     }
 
     // ------------------------------------------------------------- slices
