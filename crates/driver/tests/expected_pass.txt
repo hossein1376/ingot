@@ -287,6 +287,7 @@ cost/park_dispatch_seq.ingot
 cost/park_join.ingot
 cost/park_par_for.ingot
 cost/park_read_at.ingot
+cost/park_streams.ingot
 cost/park_tcp.ingot
 cost/park_transitive.ingot
 cost/raw_pointer_does_not_keep_check.ingot
@@ -425,6 +426,7 @@ errors/unhandled_result_operand.ingot
 errors/void_handlers.ingot
 format/buffered_writer.ingot
 format/format_bad_spec.ingot
+format/format_cancel.ingot
 format/format_count.ingot
 format/format_custom.ingot
 format/format_float.ingot
