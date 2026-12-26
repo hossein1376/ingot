@@ -539,6 +539,7 @@ fn cost_covers_callable_instances_and_unchecked_slices_in_both_modes() {
 #[test]
 fn optimized_cost_matches_the_built_program_and_preserves_semantic_rows() {
     use ingot_diag::json::{self, Json};
+    use ingot_sema::target::{Abi, HOST};
     let source = include_str!("ir/optimization.ingot");
     let dir = package("optimized-cost", "name = \"demo\"\n", source);
     let report = |args: &[&str]| {
@@ -639,11 +640,17 @@ fn optimized_cost_matches_the_built_program_and_preserves_semantic_rows() {
     // Compare against a separate compile of the *build* IR. In particular,
     // frame size includes target spills and the ABI's saved registers.
     build_native(&dir, &dir.join("prog"), false);
+    let host = HOST.unwrap();
+    let (vector_add, call, end) = match host.platform.abi {
+        Abi::AppleArm64 => ("add.4s", "bl\t", "; -- End function"),
+        Abi::SystemVAMD64 => ("paddd", "callq\t", "# -- End function"),
+        Abi::MicrosoftX64 => panic!("no Windows backend"),
+    };
     let output = Command::new(ingot_codegen::llvm::find().unwrap())
         .current_dir(&dir)
+        .arg(format!("--target={}", host.platform.triple))
+        .arg(host.cpu_flag.clang_arg())
         .args([
-            "--target=arm64-apple-macosx14.0.0",
-            "-mcpu=apple-m4",
             "-fPIC",
             "-O2",
             "-S",
@@ -661,7 +668,10 @@ fn optimized_cost_matches_the_built_program_and_preserves_semantic_rows() {
         "{usage}"
     );
     let asm = fs::read_to_string(dir.join("check.s")).unwrap();
-    assert!(asm.contains("add.4s"));
+    assert!(
+        asm.lines()
+            .any(|l| l.split_whitespace().next() == Some(vector_add))
+    );
     // A lookup by the frame's linkage name must reproduce the actual
     // optimized body, including its source locations and return sequence.
     let selected = ingot(
@@ -676,11 +686,11 @@ fn optimized_cost_matches_the_built_program_and_preserves_semantic_rows() {
     let listing = stdout(&selected);
     let (_, body) = listing.split_once('\n').unwrap();
     assert!(body.contains("-- Begin function measure\n"));
-    assert!(body.trim_end().ends_with("; -- End function"));
+    assert!(body.trim_end().ends_with(end));
     assert!(asm.contains(body), "{listing}");
     assert!(
         asm.lines()
-            .any(|l| l.trim().starts_with("bl\t") && l.contains("demo.adjust"))
+            .any(|l| l.trim().starts_with(call) && l.contains("demo.adjust"))
     );
     let human = ingot(&["cost", "--fn", "demo.fold"], &dir);
     let out = stdout(&human);

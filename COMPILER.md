@@ -120,39 +120,50 @@ entry points in agreement.
 
 ### Local Linux tests
 
-On x86-64 Linux, install `clang-22`, GNU ld, glibc development files and
-the GCC runtime and startup objects. On other hosts, set two absolute paths
-for `ingot build --target x86_64-linux-baseline` or `x86_64-linux-znver4`.
+On x86-64 Linux, install `clang-22`, `llvm-22`, GNU binutils, glibc
+development files and the GCC runtime and startup objects. Run
+[`scripts/linux_native.sh`](scripts/linux_native.sh) from the checkout.
+
+On Apple silicon use [Apple container](https://github.com/apple/container)
+with Rosetta. Start the service and prepare a local Debian 12 image once.
+
+```sh
+container system start
+scripts/prepare_linux.sh
+scripts/test_linux.sh --native
+```
+
+[Setup](scripts/prepare_linux.sh) fetches the Rust image and uses the Mac's
+network for Debian and [LLVM](https://apt.llvm.org/) packages. APT checks
+the signed indices and package digests in an isolated VM. The resulting
+image contains Rust, Clang and the LLVM tools. Set `INGOT_LINUX_IMAGE` to
+use a different local tag for both commands. Tests run offline with no
+host mounts. Use `container system stop` afterward if you started it here.
+
+The native checks run the compiler on Linux, verify the CLI and
+[debug information](#reproducible-output), compare independent builds
+and require every [conformance case](conformance/README.md) to pass.
+Run and trap cases exercise both pipelines. The SIMD check inspects
+a wide tail load in both profiles and runs the baseline. Zen 4 execution
+requires a matching Linux processor with AVX-512 enabled. Run the same
+native script on that machine for the hardware check.
+
+**Cross builds.** For `ingot build --target x86_64-linux-baseline` or
+`x86_64-linux-znver4` on macOS, set two absolute paths.
 
 - `INGOT_LINUX_SYSROOT` points to an x86-64 glibc sysroot. Include PIE
   startup objects, the dynamic loader, libc, libm, pthread and libgcc.
 - `INGOT_LINUX_LD` points to an ELF linker such as `ld.lld`.
 
 `ingot targets --json` reports missing prerequisites. Object-only builds
-need only LLVM. The local test script sets up a temporary Debian 12
-sysroot from its cached image and defaults to Homebrew's `lld@22`.
-On Apple silicon with [Apple container](https://github.com/apple/container),
-Rosetta, `llvm@22` and `lld@22`, run the following from the repository root.
-
-```sh
-container system start
-scripts/test_linux.sh
-```
-
-The script uses the Mac's LLVM to emit Linux ELF objects for both CPU
-profiles in both modes. In a disposable `linux/amd64` container, GNU
-`readelf` inspects the objects and GCC compiles the C side independently.
-The script checks both profiles for position-independent executables
-and non-executable stacks. Rosetta runs the baseline only. The checks cover
-traps, task switching, workers, heap and virtual memory, file and stream
-I/O, and TCP cancellation on loopback. The [test helper](crates/driver/examples/linux_tests.rs)
-cross-builds selected test tables so each case can run with a fresh Linux
-filesystem root. Use matching hardware for Zen 4 execution and measurements.
-
-The container also builds the Rust compiler and tests host selection,
-package checking and diagnostics without LLVM installed. The first image
-download needs network access. The tests run offline with no host mounts.
-Run `container system stop` afterward if you started it for this test.
+need only LLVM. With Homebrew's `llvm@22` and `lld@22`, run
+[`scripts/test_linux.sh`](scripts/test_linux.sh) without arguments for a
+focused cross-build check. It extracts a temporary sysroot from the Rust
+image and uses the Mac's LLVM to build both profiles. In the container
+`readelf` checks the ELF headers, GCC builds independent C callers and the
+baseline programs exercise traps, task switching, workers, memory, file
+and stream I/O and TCP cancellation. The [test helper](crates/driver/examples/linux_tests.rs)
+cross-builds selected test tables for isolated execution in the VM.
 
 ## The back end
 
@@ -241,11 +252,12 @@ on M4. Test stack exhaustion, reuse and allocation failure separately.
 
 [Debug metadata](crates/codegen/src/debug.rs) carries function names and
 package-relative source positions. The [LLVM driver](crates/codegen/src/llvm.rs)
-compiles `module.ll` to `module.o` in a private directory. It strips the staging
-prefix with `-oso_prefix`, clears the object timestamp with `ZERO_AR_DATE=1`
-and runs `dsymutil` before removing the object. Compare the executable,
-LLVM input and complete dSYM bundle across directories. Keep the executable
-name fixed because macOS uses it as the signing identifier.
+compiles `module.ll` to `module.o` in a private directory. On macOS it strips
+the staging prefix with `-oso_prefix`, clears the object timestamp with
+`ZERO_AR_DATE=1` and runs `dsymutil` before removing the object. Linux
+keeps DWARF in the ELF executable and uses a content-based build ID.
+Compare the executable, LLVM input and any dSYM bundle across directories.
+Keep the executable name fixed because macOS uses it as the signing identifier.
 
 ## Verification
 

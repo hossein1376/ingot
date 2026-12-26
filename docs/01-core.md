@@ -434,7 +434,9 @@ contract `a * b + c` into a fused multiply-add and does not assume the absence o
 infinities. `@fma(a, b, c)` is the explicit fused form. Comparisons with NaN are false,
 except `!=`. `%` is not defined on floats: `@rem(a, b)` is the remainder of truncated
 division, with the sign of `a`, as `%` is for integers. `==` is IEEE equality; the `Eq`
-and `Ord` implementations of floats use the total order instead (section 4.4). The only
+and `Ord` implementations of floats use the total order instead (section 4.4).
+The sign and payload of a NaN produced by arithmetic are unspecified.
+Use `@bits` when testing the order of particular NaN encodings. The only
 place the language permits a different association order is a `reduce` kernel
 (section 27), where it is declared.
 

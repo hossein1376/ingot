@@ -153,6 +153,8 @@ bench "unselected" { @panic("filter ignored"); }
 
 #[test]
 fn asm_shows_real_selected_specializations_and_no_code() {
+    use ingot_sema::target::{Abi, HOST};
+
     let dir = scratch("assembly");
     write(
         &dir,
@@ -170,8 +172,20 @@ pub fn longer(xs: []i64) -> i64 { return first(xs); }
         "{}",
         all.stdout
     );
-    assert!(all.stdout.contains("\tldr\tw0"));
-    assert!(all.stdout.contains("\tldr\tx0"));
+    let loads = match HOST.unwrap().platform.abi {
+        Abi::AppleArm64 => ["ldr\tw0, [x0]", "ldr\tx0, [x0]"],
+        Abi::SystemVAMD64 => ["movl\t(%rdi), %eax", "movq\t(%rdi), %rax"],
+        Abi::MicrosoftX64 => panic!("no Windows backend"),
+    };
+    for (ty, load) in ["i32", "i64"].into_iter().zip(loads) {
+        let body = all
+            .stdout
+            .split("-- Begin function ")
+            .skip(1)
+            .find(|body| body.lines().next().unwrap().ends_with(ty))
+            .unwrap();
+        assert!(body.lines().any(|line| line.trim() == load), "{body}");
+    }
     let symbol = all
         .stdout
         .lines()

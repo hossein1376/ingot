@@ -1,2 +1,2 @@
 name = "unknown_target"
-targets = ["aarch64-macos-m4", "riscv64-linux-sifive"] #~ E1702
+targets = ["aarch64-macos-m4", "x86_64-linux-baseline", "riscv64-linux-sifive"] #~ E1702

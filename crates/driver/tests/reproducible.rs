@@ -2,13 +2,14 @@
 //! "Reproducible output"): the same source, compiler, target and manifest give the
 //! same executable, byte for byte, wherever the package sits.
 //!
-//! Each of the three milestone programs is built under both pipelines three times:
+//! Each program is built under both pipelines three times:
 //! twice from a copy in one temporary directory and once from a copy in another, at
 //! a different absolute path and depth. The artifact has the same file name every
 //! time: `ld` signs an arm64 executable ad hoc with the output file's name as its
 //! identifier, so the name is part of the output. A missing toolchain fails the
 //! test, as it does the conformance ratchet; nothing here skips.
 
+use ingot_sema::target::{DebugFormat, HOST};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,11 +29,11 @@ fn scratch(label: &str, nested: &[&str]) -> (PathBuf, PathBuf) {
     (base, work)
 }
 
-/// A package holding `conformance/programs/<name>.ingot` as its root module.
-fn package(root: &Path, name: &str) -> PathBuf {
+/// A package holding one standalone conformance case as its root module.
+fn package(root: &Path, case: &str) -> PathBuf {
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../conformance/programs")
-        .join(format!("{name}.ingot"));
+        .join("../../conformance")
+        .join(format!("{case}.ingot"));
     let dir = root.join("package");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(&source, dir.join("main.ingot"))
@@ -41,8 +42,16 @@ fn package(root: &Path, name: &str) -> PathBuf {
     dir
 }
 
-// Include the IR and the entire dSYM bundle in byte-for-byte comparisons.
+// Include the IR and all debug data (in the ELF itself or a dSYM bundle).
 type Artifacts = BTreeMap<PathBuf, Vec<u8>>;
+
+fn debug_file(out: &Path) -> PathBuf {
+    match HOST.unwrap().platform.debug {
+        DebugFormat::Dsym => out.join("prog.dSYM"),
+        DebugFormat::Dwarf => out.join(ARTIFACT),
+        DebugFormat::Pdb => panic!("no PDB backend"),
+    }
+}
 
 fn collect(dir: &Path, root: &Path, files: &mut Artifacts) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -77,12 +86,14 @@ fn build(package: &Path, out_dir: &Path, fast: bool) -> Artifacts {
     );
     let mut files = Artifacts::new();
     collect(out_dir, out_dir, &mut files);
-    for name in [
-        ARTIFACT,
-        "prog.ll",
-        "prog.dSYM/Contents/Resources/DWARF/prog",
-    ] {
+    for name in [ARTIFACT, "prog.ll"] {
         assert!(files.contains_key(Path::new(name)), "missing {name}");
+    }
+    if debug_file(out_dir) == artifact {
+        assert!(files[Path::new(ARTIFACT)].starts_with(b"\x7fELF"));
+        assert_eq!(files.len(), 2, "unexpected ELF sidecar");
+    } else {
+        assert!(files.contains_key(Path::new("prog.dSYM/Contents/Resources/DWARF/prog")));
     }
     files
 }
@@ -103,14 +114,15 @@ fn compare(a: &Artifacts, b: &Artifacts, program: &str, pipeline: &str) {
     }
 }
 
-fn check(program: &str) {
+fn check(case: &str) {
+    let program = case.rsplit('/').next().unwrap();
     let (base_a, a) = scratch(&format!("{program}-a"), &["a"]);
     let (base_b, b) = scratch(
         &format!("{program}-b"),
         &["deeper", "and", "elsewhere", "b"],
     );
-    let in_a = package(&a, program);
-    let in_b = package(&b, program);
+    let in_a = package(&a, case);
+    let in_b = package(&b, case);
     for fast in [false, true] {
         let pipeline = if fast { "--fast" } else { "optimized" };
         let first = build(&in_a, &a.join("out-1"), fast);
@@ -125,24 +137,37 @@ fn check(program: &str) {
 
 #[test]
 fn sha256_is_byte_identical() {
-    check("sha256");
+    check("programs/sha256");
 }
 
 #[test]
 fn expr_eval_is_byte_identical() {
-    check("expr_eval");
+    check("programs/expr_eval");
 }
 
 #[test]
 fn generic_sort_heap_is_byte_identical() {
-    check("generic_sort_heap");
+    check("programs/generic_sort_heap");
+}
+
+#[test]
+fn task_switch_is_byte_identical() {
+    // Exercise the separate assembler input as well as the LLVM module.
+    check("concurrency/spawn_join");
 }
 
 fn dwarf(path: &Path, flags: &[&str]) -> String {
-    let tool = ingot_codegen::llvm::find()
-        .unwrap()
-        .with_file_name("llvm-dwarfdump");
-    let output = Command::new(tool).args(flags).arg(path).output().unwrap();
+    let clang = ingot_codegen::llvm::find().unwrap();
+    let tool = clang.with_file_name(if clang.ends_with("clang-22") {
+        "llvm-dwarfdump-22"
+    } else {
+        "llvm-dwarfdump"
+    });
+    let output = Command::new(&tool)
+        .args(flags)
+        .arg(path)
+        .output()
+        .unwrap_or_else(|e| panic!("{}: {e}", tool.display()));
     assert!(output.status.success(), "{flags:?} {output:?}");
     String::from_utf8(output.stdout).unwrap()
 }
@@ -168,17 +193,19 @@ fn linked_debug_info_matches_the_binary_and_points_into_the_source() {
                 "build path leaked into {path:?}"
             );
         }
-        let bundle = out.join("prog.dSYM");
-        let uuid = |path: &Path| {
-            dwarf(path, &["--uuid"])
-                .split_whitespace()
-                .nth(1)
-                .unwrap()
-                .to_owned()
-        };
-        assert_eq!(uuid(&out.join(ARTIFACT)), uuid(&bundle));
-        dwarf(&bundle, &["--verify"]);
-        let info = dwarf(&bundle, &["--debug-info", "--debug-line"]);
+        let debug = debug_file(&out);
+        if debug != out.join(ARTIFACT) {
+            let uuid = |path: &Path| {
+                dwarf(path, &["--uuid"])
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap()
+                    .to_owned()
+            };
+            assert_eq!(uuid(&out.join(ARTIFACT)), uuid(&debug));
+        }
+        dwarf(&debug, &["--verify"]);
+        let info = dwarf(&debug, &["--debug-info", "--debug-line"]);
         assert!(info.contains("(\"prog.sum\")") && info.contains("(\"prog.fold\")"));
         let main = info
             .split("file_names[")
@@ -248,9 +275,9 @@ fn native_debug_values_have_source_layouts_and_scoped_locations() {
             assert!(inspect.contains(&format!("#dbg_declare(ptr %l{slot}, {id},")));
         }
 
-        let bundle = out.join("prog.dSYM");
-        dwarf(&bundle, &["--verify"]);
-        let info = dwarf(&bundle, &["--debug-info"]);
+        let debug = debug_file(&out);
+        dwarf(&debug, &["--verify"]);
+        let info = dwarf(&debug, &["--debug-info"]);
         let body = info
             .split("DW_TAG_subprogram")
             .find(|entry| entry.contains("(\"prog.inspect\")"))
@@ -308,7 +335,7 @@ fn native_debug_values_have_source_layouts_and_scoped_locations() {
             .unwrap();
         assert!(negative.contains("DW_TAG_enumerator") && negative.contains("(-1)"));
         if fast {
-            let table = dwarf(&bundle, &["--debug-line"]);
+            let table = dwarf(&debug, &["--debug-line"]);
             // The name breakpoint follows all parameter unpacking.
             assert!(table.lines().any(|l| l.contains("prologue_end")
                 && l.split_whitespace().skip(1).take(2).eq(["14", "5"])));

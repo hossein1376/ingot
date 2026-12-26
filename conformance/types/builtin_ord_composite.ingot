@@ -74,6 +74,15 @@ pub fn main(env: &Env) -> u8 {
     let nan: f64 = pos_zero / pos_zero;
     @assert(nan.eq(&nan));
     @assert(nan.cmp(&nan) == .equal);
-    @assert(nan.cmp(&pos_zero) == .greater);
+    // An invalid division can produce a NaN of either sign. IEEE total
+    // order distinguishes the signs, so test both encodings explicitly.
+    let positive: u64 = 0x7ff8_0000_0000_0000;
+    let negative: u64 = 0xfff8_0000_0000_0000;
+    let pos_nan = @bits(f64, positive);
+    let neg_nan = @bits(f64, negative);
+    @assert(pos_nan.cmp(&pos_zero) == .greater);
+    @assert(neg_nan.cmp(&neg_zero) == .less);
+    @assert(neg_nan.cmp(&pos_nan) == .less);
+    @assert(!pos_nan.eq(&neg_nan));
     return 0;
 }

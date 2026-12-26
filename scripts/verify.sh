@@ -3,10 +3,8 @@
 # root. The last line is `== verify: PASS` or `== verify: FAIL`, and the exit status
 # is 0 only for PASS.
 #
-# Gates 1 to 3 and 5 decide the result. Gate 4 (the conformance suite) is printed
-# for information only: while tests are still failing it exits non-zero, which is
-# expected. The ratchet test in crates/driver/tests/conformance.rs is the real gate
-# for the suite and runs under gate 3.
+# Gate 3 includes the conformance ratchet. It checks both native pipelines,
+# the list of expected passes and the absence of skips in one pass.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 fail=0
@@ -24,14 +22,11 @@ echo "== 3 cargo test"; out=$(cargo test --workspace --release 2>&1); rc=$?
                         if [ $rc -ne 0 ]; then echo "$out" | tail -60; fi
                         gate $rc "cargo test --workspace"
 
-echo "== 4 conformance (informational; the ratchet test is the gate)"
-cargo build --workspace --release -q; build_rc=$?
-if [ $build_rc -ne 0 ]; then
-  echo "   FAILED: cargo build --workspace --release"; fail=1
-else
-  conf=$(./target/release/ingot conformance conformance 2>&1); conf_rc=$?
-  echo "$conf" | tail -1
-  echo "   exit $conf_rc (non-zero is expected while the suite has failing tests)"
+echo "== 4 release build"
+if ! cargo build --workspace --release --locked -q; then
+  echo "   FAILED: cargo build --workspace --release"
+  echo "== verify: FAIL"
+  exit 1
 fi
 
 # 5: three runs of `ingot check --json` per conformance entry must be byte-identical.

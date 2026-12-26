@@ -121,7 +121,8 @@ target/release/ingot build --emit=obj --target x86_64-linux-baseline \
 
 This example needs the [C test driver](crates/driver/tests/ir/sysv.c) and
 its companion objects to run. The [local Linux tests](COMPILER.md#local-linux-tests)
-exercise both C interop and standalone programs on Apple silicon.
+exercise C interop, standalone programs and the Linux-hosted compiler
+on Apple silicon.
 
 See the [target model](docs/04-hardware.md#24-targets) for CPU features and
 layout guarantees. The [specification](docs/README.md) also describes

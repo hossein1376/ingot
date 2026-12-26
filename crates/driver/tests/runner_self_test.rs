@@ -71,6 +71,20 @@ fn replace(path: &Path, from: &str, to: &str) {
 }
 
 #[test]
+fn selecting_one_case_runs_it_and_empty_selections_fail() {
+    let dir = scratch("one-case");
+    let case = dir.join("case.ingot");
+    assert_fails(&dir, "empty directory");
+    assert_fails(&case, "missing file");
+    copy_test(REJECT, &case);
+    fs::write(dir.join("unrelated.ingot"), "//! expect: invalid\n").unwrap();
+    let report = conformance::run(&case);
+    assert_eq!(report.passes, [case]);
+    assert_eq!(report.failed + report.skipped, 0);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn reject_marker_changed_to_another_code_fails() {
     let dir = scratch("reject-code");
     let case = dir.join("case.ingot");
@@ -223,6 +237,24 @@ fn marker_kind_must_fit_expectation() {
     assert_passes(&dir);
     replace(&case, "//~ E0206", "//~ T01");
     assert_fails(&dir, "a trap marker in a reject test");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn missing_linux_linker_skips_without_counting_a_pass() {
+    let dir = scratch("missing-linker");
+    copy_test(TRAP, &dir.join("case.ingot"));
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ingot"))
+        .arg("conformance")
+        .arg(&dir)
+        .env("INGOT_LINUX_LD", dir.join("absent"))
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{log}");
+    assert!(log.contains("INGOT_LINUX_LD"), "{log}");
+    assert!(log.contains("0 passed, 0 failed, 1 skipped"), "{log}");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

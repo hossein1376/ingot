@@ -112,7 +112,8 @@ and the manifest.
   own name may be part of it because `ld` signs an arm64 executable with that
   name. On M4 the debug map uses a fixed relative object name with timestamp
   zero. The [reproducibility tests](../../crates/driver/tests/reproducible.rs)
-  compare the executable, LLVM input and complete dSYM bundle.
+  compare the executable and LLVM input across build directories in both
+  modes, including DWARF in the ELF executable or the complete dSYM bundle.
 
 ## 3. Error recovery and poisoning
 

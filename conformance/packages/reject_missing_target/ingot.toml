@@ -1,5 +1,5 @@
 name = "reject_missing_target"
-targets = ["aarch64-macos-m4"]
+targets = ["aarch64-macos-m4", "x86_64-linux-baseline"]
 
 [deps]
 lib = { path = "lib" } #~ E1709

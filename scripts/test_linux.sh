@@ -1,8 +1,31 @@
 #!/usr/bin/env bash
 # Exercise the x86-64 Linux compiler host locally with Apple's container CLI.
-# Run "container system start" first. Only the first image pull needs a network.
+# Run "container system start" first. The tests run without a network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+linux=(container run --rm --platform linux/amd64 --rosetta --network none)
+if [[ $# == 1 && $1 == --native ]]; then
+    image=${INGOT_LINUX_IMAGE:-localhost/ingot-linux:rust-1.100.1-llvm22-bookworm}
+    if ! container image inspect "$image" >/dev/null 2>&1; then
+        echo "Prepare the local LLVM image with scripts/prepare_linux.sh first." >&2
+        exit 1
+    fi
+    COPYFILE_DISABLE=1 tar --no-xattrs --exclude=target -cf - \
+        Cargo.toml Cargo.lock crates std conformance packages examples docs/impl/diagnostics.md \
+        scripts/linux_native.sh |
+        "${linux[@]}" -i --cpus 4 --memory 6G --entrypoint /bin/sh "$image" -ec '
+            mkdir /ingot
+            cd /ingot
+            tar -xf -
+            export CARGO_BUILD_JOBS=3 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
+            exec bash scripts/linux_native.sh
+        '
+    exit
+elif [[ $# != 0 ]]; then
+    echo "usage: $0 [--native]" >&2
+    exit 2
+fi
 
 # Use the host's pinned LLVM to produce objects without a Linux sysroot.
 # Include both a main with exports and an exports-only compilation unit.
@@ -10,7 +33,6 @@ cargo build --release --locked --offline -p ingot-driver --bin ingot
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 image=docker.io/library/rust:1.100.1-slim-bookworm
-linux=(container run --rm --platform linux/amd64 --rosetta --network none)
 mkdir "$work/objects" "$work/bin" "$work/sysroot"
 for cpu in baseline znver4; do
     for mode in fast opt; do

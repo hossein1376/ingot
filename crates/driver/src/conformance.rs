@@ -83,6 +83,9 @@ pub struct Failure {
 }
 
 pub fn discover(root: &Path) -> Vec<Case> {
+    if root.is_file() && root.extension().is_some_and(|ext| ext == "ingot") {
+        return vec![read_case(root)];
+    }
     let mut files = Vec::new();
     collect(root, &mut files);
     files.sort();
@@ -352,9 +355,23 @@ fn marker_fits(expect: Expect, code: &str) -> bool {
     }
 }
 
+enum Outcome {
+    Passed,
+    Skipped(String),
+}
+
 pub fn run(root: &Path) -> Report {
     let mut report = Report::default();
-    for case in discover(root) {
+    let cases = discover(root);
+    if cases.is_empty() {
+        report.failed = 1;
+        report.failures.push(Failure {
+            path: root.to_path_buf(),
+            message: "no conformance cases found".into(),
+        });
+        return report;
+    }
+    for case in cases {
         let outcome = if !case.errors.is_empty() {
             Err(case.errors.join("; "))
         } else if let Some(target) = case
@@ -362,19 +379,20 @@ pub fn run(root: &Path) -> Report {
             .as_ref()
             .filter(|target| *target != DEFAULT_TARGET)
         {
-            report.skips.push((
-                case.path.clone(),
-                format!("target is {target}, not {DEFAULT_TARGET}"),
-            ));
-            report.skipped += 1;
-            continue;
+            Ok(Outcome::Skipped(format!(
+                "target is {target}, not {DEFAULT_TARGET}"
+            )))
         } else {
-            run_case(&case, &mut report)
+            run_case(&case)
         };
         match outcome {
-            Ok(()) => {
+            Ok(Outcome::Passed) => {
                 report.passed += 1;
                 report.passes.push(case.path.clone());
+            }
+            Ok(Outcome::Skipped(reason)) => {
+                report.skipped += 1;
+                report.skips.push((case.path, reason));
             }
             Err(message) => {
                 report.failed += 1;
@@ -438,15 +456,19 @@ fn case_root(path: &Path) -> PathBuf {
     }
 }
 
-fn run_case(case: &Case, report: &mut Report) -> Result<(), String> {
+fn run_case(case: &Case) -> Result<Outcome, String> {
     match case.expect {
         Expect::Accept | Expect::Reject | Expect::Cost => {}
-        Expect::Run | Expect::Trap => return run_program_case(case, report),
+        Expect::Run | Expect::Trap => return run_program_case(case),
     }
-    run_expectation(case).and_then(|()| if case.has_fix { run_fix(case) } else { Ok(()) })
+    run_expectation(case)?;
+    if case.has_fix {
+        run_fix(case)?;
+    }
+    Ok(Outcome::Passed)
 }
 
-fn run_program_case(case: &Case, report: &mut Report) -> Result<(), String> {
+fn run_program_case(case: &Case) -> Result<Outcome, String> {
     let mut analysis = analyze_case_with_roots(case, ingot_cfg::instances::Roots::Build)
         .ok_or_else(|| "could not read source".to_string())?;
     if !analysis.diagnostics.is_empty() {
@@ -485,9 +507,7 @@ fn run_program_case(case: &Case, report: &mut Report) -> Result<(), String> {
             let built = match build::build_analysis(&mut analysis, &root, Some(&out), fast) {
                 Ok(built) => built,
                 Err(ingot_codegen::BuildError::Toolchain(message)) => {
-                    report.skips.push((case.path.clone(), message.clone()));
-                    report.skipped += 1;
-                    return Ok(());
+                    return Ok(Outcome::Skipped(message));
                 }
                 Err(e) => {
                     return Err(format!(
@@ -503,8 +523,13 @@ fn run_program_case(case: &Case, report: &mut Report) -> Result<(), String> {
             if case.expect == Expect::Run {
                 let status = output.status.code().unwrap_or(-1);
                 if status != case.exit {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    let detail = stderr
+                        .lines()
+                        .next()
+                        .map_or(String::new(), |line| format!(": {line}"));
                     return Err(format!(
-                        "expected exit {}, got {} ({})",
+                        "expected exit {}, got {} ({}){detail}",
                         case.exit,
                         status,
                         if fast { "--fast" } else { "optimized" }
@@ -572,7 +597,7 @@ fn run_program_case(case: &Case, report: &mut Report) -> Result<(), String> {
                 }
             }
         }
-        Ok(())
+        Ok(Outcome::Passed)
     })();
     let _ = std::fs::remove_dir_all(&dir);
     outcome

@@ -10,9 +10,10 @@ The first cases predate the compiler. When a test disagrees with the
 ## Running tests
 
 From the repository root, [build the compiler](../README.md#trying-it)
-and select a directory or the whole suite.
+and select one case, a directory or the whole suite. Empty selections fail.
 
 ```sh
+target/release/ingot conformance conformance/types/builtin_ord_composite.ingot
 target/release/ingot conformance conformance/format
 target/release/ingot conformance conformance
 ```
@@ -20,8 +21,10 @@ target/release/ingot conformance conformance
 The [runner](../crates/driver/src/conformance.rs) checks the expected
 diagnostics or behavior of each program. The [workspace test](../crates/driver/tests/conformance.rs)
 compares the exact set of passing cases with [expected_pass.txt](../crates/driver/tests/expected_pass.txt).
-Review the expected output before adding a pass to the list. A lost pass,
-an unlisted pass or a skip fails verification. [The repository gate](../scripts/verify.sh)
+Review the expected output before adding a pass to the list. Any failure,
+missing case, unlisted pass or skip fails verification. A missing native toolchain
+counts as a skip. The [local Linux gate](../COMPILER.md#local-linux-tests)
+uses the same passing list as macOS. [The repository gate](../scripts/verify.sh)
 also checks that repeated runs of `check --json` agree after removing timings.
 
 ## Choosing a fixture

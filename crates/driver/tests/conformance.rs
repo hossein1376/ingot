@@ -1,7 +1,5 @@
-//! The conformance ratchet. `expected_pass.txt` lists exactly the suite's tests that
-//! pass now, one path per line relative to `conformance/`. This test fails when a
-//! listed test fails (or is gone), and when an unlisted test passes, so the list
-//! only changes by an explicit edit.
+//! Every discovered case must pass and the passing set must match the manifest.
+//! A new case that fails before it gets listed is still a conformance failure.
 
 use ingot_driver::conformance;
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,6 +27,10 @@ fn conformance_matches_expected_pass() {
         .join()
         .unwrap();
 
+    eprintln!(
+        "{} passed, {} failed, {} skipped",
+        report.passed, report.failed, report.skipped
+    );
     let expected: BTreeSet<String> = fs::read_to_string(manifest.join("tests/expected_pass.txt"))
         .unwrap()
         .lines()
@@ -42,27 +44,28 @@ fn conformance_matches_expected_pass() {
         .iter()
         .map(|f| (relative(&root, &f.path), f.message.clone()))
         .collect();
+    let skipped: BTreeMap<_, _> = report
+        .skips
+        .iter()
+        .map(|(path, reason)| (relative(&root, path), reason))
+        .collect();
 
     let mut offenders = Vec::new();
-    for name in &expected {
-        if let Some(message) = failing.get(name) {
-            offenders.push(format!("listed test fails: {name}: {message}"));
-        } else if !passing.contains(name) {
+    for name in expected.difference(&passing) {
+        if !failing.contains_key(name) && !skipped.contains_key(name) {
             offenders.push(format!("listed test was not found: {name}"));
         }
     }
-    for name in &passing {
-        if !expected.contains(name) {
-            offenders.push(format!(
-                "unlisted test passes: {name} (add it to crates/driver/tests/expected_pass.txt)"
-            ));
-        }
-    }
-    if report.skipped > 0 {
+    for name in passing.difference(&expected) {
         offenders.push(format!(
-            "{} conformance case(s) skipped for another target, so not run",
-            report.skipped
+            "unlisted test passes: {name} (add it to crates/driver/tests/expected_pass.txt)"
         ));
+    }
+    for (name, message) in failing {
+        offenders.push(format!("failed test: {name}: {message}"));
+    }
+    for (name, reason) in skipped {
+        offenders.push(format!("skipped test: {name}: {reason}"));
     }
 
     for offender in &offenders {
