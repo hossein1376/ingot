@@ -1,0 +1,278 @@
+import std.mem.Heap;
+import std.net.NetErr;
+import std.net.TcpListener;
+import std.net.TcpStream;
+import std.sync.Atomic;
+import std.sync.Chan;
+import std.task;
+
+pub copy enum Mode {
+    sequential,
+    concurrent,
+}
+
+pub copy struct Config {
+    pub mode: Mode,
+    pub max_clients: i64,
+    /// Stop accepting after this many connections, then drain all peers.
+    /// .none serves until cancellation or an accept error.
+    pub connections: ?i64,
+    /// Give runnable peers a turn after echoing this many bytes.
+    pub yield_bytes: i64,
+}
+
+impl Config {
+    pub fn valid(self: Config) -> bool {
+        return self.max_clients > 0
+            && self.yield_bytes > 0
+            && (self.connections orelse 1) > 0;
+    }
+
+    fn capacity(self: Config) -> i64 {
+        let count = self.connections orelse self.max_clients;
+        return if count < self.max_clients { count } else { self.max_clients };
+    }
+}
+
+pub copy enum ServeErr {
+    invalid,
+    alloc,
+    accept: NetErr,
+    canceled,
+    close,
+}
+
+// Keep at most one read outstanding. A slow receiver backpressures its
+// own sender, and no unbounded stream can monopolize the worker.
+fn echo_with[
+    R: FnMut([]mut u8) -> i64 ! NetErr,
+    W: FnMut([]u8) -> i64 ! NetErr,
+](read: R, write: W, budget: i64) -> void ! NetErr {
+    var buf: [8192]u8 = @zero;
+    var left = budget;
+    loop {
+        let room = if left < buf.len { left } else { buf.len };
+        let n = try read(&mut buf[..room]);
+        if n == 0 {
+            return;
+        }
+        var pos: i64 = 0;
+        while pos < n {
+            pos += try write(&buf[pos..n]);
+        }
+        left -= n;
+        if left == 0 {
+            task.yield();
+            left = budget;
+        }
+    }
+}
+
+// Peer I/O failures end only that session. Both successful and failed
+// sessions close once, before giving up their admission slot.
+fn session(stream: TcpStream, budget: i64) -> bool {
+    let peer = &stream;
+    let read = fn [peer](buf: []mut u8) -> i64 ! NetErr {
+        return try peer.read(buf);
+    };
+    let write = fn [peer](buf: []u8) -> i64 ! NetErr {
+        return try peer.write(buf);
+    };
+    echo_with(read, write, budget) catch _ => {};
+    stream.close() catch _ => { return false; };
+    return true;
+}
+
+fn accept(listener: &TcpListener) -> TcpStream ! ServeErr {
+    loop {
+        let stream = listener.accept() catch e => {
+            match e {
+                // A reset in the backlog is not a newly admitted client.
+                .reset => {
+                    task.yield();
+                    continue;
+                }
+                .canceled => { fail .canceled; }
+                else => { fail .accept(e); }
+            }
+        };
+        return stream;
+    }
+}
+
+type Completions = Chan[bool, Heap];
+
+fn worker(peer: TcpStream, budget: i64, done: &Completions) {
+    let closed = session(peer, budget);
+    // Each admitted session owns one slot until its report is consumed.
+    // Even cancellation needs no receiver to make space for the report.
+    done.try_send(closed) catch _ => { @unreachable(); };
+}
+
+fn concurrent(
+    listener: &TcpListener,
+    heap: Heap,
+    config: Config,
+) -> bool ! ServeErr {
+    let capacity = config.capacity();
+    let done = Completions.init(heap, capacity) catch _ => { fail .alloc; };
+    defer { done.deinit(); }
+    var closed = true;
+    var active: i64 = 0;
+    var remaining = config.connections orelse -1;
+    scope s {
+        while remaining != 0 || active != 0 {
+            if active == capacity || remaining == 0 {
+                let ok = done.recv() catch _ => { fail .canceled; };
+                closed = closed && ok;
+                active -= 1;
+            } else {
+                let peer = try accept(listener);
+                spawn worker(peer, config.yield_bytes, &done) in s;
+                active += 1;
+                if remaining > 0 {
+                    remaining -= 1;
+                }
+            }
+        }
+    }
+    return closed;
+}
+
+/// Echo a byte stream to each accepted peer. The caller retains the
+/// listener. On failure or cancellation all admitted peers are closed
+/// before returning. A finite connection count drains on normal exit.
+pub fn serve(
+    listener: &TcpListener,
+    heap: Heap,
+    config: Config,
+) -> void ! ServeErr {
+    if !config.valid() {
+        fail .invalid;
+    }
+    var closed = true;
+    match config.mode {
+        .concurrent => { closed = try concurrent(listener, heap, config); }
+        .sequential => {
+            var remaining = config.connections orelse -1;
+            while remaining != 0 {
+                let ok = session(try accept(listener), config.yield_bytes);
+                closed = closed && ok;
+                if remaining > 0 {
+                    remaining -= 1;
+                }
+            }
+        }
+    }
+    if task.canceled() {
+        fail .canceled;
+    }
+    if !closed {
+        fail .close;
+    }
+}
+
+test "configuration rejects nonpositive limits and bounds the completion queue" {
+    var cfg = Config.{
+        mode: .concurrent,
+        max_clients: 5,
+        connections: .none,
+        yield_bytes: 1,
+    };
+    @assert(cfg.valid() && cfg.capacity() == 5);
+    cfg.connections = .some(100);
+    @assert(cfg.valid() && cfg.capacity() == 5);
+    cfg.max_clients = 9223372036854775807;
+    @assert(cfg.valid() && cfg.capacity() == 100);
+    cfg.connections = .some(0);
+    @assert(!cfg.valid());
+    cfg.connections = .none;
+    cfg.max_clients = 0;
+    @assert(!cfg.valid());
+    cfg.mode = .sequential;
+    cfg.max_clients = 1;
+    cfg.yield_bytes = -1;
+    @assert(!cfg.valid());
+}
+
+test "partial sends echo every byte before reading again" {
+    let sent = Atomic[i64].init(0);
+    let progress = &sent;
+    var offset: i64 = 0;
+    let read = fn [progress, &mut offset](buf: []mut u8) -> i64 ! NetErr {
+        @assert(offset.* == progress.load(.relaxed));
+        var n: i64 = 0;
+        while n < buf.len && offset.* < 20501 {
+            buf[n] = @wrap(u8, offset.*);
+            offset.* += 1;
+            n += 1;
+        }
+        return n;
+    };
+    let write = fn [progress](buf: []u8) -> i64 ! NetErr {
+        let n = if buf.len < 37 { buf.len } else { 37 };
+        let start = progress.load(.relaxed);
+        for i in 0..n {
+            @assert(buf[i] == @wrap(u8, start + i));
+        }
+        progress.store(start + n, .relaxed);
+        return n;
+    };
+    try echo_with(read, write, 9001);
+    @assert(sent.load(.relaxed) == 20501);
+}
+
+test "write failure after partial progress ends this session without replay" {
+    var reads: i64 = 0;
+    var writes: i64 = 0;
+    let read = fn [&mut reads](buf: []mut u8) -> i64 ! NetErr {
+        reads.* += 1;
+        buf[0] = 1;
+        buf[1] = 2;
+        return 2;
+    };
+    let write = fn [&mut writes](buf: []u8) -> i64 ! NetErr {
+        writes.* += 1;
+        if writes.* == 1 {
+            @assert(buf[0] == 1);
+            return 1;
+        }
+        @assert(buf[0] == 2);
+        fail .reset;
+    };
+    match echo_with(read, write, 100) {
+        .err(.reset) => {}
+        else => { @panic("missing reset"); }
+    }
+    @assert(reads == 1 && writes == 2);
+}
+
+fn hot_session(progress: &Atomic[i64]) {
+    let read = fn [](buf: []mut u8) -> i64 ! NetErr {
+        if task.canceled() {
+            fail .canceled;
+        }
+        return if buf.len < 7 { buf.len } else { 7 };
+    };
+    let write = fn [progress](buf: []u8) -> i64 ! NetErr {
+        let n = progress.add(buf.len, .release);
+        @assert(n < 50);
+        return buf.len;
+    };
+    match echo_with(read, write, 23) {
+        .err(.canceled) => {}
+        else => { @panic("expected cancellation"); }
+    }
+}
+
+test "a hot session yields exactly at its byte budget and can be canceled" {
+    let progress = Atomic[i64].init(0);
+    scope s {
+        spawn hot_session(&progress) in s;
+        while progress.load(.acquire) == 0 {
+            task.yield();
+        }
+        s.cancel();
+    }
+    @assert(progress.load(.acquire) == 23);
+}

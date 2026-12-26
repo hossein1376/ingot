@@ -947,6 +947,15 @@ reuses a listener and stream after interrupted operations. The [Rocq
 model](proofs/core/scheduler.md#one-shot-io-registrations) tracks tickets
 through wakeup, cancellation and record reuse.
 
+## `iechod` phase 3. Bounded concurrent sessions
+
+The [server library](packages/iechod/README.md) transfers each stream
+to one session, drains short writes before reading again and yields
+after a configurable byte budget. A bounded completion channel lets
+any finished peer release a slot. [Loopback tests](crates/driver/tests/tcp.rs)
+exercise cancellation while the server waits for either a connection
+or a free slot.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

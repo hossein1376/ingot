@@ -1,0 +1,60 @@
+import iechod.Config;
+import iechod.ServeErr;
+import iechod.serve;
+import std.Env;
+import std.mem.Heap;
+import std.net.Ipv4Addr;
+import std.net.TcpListener;
+
+fn run(listener: TcpListener, heap: Heap, config: Config) {
+    defer {
+        listener.close() catch _ => { @panic("listener close"); };
+    }
+    match serve(&listener, heap, config) {
+        .err(.canceled) => {}
+        else => { @panic("expected cancellation"); }
+    }
+}
+
+fn announce(env: &Env, listener: &TcpListener) {
+    @format(env.stdout, "{}\n", listener.local_addr().port) catch _ => {
+        @panic("announce");
+    };
+}
+
+pub fn main(env: &Env) -> void ! ServeErr {
+    let listener = env.net.listen(Ipv4Addr.loopback(0)) catch _ => {
+        @panic("listen");
+    };
+    announce(env, &listener);
+    var config = Config.{
+        mode: .concurrent,
+        max_clients: 2,
+        connections: .some(5),
+        yield_bytes: 1024,
+    };
+    if env.args.len == 1 {
+        defer {
+            listener.close() catch _ => { @panic("listener close"); };
+        }
+        try serve(&listener, env.heap, config);
+        return;
+    }
+
+    // A separate socket lets the test cancel at a known point without
+    // guessing how long a slow machine takes to start the worker.
+    config.connections = .none;
+    let control = env.net.listen(Ipv4Addr.loopback(0)) catch _ => {
+        @panic("control");
+    };
+    defer {
+        control.close() catch _ => { @panic("control close"); };
+    }
+    announce(env, &control);
+    scope s {
+        spawn run(listener, env.heap, config) in s;
+        let peer = control.accept() catch _ => { @panic("accept"); };
+        s.cancel();
+        peer.close() catch _ => { @panic("close"); };
+    }
+}

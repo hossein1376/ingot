@@ -178,3 +178,62 @@ fn tcp_park_cancel_and_retry_with_timers_and_runnable_peers() {
         server.finish();
     }
 }
+
+#[test]
+fn tcp_service_limits_admission_reuses_slots_and_cancels() {
+    for fast in [true, false] {
+        let bin = Binary::build("crates/driver/tests/data/tcp_service", "service", fast);
+        let server = bin.start(&[]);
+        let mut first = server.connect();
+        echo(&mut first, b"first");
+        let mut second = server.connect();
+        echo(&mut second, b"second");
+        let mut queued = server.connect();
+        queued.write_all(b"x").unwrap();
+        queued
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let err = queued.read(&mut [0]).unwrap_err();
+        assert!(matches!(
+            err.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ));
+
+        // The oldest session stays idle. The next completion must let
+        // the queued connection advance without waiting for a whole batch.
+        finish_echo(second);
+        queued.set_read_timeout(Some(LIMIT)).unwrap();
+        let mut byte = [0];
+        queued.read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"x");
+        echo(&mut queued, &vec![0xff; 32769]);
+        finish_echo(queued);
+        let mut abandoned = server.connect();
+        abandoned.write_all(&[42; 8192]).unwrap();
+        drop(abandoned);
+        let mut last = server.connect();
+        echo(&mut last, b"still serving");
+        finish_echo(last);
+        echo(&mut first, b"draining");
+        finish_echo(first);
+        server.finish();
+
+        // Cancel both while waiting on accept and while at capacity.
+        for clients in [1, 2] {
+            let server = bin.start(&["cancel"]);
+            let port: u16 = server.lines.recv_timeout(LIMIT).unwrap().parse().unwrap();
+            let mut peers = Vec::new();
+            for _ in 0..clients {
+                let mut socket = server.connect();
+                echo(&mut socket, b"ready");
+                peers.push(socket);
+            }
+            let _control =
+                TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), LIMIT).unwrap();
+            for mut peer in peers {
+                assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+            }
+            server.finish();
+        }
+    }
+}

@@ -1,0 +1,4 @@
+name = "tcp_service"
+
+[deps]
+iechod = { path = "../../../../../packages/iechod" }
