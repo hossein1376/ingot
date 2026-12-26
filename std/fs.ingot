@@ -1,8 +1,12 @@
-// Read-only byte paths. Only the runtime constructs a file-system capability.
+// Byte paths. Only the runtime constructs a file-system capability.
 
+import std.io.BufferedWriter;
 import std.io.ReadErr;
 import std.io.Reader;
+import std.io.Writer;
+import std.mem;
 import std.sys.macos.DirStream;
+import std.sys.macos.os_create;
 import std.sys.macos.os_open;
 import std.sys.macos.os_open_node;
 
@@ -11,6 +15,16 @@ pub copy enum OpenErr {
     too_long,
     not_found,
     denied,
+    failed,
+}
+
+pub copy enum CreateErr {
+    invalid_path,
+    too_long,
+    not_found,
+    denied,
+    exists,
+    is_dir,
     failed,
 }
 
@@ -37,6 +51,29 @@ impl Fs {
     pub fn open(self: &Fs, path: []u8) -> File ! OpenErr {
         let fd = try os_open(path, self.root, false);
         return File.{ input: Reader.from_fd(fd) };
+    }
+
+    /// Create an empty file exclusively. An existing name gives .exists.
+    /// All three write modes use the same byte paths and test confinement
+    /// as open. New files have mode 0666 subject to the process umask.
+    pub fn create_new(
+        self: &Fs,
+        path: []u8,
+    ) -> WriteFile ! CreateErr from static {
+        let fd = try os_create(path, self.root, .exclusive);
+        return WriteFile.{ output: Writer.init(fd) };
+    }
+
+    /// Truncate an existing file or create a new one.
+    pub fn create(self: &Fs, path: []u8) -> WriteFile ! CreateErr from static {
+        let fd = try os_create(path, self.root, .truncate);
+        return WriteFile.{ output: Writer.init(fd) };
+    }
+
+    /// Open for appending or create a new file. Each OS write appends.
+    pub fn append(self: &Fs, path: []u8) -> WriteFile ! CreateErr from static {
+        let fd = try os_create(path, self.root, .append);
+        return WriteFile.{ output: Writer.init(fd) };
     }
 
     /// Open regular files and directories for traversal. Skip final
@@ -114,6 +151,26 @@ impl File {
     }
 }
 
+/// A task-local file opened for writing. Finish any buffered wrapper
+/// before closing the file. Closing does not guarantee durable storage.
+pub linear struct WriteFile {
+    output: Writer,
+}
+
+impl WriteFile {
+    pub fn writer(self: &WriteFile) -> &Writer from self {
+        return &self.output;
+    }
+
+    /// Consume the handle even when the OS reports an error.
+    pub fn close(self: WriteFile) -> void ! CloseErr {
+        let WriteFile.{ output } = self;
+        if !output.close() {
+            fail .failed;
+        }
+    }
+}
+
 test "fs distinguishes missing, invalid and overlong byte paths" {
     let fs = @test_env().env.fs;
     match fs.open("missing") {
@@ -183,5 +240,121 @@ test "directory iteration omits dot entries and stays beneath its descriptor" {
     match try dir.open_node("./.") {
         .dir(child) => { try child.close(); }
         else => { @panic("missing nested directory"); }
+    }
+}
+
+fn expect_contents(fs: &Fs, path: []u8, expected: []u8) {
+    let file = fs.open(path) catch _ => { @panic("reopen"); };
+    defer {
+        file.close() catch _ => { @panic("close reader"); };
+    }
+    var buf: [32]u8 = @zero;
+    var at: i64 = 0;
+    loop {
+        let n = file.read(&mut buf[..]) catch _ => { @panic("read back"); };
+        if n == 0 {
+            break;
+        }
+        @assert(at + n <= expected.len);
+        @assert(mem.eq(&buf[..n], expected[at..at + n]));
+        at += n;
+    }
+    @assert(at == expected.len);
+}
+
+test "fs create_new excludes existing files and create truncates" {
+    let fs = @test_env().env.fs;
+    var path = [2]u8.{ 'a', 'b' };
+    let file = try fs.create_new(&path[..]);
+    path[0] = 'c';
+    {
+        errdefer {
+            file.close() catch _ => { @panic("close writer"); };
+        }
+        try file.writer().write_all("\0\xff");
+        try @format(file.writer(), "{:08x}", 42);
+    }
+    try file.close();
+    match fs.create_new("ab") {
+        .err(.exists) => {}
+        else => { @panic("existing file"); }
+    }
+    expect_contents(fs, "ab", "\0\xff0000002a");
+    let truncated = try fs.create("ab");
+    try truncated.close();
+    expect_contents(fs, "ab", "");
+    let fresh = try fs.create(&path[..]);
+    try fresh.close();
+    expect_contents(fs, "cb", "");
+}
+
+test "fs append creates and appends each write even with two independent offsets" {
+    let fs = @test_env().env.fs;
+    let first = try fs.append("output");
+    {
+        errdefer {
+            first.close() catch _ => { @panic("close first"); };
+        }
+        let second = try fs.append("output");
+        {
+            errdefer {
+                second.close() catch _ => { @panic("close second"); };
+            }
+            try first.writer().write_all("abc");
+            var scratch: [16]u8 = @zero;
+            let buf = BufferedWriter.init(second.writer(), &mut scratch[..]);
+            {
+                errdefer { buf.discard(); }
+                try @format(buf.writer(), "{:x}", "\0\xff");
+            }
+            try buf.finish();
+        }
+        try second.close();
+        try first.writer().write_all("!");
+    }
+    try first.close();
+    expect_contents(fs, "output", "abc00ff!");
+}
+
+test "fs create validates byte paths and confines all three modes" {
+    let fs = @test_env().env.fs;
+    match fs.create("") {
+        .err(.invalid_path) => {}
+        else => { @panic("empty name"); }
+    }
+    match fs.append("prefix\0suffix") {
+        .err(.invalid_path) => {}
+        else => { @panic("embedded NUL"); }
+    }
+    match fs.open("prefix") {
+        .err(.not_found) => {}
+        else => { @panic("created truncated path"); }
+    }
+    let long: [1024]u8 = @zero;
+    match fs.create_new(&long[..]) {
+        .err(.too_long) => {}
+        else => { @panic("overlong name"); }
+    }
+    match fs.create("missing/parent") {
+        .err(.not_found) => {}
+        else => { @panic("missing parent"); }
+    }
+    match fs.create(".") {
+        .err(.is_dir) => {}
+        else => { @panic("directory"); }
+    }
+    for path in [3][]u8.{ "/", "..", "sub/../name" } {
+        match fs.create_new(path) {
+            .err(.denied) => {}
+            else => { @panic("exclusive creation escaped"); }
+        }
+        match fs.create(path) {
+            .err(.denied) => {}
+            else => { @panic("truncation escaped"); }
+        }
+        match fs.append(path) {
+            .err(.denied) => {}
+            else => { @panic("append escaped"); }
+        }
     }
 }

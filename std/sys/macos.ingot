@@ -3,6 +3,7 @@
 // An `extern` block is private to its module, so the small wrappers are the
 // module's package-visible surface. They are the only place the runtime calls the OS.
 
+import std.fs.CreateErr;
 import std.fs.OpenErr;
 import std.io.ReadErr;
 
@@ -69,6 +70,11 @@ const eintr: i32 = 4;
 // the terminating NUL. Keep these details out of std.fs.
 const path_max: i64 = 1024;
 const at_fdcwd: i32 = -2;
+const o_wronly: i32 = 0x0001;
+const o_append: i32 = 0x0008;
+const o_creat: i32 = 0x0200;
+const o_trunc: i32 = 0x0400;
+const o_excl: i32 = 0x0800;
 const o_cloexec: i32 = 0x01000000;
 const o_directory: i32 = 0x00100000;
 const o_nofollow: i32 = 0x00000100;
@@ -179,6 +185,67 @@ pub(pkg) fn os_open(path: []u8, root: ?i32, directory: bool) -> i32 ! OpenErr {
         flags |= o_nofollow;
     }
     return try open_fd(root orelse at_fdcwd, &name[..], flags);
+}
+
+pub(pkg) enum CreateMode {
+    exclusive,
+    truncate,
+    append,
+}
+
+fn create_error(e: OpenErr) -> CreateErr {
+    match e {
+        .invalid_path => { return .invalid_path; }
+        .too_long => { return .too_long; }
+        .not_found => { return .not_found; }
+        .denied => { return .denied; }
+        .failed => { return .failed; }
+    }
+}
+
+pub(pkg) fn os_create(
+    path: []u8,
+    root: ?i32,
+    mode: CreateMode,
+) -> i32 ! CreateErr {
+    var storage: [path_max]u8 = @zero;
+    path_name(path, root, &mut storage[..]) catch e => {
+        fail create_error(e);
+    };
+    let name = &storage[..];
+    let dir = root orelse at_fdcwd;
+    var flags = o_wronly | o_creat | o_cloexec | o_noctty;
+    flags |= match mode {
+        .exclusive => o_excl,
+        .truncate => o_trunc,
+        .append => o_append,
+    };
+    if let .some(_) = root {
+        flags |= o_nofollow_any | o_resolve_beneath;
+    }
+    // Darwin mode_t is uint16_t. The variadic argument is promoted to
+    // int. Request 0666, leaving umask and exclusive creation to openat.
+    let permissions: i32 = 0x1b6;
+    unsafe("name is NUL terminated, O_CREAT takes a promoted mode, and errno belongs to this thread") {
+        loop {
+            let opened = openat(dir, name.ptr, flags, permissions);
+            if opened >= 0 {
+                return file_descriptor(opened) catch e => {
+                    fail create_error(e);
+                };
+            }
+            let err = __error().*;
+            if err == eintr {
+                continue;
+            }
+            match err {
+                17 => { fail .exists; } // EEXIST
+                21 => { fail .is_dir; } // EISDIR
+                30 => { fail .denied; } // EROFS
+                else => { fail create_error(open_error(err)); }
+            }
+        }
+    }
 }
 
 // macOS arm64 sys/stat.h: struct stat is 144 bytes, alignment 8,

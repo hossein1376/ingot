@@ -4,7 +4,9 @@
 import std.fs.File;
 import std.fs.Fs;
 import std.fs.OpenErr;
+import std.fs.WriteFile;
 import std.io.ReadErr;
+import std.io.WriteErr;
 
 fn leak_on_return(fs: &Fs, path: []u8, skip: bool) -> void ! OpenErr {
     let f = try fs.open(path); //~ E1003
@@ -40,4 +42,20 @@ fn read_after_close(f: File, buf: []mut u8) -> i64 {
 
 fn ignore_close_error(f: File) {
     _ = f.close(); //~ E0414
+}
+
+fn leak_on_write_error(f: WriteFile) -> void ! WriteErr { //~ E1003
+    try f.writer().write_all("data");
+    f.close() catch _ => {};
+}
+
+fn retry_close(f: WriteFile) {
+    f.close() catch _ => {
+        f.close() catch _ => {}; //~ E1001
+    };
+}
+
+fn output_task_local(f: &WriteFile) {
+    sendable(f); //~ E0801
+    shareable(f); //~ E0801
 }

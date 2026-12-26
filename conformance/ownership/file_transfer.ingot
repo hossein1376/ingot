@@ -1,9 +1,11 @@
 //! expect: accept
 //! section: 6.4, 10, 12, 35
 
+import std.fs.CreateErr;
 import std.fs.File;
 import std.fs.Fs;
 import std.fs.OpenErr;
+import std.fs.WriteFile;
 import std.io.ReadErr;
 
 enum Failure {
@@ -27,4 +29,9 @@ fn read_once(file: File, buf: []mut u8) -> i64 ! ReadErr {
 fn transfer(fs: &Fs, buf: []mut u8) -> i64 ! Failure {
     let f = try open(fs);
     return try read_once(f, buf);
+}
+
+fn create(fs: &Fs) -> WriteFile ! CreateErr from static {
+    let path = [1]u8.{ 'b' };
+    return try fs.create_new(&path[..]);
 }

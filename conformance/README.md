@@ -120,10 +120,10 @@ retry on a single slot across several waves of tasks. The
 [root receive](concurrency/channel_deadlock.ingot) and
 [nested mutex](concurrency/mutex_deadlock.ingot) cases check T13 wait lists.
 
-[File transfer](ownership/file_transfer.ingot) checks that a file can
-outlive its path. [Ownership](ownership/file_handle.ingot) and
-[borrow](borrows/file_reader.ingot) cases reject leaks, repeated close,
-read after close and a reader that would survive its owner. Other cases
+[File transfer](ownership/file_transfer.ingot) checks that read and write
+handles can outlive their paths. [Ownership](ownership/file_handle.ingot)
+and [borrow](borrows/file_reader.ingot) cases reject leaks, repeated close,
+read after close and readers or writers that would survive their owners. Other cases
 protect [file construction](names/file_construction.ingot) and
 [runtime entries](names/runtime_entries.ingot). A [variadic C call](decls/variadic_scalars.ingot)
 passes mixed integers, a pointer and a double to `snprintf`.

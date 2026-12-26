@@ -3,6 +3,7 @@
 
 import std.fs.Dir;
 import std.fs.File;
+import std.fs.WriteFile;
 
 fn make_dir() -> Dir {
     return @zero; //~ E0315
@@ -18,4 +19,12 @@ fn forge(raw: u64) -> File {
 
 fn unpack(file: File) {
     let File.{ .. } = file; //~ E0307
+}
+
+fn make_output() -> WriteFile from static {
+    return @zero; //~ E0315
+}
+
+fn unpack_output(file: WriteFile) {
+    let WriteFile.{ .. } = file; //~ E0307
 }

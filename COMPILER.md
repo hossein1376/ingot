@@ -21,7 +21,7 @@ dispatch and reductions, `std.par.Split` and deterministic `map_reduce`. The M4
 [conformance passing list](conformance/README.md) contains all 832 cases.
 The M4 runtime supports [standard input](docs/std/plan.md#standard-input),
 [standard output and formatting](docs/std/plan.md#standard-output-and-formatting),
-[read-only files and directories](docs/std/fs.md), text conversions and hashing.
+[files and directories](docs/std/fs.md), text conversions and hashing.
 
 These are the initial profiles. The [target specification](docs/04-hardware.md#24-targets)
 now calls for broader platform support, including portable CPU profiles and
@@ -593,6 +593,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R5 buffered output | — | Linear `BufferedWriter`, native formatting through `&Writer`, explicit flush and terminal write errors | [Output semantics](docs/std/plan.md#buffered-output) and [`hexview`](packages/hexview/README.md#buffered-output) |
 | R5 standard input | — | Synchronous reads into a mutable byte slice and buffered input for `jsonfmt -` | [CLI tests](crates/driver/tests/cli.rs) and [short reads and interruptions](crates/driver/tests/test_cmd.rs) |
 | R5 read-only files | — | Byte paths, linear `File`, borrowed readers and a separate root for each test | [`std.fs`](docs/std/fs.md) and [file client](crates/driver/tests/data/fs_read/main.ingot) |
+| R5 writable files | — | Exclusive creation, truncation and append, linear `WriteFile` and borrowed writers | [File output](docs/std/fs.md#writing) and [failure tests](crates/driver/tests/test_cmd.rs) |
 | R5 directories | — | Linear `Dir`, borrowed entry names and opens relative to an existing directory | [Traversal API](docs/std/fs.md#directory-traversal) and [`igrep -r`](packages/igrep/README.md#recursive-search) |
 | R5 buffered lines | — | `LineReader[A]` over `&Reader`, borrowed bytes per call and retry after read or allocation failure | [Line semantics](docs/std/plan.md#buffered-line-reading) and [`igrep`](packages/igrep/README.md) |
 | B6 variadic calls | — | M4 direct calls to variadic C functions with promoted scalar arguments | [Mixed arguments](conformance/decls/variadic_scalars.ingot) and [LLVM tests](crates/driver/tests/codegen_ir.rs) |

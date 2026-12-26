@@ -2,6 +2,8 @@
 //! section: 10, 12, 35
 
 import std.fs.File;
+import std.fs.WriteFile;
+import std.io.BufferedWriter;
 import std.io.Reader;
 
 fn move_out(f: &File) -> Reader {
@@ -12,4 +14,16 @@ fn close_with_live_reader(f: File, buf: []mut u8) -> i64 {
     let view = f.reader();
     f.close() catch _ => {}; //~ E1104
     return view.read(buf) catch _ => 0;
+}
+
+fn close_with_live_writer(f: WriteFile) {
+    let out = f.writer();
+    f.close() catch _ => {}; //~ E1104
+    out.write_all("late") catch _ => {};
+}
+
+fn close_with_pending_output(f: WriteFile, scratch: []mut u8) {
+    let buffer = BufferedWriter.init(f.writer(), scratch);
+    f.close() catch _ => {}; //~ E1104
+    buffer.finish() catch _ => {};
 }

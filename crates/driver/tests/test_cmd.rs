@@ -776,7 +776,18 @@ test "populated root" {
             .err(.denied) => {}
             else => { @panic("unsafe test node"); }
         }
+        match fs.create(path) {
+            .err(.denied) => {}
+            else => { @panic("unsafe test output"); }
+        }
+        match fs.append(path) {
+            .err(.denied) => {}
+            else => { @panic("unsafe test append"); }
+        }
     }
+    let output = try fs.create("sub/output");
+    output.writer().write_all("rooted") catch _ => { @panic("write"); };
+    try output.close();
     match try fs.open_node(".") {
         .dir(root) => {
             defer { root.close() catch _ => { @panic("directory close"); }; }
@@ -825,6 +836,9 @@ test "populated root" {
         };
         let output = run_with_root(&root);
         assert!(output.status.success(), "{output:?}");
+        assert_eq!(fs::read(root.join("sub/output")).unwrap(), b"rooted");
+        assert_eq!(fs::read(dir.join("outside")).unwrap(), b"ambient");
+        assert!(!dir.join("sub/output").exists());
         for invalid in ["missing", "outside", "root-link"] {
             let output = run_with_root(&dir.join(invalid));
             assert_eq!(output.status.code(), Some(2), "{output:?}");
@@ -1990,6 +2004,91 @@ pub fn main(env: &Env) {
             .output()
             .unwrap();
         assert!(run.status.success(), "{run:?}");
+    }
+    fs::remove_dir_all(app.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn fs_output_retries_open_and_short_writes_but_consumes_close_failure() {
+    let (std, app) = scripted_io(
+        &[
+            ("let opened = ", "openat"),
+            ("let n = ", "write"),
+            ("return ", "close"),
+        ],
+        r#"
+static calls: Atomic[i64] = Atomic[i64].init(0);
+
+unsafe fn scripted_openat(dir: i32, path: *u8, flags: i32, mode: i32) -> i32 {
+    @assert(dir == -2 && mode == 438);
+    unsafe("the runtime supplies a terminated path and this thread owns errno") {
+        let step = calls.add(1, .relaxed);
+        if step == 0 {
+            let errno = __error() as *mut i32;
+            errno.* = 4;
+            return -1;
+        }
+        @assert(step == 1);
+        return openat(dir, path, flags, mode);
+    }
+}
+
+unsafe fn scripted_write(fd: i32, buf: *u8, len: i64) -> i64 {
+    unsafe("the runtime keeps len bytes of buf alive through the write") {
+        if fd == 2 { return write(fd, buf, len); }
+        @assert(fd >= 3 && len > 0);
+        return write(fd, buf, 1);
+    }
+}
+
+unsafe fn scripted_close(fd: i32) -> i32 {
+    unsafe("close the real descriptor once before reporting interruption") {
+        // file_descriptor releases the original slot after duplicating it.
+        if fd == 1 { return close(fd); }
+        @assert(calls.add(1, .relaxed) == 2 && close(fd) == 0);
+        let errno = __error() as *mut i32;
+        errno.* = 4;
+        return -1;
+    }
+}
+"#,
+    );
+    write(
+        &app,
+        "main.ingot",
+        r#"import std.Env;
+import std.io.BufferedWriter;
+
+extern "c" {
+    fn close(fd: i32) -> i32;
+}
+
+pub fn main(env: &Env) {
+    unsafe("simulate a process with no stdout") { @assert(close(1) == 0); }
+    let file = env.fs.create_new("out") catch _ => { @panic("open"); };
+    var scratch: [9]u8 = @zero;
+    let b = BufferedWriter.init(file.writer(), &mut scratch[..]);
+    @format(b.writer(), "{:08x}", 42) catch _ => { @panic("format"); };
+    b.writer().write_all("\0end") catch _ => { @panic("write"); };
+    b.finish() catch _ => { @panic("finish"); };
+    match file.close() {
+        .err(.failed) => {}
+        else => { @panic("expected close failure"); }
+    }
+}
+"#,
+    );
+    for args in [&["build", "--fast"][..], &["build"][..]] {
+        let build = command(args, &app).env("INGOT_STD", &std).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let out = scratch("fs-output");
+        let run = Command::new(app.join("target/ingot/prog"))
+            .current_dir(&out)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(fs::read(out.join("out")).unwrap(), b"0000002a\0end");
+        fs::remove_dir_all(out).unwrap();
     }
     fs::remove_dir_all(app.parent().unwrap()).unwrap();
 }

@@ -165,6 +165,11 @@ impl Writer {
         return Writer.{ fd: fd, buffer: .none, not_send: [0]*u8.{} };
     }
 
+    /// Only for the owned descriptor in a WriteFile.
+    pub(pkg) fn close(self: Writer) -> bool {
+        return os_close(self.fd);
+    }
+
     /// Accept all bytes without allocating. Process streams retry short
     /// writes synchronously. A buffered stream may retain a pending suffix.
     pub fn write_all(self: &Writer, bytes: []u8) -> void ! WriteErr {

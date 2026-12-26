@@ -618,6 +618,14 @@ largest gain came from buffering. At 16 bytes per row, specialized rendering
 improved throughput further at the same write count. At 256 bytes per row,
 buffered native formatting led on the same input.
 
+## `itee` phase 1. Writable files
+
+[`std.fs`](docs/std/fs.md#writing) supports exclusive creation, truncation
+and append. A linear `WriteFile` lends the same `&Writer` as stdout.
+[Borrow checks](conformance/borrows/file_reader.ingot) prevent closing a
+handle under a live writer or buffer. [Driver tests](crates/driver/tests/test_cmd.rs)
+cover confined paths, interrupted open, short writes and close failure.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
@@ -673,7 +681,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
 | Runtime (R3–R4) | Add stack configuration, T11, timers, `select` and seeded scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
-| Library (R5) | Finish §35 formatting and add file writes. Task-aware file and network I/O also need the runtime's parking support. |
+| Library (R5) | Finish §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 
 ## 0. Design questions to revisit

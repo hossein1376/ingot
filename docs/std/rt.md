@@ -398,7 +398,7 @@ The following are the OS layer, declared in `std.sys.rt.os` under `when`:
 
 | Declaration | Used by |
 |---|---|
-| `openat`, `fcntl`, `close` (macOS) | opening read-only files and directories, keeping descriptors above 2 and closing them |
+| `openat`, `fcntl`, `close` (macOS) | opening files and directories, creating output files, keeping descriptors above 2 and closing them |
 | `fstatat`, `fstat` (macOS) | checking the kind of a path and the resulting descriptor during traversal |
 | `fdopendir`, `readdir`, `closedir` (macOS) | enumerating directory names and releasing the stream and its descriptor |
 | `read(fd: i32, buf: *mut u8, len: i64) -> i64` | standard input and files |

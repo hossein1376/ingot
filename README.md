@@ -124,9 +124,11 @@ diagnostics with fixes, cost and API reports, queries and an LSP adapter. See
 editor coverage.
 
 The M4 runtime supports synchronous standard input, output, error and
-[read-only files and directories](docs/std/fs.md). `env.fs.open(path)` takes a byte slice
+[files and directories](docs/std/fs.md). `env.fs.open(path)` takes a byte slice
 and returns a linear `File`. Its borrowed reader shares the file position
 and uses the same interface as standard input.
+`env.fs.create_new`, `create` and `append` return a linear
+[`WriteFile`](docs/std/fs.md#writing) that lends an `&Writer`.
 `env.fs.open_node(path)` distinguishes regular files, directories and other
 entries. A linear `Dir` lends one entry name at a time.
 `env.stdin.read(&mut buf[..])` returns `i64 ! std.io.ReadErr`. The
@@ -148,7 +150,7 @@ The M4 back end supports [vector arithmetic and reductions](conformance/simd/ari
 and [zero-filled tail loads](conformance/simd/load_tail.ingot). Kernels
 can run on [`exec.seq` or `exec.simd`](docs/impl/kernels.md), including
 masked dispatch and reductions. Remaining work includes explicit vector stores
-and indexed memory builtins, the full C ABI, file writes, networking, additional
+and indexed memory builtins, the full C ABI, networking, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
 contains all **832 cases**.
 

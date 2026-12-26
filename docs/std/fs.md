@@ -1,4 +1,4 @@
-# Reading files and directories with `std.fs`
+# Files and directories with `std.fs`
 
 Pass `&Fs` to code that needs to open paths. Pass `&Reader` to a parser or
 filter that only needs input. Both `env.stdin` and `file.reader()` supply
@@ -77,6 +77,57 @@ for a complete read loop.
 For [buffered line reading](plan.md#buffered-line-reading), pass
 `file.reader()` to `LineReader[A].init`. Register the file's deferred close
 first so the line reader's deferred `deinit` runs before it.
+
+## Writing
+
+Each operation accepts a byte path and returns `WriteFile ! CreateErr`.
+The handle is linear and task-local. It retains neither the path nor `Fs`.
+
+| Operation | Existing file | Missing file |
+|---|---|---|
+| `fs.create_new(path)` | Fail with `.exists` | Create exclusively |
+| `fs.create(path)` | Truncate at open | Create |
+| `fs.append(path)` | Append at the end on each OS write | Create |
+
+The same path limits and test roots apply as for reading. On macOS a
+single `openat` requests permissions `0666` subject to the process umask
+for new files. Exclusive creation does not follow a final symlink.
+Process `create` and `append` follow ordinary symlinks. Test roots
+prohibit traversal through symlinks. No operation creates parent
+directories. `CreateErr` includes the errors listed under [Paths](#paths),
+plus `.exists` and `.is_dir`.
+
+`file.writer()` lends an `&Writer` for `write_all`, `@format` and
+[buffered output](plan.md#buffered-output). Finish or discard each buffered
+wrapper before closing the handle. This function preserves a write error
+even if cleanup also fails.
+
+```ingot
+import std.fs.CloseErr;
+import std.fs.CreateErr;
+import std.fs.Fs;
+import std.io.WriteErr;
+
+enum SaveErr {
+    create: from CreateErr,
+    write: from WriteErr,
+    close: from CloseErr,
+}
+
+fn save(fs: &Fs, path: []u8, bytes: []u8) -> void ! SaveErr {
+    let file = try fs.create_new(path);
+    {
+        errdefer { file.close() catch _ => {}; }
+        try file.writer().write_all(bytes);
+    }
+    try file.close();
+}
+```
+
+`close` consumes the handle even on error. A failed write can leave a
+prefix in the file. A single `write_all` may issue several OS writes and
+can interleave with another appender. Closing provides no durability
+guarantee. File operations are synchronous on the calling worker.
 
 ## Directory traversal
 
