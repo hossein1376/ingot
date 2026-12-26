@@ -1,7 +1,8 @@
 // Bounded positional reads and eligible compute tasks use independent
-// instances of this pool. Only the dispatcher touches task records.
+// instances of this pool. Only the dispatcher accesses scheduler state.
 // Each job moves from pending to a worker, then to completed and
 // finally back to the dispatcher for retirement.
+import std.sync;
 import std.sys.macos;
 
 pub(pkg) const capacity: i64 = 16;
@@ -20,6 +21,33 @@ pub(pkg) copy struct Job {
     pub start: fn(*mut u8),
     pub args: *mut u8,
     pub key: *u8,
+    /// A pointer to the task's stable atomic flag for CPU jobs, null for reads.
+    pub cancel: *mut u8,
+}
+
+// Dedicated process-lifetime TLS. Zero means disabled; store key + 1
+// since zero is a valid pthread key. The dispatcher initializes this
+// once before starting CPU workers. Other threads see a null binding.
+static cancel_key: sync.Atomic[u64] = sync.Atomic[u64].init(0);
+
+pub(pkg) fn init_cancel_key() -> bool {
+    let key = macos.os_tls_create() orelse { return false; };
+    cancel_key.store(key + 1, .release);
+    return true;
+}
+
+pub(pkg) fn worker_canceled() -> ?bool {
+    let key = cancel_key.load(.acquire);
+    if key == 0 {
+        return .none;
+    }
+    let flag = macos.os_tls_get(key - 1) as *sync.Atomic[bool];
+    if flag as u64 == 0 {
+        return .none;
+    }
+    unsafe("only bound around a CPU thunk, whose flag lives until dispatcher collection") {
+        return .some(flag.*.load(.acquire));
+    }
 }
 
 pub(pkg) fn read(args: *mut u8) {
@@ -118,7 +146,25 @@ export fn ingot_rt_service_thread(data: *mut u8) -> *mut u8 {
             }
             let job = p.*.pending.take();
             macos.os_workers_unlock(sync);
+            // Never start a posted thunk without its binding, or let a
+            // stale flag survive publication. Neither failure can retry.
+            if job.cancel as u64 != 0 {
+                if !macos.os_tls_set(
+                    cancel_key.load(.acquire) - 1,
+                    job.cancel,
+                ) {
+                    @panic("failed to bind worker cancellation");
+                }
+            }
             (job.start)(job.args);
+            if job.cancel as u64 != 0 {
+                if !macos.os_tls_set(
+                    cancel_key.load(.acquire) - 1,
+                    @wrap(u64, 0) as *mut u8,
+                ) {
+                    @panic("failed to clear worker cancellation");
+                }
+            }
             macos.os_workers_lock(sync);
             let signal = p.*.completed.count == 0;
             p.*.completed.put(job);

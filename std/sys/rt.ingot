@@ -464,6 +464,8 @@ pub struct TaskRecord {
     /// No handle exists for a statement-form spawn. The dispatcher
     /// recycles the record when the task finishes.
     detached: bool,
+    /// The only field shared with a CPU worker. Monotone until retirement.
+    cpu_cancel: Atomic[bool],
     /// The size class of the block, which a free record goes back to.
     class: i64,
 }
@@ -522,6 +524,8 @@ struct Sched {
     cpu: ?jobs.Service,
     cpu_started: bool,
     computing: i64,
+    /// The dispatcher tracks every posted, uncollected invocation.
+    cpu_tasks: [jobs.capacity]*mut TaskRecord,
 }
 
 /// The address of the `Sched` of this process, or 0 before `start_tasks` has made it.
@@ -717,6 +721,7 @@ pub(pkg) fn start_tasks(
         args: null_bytes(),
         state: task_running,
         detached: false,
+        cpu_cancel: Atomic[bool].init(false),
         class: 0,
     };
     install(&mut state as *mut Sched, &mut root as *mut TaskRecord);
@@ -890,7 +895,7 @@ fn offer_cpu(s: *mut Sched, task: *mut TaskRecord) -> bool {
         if !s.*.cpu_started {
             s.*.cpu_started = true;
             let count = cpu_count();
-            if count > 1 {
+            if count > 1 && jobs.init_cancel_key() {
                 s.*.cpu = jobs.start(count);
             }
         }
@@ -898,10 +903,13 @@ fn offer_cpu(s: *mut Sched, task: *mut TaskRecord) -> bool {
         if let .none = s.*.poll_queue {
             s.*.poll_queue = os_poll_open();
         }
+        task.*.cpu_cancel.store(canceled(task), .release);
+        s.*.cpu_tasks[s.*.computing] = task;
         let job = jobs.Job.{
             start: task.*.start,
             args: task.*.args,
             key: task as *u8,
+            cancel: &mut task.*.cpu_cancel as *mut Atomic[bool] as *mut u8,
         };
         task.*.state = task_running;
         s.*.computing += 1;
@@ -1016,6 +1024,7 @@ fn spawn_inner(
             args: copy_to,
             state: task_ready,
             detached: detached,
+            cpu_cancel: Atomic[bool].init(false),
             class: class,
         };
     }
@@ -1169,7 +1178,13 @@ fn collect_cpu(s: *mut Sched) {
             if is_null(task) {
                 break;
             }
+            var i: i64 = 0;
+            while s.*.cpu_tasks[i] != task {
+                i += 1;
+            }
             s.*.computing -= 1;
+            s.*.cpu_tasks[i] = s.*.cpu_tasks[s.*.computing];
+            s.*.cpu_tasks[s.*.computing] = null_task();
             task.*.state = task_finished;
             retire(task);
         }
@@ -1363,6 +1378,7 @@ pub(pkg) fn park_read(fd: i32, offset: i64, buf: []mut u8) -> i64 ! ReadAtErr {
                 start: jobs.read,
                 args: ptr as *mut u8,
                 key: ptr as *u8,
+                cancel: null_bytes(),
             },
             s.*.poll_queue,
         );
@@ -1711,6 +1727,16 @@ pub fn scope_wait(state: *mut ScopeState) -> void {
 pub fn scope_cancel(state: *mut ScopeState) -> void {
     unsafe("state is the live state of a scope block") {
         state.*.canceled = true;
+        // Posted jobs may still be queued, executing, or awaiting
+        // collection. Only the dispatcher follows scope links. Keep all
+        // tasks and loans live until normal completion, even on cancel.
+        let s = sched();
+        for i in 0..s.*.computing {
+            let task = s.*.cpu_tasks[i];
+            if canceled(task) {
+                task.*.cpu_cancel.store(true, .release);
+            }
+        }
     }
     wake(.cancel, null_bytes() as *u8);
 }
@@ -1732,6 +1758,9 @@ pub fn scope_canceled(state: *ScopeState) -> bool {
 /// Whether the scope the current task is in is canceled: the innermost scope its body
 /// has open, or else the one it was spawned into. False outside any task.
 pub fn task_canceled() -> bool {
+    if let .some(flag) = jobs.worker_canceled() {
+        return flag;
+    }
     let task = current();
     if is_null(task) {
         return false;

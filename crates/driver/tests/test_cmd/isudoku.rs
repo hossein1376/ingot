@@ -24,7 +24,7 @@ fn build(dir: &Path, opt: bool) -> PathBuf {
 
 #[test]
 fn isudoku_package_runs_in_both_native_modes() {
-    check_package_tests(&[("packages/isudoku", 6)]);
+    check_package_tests(&[("packages/isudoku", 9)]);
 }
 
 const SOLVED: &str = concat!(
@@ -108,6 +108,55 @@ fn isudoku_classifies_and_recovers_at_record_boundaries() {
             .unwrap();
         assert!(cr.status.success());
         assert_eq!(cr.stdout, b"invalid 0\n");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn isudoku_parallel_search_keeps_classifications_across_worker_counts() {
+    let dir = scratch("isudoku-parallel");
+    // The first and third boards require exploring every surviving branch.
+    // Alternate with ambiguous boards to catch stale cancellation flags.
+    let puzzles = concat!(
+        ".7.........5.6.3.9.6.3..1.5.26.........9....7...81.9...8...24.........927..4.3...\n",
+        "......5365.32.97....4.........9...17.89.3..........4..1..7.............3.....218.\n",
+        "0.2006109.00.20..8860940.203076840905400020.3009.000060.0.69...4..0...3.00000..6.\n",
+        ".................................................................................\n",
+    );
+    let expected = [
+        "unique 379145268145268379268379145926537814814926537537814926681792453453681792792453681",
+        "multiple",
+        "unsolvable",
+        "multiple",
+    ];
+    let input = dir.join("puzzles");
+    fs::write(&input, puzzles.repeat(3)).unwrap();
+    for opt in BOTH {
+        let exe = build(&dir, opt);
+        let ir = fs::read_to_string(exe.with_extension("ll")).unwrap();
+        assert!(ir.contains("; spawn: pool-eligible reason=polling polls_cancellation=true"));
+        for n in ["1", "2", "8", "16"] {
+            let out = Command::new(&exe)
+                .arg("parallel")
+                .env("INGOT_TASK_WORKERS", n)
+                .stdin(fs::File::open(&input).unwrap())
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success() && out.stderr.is_empty(),
+                "{n}: {out:?}"
+            );
+            let text = String::from_utf8(out.stdout).unwrap();
+            let results: Vec<_> = text
+                .lines()
+                .map(|row| {
+                    let (label, count) = row.rsplit_once(' ').unwrap();
+                    assert!(count.parse::<u64>().unwrap() > 0);
+                    label
+                })
+                .collect();
+            assert_eq!(results, expected.repeat(3), "workers={n} opt={opt}");
+        }
     }
     fs::remove_dir_all(dir).unwrap();
 }

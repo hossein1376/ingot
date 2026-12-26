@@ -209,3 +209,29 @@ scripts/bench_ipack.py --case mixed --mib 1 --workers 4 12
 scripts/bench_ipack.py --case mixed --jobs 4 --workers 4 12
 scripts/bench_ipack.py --case mixed --mib 128 --rounds 3 --workers 4 12
 ```
+
+## Cost of a cancellation poll
+
+[The regression benchmark](../../scripts/bench_spawn_poll.py) copies
+the package and CLI to temporary directories. It compares the original
+encoder with versions that check `task.canceled()` or call `task.yield()`
+once per block. It verifies the entire encoded stream against an
+independent decoder and requires byte-identical outputs.
+
+Elapsed milliseconds on Apple M4 Pro, 32 MiB mixed data, 16 jobs,
+median of five runs after warm-up with rotating order.
+
+| Runtime | Workers | Original | Poll | Yield |
+| --- | ---: | ---: | ---: | ---: |
+| Before worker polling (`df0b62d`) | 8 | 25.75 | 126.14 | 126.35 |
+| With worker polling | 1 | 123.90 | 123.56 | 123.50 |
+| With worker polling | 8 | 23.77 | 23.41 | 123.92 |
+
+At eight workers a poll used to keep the encoder cooperative and
+cost about 80% of throughput. It now retains baseline throughput
+within timing noise. A yield still needs the dispatcher. This
+measures **one poll per 256 KiB** with no cancellation requests.
+
+```sh
+python3 -B scripts/bench_spawn_poll.py
+```

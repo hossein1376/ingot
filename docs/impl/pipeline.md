@@ -591,7 +591,7 @@ and a user-defined `Split`.
 
 After the ordinary scope, `Send`, `Sync` and borrow checks, the
 [shared classifier](../../crates/cfg/src/worker.rs) considers
-direct calls from safe nongeneric bodies. The callee must be a safe,
+direct calls from safe nongeneric bodies. The ordinary callee is a safe,
 nongeneric user function with up to 16 parameters. It may receive
 numbers, booleans or slices of those scalars and return a scalar
 or `void`. Fallible calls stay cooperative. Direct callees must pass
@@ -600,9 +600,12 @@ The same stack estimate applies with a 256 KiB budget for spawns,
 including 16 KiB for the wrapper and runtime. This is half the default
 Darwin helper stack. The runtime keeps smaller task reservations on the
 cooperative path.
-Helpers cannot park, call the scheduler, access task state, call
-foreign code or submit nested jobs. Checked arithmetic and indexing
-use the worker trap path.
+The only additional call allowed for `spawn` is `std.task.canceled()`,
+including as the direct spawn target. This reads a [worker cancellation
+flag](../std/sched.md#spawn-workers). Helpers cannot park, yield, walk
+the scheduler's task records, call foreign functions from user code or
+submit nested jobs. Checked arithmetic and indexing use the worker trap
+path. The exception does not extend to `par for` or `map_reduce`.
 
 The LLVM comments `spawn: pool-eligible` and `spawn: cooperative`
 identify the two lowering choices. The first uses `task_spawn_pool`
@@ -615,8 +618,7 @@ arguments or calls the parent.
 including a reason for keeping a spawn cooperative. The analysis
 distinguishes a direct or transitive call to `std.task.canceled` from
 operations that can yield or park. A user function with that name has
-no special meaning. Polling still runs cooperatively until the runtime
-can supply cancellation state to CPU workers.
+no special meaning. A poll cannot override another reason for rejection.
 
 ## 8. The runtime boundary
 
@@ -720,9 +722,9 @@ so that earlier work does not rule it out.
 
 ## 11. Known gaps in this document
 
-* The [runtime boundary](../std/rt.md) and [single-worker scheduler](../std/sched.md)
-  cover task parking and timers. Cross-worker synchronization, work stealing
-  and task-aware I/O remain open.
+* The [runtime boundary](../std/rt.md) and [scheduler](../std/sched.md)
+  cover parking, timers, task-aware I/O and nonparking CPU helpers.
+  Scheduling parking tasks across workers and work stealing remain open.
 * [Sequential and masked SIMD dispatch](kernels.md) use the checked kernel
   CFG. The structured representation for Metal Shading Language and SPIR-V
   remains open. COMPILER.md records the cross-executor requirements.

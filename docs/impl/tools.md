@@ -301,7 +301,7 @@ as native lowering.
   still run locally because of configuration, seeded scheduling, a
   small stack, unavailable workers or a full queue.
 * `reason` explains the decision. `compute` identifies eligible numeric
-  work. `polling` identifies an otherwise eligible body that reads
+  work. `polling` identifies an eligible body that reads
   `std.task.canceled()`. `yield_or_park` indicates a scheduling operation.
   `indirect`, `generic`, `recursion`, `unsafe_or_foreign` and `unavailable`
   identify calls the compiler cannot admit. `abi` describes the spawn

@@ -1,6 +1,10 @@
 import isudoku.Records;
 import isudoku.solve;
+import isudoku.solve_parallel;
+import std.mem.Heap;
 import std.mem.eq;
+import std.sync.Atomic;
+import std.task;
 
 const solved: []u8 = "534678912672195348198342567859761423426853791713924856961537284287419635345286179";
 const empty: []u8 = ".................................................................................";
@@ -125,4 +129,109 @@ test "record boundaries, split CRLF, oversized input and bare CR at EOF" {
     if let .some(_) = try records.next() {
         @panic("extra record");
     }
+}
+
+const hard: []u8 = "1....7.9..3..2...8..96..5....53..9...1..8...26....4...3......1..4......7..7...3..";
+
+test "parallel invalid, forced and contradictory boards need no tasks" {
+    let heap = @test_env().env.heap;
+    let bad = try solve_parallel("?", heap, .none);
+    @assert(bad.started == 0 && bad.report.nodes == 0);
+    match bad.report.status {
+        .invalid => {}
+        else => { @panic("expected invalid"); }
+    }
+    let forced = try solve_parallel(
+        "53..7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79",
+        heap,
+        .none,
+    );
+    @assert(forced.started == 0 && forced.report.nodes == 52);
+    match forced.report.status {
+        .unique(grid) => { @assert(eq(&grid[..], solved)); }
+        else => { @panic("forced"); }
+    }
+    let dead = try solve_parallel(
+        "532.7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79",
+        heap,
+        .none,
+    );
+    @assert(dead.started == 0 && dead.report.nodes == 14);
+    match dead.report.status {
+        .unsolvable => {}
+        else => { @panic("contradiction"); }
+    }
+}
+
+test "disjoint search sums all nodes or drains after two solutions" {
+    let env = @test_env().env;
+    let unique_result = try solve_parallel(hard, env.heap, .some(env.clock));
+    @assert(unique_result.started >= 2 && unique_result.started <= 16);
+    @assert(
+        unique_result.report.nodes == 2232 && !unique_result.stop_requested,
+    );
+    @assert(unique_result.interrupted == 0 && unique_result.drain_ns == 0);
+    match unique_result.report.status {
+        .unique(grid) => {
+            @assert(
+                eq(
+                    &grid[..],
+                    "162857493534129678789643521475312986913586742628794135356478219241935867897261354",
+                ),
+            );
+        }
+        else => { @panic("lost unique solution"); }
+    }
+    // The two children each have exactly one solution.
+    let pair = try solve_parallel(
+        "534..8912672195348198342567859..1423426853791713924856961537284287419635345286179",
+        env.heap,
+        .none,
+    );
+    @assert(pair.started == 2 && pair.report.nodes == 9);
+    @assert(!pair.stop_requested && pair.interrupted == 0);
+    match pair.report.status {
+        .multiple => {}
+        else => { @panic("lost second solution"); }
+    }
+    let many = try solve_parallel(empty, env.heap, .some(env.clock));
+    @assert(many.started == 9 && many.stop_requested);
+    @assert(many.interrupted < many.started && many.drain_ns >= 0);
+    @assert(many.interrupted_nodes < many.report.nodes);
+    match many.report.status {
+        .multiple => {}
+        else => { @panic("expected multiple"); }
+    }
+}
+
+fn attempt(started: &Atomic[bool], heap: Heap) {
+    started.store(true, .release);
+    match solve_parallel(hard, heap, .none) {
+        .err(.canceled) => {}
+        .err(_) => { @panic("allocation failed"); }
+        // A seeded schedule may finish before the parent cancels.
+        .ok(result) => { @assert(result.report.nodes == 2232); }
+    }
+}
+
+test "external cancellation before and during solve is not unsolvable" {
+    let heap = @test_env().env.heap;
+    scope before {
+        before.cancel();
+        match solve_parallel(empty, heap, .none) {
+            .err(.canceled) => {}
+            else => { @panic("expected cancellation"); }
+        }
+    }
+    let started = Atomic[bool].init(false);
+    scope during {
+        spawn attempt(&started, heap) in during;
+        while !started.load(.acquire) {
+            task.yield();
+        }
+        during.cancel();
+    }
+    @assert(!task.canceled());
+    let again = try solve_parallel(hard, heap, .none);
+    @assert(again.report.nodes == 2232);
 }

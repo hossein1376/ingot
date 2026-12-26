@@ -1167,6 +1167,39 @@ Print Assumptions SpawnPool.terminal.
 Check SpawnPool.released.
 Print Assumptions SpawnPool.released.
 
+(* Per-invocation cancellation for CPU workers. *)
+Require SpawnCancel.
+Check SpawnCancel.initial_safe.
+Print Assumptions SpawnCancel.initial_safe.
+Check SpawnCancel.sound.
+Print Assumptions SpawnCancel.sound.
+Check SpawnCancel.project.
+Print Assumptions SpawnCancel.project.
+Check SpawnCancel.polling.
+Print Assumptions SpawnCancel.polling.
+Check SpawnCancel.reset.
+Print Assumptions SpawnCancel.reset.
+Check SpawnCancel.claim_ready.
+Print Assumptions SpawnCancel.claim_ready.
+Check SpawnCancel.scan_exact.
+Print Assumptions SpawnCancel.scan_exact.
+Check SpawnCancel.ancestor.
+Print Assumptions SpawnCancel.ancestor.
+Check SpawnCancel.isolated.
+Print Assumptions SpawnCancel.isolated.
+Check SpawnCancel.monotone.
+Print Assumptions SpawnCancel.monotone.
+Check SpawnCancel.detach_first.
+Print Assumptions SpawnCancel.detach_first.
+Check SpawnCancel.detach_publish.
+Print Assumptions SpawnCancel.detach_publish.
+Check SpawnCancel.release_safe.
+Print Assumptions SpawnCancel.release_safe.
+Check SpawnCancel.cancellation_preserves_result.
+Print Assumptions SpawnCancel.cancellation_preserves_result.
+Check SpawnCancel.lifetime.
+Print Assumptions SpawnCancel.lifetime.
+
 (* Serialized parallel kernel jobs. *)
 Require KernelPool.
 Check KernelPool.participants.

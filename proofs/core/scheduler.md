@@ -162,9 +162,10 @@ available capacity. Otherwise the task goes to the cooperative queue.
 
 The CPU service has its own capacity of 16 across pending, running and
 completed jobs. It copies the thunk, argument pointer and completion
-key. The key identifies the block to the dispatcher. Helpers never
-access the task record. Collection and retirement form one transition
-because the dispatcher cannot admit another job between them.
+key, plus a pointer to a cancellation flag. The key identifies the
+block to the dispatcher. Helpers never traverse scheduler links.
+Collection and retirement form one transition because the dispatcher
+cannot admit another job between them.
 
 `sound` equates each scope's active count with its linked, unfinished
 tasks. It bounds pool occupancy across all scopes and excludes live
@@ -191,3 +192,40 @@ unique handle with no outstanding loans. Scope cleanup reclaims only
 forgotten handles. The proof omits code generation, pointer layout,
 counter overflow, OS behavior and progress. Eventual retirement also
 requires returning callbacks and continued dispatcher scans.
+
+## Worker cancellation
+
+[SpawnCancel.v](SpawnCancel.v) extends the spawn protocol with one
+atomic flag per posted task and a thread-local binding for each helper.
+Scope IDs name lifetimes. A request applies to a scope and descendants
+whose parent chain includes it. `project` erases cancellation and
+binding cleanup to recover a `SpawnPool` trace, including the exclusive
+choice between local execution and posting.
+
+`reset` checks that posting overwrites the flag with the inherited
+request even on a reused block. No helper retains a binding to its
+previous occupant. `claim_ready` allows a canceled invocation to start.
+`polling` gives the worker only its own invocation's bit. `scan_exact`
+checks any prefix of a cancellation scan. A concurrent poll can see
+the old bit before its store. `ancestor`, `isolated` and `monotone`
+show propagation after the scan, isolation of unrelated scopes and
+persistence of a true flag during one invocation.
+
+`detach_publish` clears the binding before publishing the result.
+`lifetime` keeps the block exclusive and the scope active until retirement.
+A request alone cannot reclaim a block or discard the result.
+`cancellation_preserves_result` permits normal retirement even if the
+dispatcher cancels the scope after the helper finishes.
+
+The model assumes correct ancestry and that `cpu_tasks[..computing]`
+contains exactly the posted tasks. The dispatcher appends on posting
+and fills a removed entry from the last slot on collection. Scan order
+is immaterial. Storing true again for a previously canceled job leaves
+its bit unchanged. The dispatcher cannot post or retire during a scan.
+Helpers may claim and publish while it runs, leaving the set unchanged.
+
+The service mutex publishes initialization and completion. The model
+orders release stores and acquire loads coherently per flag. It assumes
+faithful thread-local binding and clearing, nonparking callbacks and
+no escape of the pointer. It does not verify the memory model, runtime
+code or progress, including whether a callback polls.

@@ -173,12 +173,12 @@ fn only_small_transitively_nonparking_direct_spawns_reach_the_service() {
     let polling = function_of(&ir, "polling");
     assert_eq!(
         polling
-            .matches("; spawn: cooperative reason=polling polls_cancellation=true")
+            .matches("; spawn: pool-eligible reason=polling polls_cancellation=true")
             .count(),
         3
     );
     assert!(polling.contains("; spawn: cooperative reason=yield_or_park polls_cancellation=true"));
-    assert!(!polling.contains(".task_spawn_pool\"("));
+    assert_eq!(polling.matches(".task_spawn_pool\"(").count(), 3);
 
     // Scheduler-only binaries need no thread or queue startup.
     let driver = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -293,7 +293,13 @@ fn map_reduce_checks_both_callbacks_at_each_call_site() {
         "{mixed}"
     );
     assert_eq!(mixed.matches("std.par.map_reduce").count(), 3, "{mixed}");
-    for name in ["custom", "captured", "oversized", "recursive"] {
+    for name in [
+        "custom",
+        "captured",
+        "oversized",
+        "recursive",
+        "observes_cancel",
+    ] {
         let body = function_of(&ir, name);
         assert!(body.contains("; map_reduce: inline"), "{body}");
         assert!(!body.contains("; map_reduce: pool-eligible"), "{body}");
@@ -337,6 +343,7 @@ fn par_for_checks_the_transitive_body_before_selecting_workers() {
         "via_pointer",
         "recursive",
         "suspends",
+        "observes_cancel",
         "foreign",
         "large_frame",
         "submits",

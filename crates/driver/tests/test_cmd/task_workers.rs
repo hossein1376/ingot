@@ -68,7 +68,7 @@ pub fn resume() {{ jobs.resume(); }}
     let mut checks = String::new();
     for i in 0..14 {
         vars += &format!("var d{i}: [1]i64 = @zero;\n");
-        spawns += &format!("spawn add(&mut d{i}[..], {}) in s;\n", i + 1);
+        spawns += &format!("spawn queued(&mut d{i}[..], {}) in s;\n", i + 1);
         checks += &format!("@assert(d{i}[0] == {});\n", i + 1);
     }
     let program = r#"
@@ -76,6 +76,10 @@ import std.Env;
 import std.task;
 
 fn add(buf: []mut i64, n: i64) { buf[0] += n; }
+fn queued(buf: []mut i64, n: i64) {
+    // Both workers are held by the first two claims until after cancel.
+    if task.canceled() { add(buf, n); }
+}
 fn update(buf: []mut i64, n: i64) -> i64 {
     add(buf, n);
     return buf[0] + 1;
@@ -193,14 +197,16 @@ import std.task;
 
 fn inc(dst: []mut i64) -> i64 {
     dst[0] += 1;
-    return dst[0];
+    return if task.canceled() { -dst[0] } else { dst[0] };
 }
 fn check() {
     var data: [1]i64 = @zero;
     for i in 0..16 {
         scope s {
+            if i % 2 == 0 { s.cancel(); }
             let t = spawn inc(&mut data[..]) in s;
-            @assert(t.join() == i + 1);
+            let signed = if i % 2 == 0 { -(i + 1) } else { i + 1 };
+            @assert(t.join() == signed);
         }
     }
     @assert(data[0] == 16);
@@ -259,6 +265,61 @@ test "seeded routing" {
 }
 
 #[test]
+fn task_workers_use_cooperative_polling_if_no_helper_tls_key_is_available() {
+    let (std, dir) = scripted_io(
+        &[
+            ("status = ", "pthread_key_create"),
+            ("let result = ", "pthread_create"),
+        ],
+        r#"
+static keys: Atomic[i64] = Atomic[i64].init(0);
+unsafe fn scripted_pthread_key_create(key: *mut u64, destructor: *mut u8) -> i32 {
+    if keys.add(1, .acq_rel) == 0 {
+        return unsafe("provide the dispatcher's TLS slot") {
+            pthread_key_create(key, destructor)
+        };
+    }
+    unsafe("report that no more keys are available") { _ = write(2, "k".ptr, 1); }
+    return 11;
+}
+unsafe fn scripted_pthread_create(
+    out: *mut *mut u8, attr: *u8,
+    start: extern fn(*mut u8) -> *mut u8, data: *mut u8,
+) -> i32 {
+    unsafe("unexpected worker startup") { _ = write(2, "w".ptr, 1); }
+    return 11;
+}
+"#,
+    );
+    write(
+        &dir,
+        "main.ingot",
+        r#"import std.Env;
+import std.task;
+pub fn main(env: &Env) {
+    @assert(task.set_workers(2));
+    scope yes {
+        yes.cancel();
+        let a = spawn task.canceled() in yes;
+        @assert(a.join());
+    }
+    scope no {
+        let b = spawn task.canceled() in no;
+        @assert(!b.join());
+    }
+}
+"#,
+    );
+    for opt in BOTH {
+        let exe = build(&dir, &std, opt);
+        let out = run_workers(&mut Command::new(exe), "1");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stderr, b"k");
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn task_workers_report_a_single_bounds_trap_at_the_faulting_expression() {
     let dir = super::scratch("task-trap");
     write(&dir, "ingot.toml", "name = \"trap\"\n");
@@ -305,4 +366,103 @@ pub fn main(env: &Env) {
         }
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn task_workers_cancel_in_flight_and_reuse_polling_slots() {
+    let (std, dir) = isolated_std("poll-slots");
+    // Count polls inside std in this build only. Hold helpers just after
+    // observing cancellation to check that a request cannot retire a task.
+    let path = std.join("task.ingot");
+    let src = fs::read_to_string(&path).unwrap();
+    let site = "pub fn canceled() -> bool {\n    return rt.task_canceled();\n}";
+    assert!(src.contains(site));
+    let shim = r#"
+static started: Atomic[i64] = Atomic[i64].init(0);
+static stopped: Atomic[i64] = Atomic[i64].init(0);
+static blocked: Atomic[bool] = Atomic[bool].init(true);
+
+pub fn canceled() -> bool {
+    let result = rt.task_canceled();
+    if result {
+        _ = stopped.add(1, .release);
+        while blocked.load(.acquire) { macos.os_sleep_ns(100000); }
+    } else {
+        _ = started.add(1, .release);
+    }
+    return result;
+}
+pub fn active_polls() -> i64 { return started.load(.acquire); }
+pub fn observed() -> i64 { return stopped.load(.acquire); }
+pub fn resume() { blocked.store(false, .release); }
+"#;
+    fs::write(
+        &path,
+        format!("import std.sys.macos;\n{}", src.replace(site, shim)),
+    )
+    .unwrap();
+    write(
+        &dir,
+        "main.ingot",
+        r#"import std.Env;
+import std.task;
+
+fn check() -> bool { return task.canceled(); }
+fn spin(data: []mut i64) -> i64 {
+    var count: i64 = 0;
+    while !check() { count += 1; }
+    data[0] += 1;
+    return count;
+}
+fn result() -> i64 { return if check() { 7 } else { 11 }; }
+
+pub fn main(env: &Env) {
+    @assert(task.set_workers(2));
+    var data: [1]i64 = @zero;
+    var more: [1]i64 = @zero;
+    scope separate {
+        scope outer {
+            scope inner {
+                let live = spawn spin(&mut data[..]) in inner;
+                while task.active_polls() < 2 { task.yield(); }
+                // Occupy both helpers. The pending job in the enclosing,
+                // uncanceled scope must survive the scan unmodified.
+                let second = spawn spin(&mut more[..]) in inner;
+                let other = spawn result() in separate;
+                outer.cancel();
+                while task.observed() < 2 { task.yield(); }
+                select {
+                    _ = live.wait() => { @panic("request retired the task"); }
+                    else => {}
+                }
+                // New work in a canceled scope inherits the signal.
+                let late = spawn result() in inner;
+                task.resume();
+                live.wait();
+                @assert(live.join() >= 2);
+                _ = second.join();
+                @assert(late.join() == 7);
+                @assert(other.join() == 11);
+            }
+        }
+    }
+    @assert(data[0] == 1 && more[0] == 1);
+    // Repeatedly reuse both the task and cancellation storage.
+    for i in 0..64 {
+        scope s {
+            if i % 2 == 0 { s.cancel(); }
+            let child = spawn result() in s;
+            let expect: i64 = if i % 2 == 0 { 7 } else { 11 };
+            @assert(child.join() == expect);
+        }
+    }
+}
+"#,
+    );
+    for opt in BOTH {
+        let exe = build(&dir, &std, opt);
+        let out = run_workers(&mut Command::new(&exe), "1");
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }

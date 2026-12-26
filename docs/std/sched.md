@@ -241,10 +241,24 @@ It makes that choice before posting. No posted task runs a second time
 on the dispatcher. No task switches stacks or migrates to another CPU
 helper while running.
 
-A post copies the thunk, its argument pointer and an opaque completion
-key into the [bounded service](../../std/sys/jobs.ingot). A helper
-takes one job under the mutex, runs it outside the lock and publishes
-the answer under the lock. The helper never accesses the task record.
+A post copies the thunk, its argument pointer, a pointer to an atomic
+flag and an opaque completion key into the [bounded service](../../std/sys/jobs.ingot).
+A helper takes a job under the mutex, binds its flag in thread-local
+storage, runs the thunk outside the lock and clears the binding before
+publishing under the lock. Only the dispatcher follows task and scope
+links. Positional reads carry a null flag. Failure to allocate the
+CPU pool's thread-local key keeps execution local. Failure to bind or
+clear the pointer after posting traps.
+
+The dispatcher initializes the flag from the task's scope chain before
+posting, even on a recycled block. On `cancel` it scans at most 16
+outstanding CPU jobs, including those still queued, and signals jobs
+whose scopes are canceled. A concurrent `task.canceled()` can see the
+old value until the store to that flag. The flag stays set for the rest
+of the invocation. A canceled job still runs and publishes its answer.
+The [Rocq model](../../proofs/core/scheduler.md#worker-cancellation)
+checks the lifetime of the flag and isolation between scopes.
+
 The argument and result areas stay live until collection, even if
 the parent cancels. A computation already submitted can therefore
 delay scope exit. The two services use the same wake hint. Both have
@@ -312,8 +326,9 @@ steps R2, R3 and R4).
   held until the scope's end (03-concurrency §23).
 * `spawn` and parking never call the general heap; running out of record or stack
   memory traps T12.
-* The current worker and task are found through one OS thread-local slot, read by a
-  call, so nothing cached before a park is reused after the task resumes elsewhere.
+* The dispatcher reads the current task from its OS thread-local slot
+  after each switch. An optional second slot holds the cancellation
+  flag during a CPU helper's nonparking call.
 * The body of an `export fn` runs outside any task (T17 for anything that needs one);
   `task.run(f)` enters the runtime from there.
 

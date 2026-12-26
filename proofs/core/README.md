@@ -46,6 +46,8 @@ The [positional read proof](scheduler.md#positional-file-reads) checks
 borrowed buffers, completion before parking and cancellation after submission.
 The [spawn proof](scheduler.md#spawn-workers) checks route selection,
 scope counts, worker publication and result ownership through reuse.
+The [worker cancellation proof](scheduler.md#worker-cancellation) checks
+inherited requests, sibling isolation and flag lifetime across record reuse.
 The [kernel pool proof](kernel-pool.md) checks unique chunk claims,
 completion and capture lifetime across serialized parallel jobs.
 The [indexed loop proof](kernel-pool.md#indexed-par-for-jobs) checks

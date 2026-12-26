@@ -11,6 +11,14 @@ fn add(a: i64, b: i64) -> i64 {
     return a + b;
 }
 
+fn poll(xs: []u8) -> i64 {
+    return if task.canceled() { 0 } else { read(xs) };
+}
+
+fn observes_cancel(xs: []u8) {
+    _ = map_reduce(xs.chunks(1), 0, poll, add);
+}
+
 fn pause() {
     task.yield();
 }
@@ -95,6 +103,7 @@ fn custom() {
 
 pub fn main(env: &Env) {
     mixed("abc", read);
+    observes_cancel("abc");
     captured("abc", 1);
     recursive("abc");
     oversized("abc");

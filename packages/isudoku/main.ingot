@@ -1,5 +1,11 @@
 import std.io.ReadErr;
 import std.io.Reader;
+import std.list.List;
+import std.mem.Heap;
+import std.sync.Chan;
+import std.task;
+import std.time.Clock;
+import std.time.Instant;
 
 pub copy enum Status {
     invalid,
@@ -89,6 +95,18 @@ fn choose(grid: &[]mut i64, used: &[]mut i64) -> (i64, i64) {
     return (best, choices);
 }
 
+fn save(grid: &[]mut i64, answer: []mut u8) {
+    for i in 0..81 {
+        var bits = grid[i];
+        var digit: u8 = '1';
+        while bits > 1 {
+            bits = bits >> 1;
+            digit += 1;
+        }
+        answer[i] = digit;
+    }
+}
+
 // Each live stack frame owns exactly one non-given cell. pending holds
 // its untried candidates, valid again after all deeper frames are undone.
 fn search(
@@ -98,11 +116,23 @@ fn search(
     pending: []mut i64,
     answer: []mut u8,
     nodes: []mut u64,
+    polling: bool,
 ) -> i64 {
     var depth: i64 = 0;
     var found: i64 = 0;
     var visits: u64 = 0;
+    var remaining: i64 = 0;
     loop {
+        if polling {
+            if remaining == 0 {
+                if task.canceled() {
+                    nodes[0] = visits;
+                    return -1;
+                }
+                remaining = 32;
+            }
+            remaining -= 1;
+        }
         visits = visits +| 1;
         let (cell, mask) = choose(&grid, &used);
         if cell < 0 {
@@ -110,15 +140,7 @@ fn search(
             if found == 2 {
                 break;
             }
-            for i in 0..81 {
-                var bits = grid[i];
-                var digit: u8 = '1';
-                while bits > 1 {
-                    bits = bits >> 1;
-                    digit += 1;
-                }
-                answer[i] = digit;
-            }
+            save(&grid, answer);
         } else if mask != 0 {
             cells[depth] = cell;
             pending[depth] = mask;
@@ -160,11 +182,205 @@ pub fn solve(line: []u8) -> Report {
         &mut pending[..],
         &mut answer[..],
         &mut nodes[..],
+        false,
     );
     let status = if n == 0 {
         Status.unsolvable
     } else if n == 1 { Status.unique(answer) } else { Status.multiple };
     return Report.{ status: status, nodes: nodes[0] };
+}
+
+pub copy enum SolveErr {
+    alloc,
+    canceled,
+}
+
+pub copy struct ParallelReport {
+    pub report: Report,
+    pub started: i64,
+    pub interrupted: i64,
+    pub interrupted_nodes: u64,
+    pub stop_requested: bool,
+    /// From requesting cancellation to collecting the last report.
+    /// Zero when not measured or no stop was needed.
+    pub drain_ns: i64,
+}
+
+copy struct Board {
+    grid: [81]i64,
+    used: [27]i64,
+}
+
+// Propagate singletons in exactly the same order as search. Count the
+// placements here. The final state is visited by the splitter or a worker.
+fn advance(board: &mut Board) -> (i64, i64, u64) {
+    let grid = &mut board.grid[..];
+    let used = &mut board.used[..];
+    var forced: u64 = 0;
+    loop {
+        let (cell, mask) = choose(&grid, &used);
+        if mask == 0 || (mask & (mask - 1)) != 0 {
+            return (cell, mask, forced);
+        }
+        place(grid, used, cell, mask);
+        forced += 1;
+    }
+}
+
+const frontier_limit: i64 = 16;
+type Frontier = List[Board, Heap];
+
+// Breadth-first. One parent becomes 2..9 disjoint children. Each
+// successful expansion adds at least one leaf, at most eight.
+fn split(
+    frontier: &mut Frontier,
+    result: &mut ParallelReport,
+) -> void ! SolveErr {
+    var terminal: i64 = 0;
+    while terminal < frontier.len() && frontier.len() <= frontier_limit - 8 {
+        let (cell, choices, forced) = advance(frontier.get_mut(terminal));
+        result.report.nodes += forced;
+        if choices == 0 {
+            if frontier.len() == 1 {
+                result.report.nodes += 1;
+                result.report.status = .unsolvable;
+                if cell < 0 {
+                    var answer: [81]u8 = @zero;
+                    let grid = &mut frontier.get_mut(0).grid[..];
+                    save(&grid, &mut answer[..]);
+                    result.report.status = .unique(answer);
+                }
+                return;
+            }
+            terminal += 1;
+            continue;
+        }
+        result.report.nodes += 1;
+        let parent = frontier.remove(terminal);
+        var remaining = choices;
+        while remaining != 0 {
+            let bit = remaining & -remaining;
+            remaining = remaining ^ bit;
+            var child = parent;
+            place(&mut child.grid[..], &mut child.used[..], cell, bit);
+            frontier.push(child) catch _ => { fail .alloc; };
+        }
+    }
+    result.started = frontier.len();
+}
+
+copy struct Completion {
+    count: i64,
+    nodes: u64,
+    answer: [81]u8,
+}
+
+type Results = Chan[Completion, Heap];
+
+// The cooperative wrapper owns all writable search data. Only the
+// numeric search borrows it on a worker, until the nested join.
+fn branch(board: &Board, results: &Results) {
+    var grid = board.grid;
+    var used = board.used;
+    var cells: [81]i64 = @zero;
+    var pending: [81]i64 = @zero;
+    var answer: [81]u8 = @zero;
+    var nodes: [1]u64 = @zero;
+    var count: i64 = 0;
+    scope s {
+        let job = spawn search(
+            &mut grid[..],
+            &mut used[..],
+            &mut cells[..],
+            &mut pending[..],
+            &mut answer[..],
+            &mut nodes[..],
+            true,
+        ) in s;
+        count = job.join();
+    }
+    // One reserved slot each, including after cancellation. Neither
+    // sender nor receiver needs to wait for space to finish draining.
+    let done = Completion.{ count: count, nodes: nodes[0], answer: answer };
+    results.try_send(done) catch _ => @panic("missing result slot");
+}
+
+fn collect(result: &mut ParallelReport, done: Completion) {
+    result.report.nodes = result.report.nodes +| done.nodes;
+    if done.count < 0 {
+        result.interrupted += 1;
+        result.interrupted_nodes = result.interrupted_nodes +| done.nodes;
+    } else if done.count > 0 {
+        result.report.status = match result.report.status {
+            .unsolvable if done.count == 1 => Status.unique(done.answer),
+            else => Status.multiple,
+        };
+    }
+}
+
+/// Visit disjoint subtrees concurrently. The outcome is deterministic;
+/// work counts include every visited node, including interrupted work.
+/// An optional clock measures the delay from requesting stop to drain.
+pub fn solve_parallel(
+    line: []u8,
+    heap: Heap,
+    clock: ?&Clock,
+) -> ParallelReport ! SolveErr {
+    if task.canceled() {
+        fail .canceled;
+    }
+    var result: ParallelReport = @zero;
+    var root: Board = @zero;
+    if !parse(line, &mut root.grid[..], &mut root.used[..]) {
+        return result;
+    }
+    var frontier = Frontier.with_capacity(heap, frontier_limit) catch _ => {
+        fail .alloc;
+    };
+    defer { frontier.deinit(); }
+    frontier.push(root) catch _ => { fail .alloc; };
+    try split(&mut frontier, &mut result);
+    if result.started == 0 {
+        return result;
+    }
+    result.report.status = .unsolvable;
+    let reports = Results.init(heap, result.started) catch _ => {
+        fail .alloc;
+    };
+    defer { reports.deinit(); }
+    var stop: ?Instant = .none;
+    scope s {
+        for i in 0..result.started {
+            spawn branch(frontier.get(i), &reports) in s;
+        }
+        for i in 0..result.started {
+            let done = reports.recv() catch _ => { break; };
+            collect(&mut result, done);
+            if let .multiple = result.report.status {
+                if i + 1 < result.started {
+                    result.stop_requested = true;
+                    if let .some(c) = clock {
+                        stop = .some(c.monotonic());
+                    }
+                    s.cancel();
+                }
+                break;
+            }
+        }
+    }
+    // The scope has joined every sender. try_recv ignores cancellation.
+    while let .some(done) = reports.try_recv() catch _ => @panic("closed") {
+        collect(&mut result, done);
+    }
+    if task.canceled() {
+        fail .canceled;
+    }
+    if let .some(start) = stop {
+        if let .some(c) = clock {
+            result.drain_ns = c.monotonic().duration_since(start).as_nanos();
+        }
+    }
+    return result;
 }
 
 /// A bounded reader of LF or CRLF records. It retains at most the first

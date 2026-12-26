@@ -104,6 +104,14 @@ for eligible computations. Other calls still run cooperatively.
 An accepted setting does not guarantee a helper will be available.
 Wait, join and cancellation have the same semantics on either route.
 
+`task.canceled()` is a nonblocking check. It leaves a compute task
+[eligible for CPU workers](../impl/pipeline.md#worker-eligibility-for-spawn)
+and never offers the processor to another task. On a single dispatcher
+a long-running task may finish before the canceling task gets to run.
+On a helper it can see cancellation during computation. In either case
+the task chooses how to finish and returns a normal result. The caller
+must still drain any outstanding work before reclaiming lent storage.
+
 ```ingot
 /// Returns false for an invalid count or a frozen setting.
 pub fn set_workers(count: i64) -> bool

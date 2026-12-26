@@ -481,8 +481,8 @@ pub fn probes() {
         .collect();
     let expected = [
         ("pool-eligible", "compute", false),
-        ("cooperative", "polling", true),
-        ("cooperative", "polling", true),
+        ("pool-eligible", "polling", true),
+        ("pool-eligible", "polling", true),
         ("cooperative", "yield_or_park", true),
         ("cooperative", "yield_or_park", true),
     ];

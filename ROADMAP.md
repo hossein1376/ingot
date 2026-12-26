@@ -1103,6 +1103,19 @@ recognizes polling through a helper and distinguishes it from a
 scheduling operation in either call order. This phase preserves the
 existing execution routes.
 
+## `isudoku` phase 3. Cancellable CPU search
+
+[Nonparking spawns](docs/impl/pipeline.md#worker-eligibility-for-spawn)
+can poll `task.canceled()` directly or through a helper. Yielding
+and parking still use the dispatcher. [Rocq](proofs/core/scheduler.md#worker-cancellation)
+checks flag reuse, propagation, isolation and retirement. At eight
+workers [one poll per ipack block](packages/ipack/README.md#cost-of-a-cancellation-poll)
+retained baseline throughput, up from 20% before this change.
+
+[Parallel Sudoku search](packages/isudoku/README.md#parallel-search)
+splits into at most 16 disjoint branches. Finding a second solution
+can cancel remaining work. Every branch still reports and joins.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

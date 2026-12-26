@@ -604,6 +604,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R4 kernel workers | — | Synchronous worker pool, configuration, dynamic claims and shutdown | [Thread overlap](std/par.ingot), [rollback](crates/driver/tests/test_cmd.rs) and [barrier proof](proofs/core/kernel-pool.md) |
 | R4 CPU kernels | — | Native `exec.par` with SIMD chunks and ordered partial reductions | [Chunk boundaries](conformance/kernels/par.ingot) and [reductions](conformance/kernels/par_reduce.ingot) |
 | R4a | — | Opt-in CPU workers for direct, nonparking `spawn` calls | [Eligibility](docs/impl/pipeline.md#worker-eligibility-for-spawn), [native tests](crates/driver/tests/test_cmd/task_workers.rs) and [retirement proof](proofs/core/scheduler.md#spawn-workers) |
+| R4b | — | Nonblocking cancellation polls in CPU tasks | [Spawn costs](docs/impl/tools.md#spawn-cost-details), [cancellation proof](proofs/core/scheduler.md#worker-cancellation) and [Sudoku search](packages/isudoku/README.md) |
 | R4 | — | General task workers and work stealing | new concurrency run tests |
 | R5 standard output | — | Synchronous writers for stdout and stderr, scalar and structural formatting, integer radices and hex bytes | [JSON CLI](crates/driver/tests/cli.rs) and [formatting tests](crates/driver/tests/test_cmd.rs) |
 | R5 field widths | — | Shared format-string parser, integer and byte-slice alignment, sign-aware integer zero padding | [Parser](crates/sema/src/format.rs) and [native field examples](conformance/format/format_width.ingot) |

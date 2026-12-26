@@ -1,9 +1,11 @@
 import isudoku.Records;
 import isudoku.Report;
 import isudoku.solve;
+import isudoku.solve_parallel;
 import std.Env;
 import std.io.WriteErr;
 import std.io.Writer;
+import std.mem.eq;
 
 fn emit(out: &Writer, report: Report) -> void ! WriteErr {
     match report.status {
@@ -17,10 +19,21 @@ fn emit(out: &Writer, report: Report) -> void ! WriteErr {
 }
 
 pub fn main(env: &Env) -> u8 {
+    let parallel = env.args.len == 2 && eq(env.args[1], "parallel");
+    if env.args.len != 1 && !parallel {
+        return 4;
+    }
     var records = Records.init(env.stdin);
     loop {
         let next = records.next() catch _ => { return 6; };
         let line = next orelse { return 0; };
-        emit(env.stdout, solve(line)) catch _ => { return 5; };
+        let report = if parallel {
+            (solve_parallel(line, env.heap, .none) catch _ => {
+                return 3;
+            }).report
+        } else {
+            solve(line)
+        };
+        emit(env.stdout, report) catch _ => { return 5; };
     }
 }

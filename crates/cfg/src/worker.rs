@@ -69,7 +69,7 @@ pub struct SpawnEligibility {
 
 impl SpawnEligibility {
     pub fn pool_eligible(self) -> bool {
-        self.reason == SpawnReason::Compute
+        matches!(self.reason, SpawnReason::Compute | SpawnReason::Polling)
     }
 
     pub fn route(self) -> &'static str {

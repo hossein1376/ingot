@@ -37,6 +37,12 @@ fn recursive(xs: []mut i64) {
     }
 }
 
+fn observes_cancel() {
+    par for _ in 0..4 {
+        _ = task.canceled();
+    }
+}
+
 fn pause() {
     task.yield();
 }
@@ -106,6 +112,7 @@ pub fn main(env: &Env) {
     via_pointer(&mut data[..], inc);
     recursive(&mut data[..]);
     suspends();
+    observes_cancel();
     foreign(&mut data[..]);
     large_frame(&mut data[..]);
     submits(&mut data[..]);
