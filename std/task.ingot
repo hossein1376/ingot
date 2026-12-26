@@ -9,6 +9,12 @@ import std.sync.Cell;
 import std.sync.Chan;
 import std.sys.rt;
 
+/// Before the first spawn, request 1..16 dispatchers including the root.
+/// Overrides INGOT_SCHED_WORKERS. Invalid, late and seeded requests fail.
+pub fn set_dispatchers(count: i64) -> bool {
+    return rt.set_dispatchers(count);
+}
+
 /// Before the first eligible spawn, select cooperative execution (1)
 /// or 2..16 native helpers for nonparking, bounded compute work.
 /// Returns false for invalid counts or after the setting is frozen.

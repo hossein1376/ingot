@@ -42,6 +42,12 @@ workers](rt.md#indexed-worker-batches). Other `par for` loops and
 
 ## Multiple dispatchers
 
+Call `std.task.set_dispatchers(n)` before the first spawn to override
+`INGOT_SCHED_WORKERS`. The last accepted request wins. The function
+returns `false` for counts outside 1 through 16, during seeded replay
+and after the first spawn has frozen the count. Rejected requests leave
+the previous setting intact.
+
 The first spawn starts additional dispatchers. If thread creation fails,
 the scheduler uses the dispatchers it started. The first dispatcher to
 claim a task owns its stack through completion. It alternates between

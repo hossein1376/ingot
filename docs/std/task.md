@@ -97,12 +97,15 @@ when the task finishes (03-concurrency §23), so a long-lived scope does not gro
 
 ## 3. Functions in the module
 
-Call `set_workers` before the first eligible
-`spawn`. A count of 1 selects cooperative execution. Counts from 2
-through 16 request that many [CPU helpers](sched.md#spawn-workers)
-for eligible computations. [`INGOT_SCHED_WORKERS`](sched.md#multiple-dispatchers)
-independently selects how many dispatchers run cooperative tasks.
-An accepted setting does not guarantee a helper will be available.
+Use `task.set_dispatchers(n)` before the first `spawn` to request
+1 through 16 [cooperative dispatchers](sched.md#multiple-dispatchers),
+including the root. It overrides `INGOT_SCHED_WORKERS`.
+
+Call `task.set_workers(n)` before the first eligible `spawn` to control the
+separate [CPU helpers](sched.md#spawn-workers) for eligible computations.
+A count of 1 selects cooperative execution. Counts from 2 through 16
+request that many helpers. Both calls return `bool`. Accepting a setting
+does not guarantee that the OS will supply all requested threads.
 Wait, join and cancellation have the same semantics on either route.
 
 `task.canceled()` is a nonblocking check. It leaves a compute task

@@ -158,7 +158,7 @@ static attempts: Atomic[i64] = Atomic[i64].init(0);
 pub(pkg) fn attempted() -> i64 { return attempts.load(.acquire); }
 
 unsafe fn scripted_pthread_create(
-    out: *mut *mut u8, attr: *u8,
+    out: *mut NativeThread, attr: *u8,
     start: extern fn(*mut u8) -> *mut u8, data: *mut u8,
 ) -> i32 {
     if attempts.add(1, .acq_rel) >= 2 {
@@ -168,7 +168,7 @@ unsafe fn scripted_pthread_create(
     return unsafe("forward the thread start") { pthread_create(out, attr, start, data) };
 }
 
-unsafe fn scripted_pthread_join(handle: *mut u8, result: *mut *mut u8) -> i32 {
+unsafe fn scripted_pthread_join(handle: NativeThread, result: *mut *mut u8) -> i32 {
     unsafe("mark each successful join") {
         let rc = pthread_join(handle, result);
         if rc == 0 { _ = write(2, "j".ptr, 1); }
@@ -273,7 +273,7 @@ fn task_workers_use_cooperative_polling_if_no_helper_tls_key_is_available() {
         ],
         r#"
 static keys: Atomic[i64] = Atomic[i64].init(0);
-unsafe fn scripted_pthread_key_create(key: *mut u64, destructor: *mut u8) -> i32 {
+unsafe fn scripted_pthread_key_create(key: *mut TlsKey, destructor: *mut u8) -> i32 {
     if keys.add(1, .acq_rel) == 0 {
         return unsafe("provide the dispatcher's TLS slot") {
             pthread_key_create(key, destructor)
@@ -283,7 +283,7 @@ unsafe fn scripted_pthread_key_create(key: *mut u64, destructor: *mut u8) -> i32
     return 11;
 }
 unsafe fn scripted_pthread_create(
-    out: *mut *mut u8, attr: *u8,
+    out: *mut NativeThread, attr: *u8,
     start: extern fn(*mut u8) -> *mut u8, data: *mut u8,
 ) -> i32 {
     unsafe("unexpected worker startup") { _ = write(2, "w".ptr, 1); }

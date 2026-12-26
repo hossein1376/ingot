@@ -380,6 +380,8 @@ pub(pkg) fn test_start(env: &Env, tests: []fn(&testing.TestEnv) -> i32) -> i32 {
     }
     if env.args.len == 4 {
         let seed = parse_seed(env.args[3]) orelse { return 2; };
+        // Seeded tests always run on one dispatcher.
+        dispatcher_setting.store(-1, .relaxed);
         let s = sched();
         if !is_null(s) {
             unsafe("only the root task is running at test startup") {
@@ -906,7 +908,14 @@ fn start_dispatchers(s: *mut Sched) {
             return;
         }
         s.*.started = true;
-        let count = posix.os_scheduler_workers();
+        // This is the only non-seeded startup. Freeze the setting before
+        // creating threads, even if we end up on the root alone.
+        let requested = dispatcher_setting.swap(-1, .relaxed);
+        let count = if requested == 0 {
+            posix.os_scheduler_workers()
+        } else {
+            requested
+        };
         if count > 1 {
             if let .some(q) = s.*.poll_queue {
                 _ = posix.os_poll_jobs(q, false);
@@ -1050,20 +1059,29 @@ pub fn scope_enter(state: *mut ScopeState) -> void {
     }
 }
 
-// A negative count is frozen. Only the dispatcher initializes a service,
-// but a configuration call from an exported function may race the freeze.
+// A negative count is frozen. A configuration call from an exported
+// function may race either freeze. Only the number itself is published.
+static dispatcher_setting: Atomic[i64] = Atomic[i64].init(0);
 static cpu_setting: Atomic[i64] = Atomic[i64].init(0);
 
+pub(pkg) fn set_dispatchers(count: i64) -> bool {
+    return configure_workers(&dispatcher_setting, count, posix.scheduler_limit);
+}
+
 pub(pkg) fn set_task_workers(count: i64) -> bool {
-    if count < 1 || count > jobs.capacity {
+    return configure_workers(&cpu_setting, count, jobs.capacity);
+}
+
+fn configure_workers(setting: &Atomic[i64], count: i64, limit: i64) -> bool {
+    if count < 1 || count > limit {
         return false;
     }
     loop {
-        let old = cpu_setting.load(.relaxed);
+        let old = setting.load(.relaxed);
         if old < 0 {
             return false;
         }
-        match cpu_setting.compare_exchange(old, count, .relaxed, .relaxed) {
+        match setting.compare_exchange(old, count, .relaxed, .relaxed) {
             .ok(_) => { return true; }
             .err(_) => {}
         }

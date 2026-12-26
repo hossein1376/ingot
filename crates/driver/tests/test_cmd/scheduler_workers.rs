@@ -106,11 +106,17 @@ fn consume(q: &Queue, parent: u64) -> i64 {
 fn identity(x: i64) -> i64 { task.yield(); return x; }
 
 pub fn main(env: &Env) -> void ! ChanErr {
+    if env.args.len > 1 {
+        @assert(task.set_dispatchers(16));
+        @assert(task.set_dispatchers(3));
+        @assert(!task.set_dispatchers(0) && !task.set_dispatchers(17));
+    }
     let q = try Queue.init(env.heap, 1);
     defer { q.deinit(); }
     let root = tid();
     scope s {
         let t = spawn consume(&q, root) in s;
+        @assert(!task.set_dispatchers(1));
         while !task.observed() {}
         for i in 0..128 {
             q.send(i) catch _ => { @panic("send"); };
@@ -128,6 +134,7 @@ pub fn main(env: &Env) -> void ! ChanErr {
 }
 
 test "seeded scheduling stays local" {
+    @assert(!task.set_dispatchers(2));
     scope s {
         let child = spawn identity(5) in s;
         @assert(task.dispatcher_count() == 1);
@@ -146,6 +153,14 @@ test "seeded scheduling stays local" {
             assert!(out.status.success(), "{out:?}");
             assert_eq!(out.stderr, vec![b'j'; workers - 1]);
         }
+        let out = run_workers(
+            Command::new(&exe)
+                .env("INGOT_SCHED_WORKERS", "1")
+                .arg("override"),
+            "1",
+        );
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stderr, b"jj");
         let mut replay = command(&["test", "--seed", "37"], &dir);
         if opt {
             replay.arg("--opt");
