@@ -69,6 +69,16 @@ pub fn canceled() -> bool {
 /// The runtime fills it; safe code cannot make one.
 pub struct WaitCx {}
 
+impl WaitCx {
+    pub(pkg) fn init() -> WaitCx {
+        return WaitCx.{};
+    }
+
+    pub fn canceled(self: &WaitCx) -> bool {
+        return rt.task_canceled();
+    }
+}
+
 /// The interface of an operation the scheduler can wait for (section 21).
 pub interface Wait {
     type Output;

@@ -484,6 +484,17 @@ impl<'a> Discovery<'a> {
             return edges;
         };
         let subst = key.subst.clone();
+        // A waitable method has both an ordinary single-wait entry (e.g.
+        // for function values) and a select preparation entry. Both use
+        // the same concrete poll implementation.
+        if key.body == InstanceBody::Item && self.decls.wait_types.contains_key(&key.owner) {
+            if let Some(poll) = poll_arm_key(self.sema, self.decls, cfg.ret, &subst) {
+                edges.push((poll, self.sema.def(key.owner).span));
+            } else {
+                self.not_implemented
+                    .push("a select without std.sys.rt.poll_arm".into());
+            }
+        }
         for block in cfg.blocks.iter() {
             let span = block.term_span;
             match &block.term {
@@ -773,6 +784,28 @@ impl<'a> Discovery<'a> {
     fn mangle(&self, key: &InstanceKey) -> String {
         mangle_key(self.decls, self.sema, key)
     }
+}
+
+/// Each select descriptor references a concrete poll_arm[W] thunk. Walk
+/// its generic body like any other call so the user's Wait.poll instance
+/// and its dependencies receive the ordinary per-instance checks.
+pub fn poll_arm_key(
+    sema: &Sema,
+    decls: &mut Declarations,
+    operation: TypeId,
+    caller: &Subst,
+) -> Option<InstanceKey> {
+    let module = *sema.module_paths.get("std.sys.rt")?;
+    let owner = *sema.module(module).values.get("poll_arm")?;
+    let param = decls.generics_of(owner).first()?.def;
+    let ty = decls.instantiate(operation, caller);
+    let mut subst = Subst::new();
+    subst.insert(param, GenericArg::Ty(ty));
+    Some(InstanceKey {
+        owner,
+        body: InstanceBody::Item,
+        subst,
+    })
 }
 
 /// The generic parameters of a body, in written order: an impl's or interface's
@@ -1353,6 +1386,13 @@ fn seg(s: &str) -> String {
 
 fn item_path(sema: &Sema, decls: &Declarations, def: DefId) -> String {
     let d = sema.def(def);
+    // A quoted test title is not an identifier and may even equal a
+    // function name. Give the test and all its nested bodies their own
+    // source-position namespace within the module.
+    if let DefKind::Test { bench } = d.kind {
+        let kind = if bench { "bench" } else { "test" };
+        return format!("{{{kind} {}}}", d.span.start);
+    }
     if matches!(d.kind, DefKind::GenericParam { .. } | DefKind::SelfTy) {
         return sema.qualified_name(def);
     }

@@ -13,8 +13,8 @@
 use ingot_cfg::Cfgs;
 use ingot_cfg::instances::{
     Instance, InstanceBody, InstanceKey, builtin_structural_target, closure_instance_key,
-    interface_method_order, mangle_key, method_table_methods, structural_element_keys,
-    structural_method_key, value_fn_refs,
+    interface_method_order, mangle_key, method_table_methods, poll_arm_key,
+    structural_element_keys, structural_method_key, value_fn_refs,
 };
 use ingot_cfg::model::{
     AggregateKind, Block, BlockData, BoundsKind, CallTarget, CastKind, Cfg, Check, CheckKind,
@@ -452,8 +452,15 @@ impl<'p> Codegen<'p> {
             self.register_fn_types(body)?;
         }
         self.emit_builtins()?;
-        for body in &bodies {
-            self.emit_body(body)?;
+        for mut body in bodies {
+            // An always-trapping method has no operation and its body
+            // already has the declared ABI.
+            if body.sig.mods.waitable && self.program.decls.wait_types.contains_key(&body.sig.def) {
+                let symbol = body.symbol.clone();
+                body.symbol.push_str(".prepare");
+                self.emit_wait_wrapper(&body, symbol)?;
+            }
+            self.emit_body(&body)?;
         }
         Ok(())
     }
@@ -575,13 +582,21 @@ impl<'p> Codegen<'p> {
                 }
                 continue;
             };
+            let waitable = key.body == InstanceBody::Item
+                && self.program.decls.wait_types.contains_key(&key.owner);
             if !self.uses_scheduler
-                && (Some(key.owner) == park_channel || Self::cfg_uses_scheduler(&cfg))
+                && (Some(key.owner) == park_channel || waitable || Self::cfg_uses_scheduler(&cfg))
             {
                 self.uses_scheduler = true;
                 for root in self.scheduler_roots()? {
                     self.add_runtime_root(root, &mut queue, &mut seen);
                 }
+            }
+            if waitable {
+                let poll = poll_arm_key(self.program.sema, self.program.decls, cfg.ret, &key.subst)
+                    .ok_or_else(|| BuildError::Internal("missing select poll instance".into()))?;
+                self.add_instance(poll, &mut queue, &mut seen)?;
+                self.add_runtime_root(self.rt_key("run_select")?, &mut queue, &mut seen);
             }
             // Mutex-only programs can reach the switch through the contention
             // path without starting the scheduler. Its trampoline is supplied
@@ -624,6 +639,17 @@ impl<'p> Codegen<'p> {
         }
     }
 
+    /// Waitable calls and definitions share the preparation ABI. The
+    /// declared result (and any error) is produced later by Wait.poll.
+    fn native_sig(&self, owner: DefId) -> Option<FnSig> {
+        let mut sig = self.program.decls.fn_sig(owner)?.clone();
+        if let Some(&operation) = self.program.decls.wait_types.get(&owner) {
+            sig.ret = operation;
+            sig.error = None;
+        }
+        Some(sig)
+    }
+
     /// The signature of a body. A closure has no item signature: its parameters are
     /// the captured-record parameter and the closure's own, from its CFG.
     fn body_sig(&self, key: &InstanceKey, cfg: &Cfg) -> Result<FnSig, BuildError> {
@@ -632,10 +658,7 @@ impl<'p> Codegen<'p> {
         let is_test = matches!(self.program.sema.def(key.owner).kind, DefKind::Test { .. });
         if key.body == InstanceBody::Item && !is_test {
             return self
-                .program
-                .decls
-                .fn_sig(key.owner)
-                .cloned()
+                .native_sig(key.owner)
                 .ok_or_else(|| BuildError::Internal(format!("no signature for {}", cfg.name)));
         }
         Ok(Self::sig_from_cfg(key.owner, cfg))
@@ -688,6 +711,10 @@ impl<'p> Codegen<'p> {
     ) -> Result<(), BuildError> {
         let target = match term {
             Terminator::Call { target, .. } | Terminator::Spawn { target, .. } => target,
+            Terminator::Select { .. } => {
+                self.add_runtime_root(self.rt_key("run_select")?, queue, seen);
+                return Ok(());
+            }
             Terminator::ParFor { body, split, .. } => {
                 if let Some(f) = split {
                     let key = ingot_cfg::instances::callee_key(
@@ -2343,6 +2370,22 @@ impl<'a, 'p> FnGen<'a, 'p> {
         Ok(())
     }
 
+    /// Return an entire initialized optional or result from memory.
+    fn return_tagged(&mut self, r: &ResultAbi, ptr: &str) {
+        let tag = self.fresh_tmp();
+        self.emit(format!("{tag} = load {}, ptr {ptr}", r.tag_ll));
+        if r.ptr {
+            self.copy_region(ptr, r.payload_offset, "%res", 0, r.payload_area);
+            self.emit(format!("ret {} {tag}", r.tag_ll));
+        } else {
+            let slot = self.zeroed_bytes(8, 8);
+            self.copy_region(ptr, r.payload_offset, &slot, 0, r.payload_area);
+            let payload = self.fresh_tmp();
+            self.emit(format!("{payload} = load i64, ptr {slot}"));
+            self.return_pair(r, &tag, &payload);
+        }
+    }
+
     fn emit_return(&mut self, value: Option<&Operand>, is_error: bool) -> Result<(), BuildError> {
         if self.cg.is_test_body(self.body) {
             return self.emit_test_return(value, is_error);
@@ -2389,18 +2432,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     let align = self.cg.layout(self.body.sig.ret)?.align;
                     let tmp = self.alloca(&vll, align);
                     self.emit(format!("store {vll} {v}, ptr {tmp}"));
-                    let tag = self.fresh_tmp();
-                    self.emit(format!("{tag} = load {}, ptr {tmp}", r.tag_ll));
-                    if r.ptr {
-                        self.copy_region(&tmp, r.payload_offset, "%res", 0, r.payload_area);
-                        self.emit(format!("ret {} {tag}", r.tag_ll));
-                    } else {
-                        let slot = self.zeroed_bytes(8, 8);
-                        self.copy_region(&tmp, r.payload_offset, &slot, 0, r.payload_area);
-                        let payload = self.fresh_tmp();
-                        self.emit(format!("{payload} = load i64, ptr {slot}"));
-                        self.return_pair(&r, &tag, &payload);
-                    }
+                    self.return_tagged(&r, &tmp);
                     return Ok(());
                 }
                 let tag_text = int_literal(&r.tag_ll, i128::from(is_error));
@@ -2615,7 +2647,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 dest,
                 next,
             } => {
-                self.call(target, args, dest.as_ref(), *next, span)?;
+                self.call(target, args, dest.as_ref(), *next, true)?;
             }
             Terminator::Trap {
                 code,
@@ -2654,7 +2686,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 *binds_index,
                 *next,
             )?,
-            Terminator::Select { .. } => return self.cg.ni("`select` (R3)"),
+            Terminator::Select { ops } => self.select(ops)?,
             Terminator::Dispatch { .. } => self.dispatch(term)?,
         }
         Ok(())
@@ -7297,7 +7329,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         args: &[Operand],
         dest: Option<&Place>,
         next: Block,
-        _span: Span,
+        prepare_waitable: bool,
     ) -> Result<(), BuildError> {
         match target {
             CallTarget::Value { callee, kind, .. } => match kind {
@@ -7367,7 +7399,14 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 ) {
                     return self.dyn_interface_call(fn_ref, args, dest, next);
                 }
-                let (symbol, external, sig, subst) = self.cg.resolve_fn(fn_ref)?;
+                let (mut symbol, external, mut sig, subst) = self.cg.resolve_fn(fn_ref)?;
+                if prepare_waitable && sig.mods.waitable {
+                    symbol.push_str(".prepare");
+                    sig = self
+                        .cg
+                        .native_sig(sig.def)
+                        .ok_or_else(|| BuildError::Internal("missing waitable signature".into()))?;
+                }
                 self.call_direct_symbol(&symbol, &sig, &subst, args, dest, next, external)
             }
         }

@@ -34,8 +34,35 @@ a finished stack. `par for` and `map_reduce` still run inline.
   I/O, which can block the entire worker.
 
 The guard page does not yet translate faults into T11. Package stack size
-overrides, deadlines, `select`, scheduling by test seed and parallel workers
-remain open. `ingot test` accepts and reports a seed.
+overrides, deadlines, selectable channels, seeded task scheduling and
+parallel workers remain open.
+
+## Native selection
+
+A `waitable fn` returns its prepared operation to the caller. A direct
+wait is a one-arm `select`. The caller prepares all arms in source
+order and keeps their operations and result slots on its own stack.
+Each descriptor holds pointers to that storage, a concrete
+`poll_arm[W]` function and the original arm number. The function calls
+`Wait.poll` and writes the result only on `.some`. This permits a
+[linear result in one arm and a borrow in another](../../conformance/concurrency/select_ready.ingot).
+The backend emits a preparation entry for direct and selected calls.
+Taking a method value or spawning it uses a wrapper with the declared
+signature, which prepares and waits before returning.
+Direct waits and `select` currently require a concrete operation type.
+An erased interface call or a body with no returning path cannot supply
+that type to the bootstrap lowerer.
+
+`run_select` draws descriptors without replacement, swapping each with
+the end of the unpolled prefix. It stops on the first ready result. If
+none is ready, `else` runs immediately when present. A blocking wait
+with no registered source parks and reaches T13 when no task can run.
+
+Each test process initializes a SplitMix64 stream from the full `u64`
+test seed. A normal executable draws its initial seed from the OS at the
+first choice. Rejection sampling avoids modulo bias. A single remaining
+arm needs no random draw. The test seed reproduces poll order for the
+same sequence of readiness events. Task dispatch is still FIFO.
 
 ## Three stages
 

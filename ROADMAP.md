@@ -731,6 +731,14 @@ exit status after read, allocation and close errors. The
 [benchmark](packages/ijoin/README.md#benchmark) varies key length,
 match rate, duplicate counts, index size and probe clustering.
 
+## `ifollow` phase 1. Native waitable operations
+
+Both native pipelines run direct waits and [multi-arm selection](conformance/concurrency/select_ready.ingot).
+The [scheduler](docs/std/sched.md#native-selection) polls prepared
+operations without replacement and commits only the first ready result.
+The [test driver](crates/driver/tests/test_cmd.rs) checks replay across
+the two builds, including seeds that differ only above bit 31.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
@@ -785,7 +793,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 | Area | What remains |
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
-| Runtime (R3–R4) | Add stack configuration, T11, timers, `select` and seeded scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
+| Runtime (R3–R4) | Add stack configuration, T11, timers, selectable channels and seeded task scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
 | Library (R5) | Finish §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 

@@ -770,6 +770,71 @@ fn the_seed_is_reported_on_failures_and_in_the_summary() {
 }
 
 #[test]
+fn select_replays_the_same_ready_arms_in_both_pipelines() {
+    let dir = scratch("select-seed");
+    write(&dir, "ingot.toml", "name = \"choices\"\n");
+    write(
+        &dir,
+        "main.ingot",
+        r#"
+import std.sync.Atomic;
+import std.task.Wait;
+import std.task.WaitCx;
+
+static commits: Atomic[i64] = Atomic[i64].init(0);
+
+struct Source {}
+struct Op { id: i64 }
+impl Wait for Op {
+    type Output = i64;
+    fn poll(self: &mut Op, cx: &mut WaitCx) -> ?i64 {
+        _ = commits.add(1, .relaxed);
+        return .some(self.id);
+    }
+}
+impl Source {
+    waitable fn get(self: &Source, id: i64) -> i64 {
+        return Op.{ id: id };
+    }
+}
+
+// Send the entire trace through the test protocol's error field.
+fn trace() -> void ! i64 {
+    let s = Source.{};
+    var bits: i64 = 0;
+    for i in 0..48 {
+        select {
+            x = s.get(0) => { bits = bits * 2 + x; }
+            y = s.get(1) => { bits = bits * 2 + y; }
+        }
+        @assert(commits.load(.relaxed) == i + 1);
+    }
+    fail bits;
+}
+
+test "trace" { try trace(); }
+"#,
+    );
+    let trace = |seed: &str, opt| {
+        let run = ingot_test(&dir, &["--seed", seed], opt);
+        assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+        let cases = run.tests();
+        assert_eq!(cases.len(), 1, "{}", run.stdout);
+        assert_eq!(text(cases[0], "status"), "failed", "{}", run.stdout);
+        let bits = text(cases[0], "error").parse::<u64>().unwrap();
+        assert!(bits > 0 && bits < (1 << 48) - 1);
+        bits
+    };
+    let first = trace("0", false);
+    assert_eq!(first, trace("0", true));
+    // Identical low 32 bits must not collapse distinct 64-bit seeds.
+    let second = trace("4294967296", false);
+    assert_ne!(first, second);
+    assert_eq!(second, trace("4294967296", true));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_seed_that_is_not_a_number_is_a_named_failure() {
     let dir = fixture("badseed");
     let output = command(&["test", "--json", "--seed", "soon"], &dir)

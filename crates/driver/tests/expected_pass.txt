@@ -136,6 +136,7 @@ concurrency/scope_handle_escapes.ingot
 concurrency/scope_name_escapes.ingot
 concurrency/scope_stored_escapes.ingot
 concurrency/select_not_waitable.ingot
+concurrency/select_ready.ingot
 concurrency/select_try.ingot
 concurrency/spawn_arg_not_send.ingot
 concurrency/spawn_forget.ingot

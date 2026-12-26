@@ -24,10 +24,13 @@ import std.sys.macos.os_exit;
 import std.sys.macos.os_ignore_sigpipe;
 import std.sys.macos.os_map;
 import std.sys.macos.os_open;
+import std.sys.macos.os_select_seed;
 import std.sys.macos.os_tls_create;
 import std.sys.macos.os_tls_get;
 import std.sys.macos.os_tls_set;
 import std.sys.macos.os_write;
+import std.task.Wait;
+import std.task.WaitCx;
 import std.testing;
 import std.text.append_finite;
 import std.time.Clock;
@@ -338,13 +341,24 @@ fn parse_index(text: []u8) -> i64 {
 }
 
 /// Runs the one test the harness named (rt.md §1): `env.args[1]` is its index in
-/// `tests`, in decimal, and `env.args[2]` its temporary directory. The test gets
+/// `tests`, in decimal, `env.args[2]` its temporary directory, and `env.args[3]`
+/// the harness's decimal u64 seed when supplied. The test gets
 /// a file system rooted there and only `argv[0]` in `args`. The `TestEnv` and
 /// its directory descriptor live on this frame. Return 2 for malformed harness
 /// arguments or a failure to open or close the test directory.
 pub(pkg) fn test_start(env: &Env, tests: []fn(&testing.TestEnv) -> i32) -> i32 {
-    if env.args.len != 3 {
+    if env.args.len != 3 && env.args.len != 4 {
         return 2;
+    }
+    if env.args.len == 4 {
+        let seed = parse_seed(env.args[3]) orelse { return 2; };
+        let s = sched();
+        if !is_null(s) {
+            unsafe("only the root task is running at test startup") {
+                s.*.random = seed;
+                s.*.seeded = true;
+            }
+        }
     }
     let index = parse_index(env.args[1]);
     if index < 0 || index >= tests.len {
@@ -462,6 +476,8 @@ struct Sched {
     worker_sp: *mut u8,
     stacks: *mut u8,
     cached: i64,
+    random: u64,
+    seeded: bool,
 }
 
 /// The address of the `Sched` of this process, or 0 before `start_tasks` has made it.
@@ -532,6 +548,7 @@ fn deadlock(waiting: i64) -> never {
                 .joined => { write_bytes(": join\n"); }
                 .unlocked => { write_bytes(": mutex lock\n"); }
                 .scope_done => { write_bytes(": scope wait\n"); }
+                .select_wait => { write_bytes(": select\n"); }
                 .cancel => { @unreachable(); }
             }
             at = at.*.queued;
@@ -969,6 +986,7 @@ copy enum Event {
     unlocked,
     joined,
     scope_done,
+    select_wait,
     cancel,
 }
 
@@ -1452,4 +1470,107 @@ fn hash_word(state: &mut Hasher, bits: u64, width: i64) {
 
 fn hash_bytes(state: &mut Hasher, bytes: []u8) {
     state.write(bytes);
+}
+
+// ------------------------------------------------------------------ select
+
+fn parse_seed(text: []u8) -> ?u64 {
+    if text.len == 0 {
+        return .none;
+    }
+    var seed: u64 = 0;
+    for b in text {
+        if b < '0' || b > '9' {
+            return .none;
+        }
+        let digit = (b - '0') as u64;
+        if seed > (0xffff_ffff_ffff_ffff - digit) / 10 {
+            return .none;
+        }
+        seed = seed * 10 + digit;
+    }
+    return .some(seed);
+}
+
+// SplitMix64. A single stream per cooperative scheduler, seeded lazily
+// on the first multi-arm poll unless the test harness supplied a seed.
+fn random_word() -> u64 {
+    let s = sched();
+    unsafe("run_select checked we are on the worker; no task switch here") {
+        if !s.*.seeded {
+            s.*.random = os_select_seed();
+            s.*.seeded = true;
+        }
+        s.*.random = s.*.random +% 0x9e37_79b9_7f4a_7c15;
+        var x = s.*.random;
+        x = (x ^ (x >> 30)) *% 0xbf58_476d_1ce4_e5b9;
+        x = (x ^ (x >> 27)) *% 0x94d0_49bb_1331_11eb;
+        return x ^ (x >> 31);
+    }
+}
+
+fn random_index(n: i64) -> i64 {
+    if n == 1 {
+        return 0;
+    }
+    let range = @narrow(u64, n);
+    // Discard 2^64 mod range words to avoid modulo bias.
+    let threshold = (0 -% range) % range;
+    loop {
+        let x = random_word();
+        if x >= threshold {
+            return @narrow(i64, x % range);
+        }
+    }
+}
+
+// The compiler builds these descriptors on the selecting task's stack.
+// Shuffling moves only descriptors, never the operations or results.
+copy struct SelectArm {
+    op: *mut u8,
+    poll: fn(*mut u8, &mut WaitCx, *mut u8) -> bool,
+    result: *mut u8,
+    index: i64,
+}
+
+fn poll_arm[W: Wait](
+    operation: *mut u8,
+    cx: &mut WaitCx,
+    result: *mut u8,
+) -> bool {
+    let w = operation as *mut W;
+    let out = result as *mut W.Output;
+    unsafe("the compiler pairs this instance with a live, uniquely borrowed W and aligned uninitialized storage for its Output; only the winning poll writes once") {
+        if let .some(value) = w.*.poll(cx) {
+            out.* = value;
+            return true;
+        }
+    }
+    return false;
+}
+
+fn run_select(arms: []mut SelectArm, has_else: bool) -> i64 {
+    _ = require_task();
+    loop {
+        var cx = WaitCx.init();
+        // Draw a random permutation lazily. Move the chosen descriptor
+        // out of the unpolled prefix before invoking its concrete poll.
+        var n = arms.len;
+        while n > 0 {
+            let i = random_index(n);
+            n -= 1;
+            arms.swap(i, n);
+            let arm = arms[n];
+            let poll = arm.poll;
+            if poll(arm.op, &mut cx, arm.result) {
+                return arm.index;
+            }
+        }
+        if has_else {
+            return -1;
+        }
+        // With no registered event this task cannot become runnable.
+        // Let other tasks run, then report T13 when none can progress.
+        park(.select_wait, null_bytes() as *u8);
+    }
 }

@@ -61,8 +61,9 @@ pub fn stack_overflow() -> never
 /// target's process entry symbol, which calls this (pipeline §8).
 pub(pkg) fn start(argc: i32, argv: *mut *mut u8, envp: *mut *mut u8, entry: fn(&Env) -> i32) -> never
 
-/// Runs the one test the harness named: `env.args[1]` is its index in `tests`, in
-/// decimal, and `env.args[2]` its temporary directory. The test's `Env` has a
+/// Runs the one test the harness named. `env.args[1]` is its decimal index
+/// in `tests`, `env.args[2]` its temporary directory and `env.args[3]` the
+/// decimal u64 seed. The test's `Env` has a
 /// filesystem rooted in that directory and `args` holding `argv[0]` only.
 pub(pkg) fn test_start(env: &Env, tests: []fn(&testing.TestEnv) -> i32) -> i32
 ```
@@ -262,7 +263,7 @@ The scheduler owns per-worker caches for task records and stacks. `task_spawn` a
 must not call the general heap. A `scope` whose state is left without `scope_wait` is a
 compiler bug, not a user-visible condition.
 
-On M4 the compiler selects `start_tasks` for a reachable `park_channel`
+On M4 the compiler selects `start_tasks` for a reachable `park_channel` or `run_select`
 even in a program without a `scope`. It also includes `run_task` when it
 discovers `resume_task`, since the dispatcher passes that entry by address
 to assembly. A mutex-only program can reach this code through its contention
@@ -271,9 +272,10 @@ directory and passes them to Clang when the module references `ingot_switch`.
 
 ## 3. Park, wake and select
 
-The [single-worker implementation](sched.md#single-worker-parking) uses
-the package-private operations in §2. The ticket, deadline and `select`
-interfaces below are planned. A second worker or a foreign callback
+The [single-worker implementation](sched.md#native-selection) uses
+the package-private operations in §2 and a mutable array of arm descriptors
+for `run_select`. The interfaces below describe the longer-term design,
+including tickets and deadlines. A second worker or a foreign callback
 could signal during registration, so the current check followed by
 enqueueing on the same worker would then need synchronization.
 

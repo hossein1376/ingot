@@ -5112,11 +5112,16 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     }
 
     /// The `Wait` type a waitable call prepares, from phase 7.
-    fn wait_type_of(&self, info: &ingot_sema::typed::CallInfo) -> Option<TypeId> {
+    fn wait_type_of(&mut self, info: &ingot_sema::typed::CallInfo) -> Option<TypeId> {
         let Callee::Fn(f) = &info.callee else {
             return None;
         };
-        self.cx.decls.wait_types.get(&f.def).copied()
+        // The operation is in the callee's generic environment, including
+        // the enclosing impl. Its local must use the caller's parameters.
+        let key =
+            crate::instances::callee_key(self.cx.sema, self.cx.decls, f, &Default::default())?;
+        let ty = self.cx.decls.wait_types.get(&key.owner).copied()?;
+        Some(self.cx.decls.instantiate(ty, &key.subst))
     }
 }
 

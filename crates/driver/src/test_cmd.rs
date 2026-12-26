@@ -133,7 +133,7 @@ pub fn run(options: &Options) -> Result<u8, String> {
         {
             continue;
         }
-        let ran = run_one(&built.artifact, test.index)?;
+        let ran = run_one(&built.artifact, test.index, seed)?;
         let ok = matches!(ran.outcome, Outcome::Ok);
         if ok {
             passed += 1;
@@ -195,12 +195,13 @@ fn item_span(front: &pipeline::FrontEnd, def: DefId) -> Span {
 /// Run the test executable for the test at `index`: a fresh temporary directory
 /// made before and removed after, whatever the outcome; standard input null; output
 /// captured.
-fn run_one(artifact: &Path, index: usize) -> Result<Ran, String> {
+fn run_one(artifact: &Path, index: usize, seed: u64) -> Result<Ran, String> {
     let dir = make_temp_dir()?;
     let started = Instant::now();
     let output = Command::new(artifact)
         .arg(index.to_string())
         .arg(&dir)
+        .arg(seed.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

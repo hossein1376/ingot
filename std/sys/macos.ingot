@@ -8,6 +8,7 @@ import std.fs.OpenErr;
 import std.io.ReadErr;
 
 extern "c" {
+    fn arc4random() -> u32;
     fn openat(dir: i32, path: *u8, flags: i32, ...) -> i32;
     fn fcntl(fd: i32, op: i32, ...) -> i32;
     fn fstatat(dir: i32, path: *u8, dst: *mut u64, flags: i32) -> i32;
@@ -41,6 +42,13 @@ extern "c" {
     fn pthread_key_create(key: *mut u64, destructor: *mut u8) -> i32;
     fn pthread_getspecific(key: u64) -> *mut u8;
     fn pthread_setspecific(key: u64, value: *mut u8) -> i32;
+}
+
+pub(pkg) fn os_select_seed() -> u64 {
+    unsafe("arc4random takes no arguments and has no preconditions") {
+        let high = arc4random() as u64;
+        return (high << 32) | (arc4random() as u64);
+    }
 }
 
 // The constants below are the macOS SDK's own (`xcrun --show-sdk-path`, then

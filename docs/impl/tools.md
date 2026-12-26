@@ -166,7 +166,8 @@ test, in source order (modules by path, then tests by position):
   its position.
 * `seed` is present on a test that did not pass, so the run can be repeated with
   `--seed`. Without `--seed`, the seed is drawn from the operating system's entropy once
-  per run. Until the scheduler exists (COMPILER.md R3) it changes nothing.
+  per run. The [M4 scheduler](../std/sched.md#native-selection) uses it for
+  `select` poll order. Ready tasks still run in queue order.
 * Summary fields: `passed`, `failed` (every test that did not pass), `seed`. `ok` is
   true when the build succeeded and no test failed.
 * Each test runs in its own process, so a trap in one does not hide the others. Its

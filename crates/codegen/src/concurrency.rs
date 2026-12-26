@@ -1,4 +1,4 @@
-//! The concurrency terminators of R2: `scope`, `spawn` and `par for` (rt.md §2, §4).
+//! The concurrency terminators: `scope`, `spawn`, `select` and `par for` (rt.md §§2–4).
 //!
 //! The back end only builds records and calls `std.sys.rt`; the scheduler is Ingot code.
 //! Two kinds of function are written here, where the terminator that needs them is
@@ -10,10 +10,13 @@
 //!   iteration indices and calls the per-item body (rt.md §4).
 //!
 //! Both are named by `mangle_key` (`InstanceBody::SpawnThunk`, `ParForChunk`) and written
-//! once per symbol.
+//! once per symbol. Waitable methods also get a public-ABI entry for
+//! indirect calls. Their typed poll thunks are instances of rt.poll_arm.
 
 use super::*;
-use ingot_cfg::model::{BodyKey, CfgId, CfgKey, CfgLocal, Local, PlaceUse};
+use ingot_cfg::model::{
+    BodyKey, CfgId, CfgKey, CfgLocal, Local, PlaceUse, SelectOp, SelectOperation,
+};
 
 /// The scheduler entry points and the root task's start function. The
 /// stack switch trampoline is added separately when its caller is reached.
@@ -70,13 +73,17 @@ struct ThunkPlan {
 }
 
 impl<'p> Codegen<'p> {
-    /// Whether a body opens a `scope`, spawns or runs a `par for`.
+    /// Whether a body needs a current task.
     pub(super) fn cfg_uses_scheduler(cfg: &Cfg) -> bool {
         cfg.locals.iter().any(|l| l.kind == LocalKind::Scope)
-            || cfg
-                .blocks
-                .iter()
-                .any(|b| matches!(b.term, Terminator::Spawn { .. } | Terminator::ParFor { .. }))
+            || cfg.blocks.iter().any(|b| {
+                matches!(
+                    b.term,
+                    Terminator::Spawn { .. }
+                        | Terminator::ParFor { .. }
+                        | Terminator::Select { .. }
+                )
+            })
     }
 
     fn rt_def(&self, name: &str) -> Result<DefId, BuildError> {
@@ -199,6 +206,75 @@ impl<'p> Codegen<'p> {
         Ok(())
     }
 
+    /// A method value or spawn has the declared ABI, even for a waitable
+    /// method. Give it an ordinary entry doing exactly one prepare/select.
+    /// Direct calls already have the select terminator in the caller.
+    pub(super) fn emit_wait_wrapper(
+        &mut self,
+        prep: &Body,
+        symbol: String,
+    ) -> Result<(), BuildError> {
+        self.subst = prep.subst.clone();
+        let owner = prep.cfg.key.owner;
+        let sig = self
+            .program
+            .decls
+            .fn_sig(owner)
+            .cloned()
+            .ok_or_else(|| BuildError::Internal("missing waitable method signature".into()))?;
+        let ret = self.resolve_ty(sig.ret);
+        let error = sig.error.map(|e| self.resolve_ty(e));
+        let result = match error {
+            Some(err) => self.program.decls.types.intern(TyKind::Result(ret, err)),
+            None => ret,
+        };
+        let mut locals: Vec<_> = sig.params.iter().map(|p| self.resolve_ty(p.ty)).collect();
+        let n = locals.len();
+        locals.extend([self.resolve_ty(prep.cfg.ret), result]);
+        let mut cfg = self.synthetic_cfg(owner, prep.cfg.file, symbol.clone(), locals, n);
+        cfg.ret = ret;
+        cfg.error = error;
+        self.emit_synthetic(symbol, cfg, |g| {
+            for i in 0..3 {
+                g.new_block(g.label_of(i));
+            }
+            g.emit_locals()?;
+            g.emit_params()?;
+            let args: Vec<_> = (0..n)
+                .map(|i| Operand::Place(Place::local(i as Local), PlaceUse::Move))
+                .collect();
+            let value = Place::local(n as Local);
+            let result = Place::local(n as Local + 1);
+            g.call_direct_symbol(
+                &prep.symbol,
+                &prep.sig,
+                &prep.subst,
+                &args,
+                Some(&value),
+                1,
+                false,
+            )?;
+            g.cur = 1;
+            g.select(&[SelectOp {
+                op: Some(SelectOperation {
+                    value,
+                    result: result.clone(),
+                }),
+                successor: 2,
+                is_else: false,
+                span: Span::default(),
+            }])?;
+            g.cur = 2;
+            if let RetAbi::Result(r) = g.ret_abi.clone() {
+                let ptr = g.place_addr(&result)?;
+                g.return_tagged(&r, &ptr);
+            } else {
+                g.emit_return(Some(&Operand::Place(result, PlaceUse::Move)), false)?;
+            }
+            Ok(())
+        })
+    }
+
     /// A CFG with only locals, for a function this module writes by hand.
     fn synthetic_cfg(
         &self,
@@ -306,6 +382,92 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let state = self.scope_state_of_local(local)?;
         self.rt_call("scope_wait", &[("ptr", state)])?;
         self.emit(format!("br label %{}", self.label_of(next)));
+        Ok(())
+    }
+
+    /// The operation and result locals, as well as the descriptors, live
+    /// on the selecting task's stack across any suspension. The runtime
+    /// permutes descriptors, then returns the original index. Only that
+    /// arm has an initialized result; all operations are Discard.
+    pub(super) fn select(&mut self, ops: &[SelectOp]) -> Result<(), BuildError> {
+        let def = self.cg.rt_def("run_select")?;
+        let Some(TyKind::Slice(Mutability::Mut, arm)) = self
+            .cg
+            .program
+            .decls
+            .fn_sig(def)
+            .and_then(|sig| sig.params.first())
+            .map(|param| self.cg.program.decls.types.kind(param.ty).clone())
+        else {
+            return Err(BuildError::Internal(
+                "run_select needs a mutable arm slice".into(),
+            ));
+        };
+        let layout = self.cg.layout(arm)?;
+        let ll = self.cg.llvm_ty(arm)?;
+        let op_offset = self.cg.field_offset(arm, "op")?.0;
+        let poll_offset = self.cg.field_offset(arm, "poll")?.0;
+        let result_offset = self.cg.field_offset(arm, "result")?.0;
+        let index_offset = self.cg.field_offset(arm, "index")?.0;
+        let count = ops.iter().filter(|a| a.op.is_some()).count();
+        let arms = self.alloca(&format!("[{count} x {ll}]"), layout.align);
+        let mut cases = String::new();
+        for (i, (op, successor)) in ops
+            .iter()
+            .filter_map(|a| Some((a.op.as_ref()?, a.successor)))
+            .enumerate()
+        {
+            let ty = self.place_type(&op.value)?;
+            let key = poll_arm_key(
+                self.cg.program.sema,
+                self.cg.program.decls,
+                ty,
+                &Subst::new(),
+            )
+            .ok_or_else(|| BuildError::Internal("missing select poll instance".into()))?;
+            let symbol =
+                self.cg.symbols.get(&key).ok_or_else(|| {
+                    BuildError::Internal("undiscovered select poll instance".into())
+                })?;
+            let poll = global_ref(symbol);
+            let value = self.place_addr(&op.value)?;
+            let result = self.place_addr(&op.result)?;
+            let base = layout.size * i as u64;
+            for (offset, v) in [
+                (op_offset, value),
+                (poll_offset, poll),
+                (result_offset, result),
+            ] {
+                let dest = self.ptr_at(&arms, base + offset);
+                self.emit(format!("store ptr {v}, ptr {dest}"));
+            }
+            let dest = self.ptr_at(&arms, base + index_offset);
+            self.emit(format!("store i64 {i}, ptr {dest}"));
+            cases.push_str(&format!("i64 {i}, label %{} ", self.label_of(successor)));
+        }
+        let otherwise = ops.iter().find(|a| a.is_else);
+        let selected = self
+            .rt_call(
+                "run_select",
+                &[
+                    ("ptr", arms),
+                    ("i64", count.to_string()),
+                    ("i1", otherwise.is_some().to_string()),
+                ],
+            )?
+            .ok_or_else(|| BuildError::Internal("run_select must return an index".into()))?;
+        let default = match otherwise {
+            Some(arm) => self.label_of(arm.successor),
+            None => {
+                let label = self.fresh_label("select.invalid");
+                let block = self.new_block(label.clone());
+                self.blocks[block].lines.push("unreachable".into());
+                label
+            }
+        };
+        self.emit(format!(
+            "switch i64 {selected}, label %{default} [ {cases}]"
+        ));
         Ok(())
     }
 
@@ -501,7 +663,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         };
         let result_local =
             (plan.result.is_some()).then(|| Place::local((plan.field_tys.len() + 1) as Local));
-        self.call(&target, &args, result_local.as_ref(), 1, Span::default())?;
+        self.call(&target, &args, result_local.as_ref(), 1, false)?;
         self.cur = 1;
         if let Some(r) = plan.result {
             let ll = self.cg.llvm_ty(r)?;

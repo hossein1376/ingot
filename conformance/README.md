@@ -110,6 +110,9 @@ reject mismatched signatures, unsafe captures and borrowed accumulators.
 [E1406](concurrency/par_for_not_splittable.ingot) rejects an ordinary
 iterator and a similarly named user interface.
 
+[Native selection](concurrency/select_ready.ingot) checks direct,
+indirect and spawned waits, `else`, chosen errors, argument order and
+arms with borrowed and linear results.
 [Channel transfer](concurrency/channel_transfer.ingot) exchanges boxes in a
 canceled scope and drains a closed channel. [Bounds](concurrency/channel_bounds.ingot)
 and [ownership](concurrency/channel_ownership.ingot) cover element and allocator
@@ -164,8 +167,8 @@ subranges and reuses their parents after the last child access.
 overlapping swaps, a local escaping through one half and retained loans.
 
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **838 cases**.
-The determinism check runs `ingot check --json` three times on 795 entries,
+all **839 cases**.
+The determinism check runs `ingot check --json` three times on 796 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -252,7 +255,7 @@ expects `accept`.
 
 ## What is covered
 
-The 838 cases comprise 176 `accept`, 475 `reject`, 121 `run`, 6 `trap` and 60 `cost`.
+The 839 cases comprise 176 `accept`, 475 `reject`, 122 `run`, 6 `trap` and 60 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

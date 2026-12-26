@@ -1,0 +1,129 @@
+//! expect: run
+//! section: 10, 12, 13.1, 21
+
+import std.Env;
+import std.task.Wait;
+import std.task.WaitCx;
+
+struct Source {
+    number: i64,
+}
+
+struct Ready[T] {
+    item: ?T,
+}
+
+impl[T] Wait for Ready[T] {
+    type Output = T;
+
+    fn poll(self: &mut Ready[T], cx: &mut WaitCx) -> ?T {
+        return self.item.take();
+    }
+}
+
+linear struct Token {
+    id: i64,
+}
+
+enum Failed {
+    invalid,
+}
+
+struct Request {
+    id: i64,
+}
+
+impl Wait for Request {
+    type Output = Result[Token, Failed];
+
+    fn poll(self: &mut Request, cx: &mut WaitCx) -> ?Result[Token, Failed] {
+        if self.id < 0 {
+            return .some(.err(.invalid));
+        }
+        return .some(.ok(Token.{ id: self.id }));
+    }
+}
+
+impl Source {
+    waitable fn echo[T: Copy](self: &Source, item: T) -> T {
+        return Ready[T].{ item: .some(item) };
+    }
+
+    waitable fn get(self: &Source) -> &i64 from self {
+        return Ready[&i64].{ item: .some(&self.number) };
+    }
+
+    waitable fn maybe(self: &Source, present: bool) -> i64 {
+        let n: ?i64 = if present { .some(self.number) } else { .none };
+        return Ready[i64].{ item: n };
+    }
+
+    waitable fn request(self: &Source, id: i64) -> Token ! Failed {
+        return Request.{ id: id };
+    }
+}
+
+fn next(order: &mut i64, expected: i64) -> i64 {
+    @assert(order.* == expected);
+    order.* += 1;
+    return expected;
+}
+
+fn choose(s: &Source, id: i64) -> i64 ! Failed {
+    select {
+        x = s.maybe(false) => { return x; }
+        t = try s.request(id) => {
+            let Token.{ id: value } = t;
+            return value;
+        }
+        else => { @panic("ignored a ready arm"); }
+    }
+}
+
+pub fn main(env: &Env) -> void ! Failed {
+    let s = Source.{ number: 91 };
+    let wide = [6]i64.{ 0, 1, 2, 3, 4, 5 };
+    @assert(s.echo(wide)[5] == 5);
+    let absent: ?i64 = .none;
+    if let .some(_) = s.echo(absent) {
+        @panic("ready with an absent value");
+    }
+    let borrowed = s.get();
+    @assert(borrowed.* == 91 && s.maybe(true) == 91);
+    let Token.{ id } = try s.request(101);
+    @assert(id == 101);
+    // The public calling convention returns the completed output. The
+    // preparation has a different layout and must never escape here.
+    let indirect: fn(&Source, bool) -> i64 = Source.maybe;
+    @assert(indirect(&s, true) == 91);
+    scope workers {
+        let child = spawn s.maybe(true) in workers;
+        @assert(child.join() == 91);
+    }
+    @assert(try choose(&s, 7) == 7);
+    match choose(&s, -1) {
+        .err(.invalid) => {}
+        .ok(_) => { @panic("lost the selected error"); }
+    }
+    select {
+        _ = s.maybe(false) => { @panic("not ready"); }
+        else => {}
+    }
+    // Evaluate every argument once, in source order, before polling.
+    // One result is linear and the other is borrowed.
+    for _ in 0..32 {
+        var order: i64 = 0;
+        select {
+            a = try s.request(next(&mut order, 0)) => {
+                let Token.{ id: first } = a;
+                @assert(first == 0);
+            }
+            n = s.get() => { @assert(n.* == 91); }
+            b = try s.request(next(&mut order, 1)) => {
+                let Token.{ id: last } = b;
+                @assert(last == 1);
+            }
+        }
+        @assert(order == 2);
+    }
+}
