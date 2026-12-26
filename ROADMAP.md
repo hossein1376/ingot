@@ -1086,6 +1086,15 @@ scalar. Peak RSS remained 14.41 MiB at 128 MiB with the same 16-job
 window. Scalar mode stays the default. Decoding 32 MiB of verbatim
 pseudorandom blocks took 8.17 ms scalar and 14.26 ms with 12 helpers.
 
+## `isudoku` phase 1. Scalar search
+
+The [solver](packages/isudoku/README.md) uses a bounded record reader,
+bitmasks and an explicit backtracking stack. It distinguishes conflicting
+givens, no solution, a unique solution and multiple solutions. An
+[independent exact-cover implementation](scripts/bench_isudoku.py)
+checked 160 records, including eight generated puzzles selected for
+their higher search cost. Both builds agreed on all 81,526 visits.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

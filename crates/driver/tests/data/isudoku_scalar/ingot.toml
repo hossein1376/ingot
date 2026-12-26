@@ -1,0 +1,4 @@
+name = "isudoku_scalar"
+
+[deps]
+isudoku = { path = "../../../../../packages/isudoku" }

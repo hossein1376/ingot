@@ -1,0 +1,128 @@
+import isudoku.Records;
+import isudoku.solve;
+import std.mem.eq;
+
+const solved: []u8 = "534678912672195348198342567859761423426853791713924856961537284287419635345286179";
+const empty: []u8 = ".................................................................................";
+
+fn invalid(line: []u8) {
+    let report = solve(line);
+    @assert(report.nodes == 0);
+    match report.status {
+        .invalid => {}
+        else => { @panic("invalid puzzle accepted"); }
+    }
+}
+
+fn unique(line: []u8, expected: []u8, visits: u64) {
+    let report = solve(line);
+    @assert(report.nodes == visits);
+    match report.status {
+        .unique(grid) => { @assert(eq(&grid[..], expected)); }
+        else => { @panic("expected a unique solution"); }
+    }
+}
+
+test "strict bytes and duplicate givens in each unit" {
+    invalid("");
+    invalid(solved[..80]);
+    var line: [82]u8 = @zero;
+    for i in 0..line.len {
+        line[i] = '.';
+    }
+    invalid(&line[..]);
+    for bad in [6]u8.{ ' ', '\t', '\r', '\0', 'A', 255 } {
+        line[0] = bad;
+        invalid(&line[..81]);
+    }
+    line[0] = '7';
+    for i in [3]i64.{ 3, 27, 10 } {
+        line[i] = '7';
+        invalid(&line[..81]);
+        line[i] = '.';
+    }
+}
+
+test "complete and forced boards count the root and each placement" {
+    unique(solved, solved, 1);
+    unique(
+        "034678912672195348198342567859761423426853791713924856961537284287419635345286179",
+        solved,
+        2,
+    );
+    unique(
+        "53..7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79",
+        solved,
+        52,
+    );
+}
+
+test "consistent givens can fail immediately or after forced moves" {
+    for pair in [2]([]u8, u64).{
+        (
+            "12345678.........9...............................................................",
+            1,
+        ),
+        (
+            "532.7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79",
+            14,
+        ),
+    } {
+        let result = solve(pair.0);
+        @assert(result.nodes == pair.1);
+        match result.status {
+            .unsolvable => {}
+            else => { @panic("expected no solution"); }
+        }
+    }
+}
+
+test "backtracking restores all three masks and keeps the first solution" {
+    unique(
+        "1....7.9..3..2...8..96..5....53..9...1..8...26....4...3......1..4......7..7...3..",
+        "162857493534129678789643521475312986913586742628794135356478219241935867897261354",
+        2232,
+    );
+}
+
+test "stop at two solutions even on an empty board" {
+    let rectangle = "534..8912672195348198342567859..1423426853791713924856961537284287419635345286179";
+    for pair in [2]([]u8, u64).{ (rectangle, 9), (empty, 92) } {
+        let report = solve(pair.0);
+        @assert(report.nodes == pair.1);
+        match report.status {
+            .multiple => {}
+            else => { @panic("expected two solutions"); }
+        }
+    }
+}
+
+test "record boundaries, split CRLF, oversized input and bare CR at EOF" {
+    let fs = @test_env().env.fs;
+    let output = try fs.create("boards");
+    defer { output.close() catch _ => @panic("close output"); }
+    let padding: [8192]u8 = @zero;
+    try output.writer().write_all(&padding[..8109]);
+    try output.writer().write_all("\n");
+    try output.writer().write_all(solved);
+    try output.writer().write_all("\r\n\n");
+    try output.writer().write_all(empty);
+    try output.writer().write_all("\n");
+    try output.writer().write_all(solved);
+    try output.writer().write_all("\r");
+    let input = try fs.open("boards");
+    defer { input.close() catch _ => @panic("close input"); }
+    var records = Records.init(input.reader());
+    let oversized = try records.next() orelse @panic("oversized");
+    @assert(oversized.len == 83);
+    invalid(oversized);
+    @assert(eq(try records.next() orelse @panic("CRLF"), solved));
+    @assert((try records.next() orelse @panic("blank")).len == 0);
+    @assert(eq(try records.next() orelse @panic("LF"), empty));
+    let last = try records.next() orelse @panic("unterminated");
+    @assert(last.len == 82 && last[81] == '\r');
+    invalid(last);
+    if let .some(_) = try records.next() {
+        @panic("extra record");
+    }
+}

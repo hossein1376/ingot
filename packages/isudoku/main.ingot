@@ -1,0 +1,224 @@
+import std.io.ReadErr;
+import std.io.Reader;
+
+pub copy enum Status {
+    invalid,
+    unsolvable,
+    unique: [81]u8,
+    multiple,
+}
+
+pub copy struct Report {
+    pub status: Status,
+    /// One visit for the valid initial board and for each attempted
+    /// placement, including forced, failed and complete states. Invalid
+    /// inputs get zero. Saturates at the u64 maximum.
+    pub nodes: u64,
+}
+
+// Each cell stores a single digit bit or zero. Track the occupied bits
+// of all nine rows, columns and boxes in three consecutive groups.
+fn available(used: &[]mut i64, cell: i64) -> i64 {
+    let row = cell / 9;
+    let col = cell % 9;
+    let box = row / 3 * 3 + col / 3;
+    return 511 ^ (used[row] | used[9 + col] | used[18 + box]);
+}
+
+// Replace the old bit in all three units. The old bit (if any) is
+// unique in its units, and the new bit (if any) is available there.
+fn place(grid: []mut i64, used: []mut i64, cell: i64, bit: i64) {
+    let row = cell / 9;
+    let col = cell % 9;
+    let box = row / 3 * 3 + col / 3;
+    let change = grid[cell] ^ bit;
+    grid[cell] = bit;
+    used[row] = used[row] ^ change;
+    used[9 + col] = used[9 + col] ^ change;
+    used[18 + box] = used[18 + box] ^ change;
+}
+
+fn parse(line: []u8, grid: []mut i64, used: []mut i64) -> bool {
+    if line.len != 81 {
+        return false;
+    }
+    for cell in 0..81 {
+        let byte = line[cell];
+        if byte == '.' || byte == '0' {
+            continue;
+        }
+        if byte < '1' || byte > '9' {
+            return false;
+        }
+        let bit: i64 = 1 << (byte - '1');
+        if (available(&used, cell) & bit) == 0 {
+            return false;
+        }
+        place(grid, used, cell, bit);
+    }
+    return true;
+}
+
+// Minimum remaining values, first in row-major order on ties. A single
+// candidate is still worth scanning past to find a contradiction.
+// Cell -1 means complete. Otherwise a zero mask means dead end.
+fn choose(grid: &[]mut i64, used: &[]mut i64) -> (i64, i64) {
+    var best: i64 = -1;
+    var choices: i64 = 0;
+    var limit: i64 = 10;
+    for i in 0..81 {
+        if grid[i] != 0 {
+            continue;
+        }
+        let mask = available(used, i);
+        if mask == 0 {
+            return (i, 0);
+        }
+        var count: i64 = 0;
+        var bits = mask;
+        while bits != 0 && count < limit {
+            bits = bits & (bits - 1);
+            count += 1;
+        }
+        if count < limit {
+            limit = count;
+            best = i;
+            choices = mask;
+        }
+    }
+    return (best, choices);
+}
+
+// Each live stack frame owns exactly one non-given cell. pending holds
+// its untried candidates, valid again after all deeper frames are undone.
+fn search(
+    grid: []mut i64,
+    used: []mut i64,
+    cells: []mut i64,
+    pending: []mut i64,
+    answer: []mut u8,
+    nodes: []mut u64,
+) -> i64 {
+    var depth: i64 = 0;
+    var found: i64 = 0;
+    var visits: u64 = 0;
+    loop {
+        visits = visits +| 1;
+        let (cell, mask) = choose(&grid, &used);
+        if cell < 0 {
+            found += 1;
+            if found == 2 {
+                break;
+            }
+            for i in 0..81 {
+                var bits = grid[i];
+                var digit: u8 = '1';
+                while bits > 1 {
+                    bits = bits >> 1;
+                    digit += 1;
+                }
+                answer[i] = digit;
+            }
+        } else if mask != 0 {
+            cells[depth] = cell;
+            pending[depth] = mask;
+            depth += 1;
+        }
+        while depth > 0 && pending[depth - 1] == 0 {
+            depth -= 1;
+            place(grid, used, cells[depth], 0);
+        }
+        if depth == 0 {
+            break;
+        }
+        let top = depth - 1;
+        let choices = pending[top];
+        let bit = choices & -choices;
+        pending[top] = choices ^ bit;
+        place(grid, used, cells[top], bit);
+    }
+    nodes[0] = visits;
+    return found;
+}
+
+/// Classify exactly 81 bytes of ASCII digits or dots. Zero and dot
+/// both denote an empty cell. Stop at the second solution.
+pub fn solve(line: []u8) -> Report {
+    var grid: [81]i64 = @zero;
+    var used: [27]i64 = @zero;
+    if !parse(line, &mut grid[..], &mut used[..]) {
+        return Report.{ status: .invalid, nodes: 0 };
+    }
+    var cells: [81]i64 = @zero;
+    var pending: [81]i64 = @zero;
+    var answer: [81]u8 = @zero;
+    var nodes: [1]u64 = @zero;
+    let n = search(
+        &mut grid[..],
+        &mut used[..],
+        &mut cells[..],
+        &mut pending[..],
+        &mut answer[..],
+        &mut nodes[..],
+    );
+    let status = if n == 0 {
+        Status.unsolvable
+    } else if n == 1 { Status.unique(answer) } else { Status.multiple };
+    return Report.{ status: status, nodes: nodes[0] };
+}
+
+/// A bounded reader of LF or CRLF records. It retains at most the first
+/// 83 bytes of an oversized record, enough to classify it as invalid.
+pub struct Records {
+    input: &Reader,
+    buf: [8192]u8,
+    at: i64,
+    end: i64,
+    eof: bool,
+    row: [83]u8,
+}
+
+impl Records {
+    pub fn init(input: &Reader) -> Records from input {
+        return Records.{
+            input: input,
+            buf: @zero,
+            at: 0,
+            end: 0,
+            eof: false,
+            row: @zero,
+        };
+    }
+
+    /// Empty lines are records. A final nonempty line needs no LF.
+    /// A bare CR is data. Stop using this reader on a read error.
+    pub fn next(self: &mut Records) -> ?[]u8 ! ReadErr from self {
+        var n: i64 = 0;
+        while !self.eof {
+            if self.at == self.end {
+                self.end = try self.input.read(&mut self.buf[..]);
+                self.at = 0;
+                if self.end == 0 {
+                    self.eof = true;
+                    break;
+                }
+            }
+            let byte = self.buf[self.at];
+            self.at += 1;
+            if byte == '\n' {
+                if n > 0 && self.row[n - 1] == '\r' {
+                    n -= 1;
+                }
+                return .some(&self.row[..n]);
+            }
+            if n < self.row.len {
+                self.row[n] = byte;
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return .none;
+        }
+        return .some(&self.row[..n]);
+    }
+}

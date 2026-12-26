@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "test_cmd/ipack.rs"]
 mod ipack;
+#[path = "test_cmd/isudoku.rs"]
+mod isudoku;
 #[path = "test_cmd/task_workers.rs"]
 mod task_workers;
 
