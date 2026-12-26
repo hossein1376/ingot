@@ -22,6 +22,11 @@ pub fn stdin(_started: Instant) -> (String, u8) {
     if std::io::stdin().read_to_string(&mut text).is_err() {
         return (String::new(), 2);
     }
+    format_input(text)
+}
+
+/// The non-writing formatter shared by stdin and editor buffers.
+pub(crate) fn format_input(text: String) -> (String, u8) {
     match fmt::format_text(&text) {
         Ok(formatted) => {
             if fmt::verify(&text, &formatted).is_err() {

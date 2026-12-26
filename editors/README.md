@@ -8,7 +8,8 @@
 ## Status
 
 The [language server](../LSP.md#status) handles diagnostics, quick fixes,
-navigation, symbols and completion. Zed builds its grammar from the local
+navigation, references, highlights, symbols, completion, rename and formatting.
+Zed builds its grammar from the local
 repository and revision pinned in [extension.toml](zed/extension.toml).
 
 The [grammar tests](tree-sitter-ingot/README.md#regenerating-the-parser)

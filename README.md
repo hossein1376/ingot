@@ -46,6 +46,15 @@ target/release/ingot asm packages/isudoku/main.ingot --fn isudoku.solve
 target/release/ingot bench packages/isudoku --filter backtracking --iterations 100 --json
 ```
 
+Find the solver's calls to `available` and preview a rename. Positions
+use one-based lines and byte columns. Omit `--dry-run` to apply the
+checked edits to the package.
+
+```sh
+target/release/ingot query refs packages/isudoku/main.ingot:27:4
+target/release/ingot rename packages/isudoku/main.ingot:27:4 available_digits --dry-run
+```
+
 ### A first program
 
 Save this as `target/number.ingot`. It numbers lines from standard input.

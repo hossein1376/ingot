@@ -28,6 +28,9 @@ fn initialize_chooses_utf8_only_when_the_client_offers_it() {
             "hoverProvider",
             "documentSymbolProvider",
             "workspaceSymbolProvider",
+            "referencesProvider",
+            "documentHighlightProvider",
+            "documentFormattingProvider",
         ] {
             assert_eq!(
                 result
@@ -38,6 +41,14 @@ fn initialize_chooses_utf8_only_when_the_client_offers_it() {
                 "{provider}"
             );
         }
+        assert_eq!(
+            result
+                .get("capabilities")
+                .and_then(|c| c.get("renameProvider"))
+                .and_then(|r| r.get("prepareProvider"))
+                .and_then(Json::as_bool),
+            Some(true)
+        );
         assert_eq!(
             result
                 .get("serverInfo")
@@ -68,7 +79,7 @@ fn an_unknown_request_is_method_not_found() {
     let mut client = Client::spawn(&[]);
     client.initialize(false);
     let id = client.request(
-        "textDocument/references",
+        "textDocument/unknown",
         obj(vec![("textDocument", obj(vec![]))]),
     );
     let response = client.response(id);

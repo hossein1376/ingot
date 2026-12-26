@@ -350,3 +350,186 @@ fn a_utf16_position_after_a_multi_byte_character_is_converted() {
     assert_eq!(start.get("line").and_then(Json::as_i64), Some(2));
     assert_eq!(start.get("character").and_then(Json::as_i64), Some(8));
 }
+
+#[test]
+fn formatting_uses_the_unsaved_document_and_negotiated_positions() {
+    for utf8 in [true, false] {
+        let (_, path, _, main) = fixture();
+        let mut client = Client::spawn(&[]);
+        let init = client.initialize(utf8);
+        assert_eq!(
+            init.get("capabilities")
+                .unwrap()
+                .get("documentFormattingProvider"),
+            Some(&Json::Bool(true))
+        );
+        let text = "fn demo(){@debug(\"🍏\");}";
+        client.open(&main, text);
+        let request = |client: &mut Client| {
+            let id = client.request(
+                "textDocument/formatting",
+                obj(vec![
+                    ("textDocument", obj(vec![("uri", s(&main))])),
+                    (
+                        "options",
+                        obj(vec![("insertSpaces", Json::Bool(true)), ("tabSize", n(4))]),
+                    ),
+                ]),
+            );
+            let response = client.response(id);
+            response
+                .get("result")
+                .cloned()
+                .unwrap_or_else(|| panic!("{response:?}"))
+        };
+        let Json::Array(edits) = request(&mut client) else {
+            panic!("expected edits");
+        };
+        assert_eq!(edits.len(), 1);
+        let end = if utf8 {
+            text.len()
+        } else {
+            text.encode_utf16().count()
+        };
+        assert_eq!(
+            edits[0]
+                .get("range")
+                .unwrap()
+                .get("end")
+                .unwrap()
+                .get("character"),
+            Some(&n(end))
+        );
+        let formatted = edits[0].get("newText").and_then(Json::as_str).unwrap();
+        assert_eq!(formatted, "fn demo() {\n    @debug(\"🍏\");\n}\n");
+        for next in [formatted, "fn unfinished("] {
+            client.change(&main, next);
+            assert_eq!(request(&mut client), Json::Array(vec![]));
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), MAIN);
+    }
+}
+
+#[test]
+fn references_and_rename_use_overlay_positions_and_unopened_files() {
+    for utf8 in [true, false] {
+        let (dir, path, lib, main) = fixture();
+        let mut client = Client::spawn(&[]);
+        client.initialize(utf8);
+        let text = "import app.lib;\nfn run(n: i64) -> i64 { @debug(\"🍏\"); return lib.helper(n) + lib.helper(n); }\n";
+        let pos = if utf8 { position } else { position_utf16 };
+        client.open(&main, text);
+        let mut request = |method, extra| {
+            let mut params = vec![
+                ("textDocument", obj(vec![("uri", s(&main))])),
+                ("position", pos(text, "helper", 2)),
+            ];
+            params.extend(extra);
+            let id = client.request(method, obj(params));
+            client.response(id)
+        };
+        for include in [true, false] {
+            let response = request(
+                "textDocument/references",
+                vec![(
+                    "context",
+                    obj(vec![("includeDeclaration", Json::Bool(include))]),
+                )],
+            );
+            let Some(Json::Array(result)) = response.get("result") else {
+                panic!("{response:?}")
+            };
+            assert_eq!(result.len(), 2 + usize::from(include), "{response:?}");
+            assert_eq!(
+                result.iter().any(|r| r.get("uri") == Some(&s(&lib))),
+                include
+            );
+            assert_eq!(
+                result
+                    .iter()
+                    .filter(|r| r.get("uri") == Some(&s(&main)))
+                    .count(),
+                2
+            );
+        }
+        let highlights = request("textDocument/documentHighlight", vec![]);
+        let Some(Json::Array(result)) = highlights.get("result") else {
+            panic!("{highlights:?}")
+        };
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].get("kind"), Some(&n(2)));
+        let range = obj(vec![
+            ("start", pos(text, "helper", 0)),
+            ("end", pos(text, "helper", 6)),
+        ]);
+        let prepare = request("textDocument/prepareRename", vec![]);
+        assert_eq!(prepare.get("result"), Some(&range), "{prepare:?}");
+        let rename = request("textDocument/rename", vec![("newName", s("increment"))]);
+        let changes = rename
+            .get("result")
+            .and_then(|r| r.get("changes"))
+            .unwrap_or_else(|| panic!("{rename:?}"));
+        for (uri, len) in [(&lib, 1), (&main, 2)] {
+            let Some(Json::Array(edits)) = changes.get(uri) else {
+                panic!("{changes:?}")
+            };
+            assert_eq!(edits.len(), len);
+            assert!(
+                edits
+                    .iter()
+                    .all(|e| e.get("newText") == Some(&s("increment")))
+            );
+            if uri == &main {
+                assert_eq!(edits[0].get("range"), Some(&range));
+            }
+        }
+        let invalid = request("textDocument/rename", vec![("newName", s("fn"))]);
+        assert!(invalid.get("error").is_some(), "{invalid:?}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), MAIN);
+        assert_eq!(std::fs::read_to_string(dir.join("lib.ingot")).unwrap(), LIB);
+    }
+}
+
+#[test]
+fn workspace_references_map_member_files_to_their_uris() {
+    let text = "pub fn work(value: i64) -> i64 { return value; }\n";
+    let dir = package(
+        "members",
+        "[workspace]\nmembers = [\"tools/*\"]\n",
+        &[
+            ("tools/lib/ingot.toml", "name = \"lib\"\n"),
+            ("tools/lib/main.ingot", text),
+            (
+                "tools/app/ingot.toml",
+                "name = \"app\"\n[deps]\nlib = { path = \"../lib\" }\n",
+            ),
+            (
+                "tools/app/main.ingot",
+                "import lib.work;\nfn f(value: i64) -> i64 { return work(value); }\n",
+            ),
+        ],
+    );
+    let lib = uri(&dir.join("tools/lib/main.ingot"));
+    let app = uri(&dir.join("tools/app/main.ingot"));
+    let mut client = Client::spawn(&[]);
+    client.initialize(true);
+    client.open(&lib, text);
+    let id = client.request(
+        "textDocument/references",
+        obj(vec![
+            ("textDocument", obj(vec![("uri", s(&lib))])),
+            ("position", position(text, "work", 1)),
+            (
+                "context",
+                obj(vec![("includeDeclaration", Json::Bool(true))]),
+            ),
+        ]),
+    );
+    let response = client.response(id);
+    let Some(Json::Array(result)) = response.get("result") else {
+        panic!("{response:?}")
+    };
+    assert_eq!(result.len(), 3, "{response:?}");
+    assert_eq!(result[0].get("uri"), Some(&s(&app)));
+    assert_eq!(result[2].get("uri"), Some(&s(&lib)));
+}

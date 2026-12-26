@@ -18,8 +18,8 @@ use std::time::Instant;
 
 /// The one-shot commands serve knows by name but does not implement yet.
 const NOT_IN_SERVE: &[&str] = &[
-    "fix", "explain", "fmt", "build", "run", "test", "bench", "api", "cost", "audit", "layout",
-    "targets", "asm", "rename",
+    "fix", "explain", "build", "run", "test", "bench", "api", "cost", "audit", "layout", "targets",
+    "asm",
 ];
 
 #[derive(Clone, Debug, Default)]
@@ -87,6 +87,8 @@ impl Server {
         };
         match command.as_str() {
             "check" => self.check(id, &args, started),
+            "fmt" => self.format(id, &args, started),
+            "rename" => self.rename(id, &args, started),
             "overlay" => self.overlay(id, &args, started),
             "cancel" => self.cancel(id, &args, started),
             "query" => self.query(id, &args, started),
@@ -137,6 +139,57 @@ impl Server {
         respond(output.lines, id, output.exit)
     }
 
+    fn rename(&self, id: &Json, args: &[(String, Json)], started: Instant) -> Vec<String> {
+        let parse = || {
+            only_args(args, "rename", &["at", "new", "dry_run", "prepare"])?;
+            if !matches!(member(args, "dry_run"), None | Some(Json::Bool(true))) {
+                return Err("serve only supports rename previews".to_string());
+            }
+            let at = required_string(args, "at")?;
+            let new = match member(args, "prepare") {
+                Some(Json::Bool(true)) if member(args, "new").is_none() => None,
+                Some(Json::Bool(false)) | None => Some(required_string(args, "new")?),
+                _ => return Err("use either a new name or prepare: true".to_string()),
+            };
+            Ok((at, new))
+        };
+        match parse() {
+            Ok((at, new)) => {
+                let output = query::rename(&at, new.as_deref(), &self.overlays, true, started);
+                respond(output.lines, id, output.exit)
+            }
+            Err(message) => error_response(id, "rename", &message, started),
+        }
+    }
+
+    fn format(&self, id: &Json, args: &[(String, Json)], started: Instant) -> Vec<String> {
+        let path =
+            match only_args(args, "fmt", &["path"]).and_then(|_| required_string(args, "path")) {
+                Ok(path) => path,
+                Err(message) => return error_response(id, "fmt", &message, started),
+            };
+        let files = crate::files::Files::new(self.overlays.clone());
+        let input = match files.read_to_string(Path::new(&path)) {
+            Ok(text) => text,
+            Err(error) => return error_response(id, "fmt", &format!("{path}: {error}"), started),
+        };
+        let (text, exit) = crate::fmt::format_input(input);
+        if exit == 2 {
+            return error_response(id, "fmt", "formatter verification failed", started);
+        }
+        let mut lines = Vec::new();
+        if exit == 0 {
+            let text = Json::String(text).to_text();
+            lines.push(format!(r#"{{"type":"formatted","text":{text}}}"#));
+        }
+        lines.push(format!(
+            r#"{{"type":"summary","command":"fmt","ok":{},"protocol":1,"ms":{}}}"#,
+            exit == 0,
+            started.elapsed().as_millis()
+        ));
+        respond(lines, id, exit)
+    }
+
     fn query(&mut self, id: &Json, args: &[(String, Json)], started: Instant) -> Vec<String> {
         let kind = match optional_string(args, "kind") {
             Ok(Some(kind)) => kind,
@@ -151,7 +204,7 @@ impl Server {
             return query_failure(id, &kind, "not implemented: `query --name`", started);
         }
         let allowed: &[&str] = match kind.as_str() {
-            "def" | "type" | "complete" => &["kind", "at", "name"],
+            "def" | "type" | "refs" | "complete" => &["kind", "at", "name"],
             "symbols" => &["kind", "path", "match", "name"],
             _ => &["kind", "at", "path", "match", "name"],
         };

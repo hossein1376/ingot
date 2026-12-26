@@ -1,4 +1,4 @@
-//! `ingot query def|type|symbols` (tools.md §5).
+//! `ingot query` and `ingot rename` (tools.md §5).
 
 use ingot_diag::json::{self, Json};
 use std::fs;
@@ -1144,4 +1144,264 @@ fn completion_in_a_file_with_another_syntax_error_gives_no_lines() {
     fs::write(&main, text).unwrap();
     let lines = completions(&after(&main, "t.", 0));
     assert!(lines.is_empty(), "{lines:?}");
+}
+
+fn rename(at: &str, new: &str, dry_run: bool) -> (Vec<Json>, i32) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ingot"));
+    command.args(["rename", at, new, "--json"]);
+    if dry_run {
+        command.arg("--dry-run");
+    }
+    let out = command.output().unwrap();
+    let lines = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|s| json::parse(s).unwrap())
+        .collect();
+    (lines, out.status.code().unwrap())
+}
+
+fn roles(at: &str) -> Vec<String> {
+    let (lines, status) = query(&["refs", at]);
+    assert_eq!(status, 0, "{lines:?}");
+    lines_with_type(&lines, "reference")
+        .iter()
+        .map(|r| text_field(r, "role").to_owned())
+        .collect()
+}
+
+#[test]
+fn refs_and_rename_resolve_imports_and_preserve_aliases() {
+    let lib = "pub fn work(x: i64) -> i64 { return x; }\n";
+    let main = "import app.lib.work as run;\nfn f(x: i64) -> i64 { @debug(\"work\"); return run(x); } // work\n";
+    let dir = package(
+        "aliases",
+        &[
+            ("ingot.toml", "name = \"app\"\n"),
+            ("main.ingot", main),
+            ("lib.ingot", lib),
+        ],
+    );
+    let file = dir.join("main.ingot");
+    let pos = at(&file, "work", 0);
+    assert_eq!(roles(&pos), ["definition", "import", "import", "call"]);
+    assert_ne!(rename(&at(&file, "run", 1), "again", false).1, 0);
+    let (preview, status) = rename(&pos, "compute", true);
+    assert_eq!(status, 0, "{preview:?}");
+    assert_eq!(lines_with_type(&preview, "edit").len(), 2);
+    assert_eq!(fs::read_to_string(&file).unwrap(), main);
+    assert_eq!(fs::read_to_string(dir.join("lib.ingot")).unwrap(), lib);
+    let (applied, status) = rename(&pos, "compute", false);
+    assert_eq!(status, 0, "{applied:?}");
+    assert_eq!(
+        lines_with_type(&preview, "edit"),
+        lines_with_type(&applied, "edit")
+    );
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        main.replacen("work", "compute", 1)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("lib.ingot")).unwrap(),
+        lib.replace("work", "compute")
+    );
+}
+
+#[test]
+fn references_follow_captures_and_distinguish_unrelated_bindings() {
+    let source = r#"fn step(n: i64) -> i64 {
+    var total = n;
+    total += 1;
+    let q = &total;
+    @debug("{}", q.*);
+    var add = fn [&mut total](delta: i64) -> i64 {
+        total.* += delta;
+        return total.*;
+    };
+    return add(n);
+}
+fn g(total: i64) -> i64 { return total; }
+"#;
+    let file = package("captures", &[("main.ingot", source)]).join("main.ingot");
+    let pos = at(&file, "total", 4);
+    assert_eq!(
+        roles(&pos),
+        [
+            "definition",
+            "write",
+            "borrow",
+            "borrow_mut",
+            "read",
+            "read"
+        ]
+    );
+    let (out, status) = rename(&pos, "count", false);
+    assert_eq!(status, 0, "{out:?}");
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        source.replacen("total", "count", 6)
+    );
+}
+
+#[test]
+fn rename_expands_pattern_shorthand_without_renaming_the_other_binding() {
+    let source =
+        "struct Pair { size: i64 }\nfn f(p: Pair) -> i64 { let Pair.{ size } = p; return size; }\n";
+    let file = package("patterns", &[("main.ingot", source)]).join("main.ingot");
+    let (out, status) = rename(&at(&file, "size", 0), "width", false);
+    assert_eq!(status, 0, "{out:?}");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        source
+            .replace("size:", "width:")
+            .replace("{ size }", "{ width: size }")
+    );
+    fs::write(&file, source).unwrap();
+    let (out, status) = rename(&at(&file, "size", 2), "width", false);
+    assert_eq!(status, 0, "{out:?}");
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        source
+            .replace("{ size }", "{ size: width }")
+            .replace("return size", "return width")
+    );
+}
+
+#[test]
+fn rename_refuses_invalid_names_rebinding_and_broken_siblings_before_writing() {
+    let source = "const base: i64 = 1;\nfn f(x: i64, y: i64) -> i64 { return base + x + y; }\n";
+    let dir = package(
+        "reject",
+        &[("ingot.toml", "name = \"app\"\n"), ("main.ingot", source)],
+    );
+    let file = dir.join("main.ingot");
+    let pos = at(&file, "x:", 0);
+    for name in ["fn", "Upper", "two words", "_", "y", "base"] {
+        let (lines, status) = rename(&pos, name, false);
+        assert_ne!(status, 0, "{name}: {lines:?}");
+        assert!(lines_with_type(&lines, "edit").is_empty());
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    }
+    assert_eq!(rename(&pos, "value", true).1, 0);
+    fs::write(dir.join("lib.ingot"), "fn unfinished(").unwrap();
+    assert_ne!(rename(&pos, "value", false).1, 0);
+    assert_eq!(fs::read_to_string(file).unwrap(), source);
+}
+
+#[test]
+fn workspace_references_share_item_ids_but_keep_locals_package_scoped() {
+    let dir = package(
+        "members",
+        &[
+            ("ingot.toml", "[workspace]\nmembers = [\"tools/*\"]\n"),
+            ("tools/lib/ingot.toml", "name = \"lib\"\n"),
+            (
+                "tools/lib/main.ingot",
+                "pub fn work(value: i64) -> i64 { return value; }\n",
+            ),
+            (
+                "tools/app/ingot.toml",
+                "name = \"app\"\n[deps]\nlib = { path = \"../lib\" }\n",
+            ),
+            (
+                "tools/app/main.ingot",
+                "import lib.work;\nfn f(value: i64) -> i64 { return work(value); }\n",
+            ),
+        ],
+    );
+    let lib = dir.join("tools/lib/main.ingot");
+    let app = dir.join("tools/app/main.ingot");
+    for pos in [at(&lib, "work", 0), at(&app, "work", 1)] {
+        assert_eq!(roles(&pos), ["import", "call", "definition"]);
+    }
+    for file in [lib, app] {
+        assert_eq!(roles(&at(&file, "value", 0)), ["definition", "read"]);
+    }
+}
+
+#[test]
+fn refs_distinguish_move_from_exclusive_argument_reborrow() {
+    let source = "struct Box { number: i64 }
+fn take(b: Box) -> Box { return b; }
+fn inc(p: &mut i64) { p.* += 1; }
+fn f(x: &mut i64) { inc(x); inc(x); }
+";
+    let file = package("moves", &[("main.ingot", source)]).join("main.ingot");
+    assert_eq!(roles(&at(&file, "b:", 0)), ["definition", "move"]);
+    assert_eq!(
+        roles(&at(&file, "x:", 0)),
+        ["definition", "borrow_mut", "borrow_mut"]
+    );
+}
+
+#[test]
+fn refs_follow_fields_variants_calls_and_source_origins() {
+    let (_, lib, main) = fixture();
+    assert_eq!(
+        roles(&at(&lib, "green:", 0)),
+        ["definition", "construct", "match"]
+    );
+    assert_eq!(roles(&at(&main, "twice", 0)), ["definition", "call"]);
+    assert_eq!(
+        roles(&at(&lib, "x: i64", 0)),
+        ["definition", "construct", "read", "match"]
+    );
+    let src = "fn pass(data: []u8) -> []u8 from data { return data; }\n";
+    let file = package("from", &[("main.ingot", src)]).join("main.ingot");
+    let (lines, status) = rename(&at(&file, "data", 1), "bytes", false);
+    assert_eq!(status, 0, "{lines:?}");
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        src.replace("data", "bytes")
+    );
+}
+
+#[test]
+fn rename_rejects_a_collision_in_an_importer_without_partial_edits() {
+    let lib = "pub fn work() {}\n";
+    let main = "import app.lib.work;\nfn occupied() { work(); }\n";
+    let dir = package(
+        "importer",
+        &[
+            ("ingot.toml", "name = \"app\"\n"),
+            ("main.ingot", main),
+            ("lib.ingot", lib),
+        ],
+    );
+    let file = dir.join("lib.ingot");
+    let (lines, status) = rename(&at(&file, "work", 0), "occupied", false);
+    assert_eq!(status, 1, "{lines:?}");
+    assert_eq!(text_field(&lines[0], "code"), "E0308");
+    assert_eq!(fs::read_to_string(file).unwrap(), lib);
+    assert_eq!(fs::read_to_string(dir.join("main.ingot")).unwrap(), main);
+}
+
+#[test]
+fn rename_preserves_an_explicit_alias_even_when_the_spelling_matches() {
+    let main = "import app.lib.work as work;\nfn caller() { work(); }\n";
+    let dir = package(
+        "samealias",
+        &[
+            ("ingot.toml", "name = \"app\"\n"),
+            ("main.ingot", main),
+            ("lib.ingot", "pub fn work() {}\n"),
+        ],
+    );
+    let file = dir.join("main.ingot");
+    assert_ne!(rename(&at(&file, "work", 2), "run", false).1, 0);
+    let (lines, status) = rename(&at(&file, "work", 0), "compute", false);
+    assert_eq!(status, 0, "{lines:?}");
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        main.replacen("work", "compute", 1)
+    );
+}
+
+#[test]
+fn rename_rejects_a_well_typed_change_to_the_called_function() {
+    let source = "fn original(n: i64) -> i64 { return n; }\nfn call(f: fn(i64) -> i64) -> i64 { return original(1); }\n";
+    let file = package("silent", &[("main.ingot", source)]).join("main.ingot");
+    let (lines, status) = rename(&at(&file, "original", 0), "f", false);
+    assert_eq!(status, 1, "{lines:?}");
+    assert_eq!(text_field(&lines[0], "code"), "E0309");
+    assert_eq!(fs::read_to_string(file).unwrap(), source);
 }

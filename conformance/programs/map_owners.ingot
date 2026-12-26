@@ -10,7 +10,9 @@ import std.str.Str;
 
 fn bucket(heap: Heap, text: []u8) -> List[Str[Heap], Heap] ! AllocErr {
     var values = List[Str[Heap], Heap].init(heap);
-    errdefer { values.deinit_with(fn [](s: Str[Heap]) { s.deinit(); }); }
+    errdefer {
+        values.deinit_with(fn [](s: Str[Heap]) { s.deinit(); });
+    }
     let value = try Str[Heap].from_bytes(heap, text);
     values.push_or_return(value) catch f => {
         f.value.deinit();
@@ -23,10 +25,12 @@ pub fn main(env: &Env) -> void ! AllocErr {
     let heap = env.heap;
     var m = Map[Str[Heap], List[Str[Heap], Heap], Heap].init(heap);
     defer {
-        m.deinit_with(fn [](k: Str[Heap], vs: List[Str[Heap], Heap]) {
-            k.deinit();
-            vs.deinit_with(fn [](s: Str[Heap]) { s.deinit(); });
-        });
+        m.deinit_with(
+            fn [](k: Str[Heap], vs: List[Str[Heap], Heap]) {
+                k.deinit();
+                vs.deinit_with(fn [](s: Str[Heap]) { s.deinit(); });
+            },
+        );
     }
     for i in 0..65 {
         let buf = [1]u8.{ @wrap(u8, i % 64) };

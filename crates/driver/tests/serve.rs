@@ -607,6 +607,10 @@ fn query_through_serve_equals_the_one_shot_command() {
     let dir_string = dir.to_string_lossy().into_owned();
     let cases: Vec<(Vec<&str>, Json)> = vec![
         (
+            vec!["refs", &def_at],
+            obj(vec![("kind", s("refs")), ("at", s(&def_at))]),
+        ),
+        (
             vec!["def", &def_at],
             obj(vec![("kind", s("def")), ("at", s(&def_at))]),
         ),
@@ -701,4 +705,53 @@ fn completion_through_serve_equals_the_one_shot_command() {
         let one_shot: Vec<String> = one_shot.iter().map(|line| zero_ms(line)).collect();
         assert_eq!(served, one_shot, "{needle}");
     }
+}
+
+#[test]
+fn editing_commands_preview_the_overlay_without_changing_it_or_writing_files() {
+    let dir = package("editing", "name = \"app\"\n", "fn disk() {}\n");
+    let script = r#"{"id":1,"command":"overlay","args":{"file":"main.ingot","text":"fn draft(){}"}}
+{"id":2,"command":"rename","args":{"at":"main.ingot:1:4","new":"edited","dry_run":false}}
+{"id":3,"command":"rename","args":{"at":"main.ingot:1:4","new":"edited"}}
+{"id":4,"command":"fmt","args":{"path":"main.ingot"}}
+{"id":5,"command":"overlay","args":{"file":"main.ingot","text":"fn draft("}}
+{"id":6,"command":"fmt","args":{"path":"main.ingot"}}
+"#;
+    let out = stdout(&serve_in(script, Some(&dir)));
+    let response = |id| {
+        out.lines()
+            .map(|line| json::parse(line).unwrap())
+            .filter(|line| line.get("id").and_then(Json::as_i64) == Some(id))
+            .collect::<Vec<_>>()
+    };
+    let kinds = |id, kind| {
+        response(id)
+            .into_iter()
+            .filter(|line| line.get("type").and_then(Json::as_str) == Some(kind))
+            .count()
+    };
+    assert_eq!(kinds(2, "error"), 1, "{out}");
+    assert_eq!(kinds(3, "edit"), 1, "{out}");
+    assert_eq!(kinds(4, "formatted"), 1, "{out}");
+    assert!(
+        response(4)[0]
+            .get("text")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .starts_with("fn draft() {")
+    );
+    assert_eq!(kinds(6, "formatted"), 0);
+    assert_eq!(
+        response(6)
+            .last()
+            .unwrap()
+            .get("exit")
+            .and_then(Json::as_i64),
+        Some(1)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("main.ingot")).unwrap(),
+        "fn disk() {}\n"
+    );
 }

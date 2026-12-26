@@ -501,6 +501,15 @@ fn context(path: &Path, files: &Files, _harness: bool) -> std::io::Result<Option
 
 type WorkspaceManifest = (PathBuf, Manifest, Source, Vec<Diagnostic>);
 
+/// Reference searches cover other members that may import this package.
+/// A standalone file or package has no containing workspace to search.
+pub fn reference_root(path: &Path, files: &Files) -> std::io::Result<PathBuf> {
+    let Some(dir) = manifest_dir(path, files) else {
+        return Ok(path.to_path_buf());
+    };
+    Ok(nearest_workspace(&dir, files)?.map_or(dir, |(root, ..)| root))
+}
+
 /// The nearest workspace above `package_dir` that lists it. A package's own
 /// `[workspace]` is used only when no workspace above lists it: a member's own
 /// `[workspace]` has no effect (05 §33.2).

@@ -9,14 +9,16 @@ with `cargo build --release --locked --bin ingot-lsp`. The
 
 Opening or editing an Ingot file runs the compiler's checks
 with unsaved text, including ownership diagnostics. The adapter supports quick
-fixes, go to definition, hover, document and workspace symbols, and completion.
+fixes, go to definition, hover, document and workspace symbols, completion,
+find references, document highlights, rename and document formatting.
 See [editor support](editors/README.md) for the separate Tree-sitter grammar
 and Zed extension.
 
-The CLI has `ingot fmt`, but `serve` and the adapter do not handle formatting.
-References, rename, borrow queries, inlay hints and incremental checking remain
-open. `query def` still misses the `.Item` in `T.Item`, returns a single result
-for ambiguous names and lacks `--name`.
+Reference search covers the containing workspace. Rename edits only the
+declaring package and requires it to check successfully. Module names and
+import aliases have no rename support yet. Borrow queries, inlay hints and
+incremental checking remain open. `query def` still misses the `.Item` in
+`T.Item`, returns a single result for ambiguous names and lacks `--name`.
 
 ## Architecture
 
@@ -44,6 +46,7 @@ editor ──LSP (JSON-RPC, stdio)──▶ ingot-lsp ──serve lines, in-proc
 | L2 | `ingot-lsp`: framing, lifecycle, full-text sync, `publishDiagnostics`, code actions, position encodings; editor wiring | an LSP transcript test (spawn the binary, golden responses); diagnostics live in the editor |
 | L3 | `ingot query def`, `query type`, `query symbols` (one-shot and serve); signatures and `///` doc comments cut from the source; LSP definition, hover, document and workspace symbols | query tests over fixture packages; hover and jump work in the editor |
 | L4 | `ingot query complete` (one-shot and serve), working on incomplete code; LSP completion | completion tests for each context of tools.md §5, including `t.` with nothing after the dot; completion works in the editor |
+| L5 | References, highlights, rename and document formatting | [LSP transcripts](crates/lsp/tests/queries.rs) cover unsaved buffers, unopened files, workspace members and UTF-8 and UTF-16 positions |
 
 ## Decisions inside the steps
 
@@ -107,3 +110,17 @@ the client filters further as the user types.
 
 **Workspace symbols** run `query symbols --match TEXT` on each package that has an open
 document, in package order, and concatenate the results.
+
+**References and highlights (L5).** Both use `query refs` with the latest overlays.
+References respect `includeDeclaration`. Highlights stay in the current document.
+Definitions, assignments and exclusive borrows are writes, imports and type
+uses are text, and other occurrences are reads.
+
+**Rename.** `prepareRename` checks that the selection names an editable binding.
+`rename` returns one `WorkspaceEdit` grouped by document URI. The compiler
+checks the proposed changes together, including edits to unopened files.
+The client owns the decision to apply them.
+
+**Formatting.** `textDocument/formatting` uses the same verified formatter as
+`ingot fmt --stdin`. It returns a single whole-document edit for changed text
+and no edits for already formatted text or a lexical or syntax error.

@@ -1,4 +1,4 @@
-//! `ingot query` (tools.md §5): `def`, `type`, `symbols` and `complete` over the front
+//! `ingot query` (tools.md §5): `def`, `refs`, `type`, `symbols` and `complete` over the front
 //! end that `pipeline::Analysis` keeps for us.
 
 use crate::files::{Files, Overlays};
@@ -10,13 +10,19 @@ use ingot_sema::defs::{Builtin, DefId, DefKind, ImportTarget, ModuleId, PackageI
 use ingot_sema::hir;
 use ingot_sema::hir::{ExprId, LocalId, PatId, Res};
 use ingot_sema::sigs::{Head, ItemSig, Tri};
-use ingot_sema::ty::{TyKind, TypeId};
-use ingot_sema::typed::{ExprRes, PatRes, TypedBody};
+use ingot_sema::ty::{Mutability, TyKind, TypeId};
+use ingot_sema::typed::{ExprRes, PatRes, ReceiverMode, TypedBody};
+use ingot_syntax::ast::UnOp;
 use ingot_syntax::lexer::{BUILTINS, lex};
 use ingot_syntax::token::{Kw, Token, TokenKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+mod references;
+mod rename;
+use references::Role;
+pub use rename::rename;
 
 #[derive(Default)]
 pub struct QueryOutcome {
@@ -36,7 +42,7 @@ pub fn run(
     started: Instant,
 ) -> QueryOutcome {
     match kind {
-        "def" | "type" => {
+        "def" | "type" | "refs" => {
             let Some(at) = at else {
                 return failure(
                     kind,
@@ -88,51 +94,53 @@ fn summary(kind: &str, ok: bool, started: Instant) -> String {
     )
 }
 
-fn query_position(kind: &str, at: &str, overlays: &Overlays, started: Instant) -> QueryOutcome {
-    let (file, line, col) = match parse_at(at) {
-        Ok(value) => value,
-        Err(message) => return failure(kind, message, started),
-    };
+fn analyze_position(
+    at: &str,
+    overlays: &Overlays,
+    workspace: bool,
+) -> Result<(Analysis, usize, usize), String> {
+    let (file, line, col) = parse_at(at)?;
     let files = Files::new(overlays.clone());
     if !files.exists(&file) {
-        return failure(kind, format!("{} does not exist", file.display()), started);
+        return Err(format!("{} does not exist", file.display()));
     }
-    let options = crate::pipeline::Options {
-        load: crate::loader::LoadOptions {
-            overlays: overlays.clone(),
-            cache: crate::cache::default_cache(),
-            ..Default::default()
-        },
-        ..Default::default()
+    // Checking a single file filters out diagnostics in siblings. Keep
+    // the complete package for tools that validate multi-file edits.
+    let root = if workspace {
+        crate::loader::reference_root(&file, &files).map_err(|e| e.to_string())?
+    } else {
+        crate::loader::manifest_dir(&file, &files).unwrap_or_else(|| file.clone())
     };
-    let mut analysis = match pipeline::analyze_path_with(&file, &options) {
-        Ok(analysis) => analysis,
-        Err(error) => return failure(kind, error.to_string(), started),
-    };
-    let Some(source_index) = source_index(&analysis, &file) else {
-        return failure(
-            kind,
-            format!("{} is not part of the checked package", file.display()),
-            started,
-        );
+    let analysis = analyze_with_overlays(&root, overlays.clone()).map_err(|e| e.to_string())?;
+    let index = source_index(&analysis, &file)
+        .ok_or_else(|| format!("{} is not part of the checked package", file.display()))?;
+    let offset = position_offset(&analysis.sources.get(index).text, line, col)
+        .map_err(|message| format!("{}:{line}:{col}: {message}", file.display()))?;
+    Ok((analysis, index, offset))
+}
+
+fn query_position(kind: &str, at: &str, overlays: &Overlays, started: Instant) -> QueryOutcome {
+    let (mut analysis, source_index, offset) = match analyze_position(at, overlays, kind == "refs")
+    {
+        Ok(found) => found,
+        Err(message) => return failure(kind, message, started),
     };
     let source = analysis.sources.get(source_index);
-    let offset = match position_offset(&source.text, line, col) {
-        Ok(offset) => offset,
-        Err(message) => {
-            return failure(
-                kind,
-                format!("{}:{}:{}: {message}", file.display(), line, col),
-                started,
-            );
-        }
-    };
     let Some(token) = token_at(&source.text, offset) else {
         return empty(kind, started);
     };
     let Some(front_end) = analysis.front_end.as_mut() else {
         return empty(kind, started);
     };
+    if kind == "refs" {
+        return references::query(
+            &analysis.sources,
+            front_end,
+            source_index,
+            token.span,
+            started,
+        );
+    }
     let mut context = Context::new(&analysis.sources, front_end);
     let occurrences = context.occurrences();
     let occurrence = occurrences.iter().find(|occurrence| {
@@ -384,6 +392,10 @@ fn finish_completion(
 fn analyze_text(file: &Path, overlays: &Overlays, text: String) -> std::io::Result<Analysis> {
     let mut overlays = overlays.clone();
     overlays.insert(file, text);
+    analyze_with_overlays(file, overlays)
+}
+
+fn analyze_with_overlays(file: &Path, overlays: Overlays) -> std::io::Result<Analysis> {
     let options = crate::pipeline::Options {
         load: crate::loader::LoadOptions {
             overlays,
@@ -569,6 +581,8 @@ struct DefInfo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
     Def(DefId),
+    /// References follow the item, while rename preserves its local alias.
+    Alias(DefId),
     Local(LocalId),
 }
 
@@ -577,6 +591,8 @@ struct Occurrence {
     file: usize,
     span: Span,
     target: Target,
+    owner: Option<DefId>,
+    role: Role,
 }
 
 impl<'a> Context<'a> {
@@ -752,7 +768,7 @@ impl<'a> Context<'a> {
                     None,
                 ))
             }
-            Target::Def(def) => self.definition_of(def),
+            Target::Def(def) | Target::Alias(def) => self.definition_of(def),
         }
     }
 
@@ -1107,6 +1123,9 @@ impl<'a> Context<'a> {
         let mut collector = Collector {
             context: self,
             occurrences: Vec::new(),
+            owner: None,
+            captures: BTreeMap::new(),
+            aliases: BTreeMap::new(),
             visited: BTreeSet::new(),
             tokens: BTreeMap::new(),
         };
@@ -1377,11 +1396,29 @@ impl ImplTargetRes for hir::ImplItem {
 struct Collector<'a, 'b> {
     context: &'a Context<'b>,
     occurrences: Vec<Occurrence>,
+    owner: Option<DefId>,
+    captures: BTreeMap<LocalId, LocalId>,
+    aliases: BTreeMap<usize, BTreeMap<String, DefId>>,
     visited: BTreeSet<DefId>,
     tokens: BTreeMap<usize, Vec<Token>>,
 }
 
 impl Collector<'_, '_> {
+    fn record(&mut self, file: usize, span: Span, mut target: Target, role: Role) {
+        if let Target::Local(local) = target
+            && let Some(outer) = self.captures.get(&local)
+        {
+            target = Target::Local(*outer);
+        }
+        self.occurrences.push(Occurrence {
+            file,
+            span,
+            target,
+            role,
+            owner: self.owner,
+        });
+    }
+
     fn collect(&mut self) {
         let sema = self.context.sema;
         let pkg = self.context.checked_package();
@@ -1405,17 +1442,14 @@ impl Collector<'_, '_> {
                 continue;
             }
             if let Some(info) = self.context.infos.get(&def_id) {
-                self.occurrences.push(Occurrence {
-                    file: info.file,
-                    span: info.name,
-                    target: Target::Def(def_id),
-                });
+                self.record(info.file, info.name, Target::Def(def_id), Role::Definition);
             }
         }
         for module in &pkg.modules {
             if sema.module(module.module).path == ingot_sema::BUILTIN_MODULE_PATH {
                 continue;
             }
+            self.imports(module.module);
             for def in &module.items {
                 self.item(*def);
             }
@@ -1424,7 +1458,6 @@ impl Collector<'_, '_> {
                     self.item(*def);
                 }
             }
-            self.imports(module.module);
         }
     }
 
@@ -1440,16 +1473,18 @@ impl Collector<'_, '_> {
             return;
         };
         let module = owner.module;
+        let previous = self.owner.replace(def);
         let body = self.context.typed_body(def);
         match &item {
             hir::Item::Fn(f) => {
                 self.generics(&f.generics, file, module);
                 for param in &f.params {
-                    self.occurrences.push(Occurrence {
+                    self.record(
                         file,
-                        span: param.name_span,
-                        target: Target::Local(param.local),
-                    });
+                        param.name_span,
+                        Target::Local(param.local),
+                        Role::Definition,
+                    );
                     self.ty(file, module, &param.ty);
                 }
                 self.ty(file, module, &f.ret);
@@ -1460,11 +1495,9 @@ impl Collector<'_, '_> {
                     if let Some(index) = origin.param
                         && let Some(param) = f.params.get(index)
                     {
-                        self.occurrences.push(Occurrence {
-                            file,
-                            span: origin.span,
-                            target: Target::Local(param.local),
-                        });
+                        let name =
+                            Span::new(origin.span.start, origin.span.start + origin.name.len());
+                        self.record(file, name, Target::Local(param.local), Role::Read);
                     }
                 }
                 if let Some(block) = f.body {
@@ -1537,6 +1570,7 @@ impl Collector<'_, '_> {
                 self.block(t.body, file, module, body);
             }
         }
+        self.owner = previous;
     }
 
     fn generics(&mut self, generics: &[hir::GenericParam], file: usize, module: ModuleId) {
@@ -1556,7 +1590,7 @@ impl Collector<'_, '_> {
             return;
         };
         for import in &data.imports {
-            let tokens = self.tokens(file).to_vec();
+            let tokens = self.tokens(file);
             let mut segments: Vec<(String, Span)> = Vec::new();
             let mut after_as = false;
             for token in tokens.iter().filter(|token| {
@@ -1564,6 +1598,9 @@ impl Collector<'_, '_> {
             }) {
                 match &token.kind {
                     TokenKind::Keyword(ingot_syntax::token::Kw::As) => after_as = true,
+                    TokenKind::Keyword(Kw::Copy) if !after_as => {
+                        segments.push(("copy".into(), token.span));
+                    }
                     TokenKind::Ident(name) | TokenKind::TypeIdent(name) if !after_as => {
                         segments.push((name.clone(), token.span));
                     }
@@ -1574,17 +1611,16 @@ impl Collector<'_, '_> {
                 if index + 1 == segments.len() {
                     match &import.target {
                         ImportTarget::Module(target) => {
-                            self.occurrences.push(Occurrence {
+                            self.record(
                                 file,
-                                span: *span,
-                                target: Target::Def(self.context.sema.module(*target).def),
-                            });
+                                *span,
+                                Target::Def(self.context.sema.module(*target).def),
+                                Role::Import,
+                            );
                         }
-                        ImportTarget::Item(def) => self.occurrences.push(Occurrence {
-                            file,
-                            span: *span,
-                            target: Target::Def(*def),
-                        }),
+                        ImportTarget::Item(def) => {
+                            self.record(file, *span, Target::Def(*def), Role::Import)
+                        }
                         ImportTarget::Poison => {}
                     }
                 } else {
@@ -1594,11 +1630,12 @@ impl Collector<'_, '_> {
                         .collect::<Vec<_>>()
                         .join(".");
                     if let Some(target) = self.context.sema.module_paths.get(&dotted) {
-                        self.occurrences.push(Occurrence {
+                        self.record(
                             file,
-                            span: *span,
-                            target: Target::Def(self.context.sema.module(*target).def),
-                        });
+                            *span,
+                            Target::Def(self.context.sema.module(*target).def),
+                            Role::Import,
+                        );
                     }
                 }
             }
@@ -1610,15 +1647,17 @@ impl Collector<'_, '_> {
                     ImportTarget::Module(target) => {
                         Some(Target::Def(self.context.sema.module(*target).def))
                     }
-                    ImportTarget::Item(def) => Some(Target::Def(*def)),
+                    ImportTarget::Item(def) => {
+                        self.aliases
+                            .entry(file)
+                            .or_default()
+                            .insert(import.name.clone(), *def);
+                        Some(Target::Alias(*def))
+                    }
                     ImportTarget::Poison => None,
                 };
                 if let Some(target) = target {
-                    self.occurrences.push(Occurrence {
-                        file,
-                        span: import.name_span,
-                        target,
-                    });
+                    self.record(file, import.name_span, target, Role::Import);
                 }
             }
         }
@@ -1635,6 +1674,10 @@ impl Collector<'_, '_> {
     }
 
     fn path(&mut self, file: usize, module: ModuleId, path: &hir::PathRef) {
+        self.path_as(file, module, path, Role::Type);
+    }
+
+    fn path_as(&mut self, file: usize, module: ModuleId, path: &hir::PathRef, role: Role) {
         for arg in &path.args {
             match arg {
                 hir::GenericArg::Ty(ty) => self.ty(file, module, ty),
@@ -1659,26 +1702,28 @@ impl Collector<'_, '_> {
         for (index, (name, span)) in path.segments.iter().enumerate() {
             if index + 1 == path.segments.len() {
                 match path.res {
-                    Res::Def(def) => self.occurrences.push(Occurrence {
-                        file,
-                        span: *span,
-                        target: Target::Def(def),
-                    }),
-                    Res::Local(local) => self.occurrences.push(Occurrence {
-                        file,
-                        span: *span,
-                        target: Target::Local(local),
-                    }),
+                    Res::Def(def) => {
+                        let target = if index == 0
+                            && self.aliases.get(&file).and_then(|m| m.get(name)) == Some(&def)
+                        {
+                            Target::Alias(def)
+                        } else {
+                            Target::Def(def)
+                        };
+                        self.record(file, *span, target, role);
+                    }
+                    Res::Local(local) => self.record(file, *span, Target::Local(local), role),
                     Res::Poison => {}
                 }
             } else if let Some(module) = current {
                 match self.context.module_target(module, name) {
                     Some(target) => {
-                        self.occurrences.push(Occurrence {
+                        self.record(
                             file,
-                            span: *span,
-                            target: Target::Def(self.context.sema.module(target).def),
-                        });
+                            *span,
+                            Target::Def(self.context.sema.module(target).def),
+                            Role::Read,
+                        );
                         current = Some(target);
                     }
                     None => current = None,
@@ -1739,7 +1784,7 @@ impl Collector<'_, '_> {
                 self.expr(*init, file, module, body);
             }
             hir::StmtKind::Assign { place, value, .. } => {
-                self.expr(*place, file, module, body);
+                self.expr_as(*place, file, module, body, Role::Write);
                 self.expr(*value, file, module, body);
             }
             hir::StmtKind::Discard(expr)
@@ -1790,11 +1835,7 @@ impl Collector<'_, '_> {
                 }
                 for var in vars.iter().chain(index.iter()) {
                     if let Some(local) = var.local {
-                        self.occurrences.push(Occurrence {
-                            file,
-                            span: var.span,
-                            target: Target::Local(local),
-                        });
+                        self.record(file, var.span, Target::Local(local), Role::Definition);
                     }
                 }
                 self.expr(*iter, file, module, body);
@@ -1813,11 +1854,12 @@ impl Collector<'_, '_> {
             hir::StmtKind::Scope {
                 local, body: block, ..
             } => {
-                self.occurrences.push(Occurrence {
+                self.record(
                     file,
-                    span: pkg.local(*local).span,
-                    target: Target::Local(*local),
-                });
+                    pkg.local(*local).span,
+                    Target::Local(*local),
+                    Role::Definition,
+                );
                 self.block(*block, file, module, body);
             }
             hir::StmtKind::Spawn { call, scope } => {
@@ -1868,11 +1910,12 @@ impl Collector<'_, '_> {
         match &pat.kind {
             hir::PatKind::Wild => {}
             hir::PatKind::Bind { local } => {
-                self.occurrences.push(Occurrence {
+                self.record(
                     file,
-                    span: pkg.local(*local).span,
-                    target: Target::Local(*local),
-                });
+                    pkg.local(*local).span,
+                    Target::Local(*local),
+                    Role::Definition,
+                );
             }
             hir::PatKind::Literal(expr) => self.expr(*expr, file, module, body),
             hir::PatKind::Range { lo, hi, .. } => {
@@ -1886,17 +1929,13 @@ impl Collector<'_, '_> {
                 ..
             } => {
                 if let Some(ty) = ty {
-                    self.path(file, module, ty);
+                    self.path_as(file, module, ty, Role::Match);
                 }
                 if let Some(info) = body.and_then(|body| body.pat(id))
                     && let PatRes::Variant(variant) = &info.res
                     && let Some(def) = variant.def
                 {
-                    self.occurrences.push(Occurrence {
-                        file,
-                        span: *name_span,
-                        target: Target::Def(def),
-                    });
+                    self.record(file, *name_span, Target::Def(def), Role::Match);
                 }
                 if let Some(payload) = payload {
                     self.pat(*payload, file, module, body);
@@ -1909,7 +1948,7 @@ impl Collector<'_, '_> {
             }
             hir::PatKind::Struct { ty, fields, .. } => {
                 if let Some(ty) = ty {
-                    self.path(file, module, ty);
+                    self.path_as(file, module, ty, Role::Match);
                 }
                 let order = body
                     .and_then(|body| body.pat(id))
@@ -1923,11 +1962,12 @@ impl Collector<'_, '_> {
                         && let Some(sig) = self.context.declarations.struct_sig(res.def)
                         && let Some(field_sig) = sig.fields.get(*field_index)
                     {
-                        self.occurrences.push(Occurrence {
+                        self.record(
                             file,
-                            span: field.name_span,
-                            target: Target::Def(field_sig.def),
-                        });
+                            field.name_span,
+                            Target::Def(field_sig.def),
+                            Role::Match,
+                        );
                     }
                     self.pat(field.pattern, file, module, body);
                 }
@@ -1937,8 +1977,38 @@ impl Collector<'_, '_> {
     }
 
     fn expr(&mut self, id: ExprId, file: usize, module: ModuleId, body: Option<&TypedBody>) {
+        self.expr_as(id, file, module, body, Role::Read);
+    }
+
+    fn expr_as(
+        &mut self,
+        id: ExprId,
+        file: usize,
+        module: ModuleId,
+        body: Option<&TypedBody>,
+        role: Role,
+    ) {
         let pkg = self.context.checked_package();
         let expr = pkg.expr(id);
+        let info = body.and_then(|body| body.expr(id));
+        let role = match (role, info) {
+            (_, Some(info)) if matches!(info.res, ExprRes::Variant(_)) => Role::Construct,
+            (Role::Read, Some(info)) if info.shared_read => Role::Borrow,
+            (Role::Argument, Some(info))
+                if matches!(
+                    self.context.declarations.types.kind(info.ty),
+                    TyKind::Ref(Mutability::Mut, _) | TyKind::Slice(Mutability::Mut, _)
+                ) =>
+            {
+                Role::BorrowMut
+            }
+            (Role::Read | Role::Argument, Some(info))
+                if matches!(info.res, ExprRes::Local(_) | ExprRes::Field { .. }) =>
+            {
+                Role::Value(info.ty)
+            }
+            _ => role,
+        };
         match &expr.kind {
             hir::ExprKind::Int { .. }
             | hir::ExprKind::Float(_)
@@ -1946,7 +2016,7 @@ impl Collector<'_, '_> {
             | hir::ExprKind::CStr(_)
             | hir::ExprKind::Bool(_)
             | hir::ExprKind::Poison => {}
-            hir::ExprKind::Path(path) => self.path(file, module, path),
+            hir::ExprKind::Path(path) => self.path_as(file, module, path, role),
             hir::ExprKind::Block(block) => self.block(*block, file, module, body),
             hir::ExprKind::Builtin { type_arg, args, .. } => {
                 if let Some(ty) = type_arg {
@@ -1956,25 +2026,37 @@ impl Collector<'_, '_> {
                     self.expr(*arg, file, module, body);
                 }
             }
-            hir::ExprKind::Unary { expr, .. } | hir::ExprKind::Deref { base: expr, .. } => {
-                self.expr(*expr, file, module, body);
+            hir::ExprKind::Unary { op, expr, .. } => {
+                let access = match op {
+                    UnOp::Borrow => Role::Borrow,
+                    UnOp::BorrowMut => Role::BorrowMut,
+                    _ => Role::Read,
+                };
+                self.expr_as(*expr, file, module, body, access);
+            }
+            hir::ExprKind::Deref { base, .. } => {
+                self.expr_as(*base, file, module, body, Role::Inspect)
             }
             hir::ExprKind::Binary { lhs, rhs, .. } => {
                 self.expr(*lhs, file, module, body);
                 self.expr(*rhs, file, module, body);
             }
             hir::ExprKind::Call { callee, args, .. } => {
-                self.expr(*callee, file, module, body);
+                let receiver = match info.map(|info| &info.res) {
+                    Some(ExprRes::Call(call)) => call.receiver.map(|r| r.mode),
+                    _ => None,
+                };
+                self.expr_as(*callee, file, module, body, Role::Call(receiver));
                 for arg in args {
-                    self.expr(*arg, file, module, body);
+                    self.expr_as(*arg, file, module, body, Role::Argument);
                 }
             }
             hir::ExprKind::Index { base, index, .. } => {
-                self.expr(*base, file, module, body);
+                self.expr_as(*base, file, module, body, role.projection());
                 self.expr(*index, file, module, body);
             }
             hir::ExprKind::Slice { base, lo, hi, .. } => {
-                self.expr(*base, file, module, body);
+                self.expr_as(*base, file, module, body, role.projection());
                 if let Some(lo) = lo {
                     self.expr(*lo, file, module, body);
                 }
@@ -1987,17 +2069,19 @@ impl Collector<'_, '_> {
                 if let Some(ExprRes::OffsetOf { field, .. }) =
                     body.and_then(|b| b.expr(id)).map(|info| &info.res)
                 {
-                    self.occurrences.push(Occurrence {
-                        file,
-                        span: spec.field_span,
-                        target: Target::Def(*field),
-                    });
+                    self.record(file, spec.field_span, Target::Def(*field), Role::Read);
                 }
             }
             hir::ExprKind::Field {
                 base, name_span, ..
             } => {
-                self.expr(*base, file, module, body);
+                let access = match role {
+                    Role::Call(Some(ReceiverMode::Shared)) => Role::Borrow,
+                    Role::Call(Some(ReceiverMode::Exclusive)) => Role::BorrowMut,
+                    Role::Call(Some(ReceiverMode::Value)) => Role::Argument,
+                    _ => role.projection(),
+                };
+                self.expr_as(*base, file, module, body, access);
                 if let Some(target) =
                     body.and_then(|body| body.expr(id))
                         .and_then(|info| match &info.res {
@@ -2007,16 +2091,14 @@ impl Collector<'_, '_> {
                             _ => None,
                         })
                 {
-                    self.occurrences.push(Occurrence {
-                        file,
-                        span: *name_span,
-                        target: Target::Def(target),
-                    });
+                    self.record(file, *name_span, Target::Def(target), role);
                 }
             }
-            hir::ExprKind::TupleField { base, .. } => self.expr(*base, file, module, body),
+            hir::ExprKind::TupleField { base, .. } => {
+                self.expr_as(*base, file, module, body, role.projection())
+            }
             hir::ExprKind::TypeApply { base, args } => {
-                self.expr(*base, file, module, body);
+                self.expr_as(*base, file, module, body, role);
                 for arg in args {
                     match arg {
                         hir::GenericArg::Ty(ty) => self.ty(file, module, ty),
@@ -2029,7 +2111,7 @@ impl Collector<'_, '_> {
                 self.ty(file, module, ty);
             }
             hir::ExprKind::StructLit { ty, .. } => {
-                self.path(file, module, ty);
+                self.path_as(file, module, ty, Role::Construct);
                 self.struct_fields(id, file, module, body);
             }
             hir::ExprKind::StructShorthand { .. } => {
@@ -2048,11 +2130,7 @@ impl Collector<'_, '_> {
                     && let ExprRes::Variant(variant) = &info.res
                     && let Some(def) = variant.def
                 {
-                    self.occurrences.push(Occurrence {
-                        file,
-                        span: *variant_span,
-                        target: Target::Def(def),
-                    });
+                    self.record(file, *variant_span, Target::Def(def), Role::Construct);
                 }
                 if let Some(payload) = payload {
                     self.expr(*payload, file, module, body);
@@ -2076,7 +2154,7 @@ impl Collector<'_, '_> {
                     self.expr(*item, file, module, body);
                 }
             }
-            hir::ExprKind::Paren(inner) => self.expr(*inner, file, module, body),
+            hir::ExprKind::Paren(inner) => self.expr_as(*inner, file, module, body, role),
             hir::ExprKind::If {
                 cond,
                 then,
@@ -2096,19 +2174,26 @@ impl Collector<'_, '_> {
             hir::ExprKind::Closure(closure) => {
                 for capture in &closure.captures {
                     if let Res::Local(local) = capture.outer {
-                        self.occurrences.push(Occurrence {
-                            file,
-                            span: capture.span,
-                            target: Target::Local(local),
-                        });
+                        let outer = self.captures.get(&local).copied().unwrap_or(local);
+                        self.captures.insert(capture.local, outer);
+                        let capture_role = if capture.mutable {
+                            Role::BorrowMut
+                        } else if capture.shared {
+                            Role::Borrow
+                        } else {
+                            body.and_then(|b| b.local(local))
+                                .map_or(Role::Read, |l| Role::Value(l.ty))
+                        };
+                        self.record(file, capture.span, Target::Local(local), capture_role);
                     }
                 }
                 for param in &closure.params {
-                    self.occurrences.push(Occurrence {
+                    self.record(
                         file,
-                        span: param.name_span,
-                        target: Target::Local(param.local),
-                    });
+                        param.name_span,
+                        Target::Local(param.local),
+                        Role::Definition,
+                    );
                     self.ty(file, module, &param.ty);
                 }
                 self.ty(file, module, &closure.ret);
@@ -2126,11 +2211,7 @@ impl Collector<'_, '_> {
             } => {
                 self.expr(*value, file, module, body);
                 if let (Some(local), Some(span)) = (binding, binding_span) {
-                    self.occurrences.push(Occurrence {
-                        file,
-                        span: *span,
-                        target: Target::Local(*local),
-                    });
+                    self.record(file, *span, Target::Local(*local), Role::Definition);
                 }
                 self.handler(handler, file, module, body);
             }
@@ -2181,11 +2262,12 @@ impl Collector<'_, '_> {
                 && let Some(sig) = self.context.declarations.struct_sig(res.def)
                 && let Some(field_sig) = sig.fields.get(*field_index)
             {
-                self.occurrences.push(Occurrence {
+                self.record(
                     file,
-                    span: field.name_span,
-                    target: Target::Def(field_sig.def),
-                });
+                    field.name_span,
+                    Target::Def(field_sig.def),
+                    Role::Construct,
+                );
             }
             self.expr(field.value, file, module, body);
         }

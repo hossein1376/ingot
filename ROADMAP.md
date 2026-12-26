@@ -22,9 +22,10 @@ for regression tests and measurements.
   `S.Item` for `S: Split`. Extend [parallel iterators, synchronization,
   containers, text, filesystem and networking](docs/std/plan.md#module-notes),
   including IPv6 and UDP.
-- **Developer tools.** Add source types and local variables to debug output.
-  Extend [editor support](LSP.md#status) with references, rename and formatting.
-  Update the [grammar](editors/README.md) for builtin calls and contextual `spawn`.
+- **Developer tools.** Add incremental checking, borrow queries and inlay hints
+  to the [language server](LSP.md#status). Resolve associated types in navigation
+  and support renaming import aliases and modules. Expose closure captures
+  in [native debuggers](docs/impl/pipeline.md#m4-source-debugging).
 - **More targets.** Add Windows x64 (T3) with PE/COFF, the Microsoft ABI and
   I/O completion ports. Define structured kernel lowering for Metal and Vulkan
   (G1) and compare results against the CPU executors.

@@ -147,7 +147,12 @@ impl Server {
         for (method, id, params) in deferred {
             match method.as_str() {
                 "textDocument/codeAction" => self.code_action(id, &params),
+                "textDocument/formatting" => self.formatting(id, &params),
                 "textDocument/definition" => self.definition(id, &params),
+                "textDocument/references" => self.references(id, &params, false),
+                "textDocument/documentHighlight" => self.references(id, &params, true),
+                "textDocument/prepareRename" => self.rename(id, &params, true),
+                "textDocument/rename" => self.rename(id, &params, false),
                 "textDocument/hover" => self.hover(id, &params),
                 "textDocument/documentSymbol" => self.document_symbol(id, &params),
                 "workspace/symbol" => self.workspace_symbol(id, &params),
@@ -183,7 +188,12 @@ impl Server {
                 self.result(id, Json::Null);
             }
             "textDocument/codeAction"
+            | "textDocument/formatting"
             | "textDocument/definition"
+            | "textDocument/references"
+            | "textDocument/documentHighlight"
+            | "textDocument/prepareRename"
+            | "textDocument/rename"
             | "textDocument/hover"
             | "textDocument/documentSymbol"
             | "workspace/symbol"
@@ -233,6 +243,13 @@ impl Server {
             ),
             ("positionEncoding", string(self.encoding.name())),
             ("definitionProvider", Json::Bool(true)),
+            ("referencesProvider", Json::Bool(true)),
+            ("documentHighlightProvider", Json::Bool(true)),
+            (
+                "renameProvider",
+                object(vec![("prepareProvider", Json::Bool(true))]),
+            ),
+            ("documentFormattingProvider", Json::Bool(true)),
             ("hoverProvider", Json::Bool(true)),
             ("documentSymbolProvider", Json::Bool(true)),
             ("workspaceSymbolProvider", Json::Bool(true)),
@@ -603,6 +620,42 @@ impl Server {
         Some((self.uri_for_path(&path), lsp, stored))
     }
 
+    fn formatting(&mut self, id: Json, params: &Json) {
+        let mut edits = Vec::new();
+        if let Some((_, path, text)) = self.document(params) {
+            let lines = self.compiler_request(
+                "fmt",
+                vec![("path".into(), string(&path.to_string_lossy()))],
+            );
+            for line in lines {
+                match line.get("type").and_then(Json::as_str) {
+                    Some("formatted") => {
+                        if let Some(new) = line.get("text").and_then(Json::as_str)
+                            && new != text
+                        {
+                            edits.push(object(vec![
+                                ("range", range_for(&text, 0, text.len(), self.encoding)),
+                                ("newText", string(new)),
+                            ]));
+                        }
+                    }
+                    Some("error") => {
+                        self.error(
+                            id,
+                            -32803,
+                            line.get("message")
+                                .and_then(Json::as_str)
+                                .unwrap_or("Formatting failed"),
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.result(id, Json::Array(edits));
+    }
+
     fn code_action(&mut self, id: Json, params: &Json) {
         let mut actions = Vec::new();
         if let Some(uri) = params
@@ -724,6 +777,191 @@ impl Server {
     fn target_for(&self, path: &Path) -> CheckTarget {
         let files = self.current_files();
         check_target(path, &files)
+    }
+
+    fn references(&mut self, id: Json, params: &Json, highlights: bool) {
+        let mut result = Vec::new();
+        if let Some((_, path, text)) = self.document(params)
+            && let Some((at, _)) = self.query_position(&text, &path, params)
+        {
+            let files = self.current_files();
+            let mut target = check_target(&path, &files);
+            if let Ok(root) = loader::reference_root(&path, &files)
+                && root != path
+            {
+                target.root = root;
+            }
+            let mut texts = BTreeMap::from([(path.clone(), text)]);
+            let include = highlights
+                || params
+                    .get("context")
+                    .and_then(|ctx| ctx.get("includeDeclaration"))
+                    .and_then(Json::as_bool)
+                    .unwrap_or(false);
+            let mut paths = None;
+            for line in self.query_request("refs", vec![("at".into(), string(&at))]) {
+                let Some(role) = line.get("role").and_then(Json::as_str) else {
+                    continue;
+                };
+                if !include && role == "definition" {
+                    continue;
+                }
+                let Some(name) = line
+                    .get("span")
+                    .and_then(|s| s.get("file"))
+                    .and_then(Json::as_str)
+                else {
+                    continue;
+                };
+                // External dependencies may have a package-name prefix
+                // that differs from the actual directory on disk.
+                let file = self
+                    .place(name, &target)
+                    .filter(|p| files.exists(p))
+                    .or_else(|| {
+                        paths
+                            .get_or_insert_with(|| Self::reference_paths(&target.root, &files))
+                            .get(name)
+                            .cloned()
+                    });
+                let Some(file) = file else { continue };
+                if highlights && file != path {
+                    continue;
+                }
+                let Some(range) = self.edit_range(&line, &file, &mut texts) else {
+                    continue;
+                };
+                if highlights {
+                    let kind = match role {
+                        "write" | "borrow_mut" | "definition" => 3,
+                        "type" | "import" => 1,
+                        _ => 2,
+                    };
+                    result.push(object(vec![("range", range), ("kind", number(kind))]));
+                } else {
+                    result.push(object(vec![
+                        ("uri", string(&self.uri_for_path(&file))),
+                        ("range", range),
+                    ]));
+                }
+            }
+        }
+        self.result(id, Json::Array(result));
+    }
+
+    fn reference_paths(root: &Path, files: &files::Files) -> BTreeMap<String, PathBuf> {
+        let options = loader::LoadOptions {
+            overlays: files.overlays().clone(),
+            cache: ingot_driver::cache::default_cache(),
+            ..Default::default()
+        };
+        let Ok(graph) = loader::load_graph(root, options) else {
+            return BTreeMap::new();
+        };
+        graph
+            .packages
+            .into_iter()
+            .flat_map(|p| p.sources.files)
+            .map(|s| (s.path, files::normalize(&s.absolute)))
+            .collect()
+    }
+
+    fn edit_range(
+        &self,
+        line: &Json,
+        path: &Path,
+        texts: &mut BTreeMap<PathBuf, String>,
+    ) -> Option<Json> {
+        let span = line.get("span")?;
+        let (start, end) = offsets(span)?;
+        if !texts.contains_key(path) {
+            texts.insert(path.to_path_buf(), self.text_for_path(path)?);
+        }
+        let text = texts.get(path)?;
+        text.get(start..end)?;
+        Some(range_for(text, start, end, self.encoding))
+    }
+
+    fn rename(&mut self, id: Json, params: &Json, prepare: bool) {
+        let Some((_, path, text)) = self.document(params) else {
+            self.error(id, -32602, "Missing document");
+            return;
+        };
+        let Some((at, _)) = self.query_position(&text, &path, params) else {
+            self.error(id, -32602, "Missing position");
+            return;
+        };
+        let mut args = vec![
+            ("at".into(), string(&at)),
+            ("dry_run".into(), Json::Bool(true)),
+        ];
+        if prepare {
+            args.push(("prepare".into(), Json::Bool(true)));
+        } else if let Some(name) = params.get("newName").and_then(Json::as_str) {
+            args.push(("new".into(), string(name)));
+        } else {
+            self.error(id, -32602, "Missing newName");
+            return;
+        }
+        let target = self.target_for(&path);
+        let mut texts = BTreeMap::from([(path, text)]);
+        let mut changes: BTreeMap<String, Vec<Json>> = BTreeMap::new();
+        for line in self.compiler_request("rename", args) {
+            match line.get("type").and_then(Json::as_str) {
+                Some("diagnostic" | "error") => {
+                    if prepare {
+                        self.result(id, Json::Null);
+                    } else {
+                        self.error(
+                            id,
+                            -32803,
+                            line.get("message")
+                                .and_then(Json::as_str)
+                                .unwrap_or("Cannot rename this symbol"),
+                        );
+                    }
+                    return;
+                }
+                Some("rename_range" | "edit") => {
+                    let Some(file) = line
+                        .get("span")
+                        .and_then(|s| s.get("file"))
+                        .and_then(Json::as_str)
+                        .map(|name| target.root.join(name))
+                    else {
+                        self.error(id, -32803, "Missing rename file");
+                        return;
+                    };
+                    let Some(range) = self.edit_range(&line, &file, &mut texts) else {
+                        self.error(id, -32803, "Cannot locate every rename edit");
+                        return;
+                    };
+                    if prepare {
+                        self.result(id, range);
+                        return;
+                    }
+                    let Some(replacement) = line.get("text").and_then(Json::as_str) else {
+                        self.error(id, -32803, "Incomplete rename edit");
+                        return;
+                    };
+                    changes
+                        .entry(self.uri_for_path(&file))
+                        .or_default()
+                        .push(object(vec![
+                            ("range", range),
+                            ("newText", string(replacement)),
+                        ]));
+                }
+                _ => {}
+            }
+        }
+        let edits = Json::Object(
+            changes
+                .into_iter()
+                .map(|(uri, edits)| (uri, Json::Array(edits)))
+                .collect(),
+        );
+        self.result(id, object(vec![("changes", edits)]));
     }
 
     fn definition(&mut self, id: Json, params: &Json) {

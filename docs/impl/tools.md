@@ -547,9 +547,13 @@ Where the thing named at the position is declared.
 No line, and `ok: true`, if the position names nothing. Several lines if the name is
 ambiguous because of an error.
 
-### `ingot query refs`
+### `ingot query refs FILE:LINE:COL`
 
-Every use of the thing named at the position, across the package and its dependents.
+Lists resolved occurrences in file and byte order. In a workspace the query
+loads all members together, including dependents of the selected package,
+and uses workspace-relative member paths. Outside a workspace it searches
+the package and its loaded dependencies. Local bindings stay within their
+package. Selecting a captured variable follows it back to its outer binding.
 
 ```json
 {"type":"reference","span":{...},"role":"call","in":"t.main.run"}
@@ -566,8 +570,10 @@ Every use of the thing named at the position, across the package and its depende
 | `type` | a use of a type in a type position |
 | `construct`, `match` | of a struct or variant |
 
-The ownership roles are what make this more useful than a text search: "where is this
-value moved" and "who borrows this exclusively" are single queries.
+Roles describe the source use. For example, passing an exclusive reference
+to a function is a reborrow. A projection can read the base while moving
+one field. For a partially checked body, the query reports what it can
+resolve. These roles do not describe how long loans remain live.
 
 ### `ingot query type`
 
@@ -663,16 +669,24 @@ error) gives no lines and `ok: true`.
 
 ### `ingot rename FILE:LINE:COL NEW [--dry-run]`
 
-Renames a local, parameter, field, item or module across the package.
+Renames a local, parameter, generic parameter, field, variant or named item
+within its package. Use `--dry-run` to preview edits. Without this flag the
+CLI writes the checked changes to disk. Spans refer to the original text.
 
 ```json
 {"type":"edit","span":{...},"text":"byte_count"}
 {"type":"summary","command":"rename","ok":true,"protocol":1,"edits":14,"files":3}
 ```
 
-It refuses, with a diagnostic and no edits, if `NEW` is in the wrong identifier class
-(E0104), collides with a name in a scope it would enter (E0308) or would shadow a local
-(E0309). Renaming a public item does not reach into other packages.
+The package must pass checking before and after the rename. The compiler
+checks all proposed edits together and compares the resolved bindings,
+including unedited uses. An invalid identifier class (E0104), duplicate
+definition (E0308) or shadowed binding (E0309) yields a diagnostic and no
+edits. When needed, the compiler expands a shorthand field pattern to
+preserve the other binding. Renaming the original item preserves explicit
+aliases. Select the declaration in its own package to rename a public item.
+Callers in other packages, module names, import aliases and receivers are
+outside the edit set.
 
 ## 6. Server mode
 
@@ -684,7 +698,7 @@ adapters that need unsaved text.
 → {"id":1,"command":"check","args":{"path":"."}}
 ← {"id":1,"type":"diagnostic", ...}
 ← {"id":1,"type":"summary","command":"check","ok":false,"protocol":1,"errors":1,"ms":6}
-→ {"id":2,"command":"query","args":{"kind":"borrows","at":"src/io.ingot:41"}}
+→ {"id":2,"command":"query","args":{"kind":"refs","at":"src/io.ingot:41:3"}}
 ```
 
 * One request per line. Every response line carries the request's `id`, as its first
@@ -702,6 +716,13 @@ adapters that need unsaved text.
   `"exit":2`. Its `id` is `null` when the request has none or cannot be read.
 * The server reads files when a request needs them and compares them with what it has.
   It does not need to be told about saved changes.
+* Editor operations only preview changes. They leave files and overlays intact.
+  * `fmt` with `path` returns `{"type":"formatted","text":T}` for the current
+    buffer, including unchanged text. On a lexical or syntax error it returns
+    only a summary with exit status 1.
+  * `rename` with `at` and `prepare: true` returns a `rename_range` with the
+    selected `span`. With `at` and `new`, it returns the CLI's dry-run edits.
+    The server rejects `dry_run: false`.
 * Extra requests:
 
   | `command` | Effect |
@@ -739,8 +760,8 @@ An LSP server is a translation layer over `ingot serve`.
 | go to definition, hover | `query def`, `query type` |
 | find references, document highlight | `query refs` |
 | document and workspace symbols | `query symbols` |
-| rename | `rename --dry-run`, returned as a workspace edit |
-| formatting | `fmt --stdin` |
+| prepare rename, rename | `rename` with `prepare` or `new` |
+| formatting | `fmt` with the document path |
 | `didOpen`, `didChange`, `didClose` | `overlay` |
 | completion | `query complete` |
 | semantic tokens | the lexer's token classes alone |

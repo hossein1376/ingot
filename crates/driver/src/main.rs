@@ -33,7 +33,9 @@ fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
-const USAGE: &str = "usage: ingot <check|fix|fmt|query|api|cost|asm|audit|explain|layout|targets|deps|build|run|test|bench|serve|conformance> [options] [path]";
+const USAGE: &str = "usage: ingot <check|fix|fmt|query|rename|api|cost|asm|audit|explain|layout|targets|deps|build|run|test|bench|serve|conformance> [options] [path]";
+const RENAME: &str = "ingot rename FILE:LINE:COL NEW [--dry-run] [--json]";
+const REFS: &str = "ingot query refs FILE:LINE:COL [--json]";
 const ASM: &str = "ingot asm FILE --fn NAME";
 const BENCH: &str = "ingot bench [PATH] [--filter TEXT] [--iterations N] [--json]";
 
@@ -42,7 +44,7 @@ fn run(args: &[String]) -> Result<u8, String> {
         return Err(USAGE.into());
     };
     if matches!(command, "help" | "--help" | "-h") {
-        println!("{USAGE}\n  {ASM}\n  {BENCH}");
+        println!("{USAGE}\n  {ASM}\n  {BENCH}\n  {REFS}\n  {RENAME}");
         return Ok(0);
     }
     let json = has_flag(args, "--json");
@@ -179,8 +181,44 @@ fn run(args: &[String]) -> Result<u8, String> {
             print_output(&output, json);
             Ok(output.exit)
         }
+        "rename" => {
+            if args.len() == 2 && args[1] == "--help" {
+                println!(
+                    "{RENAME}\n  Preview with --dry-run or update the checked package in place."
+                );
+                return Ok(0);
+            }
+            let mut values = Vec::new();
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--dry-run" | "--json" => {}
+                    other if other.starts_with('-') => {
+                        return Err(format!("unknown option `{other}` for ingot rename"));
+                    }
+                    other => values.push(other),
+                }
+            }
+            let [at, new] = values.as_slice() else {
+                return Err(format!("usage: {RENAME}"));
+            };
+            let output = query::rename(
+                at,
+                Some(new),
+                &Overlays::default(),
+                has_flag(args, "--dry-run"),
+                Instant::now(),
+            );
+            print_output(&output, json);
+            Ok(output.exit)
+        }
         "query" => {
             let kind = args.get(1).map(String::as_str).unwrap_or("");
+            if kind == "refs" && args.len() == 3 && args[2] == "--help" {
+                println!(
+                    "{REFS}\n  Find resolved uses across the workspace. Lines and byte columns start at 1."
+                );
+                return Ok(0);
+            }
             let started = Instant::now();
             let outcome = if has_flag(args, "--name") {
                 query::failure(kind, "not implemented: `query --name`".to_string(), started)
