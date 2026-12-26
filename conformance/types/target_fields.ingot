@@ -1,0 +1,29 @@
+//! expect: run
+//! section: 7.3, 24
+
+import std.Env;
+
+const portable: bool = @target.cpu == .baseline;
+const has_sse2: bool = @target.has(.sse2);
+
+fn is_baseline() -> bool {
+    let cpu = @target.cpu;
+    return cpu == .baseline;
+}
+
+pub fn main(env: &Env) {
+    @static_assert(is_baseline() == portable, "target CPU in an interpreted call");
+    @assert(is_baseline() == portable);
+    @assert(@target.has(.sse2) == has_sse2);
+    when @target.cpu == .baseline {
+        @assert(@target.os == .linux && @target.arch == .x86_64);
+        @assert(portable && has_sse2 && !@target.has(.avx2));
+    } else when @target.cpu == .znver4 {
+        @assert(@target.arch == .x86_64 && @target.has(.avx512f));
+        @assert(!portable && has_sse2);
+    } else {
+        @assert(@target.os == .macos && @target.arch == .aarch64);
+        @assert(@target.cpu == .m4 && @target.has(.neon));
+        @assert(!portable && !has_sse2 && !@target.has(.avx2));
+    }
+}

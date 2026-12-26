@@ -12,3 +12,4 @@ path = "src/lib.rs"
 [dependencies]
 ingot-diag = { path = "../diag" }
 ingot-syntax = { path = "../syntax" }
+ingot-targets = { path = "../targets" }

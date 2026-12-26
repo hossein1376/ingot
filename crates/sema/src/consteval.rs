@@ -10,6 +10,7 @@ use crate::defs::{DefId, DefKind, Sema};
 use crate::hir::{self, ExprId, ExprKind, Res};
 use crate::lowering::{Cur, Cx};
 use crate::sigs::{FnSig, ItemSig};
+use crate::target::{Field, field, known_variant};
 use crate::ty::{ConstArg, ConstExpr, ConstExprId, ConstValue, IntTy, LayoutQuery, TyKind};
 use ingot_diag::source::Span;
 use ingot_syntax::ast::{BinOp, UnOp};
@@ -296,14 +297,11 @@ impl Cx<'_, '_> {
                 Ok(Some(ValTy::Int(IntTy::I64)))
             }
             ExprKind::Field { base, name, .. } if self.is_target(pkg, *base) => {
-                match name.as_str() {
-                    "simd_bits" | "cache_line" | "page_size" => Ok(Some(ValTy::Int(IntTy::I64))),
-                    "hybrid_cores" | "smt" | "gpu_unified" => Ok(Some(ValTy::Bool)),
+                match field(self.target, name) {
+                    Some(Field::Int(_)) => Ok(Some(ValTy::Int(IntTy::I64))),
+                    Some(Field::Bool(_)) => Ok(Some(ValTy::Bool)),
                     _ => self.not_in_subset(pkg, e),
                 }
-            }
-            ExprKind::Call { callee, .. } if self.is_target_has(pkg, *callee) => {
-                Ok(Some(ValTy::Bool))
             }
             ExprKind::Unary { op: UnOp::Not, .. } => Ok(Some(ValTy::Bool)),
             ExprKind::Unary {
@@ -352,13 +350,6 @@ impl Cx<'_, '_> {
         )
     }
 
-    fn is_target_has(&self, pkg: usize, callee: ExprId) -> bool {
-        matches!(
-            &self.pkgs[pkg].expr(callee).kind,
-            ExprKind::Field { base, name, .. } if name == "has" && self.is_target(pkg, *base)
-        )
-    }
-
     /// The value of a `@target.os`-style enum field and the variant `.name` it is
     /// compared with, if `e` is one of them.
     fn target_enum_field(&self, pkg: usize, e: ExprId) -> Option<(&'static str, &'static str)> {
@@ -366,10 +357,8 @@ impl Cx<'_, '_> {
         match &p.expr(e).kind {
             ExprKind::Paren(inner) => self.target_enum_field(pkg, *inner),
             ExprKind::Field { base, name, .. } if self.is_target(pkg, *base) => {
-                match name.as_str() {
-                    "os" => Some(("os", self.target.os)),
-                    "arch" => Some(("arch", self.target.arch)),
-                    "cpu" => Some(("cpu", self.target.cpu)),
+                match field(self.target, name) {
+                    Some(Field::Enum { field, variant, .. }) => Some((field, variant)),
                     _ => None,
                 }
             }
@@ -558,39 +547,16 @@ impl Cx<'_, '_> {
                 }
             }
             ExprKind::Field { base, name, .. } if self.is_target(pkg, *base) => {
-                let t = self.target;
-                match name.as_str() {
-                    "simd_bits" => Ok(ConstValue::Int {
+                match field(self.target, name) {
+                    Some(Field::Int(value)) => Ok(ConstValue::Int {
                         ty: IntTy::I64,
-                        value: t.simd_bits,
+                        value,
                     }),
-                    "cache_line" => Ok(ConstValue::Int {
-                        ty: IntTy::I64,
-                        value: t.cache_line,
-                    }),
-                    "page_size" => Ok(ConstValue::Int {
-                        ty: IntTy::I64,
-                        value: t.page_size,
-                    }),
-                    "hybrid_cores" => Ok(ConstValue::Bool(t.hybrid_cores)),
-                    "smt" => Ok(ConstValue::Bool(t.smt)),
-                    "gpu_unified" => Ok(ConstValue::Bool(t.gpu_unified)),
+                    Some(Field::Bool(b)) => Ok(ConstValue::Bool(b)),
                     // An unknown field is E1606, reported when the path was resolved.
-                    n if !crate::target::TARGET_FIELDS.contains(&n) => Err(Fail::Reported),
+                    None => Err(Fail::Reported),
                     _ => self.not_in_subset(pkg, e),
                 }
-            }
-            ExprKind::Call { callee, args, .. } if self.is_target_has(pkg, *callee) => {
-                if let [arg] = args.as_slice()
-                    && let Some(name) = self.shorthand_variant(pkg, *arg)
-                {
-                    return match self.target.has(name) {
-                        Some(b) => Ok(ConstValue::Bool(b)),
-                        // E1606 was reported when the path was resolved.
-                        None => Err(Fail::Reported),
-                    };
-                }
-                self.not_in_subset(pkg, e)
             }
             ExprKind::Unary { op, expr, op_span } => match op {
                 UnOp::Not => match self.eval_expr(pkg, file, *expr, Some(ValTy::Bool))? {
@@ -657,12 +623,7 @@ impl Cx<'_, '_> {
                 _ => None,
             };
             if let Some(((field, actual), variant)) = pair {
-                let known: &[&str] = match field {
-                    "os" => &crate::target::OS_VARIANTS,
-                    "arch" => &crate::target::ARCH_VARIANTS,
-                    _ => &crate::target::CPU_VARIANTS,
-                };
-                if !known.contains(&variant.as_str()) {
+                if !known_variant(field, &variant) {
                     return self.mismatch(&format!(
                         "`.{variant}` is not a value of `@target.{field}`, E0314"
                     ));

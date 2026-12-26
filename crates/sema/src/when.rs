@@ -16,7 +16,7 @@
 //! is not unused (E0310).
 
 use crate::defs::Ns;
-use crate::target::{ARCH_VARIANTS, CPU_VARIANTS, OS_VARIANTS, TARGET_FIELDS, Target};
+use crate::target::{Field, Target, field, known_variant};
 use ingot_diag::diagnostic::Diagnostic;
 use ingot_diag::source::{Source, Span};
 use ingot_syntax::ast::*;
@@ -188,29 +188,21 @@ impl Cx<'_> {
     }
 
     fn target_field(&mut self, name: &str, name_span: Span, whole: &Expr) -> Option<Val> {
-        if !TARGET_FIELDS.contains(&name) {
-            self.diags.push(Diagnostic::new(
-                "E1606",
-                format!("`@target` has no field `{name}`"),
-                self.source,
-                name_span,
-            ));
-            return None;
-        }
-        let t = self.target;
-        match name {
-            "os" => Some(Val::Enum("os", t.os)),
-            "arch" => Some(Val::Enum("arch", t.arch)),
-            "cpu" => Some(Val::Enum("cpu", t.cpu)),
-            "simd_bits" => Some(Val::Int(t.simd_bits)),
-            "cache_line" => Some(Val::Int(t.cache_line)),
-            "page_size" => Some(Val::Int(t.page_size)),
-            "hybrid_cores" => Some(Val::Bool(t.hybrid_cores)),
-            "smt" => Some(Val::Bool(t.smt)),
-            "gpu_unified" => Some(Val::Bool(t.gpu_unified)),
-            // `has` is a query, not a value.
-            _ => {
+        match field(self.target, name) {
+            Some(Field::Enum { field, variant, .. }) => Some(Val::Enum(field, variant)),
+            Some(Field::Int(i)) => Some(Val::Int(i)),
+            Some(Field::Bool(b)) => Some(Val::Bool(b)),
+            Some(Field::Has) => {
                 self.not_constant(whole);
+                None
+            }
+            None => {
+                self.diags.push(Diagnostic::new(
+                    "E1606",
+                    format!("`@target` has no field `{name}`"),
+                    self.source,
+                    name_span,
+                ));
                 None
             }
         }
@@ -262,7 +254,7 @@ impl Cx<'_> {
             (BinOp::Eq | BinOp::Ne, Val::Enum(f, a), Val::Enum(g, b)) if f == g => equal(a == b),
             (BinOp::Eq | BinOp::Ne, Val::Enum(f, a), Val::Shorthand(b))
             | (BinOp::Eq | BinOp::Ne, Val::Shorthand(b), Val::Enum(f, a)) => {
-                if variants_of(f).contains(&b.as_str()) {
+                if known_variant(f, &b) {
                     equal(a == b)
                 } else {
                     self.unsupported(&format!(
@@ -620,16 +612,6 @@ fn is_target(e: &Expr) -> bool {
         &e.kind,
         ExprKind::Builtin { name, type_arg: None, args } if name == "target" && args.is_empty()
     )
-}
-
-/// The values of an enum-valued `@target` field (section 24).
-fn variants_of(field: &str) -> &'static [&'static str] {
-    match field {
-        "os" => &OS_VARIANTS,
-        "arch" => &ARCH_VARIANTS,
-        "cpu" => &CPU_VARIANTS,
-        _ => &[],
-    }
 }
 
 /// The names that `items` would declare at module level.

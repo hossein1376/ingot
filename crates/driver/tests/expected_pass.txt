@@ -765,6 +765,7 @@ syntax/pub_on_impl.ingot
 syntax/scope_spawn_names.ingot
 syntax/struct_literal.fixed.ingot
 syntax/struct_literal.ingot
+syntax/target_feature_arguments.ingot
 syntax/unknown_target_feature.ingot
 syntax/unknown_target_field.ingot
 syntax/when_not_constant.ingot
@@ -852,6 +853,7 @@ types/static_assert_not_constant.ingot
 types/static_pointers.ingot
 types/struct_pattern_rest.ingot
 types/structural_eq_bounds.ingot
+types/target_fields.ingot
 types/unused_result.fixed.ingot
 types/unused_result.ingot
 types/value_in_void_return.ingot

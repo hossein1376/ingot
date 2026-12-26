@@ -30,7 +30,7 @@ where the observed result differs from the specification.
 
 | Concern | Implementation | Focused tests |
 |---|---|---|
-| Packages, targets, manifests and source overlays | [Loader](crates/driver/src/loader.rs), [manifests](crates/driver/src/manifest.rs), [profiles](crates/sema/src/target.rs) | [Packages](crates/driver/tests/packages.rs), [overlays](crates/driver/tests/overlays.rs) |
+| Packages, targets, manifests and source overlays | [Loader](crates/driver/src/loader.rs), [manifests](crates/driver/src/manifest.rs), [profiles](crates/targets/src/lib.rs), [target expressions](crates/sema/src/target.rs) | [Packages](crates/driver/tests/packages.rs), [overlays](crates/driver/tests/overlays.rs) |
 | Syntax, spans and diagnostics | [Syntax](crates/syntax/src/), [diagnostics](crates/diag/src/), [fixes](crates/driver/src/fix.rs) | [Conformance](conformance/README.md#markers), [formatter](crates/driver/tests/fmt.rs) |
 | Resolution, signatures, type properties and body checking | [Semantic analysis](crates/sema/src/), [typed bodies](crates/sema/src/typed.rs) | [Declaration checks](crates/sema/src/tests6.rs), [body checks](crates/sema/src/tests7.rs) |
 | Control flow, checks and constants | [Lowering](crates/cfg/src/lower.rs), [interpreter](crates/cfg/src/eval.rs), [check removal](crates/cfg/src/removal.rs) | [CFG snapshots](crates/driver/tests/cfg_golden.rs), [constants](crates/driver/tests/consteval_entries.rs), [costs](conformance/cost/) |
@@ -107,6 +107,37 @@ The [verification guide](docs/impl/verification-plan.md) explains when to
 extend the [Rocq proofs](proofs/core/README.md). They cover specific contracts
 and exported graphs. A new safety assumption or check removal needs its own
 argument and regression case.
+
+## Target profiles
+
+The [target catalog](crates/targets/src/lib.rs) pairs a platform's layout,
+ABI, object format, linker, debug format and LLVM triple with CPU features
+and instruction selection. The [front end](crates/sema/src/target.rs) uses
+the selected profile for `when`, constants and expressions. The [native
+backend](crates/codegen/src/llvm.rs) checks whether it can implement that
+profile on this host. Keep `ingot targets` and the lowering and linking
+entry points in agreement.
+
+### Local Linux tests
+
+On Apple silicon with [Apple container](https://github.com/apple/container)
+and Rosetta installed, run the following from the repository root.
+
+```sh
+container system start
+scripts/test_linux.sh
+```
+
+The script copies the current compiler sources, standard library and
+conformance inputs into a disposable `linux/amd64` container. The initial
+image download needs network access. The tests run offline and use the
+container's own build directory. Run `container system stop` when finished
+if you started the service for this test.
+
+This exercises the Rust compiler under Linux, including host selection,
+target queries, package checking and refusal of unsupported builds. Running
+Ingot executables on Linux requires the Linux backend and runtime. Use
+matching hardware for instruction coverage and benchmarks.
 
 ## The back end
 

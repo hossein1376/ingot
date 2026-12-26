@@ -401,7 +401,7 @@ fn reports_print_check_diagnostics_first() {
 }
 
 #[test]
-fn targets_has_three_lines_and_one_host() {
+fn targets_reports_the_same_host_that_check_selects() {
     let output = ingot(&["targets", "--json"], &workspace());
     assert!(output.status.success());
     let lines = json_lines(&output);
@@ -409,12 +409,33 @@ fn targets_has_three_lines_and_one_host() {
         .iter()
         .filter(|line| kind_of(line) == "target")
         .collect();
-    assert_eq!(targets.len(), 3);
-    let hosts = targets
+    assert_eq!(
+        targets
+            .iter()
+            .map(|line| string(line, "name"))
+            .collect::<Vec<_>>(),
+        ingot_sema::target::TARGETS
+    );
+    let hosts: Vec<_> = targets
         .iter()
         .filter(|line| line.get("host").and_then(|value| value.as_bool()) == Some(true))
-        .count();
-    assert_eq!(hosts, 1);
+        .map(|line| string(line, "name"))
+        .collect();
+    let expected = match (std::env::consts::ARCH, std::env::consts::OS) {
+        ("x86_64", "linux") => Some("x86_64-linux-baseline"),
+        ("x86_64", "windows") => Some("x86_64-windows-znver4"),
+        ("aarch64", "macos") => Some("aarch64-macos-m4"),
+        _ => None,
+    };
+    assert_eq!(hosts, expected.into_iter().collect::<Vec<_>>());
+    let check = ingot(&["check", "--json"], &fixture("layout_app"));
+    assert!(check.status.success(), "{check:?}");
+    let checked = json_lines(&check);
+    let target = expected.unwrap_or("aarch64-macos-m4");
+    assert_eq!(
+        checked.last().unwrap().get("targets").unwrap().to_text(),
+        format!("[\"{target}\"]")
+    );
     for target in &targets {
         let name = string(target, "name");
         let build = target
@@ -436,6 +457,12 @@ fn targets_has_three_lines_and_one_host() {
         if name != "aarch64-macos-m4" {
             assert!(!build);
             assert!(missing.contains(&"code generation for this target".to_string()));
+        } else if expected != Some(name.as_str()) {
+            assert_eq!(missing, ["the macOS arm64 host toolchain"]);
+        }
+        assert_eq!(build, missing.is_empty());
+        if expected != Some(name.as_str()) {
+            assert!(!build, "unexpected native support for {name}");
         }
     }
     assert_eq!(kind_of(&lines[lines.len() - 1]), "summary");

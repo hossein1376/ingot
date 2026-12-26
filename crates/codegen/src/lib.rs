@@ -144,11 +144,13 @@ fn lower(
     task_stack: Option<u64>,
     report: bool,
 ) -> Result<Codegen<'_>, BuildError> {
-    if program.target != "aarch64-macos-m4" {
-        return Err(BuildError::NotImplemented(format!(
-            "building for {} (T-steps)",
-            program.target
-        )));
+    let target = llvm::NativeTarget::resolve(program.target).ok_or_else(|| {
+        BuildError::NotImplemented(format!("building for {} (T-steps)", program.target))
+    })?;
+    if program.decls.target.name != program.target {
+        return Err(BuildError::Internal(
+            "lowering a program checked for a different target".into(),
+        ));
     }
     if program
         .sema
@@ -161,14 +163,20 @@ fn lower(
             "the checked package is unknown".to_string(),
         ));
     }
-    let mut cg = Codegen::new(program, task_stack.unwrap_or(1 << 20));
+    let mut cg = Codegen::new(program, target, task_stack.unwrap_or(1 << 20));
     cg.run(report)?;
     Ok(cg)
 }
 
 /// Emit, write the IR next to the artifact, and link it with the pinned `clang`.
 pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, BuildError> {
+    if program.target != options.target {
+        return Err(BuildError::Internal(
+            "link target differs from the checked program".into(),
+        ));
+    }
     let cg = lower(program, options.task_stack, false)?;
+    let target = cg.target;
     // Only stack-switch assembly depends on reachability. Manifest libraries
     // and frameworks apply even when no scheduler code is linked.
     let asm = if cg.externs.contains_key("ingot_switch") {
@@ -185,7 +193,7 @@ pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, B
         ir.as_bytes(),
         &options.output,
         options.fast,
-        &options.target,
+        target,
         llvm::LinkInputs {
             objects: asm,
             libs: &options.libs,
@@ -314,7 +322,7 @@ fn find_module_item(sema: &Sema, module: &str, name: &str) -> Option<DefId> {
 
 struct Codegen<'p> {
     program: Program<'p>,
-    target: String,
+    target: llvm::NativeTarget,
     /// The substitution of the body being emitted (concrete `Self` for a method).
     subst: Subst,
     bodies: BTreeMap<String, Body>,
@@ -365,7 +373,7 @@ struct Codegen<'p> {
 }
 
 impl<'p> Codegen<'p> {
-    fn new(program: Program<'p>, task_stack: u64) -> Codegen<'p> {
+    fn new(program: Program<'p>, target: llvm::NativeTarget, task_stack: u64) -> Codegen<'p> {
         // LLVM can turn an equality-only memcmp into bcmp. Keep the ordinary
         // element loop if the program claims either C symbol. Builtins are
         // emitted before calls, so the extern declaration map is not yet full.
@@ -379,7 +387,7 @@ impl<'p> Codegen<'p> {
         });
         Codegen {
             task_stack,
-            target: program.target.to_string(),
+            target,
             subst: Subst::new(),
             program,
             bodies: BTreeMap::new(),
@@ -1007,7 +1015,7 @@ impl<'p> Codegen<'p> {
         let mut out = String::new();
         out.push_str("; Ingot back end\n");
         out.push_str("target triple = \"");
-        out.push_str(target_triple(&self.target)?);
+        out.push_str(self.target.profile().platform.triple);
         out.push_str("\"\n\n");
         for (_, text) in order_type_defs(self.type_defs) {
             out.push_str(&text);
@@ -1100,17 +1108,6 @@ fn order_type_defs(defs: Vec<(usize, String)>) -> Vec<(usize, String)> {
         visit(*id, &by_id, &deps, &mut seen, &mut out);
     }
     out
-}
-
-fn target_triple(target: &str) -> Result<&'static str, BuildError> {
-    match target {
-        "aarch64-macos-m4" => Ok("arm64-apple-macosx14.0.0"),
-        "x86_64-linux-znver4" => Ok("x86_64-unknown-linux-gnu"),
-        "x86_64-windows-znver4" => Ok("x86_64-pc-windows-msvc"),
-        other => Err(BuildError::Internal(format!(
-            "no target triple for {other}"
-        ))),
-    }
 }
 
 // ------------------------------------------------------------------- types

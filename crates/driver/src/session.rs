@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 // Fits an all-target check and the current package. A project with many open
 // packages may miss more often, but editing cannot retain unbounded revisions.
-const CAPACITY: usize = 4;
+const CAPACITY: usize = ingot_sema::target::TARGETS.len() + 1;
 
 struct Entry {
     path: PathBuf,
@@ -250,7 +250,11 @@ mod tests {
         let all = |session: &mut Session| commands::check_in(session, &dir, None, true, &overlays);
         assert_eq!(all(&mut session).exit, 0);
         assert_eq!(all(&mut session).exit, 0);
-        assert_eq!((cache(&session).hits, cache(&session).misses), (3, 3));
+        let count = ingot_sema::target::TARGETS.len();
+        assert_eq!(
+            (cache(&session).hits, cache(&session).misses),
+            (count, count)
+        );
         for name in ["main.ingot", "other.ingot"] {
             assert_eq!(
                 commands::check_in(&mut session, &dir.join(name), None, false, &overlays).exit,
@@ -259,7 +263,7 @@ mod tests {
         }
         let c = cache(&session);
         assert_eq!(c.entries.len(), CAPACITY);
-        assert_eq!(c.misses, 5);
+        assert_eq!(c.misses, count + 2);
         assert!(
             c.entries
                 .iter()

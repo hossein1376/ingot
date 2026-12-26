@@ -9,11 +9,22 @@
 use crate::defs::*;
 use crate::hir::{self, ExprId, LocalId, PatId, Res, StmtId};
 use crate::resolve::{DeclaredPackage, ItemLookup, Lookup, Resolver, unique_near};
-use crate::target::TARGET_FIELDS;
+
 use ingot_diag::diagnostic::Edit;
 use ingot_diag::source::Span;
 use ingot_syntax::ast;
 use std::collections::{BTreeMap, BTreeSet};
+
+fn unparen(mut e: &ast::Expr) -> &ast::Expr {
+    while let ast::ExprKind::Paren(inner) = &e.kind {
+        e = inner;
+    }
+    e
+}
+
+fn is_target(e: &ast::Expr) -> bool {
+    matches!(&unparen(e).kind, ast::ExprKind::Builtin { name, type_arg: None, args } if name == "target" && args.is_empty())
+}
 
 struct LocalScope {
     names: BTreeMap<String, LocalId>,
@@ -82,37 +93,60 @@ impl<'r, 'a> Lowerer<'r, 'a> {
         self.r.diag(code, message, file, span)
     }
 
-    /// `@target.has(.name)` outside a `when`: a name in neither CPU's feature list is
-    /// E1606 on the name (section 24.3), as it is inside one.
-    fn target_feature_query(&mut self, callee: &ast::Expr, args: &[ast::Expr]) {
+    /// `@target.has(.name)` is a compile-time query, not a method.
+    /// Resolve it once for both constant evaluation and ordinary expressions.
+    fn target_feature_query(
+        &mut self,
+        callee: &ast::Expr,
+        args: &[ast::Expr],
+        args_span: Span,
+    ) -> Option<hir::ExprKind> {
         use ast::ExprKind as K;
-        let K::Field { base, name, .. } = &callee.kind else {
-            return;
+        let K::Field { base, name, .. } = &unparen(callee).kind else {
+            return None;
         };
-        let on_target = matches!(&base.kind, K::Builtin { name: b, type_arg: None, args } if b == "target" && args.is_empty());
-        if name != "has" || !on_target {
-            return;
+        if name != "has" || !is_target(base) {
+            return None;
         }
-        if let [
-            ast::Expr {
-                kind:
-                    K::EnumLit {
-                        path: None,
-                        variant,
-                        variant_span,
-                        payload: None,
-                    },
-                ..
+        match args {
+            [arg] => match &unparen(arg).kind {
+                K::EnumLit {
+                    path: None,
+                    variant,
+                    variant_span,
+                    payload: None,
+                } => {
+                    if let Some(has) = self.r.target.has(variant) {
+                        return Some(hir::ExprKind::Bool(has));
+                    }
+                    self.diag(
+                        "E1606",
+                        format!("`@target.has` has no feature `{variant}`"),
+                        *variant_span,
+                    );
+                }
+                _ => {
+                    self.diag(
+                        "E0401",
+                        "`@target.has` requires a feature of the form `.name`",
+                        arg.span,
+                    );
+                }
             },
-        ] = args
-            && self.r.target.has(variant).is_none()
-        {
-            self.diag(
-                "E1606",
-                format!("`@target.has` has no feature `{variant}`"),
-                *variant_span,
-            );
+            _ => {
+                self.diag(
+                    "E0410",
+                    format!(
+                        "`@target.has` takes one argument, but {} were given",
+                        args.len()
+                    ),
+                    args_span,
+                );
+            }
         }
+        // Resolve any names in malformed arguments for independent errors.
+        self.lower_exprs(args);
+        Some(hir::ExprKind::Poison)
     }
 
     fn def_at(&self, span_start: usize) -> DefId {
@@ -1695,7 +1729,9 @@ impl<'r, 'a> Lowerer<'r, 'a> {
                 args,
                 args_span,
             } => {
-                self.target_feature_query(callee, args);
+                if let Some(kind) = self.target_feature_query(callee, args, *args_span) {
+                    return self.alloc_expr(kind, span);
+                }
                 hir::ExprKind::Call {
                     callee: self.lower_expr(callee),
                     args: self.lower_exprs(args),
@@ -1730,14 +1766,25 @@ impl<'r, 'a> Lowerer<'r, 'a> {
                 if let Some(id) = self.module_member(base, name, *name_span, span) {
                     return id;
                 }
-                if matches!(&base.kind, K::Builtin { name: b, type_arg: None, args } if b == "target" && args.is_empty())
-                    && !TARGET_FIELDS.contains(&name.as_str())
-                {
-                    self.diag(
-                        "E1606",
-                        format!("`@target` has no field `{name}`"),
-                        *name_span,
-                    );
+                if is_target(base) {
+                    match crate::target::field(self.r.target, name) {
+                        Some(crate::target::Field::Has) => {
+                            // A valid query is folded in the call arm above.
+                            self.diag(
+                                "E0410",
+                                "`@target.has` takes a feature argument",
+                                *name_span,
+                            );
+                        }
+                        None => {
+                            self.diag(
+                                "E1606",
+                                format!("`@target` has no field `{name}`"),
+                                *name_span,
+                            );
+                        }
+                        _ => {}
+                    }
                 }
                 hir::ExprKind::Field {
                     base: self.lower_expr(base),

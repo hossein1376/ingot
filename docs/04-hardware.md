@@ -12,15 +12,12 @@ the same safe-language semantics and specify their layout, feature guarantees, n
 vector width and system interface. Portable code uses the standard library and target
 queries where specialization is needed.
 
-The initial compiler profiles are listed below. Broader profiles and additional
-architecture/OS combinations are planned; their names and minimum feature sets will
-be defined as they are introduced.
-
-| Initial target | Reference configuration | Original implementation order |
+| Target | Reference configuration | `@target.cpu` |
 |---|---|---|
-| `aarch64-macos-m4` | Apple M4 Pro, macOS | first |
-| `x86_64-linux-znver4` | AMD Ryzen 7 7800X3D, Linux | second |
-| `x86_64-windows-znver4` | the same machine, Windows | third |
+| `aarch64-macos-m4` | Apple M4 Pro, macOS | `.m4` |
+| `x86_64-linux-baseline` | Portable x86-64 with SSE2, Linux | `.baseline` |
+| `x86_64-linux-znver4` | AMD Ryzen 7 7800X3D, Linux | `.znver4` |
+| `x86_64-windows-znver4` | AMD Ryzen 7 7800X3D, Windows | `.znver4` |
 
 ### 24.1 Initial CPU reference profiles
 
@@ -34,8 +31,12 @@ be defined as they are introduced.
 | Memory | unified, shared with the GPU | DDR5, 96 MB L3 cache |
 | GPU | integrated, shares system memory | RTX 4070 with 12 GB of its own memory |
 
-The initial Linux and Windows x86-64 profiles share the same CPU feature guarantees
-and instruction selection. Future profiles declare their own guarantees.
+The two Zen 4 profiles have the same CPU guarantees. All x86-64 profiles
+guarantee SSE2. The Linux baseline exposes only `.sse2` among the named
+features. It uses `simd_bits = 128`, `cache_line = 64` and `page_size = 4096`.
+Its `hybrid_cores`, `smt` and `gpu_unified` flags are false. These values
+describe the assumptions available to compiled code. The machine running
+the compiler can have different capabilities.
 
 ### 24.2 Initial operating-system configurations
 
@@ -71,15 +72,19 @@ object format.
 * `@target` is a compile-time record: `.os`, `.arch`, `.cpu`, `.simd_bits`,
   `.cache_line`, `.page_size`, `.hybrid_cores`, `.smt`, `.gpu_unified`, and
   `.has(.sme)` style feature queries. The initial `.arch` values are `.aarch64` and
-  `.x86_64`. The initial `.cpu` values are `.m4` and `.znver4`. New profiles may extend these sets. The initial feature query
-  names are: `.neon`, `.sme`, `.sme2`, `.lse`, `.crc32`, `.aes`,
-  `.sha2`, `.sha3`, `.fp16`, `.dotprod` on the M4; `.avx512f`, `.avx512cd`, `.avx512bw`,
+  `.x86_64`. The `.cpu` values are `.m4`, `.znver4` and `.baseline`.
+  The M4 features are `.neon`, `.sme`, `.sme2`, `.lse`, `.crc32`, `.aes`,
+  `.sha2`, `.sha3`, `.fp16` and `.dotprod`. The x86-64 features include
+  `.sse2` on all profiles, plus `.avx512f`, `.avx512cd`, `.avx512bw`,
   `.avx512dq`, `.avx512vl`, `.avx512ifma`, `.avx512vbmi`, `.avx512vbmi2`,
   `.avx512vnni`, `.avx512bitalg`, `.avx512vpopcntdq`, `.avx512bf16`, `.avx2`, `.fma3`,
   `.bmi1`, `.bmi2`, `.popcnt`, `.lzcnt`, `.movbe`, `.adx`, `.aesni`, `.vaes`, `.gfni`,
-  `.sha` on the 7800X3D. A recognized feature outside the selected profile's
-  guarantees is `false`. An unrecognized name is error E1606. Use it with `when`
-  (section 7.3). Core counts can vary between machines using the same profile, so
+  `.sha` on Zen 4. A recognized feature outside the selected profile's
+  guarantees is `false`. An unrecognized name is error E1606.
+  Fields and feature queries use the same profile in `when` (section 7.3),
+  constant evaluation and ordinary expressions. In an expression,
+  `@target.has` requires one argument (E0410) of the form `.feature` (E0401).
+  Core counts can vary between machines using the same profile, so
   the runtime reads them at start-up (`task.workers()`).
 * Code that differs per operating system sits under `when @target.os == ...`. Because
   only the taken branch of a `when` is compiled, `ingot check --all-targets` checks a
@@ -141,7 +146,7 @@ profiles lower them as follows:
 A vector wider than the native width is lowered using multiple registers or equivalent
 instructions, preserving its defined lane semantics. `std.simd` provides `simd.F32`,
 `simd.U8` and so on as aliases for the widest native vector of each lane type, and `@lanes(V)` is the lane count of a vector type, so a
-loop can be written once and run at 4 lanes on the M4 and 16 on the 7800X3D.
+loop over `simd.F32` can use 4 lanes on the M4 and Linux baseline and 16 on Zen 4.
 
 Vectors are `Copy` values. They are passed and returned in registers.
 

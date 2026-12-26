@@ -73,6 +73,7 @@ impl Declarations {
         stack: &mut Vec<TypeId>,
     ) -> Result<Layout, LayoutError> {
         let kind = self.types.kind(ty).clone();
+        let layout = self.target.platform.layout;
         match kind {
             TyKind::Int(i) => {
                 let n = u64::from(i.bits() / 8);
@@ -86,8 +87,13 @@ impl Declarations {
             // Section 3 gives size 0; an alignment of 1 is the only one a size-0 type
             // can have.
             TyKind::Void | TyKind::Never => Ok(Layout::scalar(0, 1)),
-            TyKind::Ref(..) | TyKind::RawPtr(..) | TyKind::FnPtr(_) => Ok(Layout::scalar(8, 8)),
-            TyKind::Slice(..) | TyKind::Dyn(..) | TyKind::DynFn(..) => Ok(Layout::scalar(16, 8)),
+            TyKind::Ref(..) | TyKind::RawPtr(..) | TyKind::FnPtr(_) => {
+                Ok(Layout::scalar(layout.pointer_bytes, layout.pointer_align))
+            }
+            TyKind::Slice(..) | TyKind::Dyn(..) | TyKind::DynFn(..) => Ok(Layout::scalar(
+                2 * layout.pointer_bytes,
+                layout.pointer_align,
+            )),
             // A vector is as large as its width and aligned to its size; a mask is one
             // byte per lane, aligned to its size (sections 3 and 25).
             TyKind::Vector(lane, lanes) => {

@@ -202,7 +202,7 @@ fn single_check_output(analysis: &Analysis, started: Instant) -> Output {
     }
 }
 
-/// The root's `targets` list (`--all-targets`): its manifest's, or all three.
+/// The root's `targets` list (`--all-targets`): its manifest's, or all recognized targets.
 fn root_targets(path: &Path, overlays: &Overlays) -> std::io::Result<Vec<String>> {
     let mut load = crate::loader::LoadOptions {
         overlays: overlays.clone(),
@@ -247,7 +247,7 @@ fn check_summary(analysis: &Analysis, ok: bool, started: Instant) -> String {
     )
 }
 
-/// E1702 for a `--target` that is not one of the three. The name has no file, so the
+/// E1702 for a `--target` that is not in the catalogue. The name has no file, so the
 /// diagnostic points into the command line.
 fn unknown_target(name: &str, started: Instant) -> Output {
     let text = format!("--target {name}");

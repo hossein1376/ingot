@@ -593,6 +593,48 @@ fn build_at_a_workspace_root_that_is_not_a_package_is_a_named_failure() {
 }
 
 #[test]
+fn linux_target_selection_controls_manifest_coverage_and_layout() {
+    let dir = scratch("linux-profiles");
+    package(
+        &dir,
+        "app",
+        "targets = [\"x86_64-linux-baseline\", \"x86_64-linux-znver4\"]\n[link.x86_64-linux-baseline]\nlibs = [\"m\"]\n",
+        r#"import std.simd;
+pub struct Row { pub lanes: simd.F32 }
+when @target.has(.avx2) {
+    pub fn wide() {}
+} else {
+    pub fn portable() {}
+}
+"#,
+    );
+    let output = ingot(&["check", "--json", "--all-targets"], &dir, None);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        json_lines(&output)[0].get("targets").unwrap().to_text(),
+        r#"["x86_64-linux-baseline","x86_64-linux-znver4"]"#
+    );
+    for (name, bytes, present, absent) in [
+        ("x86_64-linux-baseline", 16, "app.portable", "app.wide"),
+        ("x86_64-linux-znver4", 64, "app.wide", "app.portable"),
+    ] {
+        let layout = ingot(
+            &["layout", "app.Row", "--json", "--target", name],
+            &dir,
+            None,
+        );
+        assert!(layout.status.success(), "{layout:?}");
+        let lines = json_lines(&layout);
+        assert_eq!(lines[0].get("size").unwrap().as_i64(), Some(bytes));
+        let api = ingot(&["api", "--json", "--target", name], &dir, None);
+        assert!(api.status.success(), "{api:?}");
+        assert!(stdout(&api).contains(present), "{api:?}");
+        assert!(!stdout(&api).contains(absent), "{api:?}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn all_targets_merges_identical_diagnostics() {
     let dir = scratch("all-targets");
     package(&dir, "app", "", "fn f() -> i64 { return true; }\n");
@@ -605,12 +647,13 @@ fn all_targets_merges_identical_diagnostics() {
     let Some(ingot_diag::json::Json::Array(targets)) = diagnostic.get("targets") else {
         panic!("targets is an array");
     };
-    assert_eq!(targets.len(), 3);
+    assert_eq!(targets.len(), ingot_sema::target::TARGETS.len());
+    let diagnostic_targets = targets;
     let summary = &lines[1];
     let Some(ingot_diag::json::Json::Array(targets)) = summary.get("targets") else {
         panic!("summary targets is an array");
     };
-    assert_eq!(targets.len(), 3);
+    assert_eq!(targets, diagnostic_targets);
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -40,4 +40,4 @@ pub copy enum TargetOs { macos, linux, windows }
 
 pub copy enum TargetArch { aarch64, x86_64 }
 
-pub copy enum TargetCpu { m4, znver4 }
+pub copy enum TargetCpu { m4, znver4, baseline }

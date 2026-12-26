@@ -5,11 +5,12 @@
 Work through these in order. Use [existing applications](README.md#examples)
 for regression tests and measurements.
 
-1. **Linux native builds (T2).** Isolate target layout, ABI, object format,
-   linking and debug output. Define a portable x86-64 baseline alongside
-   `x86_64-linux-znver4`. Bring up ELF and the System V AMD64 ABI, then
-   process startup, memory, stack switching, threads and I/O. Run C interop,
-   conformance and reproducibility tests on Linux in both build modes.
+1. **Linux native builds (T2).** Emit ELF objects for the baseline and
+   Zen 4 profiles and implement the System V AMD64 ABI (T2b). Bring up
+   linking, startup, memory, stack switching, threads and I/O (T2c).
+   Extend [local Linux tests](COMPILER.md#local-linux-tests) to C interop,
+   conformance and reproducibility in both build modes (T2d). Validate
+   specialized instructions and performance on matching hardware.
 2. **Multi-worker scheduling.** Give parking tasks a cross-worker wakeup
    protocol (R4f) before adding work stealing (R4g). Test simultaneous wakeup,
    cancellation, join and shutdown. Extend the [scheduler proofs](proofs/core/scheduler.md)

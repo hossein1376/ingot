@@ -98,8 +98,13 @@ printf 'pear\nkiwi\n' | target/number
 | Target profile | Available commands |
 |---|---|
 | `aarch64-macos-m4` | Check, build, run, test, benchmark and inspect assembly |
+| `x86_64-linux-baseline` | Check only, 128-bit SIMD (SSE2) |
 | `x86_64-linux-znver4` | Check only |
 | `x86_64-windows-znver4` | Check only |
+
+On x86-64 Linux, `ingot check` defaults to the baseline profile. Select
+`--target x86_64-linux-znver4` to check code that requires Zen 4 features.
+On Apple silicon, you can [test the Linux compiler locally](COMPILER.md#local-linux-tests).
 
 See the [target model](docs/04-hardware.md#24-targets) for CPU features and
 layout guarantees. The [specification](docs/README.md) also describes

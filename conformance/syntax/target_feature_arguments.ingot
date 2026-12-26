@@ -1,0 +1,22 @@
+//! expect: reject
+//! section: 24.3
+
+fn missing() -> bool {
+    return @target.has(); //~ E0410
+}
+
+fn bare() -> bool {
+    return @target.has; //~ E0410
+}
+
+fn extra() -> bool {
+    return @target.has(.sse2, .avx2); //~ E0410
+}
+
+fn invalid() -> bool {
+    return @target.has(1); //~ E0401
+}
+
+fn unknown() -> bool {
+    return @target.has(.avx1024); //~ E1606
+}

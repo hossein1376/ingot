@@ -131,7 +131,7 @@ describes how to select an instance and how inlining affects the result.
 # ingot.toml
 name = "linecount"
 ingot = "0.4"                    # the oldest compiler that builds it
-targets = ["aarch64-macos-m4", "x86_64-linux-znver4", "x86_64-windows-znver4"]
+targets = ["aarch64-macos-m4", "x86_64-linux-baseline", "x86_64-linux-znver4", "x86_64-windows-znver4"]
 
 [deps]
 csv = { path = "../csv" }
@@ -145,6 +145,9 @@ task_stack = "1MiB"
 
 [link.aarch64-macos-m4]
 frameworks = ["Metal"]
+
+[link.x86_64-linux-baseline]
+libs = ["vulkan"]
 
 [link.x86_64-linux-znver4]
 libs = ["vulkan"]
@@ -169,10 +172,11 @@ libs = ["vulkan-1"]
   multiple of 16 KiB below 2^62 bytes. Invalid settings give E1701.
   The runtime reserves one extra guard page. See [task stacks](std/sched.md#task-stacks).
 * A build is deterministic: the same sources, compiler and target give the same bytes.
-* `--target NAME` selects one of the listed targets and defaults to the host. `ingot
-  check --all-targets` type-checks every listed target, which needs nothing from the
-  other systems. Building for another target is possible from any host once that
-  target's system libraries are available to the linker.
+* `--target NAME` selects one of the listed targets and defaults to the host.
+  On x86-64 Linux the default is `x86_64-linux-baseline`. Select Zen 4 explicitly.
+  `ingot check --all-targets` type-checks every listed target without requiring
+  libraries from the other systems. `ingot targets` reports native build support
+  and missing prerequisites for each profile.
 * There is one language and two pipelines. `ingot build` optimizes. `ingot build --fast`
   compiles quickly with little optimization, for the edit-and-test loop. `ingot test`
   uses the `--fast` pipeline unless given `--opt`. Both have identical semantics, traps

@@ -7,9 +7,7 @@
 use crate::source::{Source, Span};
 use std::fmt::Write as _;
 
-/// The target `ingot check` uses when `--target` is not given (the first of spec
-/// section 24).
-pub const DEFAULT_TARGET: &str = "aarch64-macos-m4";
+pub use ingot_targets::DEFAULT_TARGET;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edit {

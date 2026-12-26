@@ -35,7 +35,7 @@ pub const UNCHECKED: &str = ingot_sema::UNCHECKED_BODIES;
 
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// One of the three targets of spec section 24.
+    /// One of the recognized targets of spec section 24.
     pub target: String,
     pub load: LoadOptions,
     /// The roots phase 11a uses (pipeline §6a).

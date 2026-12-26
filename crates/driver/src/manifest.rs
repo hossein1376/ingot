@@ -4,7 +4,7 @@
 //! The subset is: comments, `key = value`, `[table]` and `[a.b]` headers, and the values
 //! string, integer, boolean, array and inline table. Anything else is not valid TOML
 //! for this purpose. Both a syntax error and an unknown or ill-typed key are E1701; a
-//! target name that is not one of the three is E1702.
+//! target name that is not in the catalogue is E1702.
 
 use ingot_diag::diagnostic::Diagnostic;
 use ingot_diag::source::{Source, Span};
@@ -90,7 +90,7 @@ pub struct IngotVersion {
 pub struct Manifest {
     /// `None` when the manifest has no `name`: allowed only with `[workspace]`.
     pub name: Option<String>,
-    /// True when a `targets` key was written. Absent means all three.
+    /// True when a `targets` key was written. Absent means all recognized targets.
     pub targets_written: bool,
     /// The `targets` key, for E1709 on the root package.
     pub targets_span: Option<Span>,
@@ -122,7 +122,7 @@ fn task_stack_bytes(text: &str) -> Option<u64> {
 }
 
 impl Manifest {
-    /// The targets this package lists. A manifest without the key lists all three.
+    /// The targets this package lists. A manifest without the key lists all recognized targets.
     pub fn target_list(&self) -> Vec<&str> {
         if self.targets_written {
             self.targets.iter().map(String::as_str).collect()
@@ -1083,7 +1083,7 @@ mod tests {
         assert_eq!(codes, vec![]);
         assert_eq!(m.name.as_deref(), Some("app"));
         assert!(!m.targets_written);
-        assert_eq!(m.target_list().len(), 3);
+        assert_eq!(m.target_list(), TARGETS);
     }
 
     #[test]

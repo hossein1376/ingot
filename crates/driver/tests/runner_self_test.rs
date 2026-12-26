@@ -240,7 +240,11 @@ fn other_target_is_skipped_and_this_target_runs() {
     assert_eq!(report.passed, 0);
     assert_eq!(report.skipped, 1);
 
-    replace(&case, "some-other-target", "aarch64-macos-m4");
+    replace(
+        &case,
+        "some-other-target",
+        ingot_diag::diagnostic::DEFAULT_TARGET,
+    );
     assert_passes(&dir);
 }
 

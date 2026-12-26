@@ -95,9 +95,9 @@ pub fn optimized_assembly(
 fn emit(cg: Codegen<'_>) -> Result<String, BuildError> {
     let clang = llvm::find().map_err(BuildError::Toolchain)?;
     let work = llvm::Work::new(&std::env::temp_dir())?;
-    let target = cg.target.clone();
+    let target = cg.target;
     let ir = cg.finish()?;
-    Ok(work.assembly(&clang, ir.as_bytes(), &target)?)
+    Ok(work.assembly(&clang, ir.as_bytes(), target)?)
 }
 
 fn extract(text: &str, symbols: &BTreeMap<String, String>) -> String {

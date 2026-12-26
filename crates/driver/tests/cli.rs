@@ -209,8 +209,7 @@ fn the_target_selects_the_branch_of_a_when() {
                 }\n\
                 fn f() -> i64 { return here(); }\n";
     let dir = package("when", "name = \"app\"\n", main);
-    // The default target is the first of section 24, a macOS machine.
-    let o = ingot(&["check", "--json"], &dir);
+    let o = ingot(&["check", "--json", "--target", "aarch64-macos-m4"], &dir);
     assert!(!stdout(&o).contains("E0304"), "{}", stdout(&o));
     assert!(stdout(&o).contains("\"targets\":[\"aarch64-macos-m4\"]"));
     let o = ingot(
@@ -241,6 +240,11 @@ fn widths() {
         @static_assert(@lanes(simd.F32) == 4 && @target.simd_bits == 128, "NEON");
         @static_assert(@target.hybrid_cores && !@target.smt && @target.gpu_unified, "M4");
         @static_assert(@target.cache_line == 128 && @target.page_size == 16384, "Darwin");
+    } else when @target.cpu == .baseline {
+        @static_assert(@lanes(simd.F32) == 4 && @target.simd_bits == 128, "SSE2");
+        @static_assert(!@target.hybrid_cores && !@target.smt && !@target.gpu_unified, "portable");
+        @static_assert(@target.cache_line == 64 && @target.page_size == 4096, "Linux");
+        @static_assert(@target.has(.sse2) && !@target.has(.avx2), "x86-64 baseline");
     } else {
         @static_assert(@lanes(simd.F32) == 16 && @target.simd_bits == 512, "AVX-512");
         @static_assert(!@target.hybrid_cores && @target.smt && !@target.gpu_unified, "Zen 4");
@@ -252,6 +256,9 @@ fn widths() {
     let o = ingot(&["check", "--all-targets"], &dir);
     assert!(o.status.success(), "{o:?}");
     let o = ingot(&["check", "--all-targets"], &source);
+    assert!(o.status.success(), "{o:?}");
+    let fields = source.with_file_name("target_fields.ingot");
+    let o = ingot(&["check", "--all-targets"], &fields);
     assert!(o.status.success(), "{o:?}");
     fs::remove_dir_all(dir).unwrap();
 }
@@ -377,7 +384,7 @@ fn all_targets_with_json_writes_one_summary_over_every_target() {
     assert_eq!(lines.len(), 1, "{out}");
     assert!(
         lines[0].contains(
-            "\"targets\":[\"aarch64-macos-m4\",\"x86_64-linux-znver4\",\"x86_64-windows-znver4\"]"
+            "\"targets\":[\"aarch64-macos-m4\",\"x86_64-linux-znver4\",\"x86_64-windows-znver4\",\"x86_64-linux-baseline\"]"
         ),
         "{out}"
     );
@@ -3030,23 +3037,30 @@ pub fn main(env: &Env) {
 }
 
 #[test]
-fn building_for_another_target_is_not_implemented() {
+fn check_only_targets_refuse_builds_without_writing_artifacts() {
     let dir = package(
         "build-target",
         "name = \"app\"\n",
         "import std.Env;\n\npub fn main(env: &Env) -> u8 {\n    return 0;\n}\n",
     );
-    let o = ingot(&["build", "--target", "x86_64-linux-znver4"], &dir);
-    assert_eq!(o.status.code(), Some(2), "{}{}", stdout(&o), stderr(&o));
-    assert!(
-        stderr(&o).contains("not implemented: building for x86_64-linux-znver4 (T-steps)"),
-        "{}",
-        stderr(&o)
-    );
-    assert!(
-        !dir.join("target").exists(),
-        "a refused target wrote an artifact"
-    );
+    for name in [
+        "x86_64-linux-baseline",
+        "x86_64-linux-znver4",
+        "x86_64-windows-znver4",
+    ] {
+        let o = ingot(&["build", "--target", name], &dir);
+        assert_eq!(o.status.code(), Some(2), "{}{}", stdout(&o), stderr(&o));
+        assert!(
+            stderr(&o).contains(&format!("not implemented: building for {name}")),
+            "{}",
+            stderr(&o)
+        );
+        assert!(
+            !dir.join("target").exists(),
+            "a refused target wrote an artifact"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

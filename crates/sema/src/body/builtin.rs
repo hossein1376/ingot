@@ -1971,34 +1971,24 @@ impl Checker<'_, '_, '_> {
 
     /// Resolve the selected profile's scalar fields before CFG lowering.
     pub(crate) fn target_field(&mut self, name: &str) -> (TypeId, ExprRes) {
-        let t = self.cx.target;
-        let ty = match name {
-            "simd_bits" => return (self.i64_(), ExprRes::TargetInt(t.simd_bits)),
-            "cache_line" => return (self.i64_(), ExprRes::TargetInt(t.cache_line)),
-            "page_size" => return (self.i64_(), ExprRes::TargetInt(t.page_size)),
-            "hybrid_cores" => return (self.bool_(), ExprRes::TargetBool(t.hybrid_cores)),
-            "smt" => return (self.bool_(), ExprRes::TargetBool(t.smt)),
-            "gpu_unified" => return (self.bool_(), ExprRes::TargetBool(t.gpu_unified)),
-            "os" | "arch" | "cpu" => {
-                let ty = match name {
-                    "os" => "TargetOs",
-                    "arch" => "TargetArch",
-                    _ => "TargetCpu",
-                };
-                match self.std_type("std.<builtin>", ty) {
-                    Some(d) => self.mk(TyKind::Adt(d, Vec::new())),
-                    None => {
-                        self.ni(
-                            "`@target.os`, `.arch` and `.cpu`: the builtin enum is not declared",
-                        );
-                        self.poison()
+        use crate::target::Field;
+        match crate::target::field(self.cx.target, name) {
+            Some(Field::Int(i)) => (self.i64_(), ExprRes::TargetInt(i)),
+            Some(Field::Bool(b)) => (self.bool_(), ExprRes::TargetBool(b)),
+            Some(Field::Enum { ty, variant, .. }) => {
+                if let Some(d) = self.std_type("std.<builtin>", ty) {
+                    self.cx.ensure_sig(d);
+                    let t = self.mk(TyKind::Adt(d, Vec::new()));
+                    if let Some(v) = self.variant_named(t, variant) {
+                        return (t, ExprRes::Variant(v));
                     }
                 }
+                self.ni(format!("the builtin enum `{ty}` has no `{variant}` value"));
+                (self.poison(), ExprRes::None)
             }
             // An unknown field is E1606, reported by name resolution.
-            _ => self.poison(),
-        };
-        (ty, ExprRes::None)
+            _ => (self.poison(), ExprRes::None),
+        }
     }
 
     pub(crate) fn is_target_builtin(&self, e: ExprId) -> bool {

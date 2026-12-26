@@ -85,6 +85,12 @@ impl Codegen<'_> {
     }
 
     fn c_pass(&mut self, ty: TypeId, result: bool) -> Result<Pass, BuildError> {
+        match self.target {
+            llvm::NativeTarget::DarwinArm64(_) => self.apple_arm64_pass(ty, result),
+        }
+    }
+
+    fn apple_arm64_pass(&mut self, ty: TypeId, result: bool) -> Result<Pass, BuildError> {
         let ty = self.resolve_ty(ty);
         let types = &self.program.decls.types;
         let ext = match types.kind(ty) {

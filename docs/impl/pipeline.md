@@ -71,7 +71,8 @@ phase 11. It needs no `main` and no linker.
 ### Incremental editor checks
 
 `ingot serve` and `ingot-lsp` share an in-memory [session](../../crates/driver/src/session.rs).
-It keeps the latest analysis for up to four recently used root and target pairs.
+It caches recent root and target pairs, with room for one all-target check
+and one additional package analysis.
 Checks and queries reload the effective sources, manifests, dependency graph
 and standard library, including overlays. Identical inputs reuse the result.
 This also catches edits to unopened files even when their lengths and

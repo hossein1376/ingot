@@ -1,8 +1,11 @@
 //! The pinned upstream LLVM 22: found by path, checked by major version, and used
 //! as the driver for one IR text file.
 
+use ingot_sema::target::{Abi, CpuFlag, DebugFormat, HOST, LAYOUT, Linker, Object, Target};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+mod darwin;
 
 /// The candidate paths of the pinned `clang`, in order. Apple's `/usr/bin/clang`
 /// reads a different textual IR and is never one of them.
@@ -73,6 +76,61 @@ impl From<std::io::Error> for LinkError {
     }
 }
 
+/// An implemented native backend, including its supported ABI, object
+/// pipeline and system runtime. An additional backend needs its own match
+/// arms for toolchain requirements and link/debug publication.
+#[derive(Clone, Copy)]
+pub(super) enum NativeTarget {
+    DarwinArm64(Target),
+}
+
+impl NativeTarget {
+    fn implemented(name: &str) -> Option<Self> {
+        let t = Target::by_name(name)?;
+        let p = t.platform;
+        if p.layout != LAYOUT {
+            return None;
+        }
+        match (p.abi, p.object, p.linker, p.debug, t.cpu_flag) {
+            (
+                Abi::AppleArm64,
+                Object::MachO,
+                Linker::Darwin,
+                DebugFormat::Dsym,
+                CpuFlag::Mcpu(_),
+            ) => Some(Self::DarwinArm64(t)),
+            _ => None,
+        }
+    }
+
+    /// Cross-host toolchains are not yet supported. Gate IR-only lowering
+    /// and standalone linking the same way as ordinary builds.
+    pub(super) fn resolve(name: &str) -> Option<Self> {
+        let backend = Self::implemented(name)?;
+        (backend.profile().platform == HOST?.platform).then_some(backend)
+    }
+
+    pub(super) fn profile(self) -> Target {
+        match self {
+            Self::DarwinArm64(t) => t,
+        }
+    }
+
+    fn configure(self, command: &mut Command) {
+        let t = self.profile();
+        command
+            .arg(format!("--target={}", t.platform.triple))
+            .arg(t.cpu_flag.clang_arg());
+    }
+}
+
+pub fn missing_requirements(name: &str) -> Vec<String> {
+    match NativeTarget::implemented(name) {
+        None => vec!["code generation for this target".into()],
+        Some(NativeTarget::DarwinArm64(t)) => darwin::missing_requirements(t),
+    }
+}
+
 /// Per-compilation staging under the output directory. Fixed relative names
 /// within it are reproducible, even when two builds run at the same time.
 pub(super) struct Work(pub PathBuf);
@@ -101,20 +159,23 @@ impl Work {
         clang: &Path,
         ir: &[u8],
         fast: bool,
-        target: &str,
+        target: NativeTarget,
     ) -> Result<Command, LinkError> {
         std::fs::write(self.0.join("module.ll"), ir)?;
-        let (triple, cpu) = target_flags(target)?;
         let mut cmd = Command::new(clang);
         cmd.current_dir(&self.0)
             .arg(if fast { "-O0" } else { "-O2" })
-            .arg("-fPIC")
-            .arg(format!("--target={triple}"))
-            .arg(format!("-mcpu={cpu}"));
+            .arg("-fPIC");
+        target.configure(&mut cmd);
         Ok(cmd)
     }
 
-    pub fn assembly(&self, clang: &Path, ir: &[u8], target: &str) -> Result<String, LinkError> {
+    pub fn assembly(
+        &self,
+        clang: &Path,
+        ir: &[u8],
+        target: NativeTarget,
+    ) -> Result<String, LinkError> {
         let mut cmd = self.clang(clang, ir, false, target)?;
         run(cmd.args(["-S", "module.ll", "-o", "module.s"]), "clang")?;
         Ok(std::fs::read_to_string(self.0.join("module.s"))?)
@@ -126,7 +187,7 @@ impl Work {
         clang: &Path,
         ir: &[u8],
         fast: bool,
-        target: &str,
+        target: NativeTarget,
         report: bool,
     ) -> Result<String, LinkError> {
         let mut cmd = self.clang(clang, ir, fast, target)?;
@@ -186,6 +247,9 @@ pub fn link(
     target: &str,
     objects: &[PathBuf],
 ) -> Result<(), LinkError> {
+    let target = NativeTarget::resolve(target).ok_or_else(|| {
+        LinkError::Toolchain(format!("not implemented: building for {target} (T-steps)"))
+    })?;
     let inputs = LinkInputs {
         objects,
         ..LinkInputs::default()
@@ -197,7 +261,7 @@ pub(super) fn link_module(
     ir: &[u8],
     output: &Path,
     fast: bool,
-    target: &str,
+    target: NativeTarget,
     inputs: LinkInputs<'_>,
     save_ir: bool,
 ) -> Result<(), LinkError> {
@@ -212,47 +276,19 @@ pub(super) fn link_module(
     let clang = find().map_err(LinkError::Toolchain)?;
     let work = Work::new(parent)?;
     work.compile(&clang, ir, fast, target, false)?;
-    let (triple, cpu) = target_flags(target)?;
     fs::create_dir(work.0.join("bin"))?;
     let result = Path::new("bin").join(name);
-    // A one-step clang link would record a random temporary object name
-    // and its modification time in the Mach-O OSO debug map. Keep just
-    // "module.o", timestamp zero, and run dsymutil where it can find it.
-    let mut link = Command::new(&clang);
-    link.current_dir(&work.0)
-        .env("ZERO_AR_DATE", "1")
-        .arg(format!("--target={triple}"))
-        .arg(format!("-mcpu={cpu}"))
-        .args(["-Xlinker", "-oso_prefix", "-Xlinker"])
-        .arg(work.0.join(""))
-        .arg("-o")
-        .arg(&result)
-        .arg("module.o");
-    for path in inputs.objects {
-        link.arg(std::path::absolute(path)?);
-    }
-    for lib in inputs.libs {
-        link.arg(format!("-l{lib}"));
-    }
-    for framework in inputs.frameworks {
-        link.arg("-framework").arg(framework);
-    }
-    run(&mut link, "clang")?;
-    run(
-        Command::new(clang.with_file_name("dsymutil"))
-            .current_dir(&work.0)
-            .args(["--num-threads", "1"])
-            .arg(&result),
-        "dsymutil",
-    )?;
+    let debug = match target {
+        NativeTarget::DarwinArm64(_) => darwin::link(&clang, &work, target, &result, inputs)?,
+    };
 
     // Serialize only publication. Never link from another writer's .ll or
     // delete a pre-existing directory to replace the debug bundle.
     let lock = fs::File::open(parent)?;
     lock.lock()?;
-    let mut bundle = name.to_owned();
-    bundle.push(".dSYM");
-    publish(&work.0.join("bin").join(&bundle), &parent.join(&bundle))?;
+    if let Some(bundle) = debug {
+        publish(&work.0.join("bin").join(&bundle), &parent.join(&bundle))?;
+    }
     if save_ir && output.with_extension("ll") != output {
         fs::rename(work.0.join("module.ll"), output.with_extension("ll"))?;
     }
@@ -272,12 +308,36 @@ fn publish(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The target's clang triple and CPU. B1 builds only the host target.
-fn target_flags(target: &str) -> Result<(&'static str, &'static str), LinkError> {
-    match target {
-        "aarch64-macos-m4" => Ok(("arm64-apple-macosx14.0.0", "apple-m4")),
-        other => Err(LinkError::Toolchain(format!(
-            "not implemented: building for {other} (T-steps)"
-        ))),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lowering_and_linking_require_a_native_backend() {
+        for t in ingot_sema::target::PROFILES {
+            let backend = NativeTarget::implemented(t.name);
+            assert_eq!(backend.is_some(), t.platform.abi == Abi::AppleArm64);
+            if let Some(backend) = backend {
+                let mut command = Command::new("clang");
+                backend.configure(&mut command);
+                assert!(
+                    command
+                        .get_args()
+                        .eq(["--target=arm64-apple-macosx14.0.0", "-mcpu=apple-m4"])
+                );
+                assert_eq!(NativeTarget::resolve(t.name).is_some(), HOST == Some(t));
+            } else {
+                assert_eq!(
+                    missing_requirements(t.name),
+                    ["code generation for this target"]
+                );
+                // Even the standalone IR linker must refuse these targets
+                // before trying to read the file or launch an executable.
+                assert!(matches!(
+                    link(Path::new("missing.ll"), Path::new("unused"), false, t.name, &[]),
+                    Err(LinkError::Toolchain(msg)) if msg.contains(t.name)
+                ));
+            }
+        }
     }
 }

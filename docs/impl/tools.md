@@ -442,6 +442,10 @@ compiler supports. `build` is true when everything a build for that target needs
 found (the pinned `clang`, the system's linker inputs, a sysroot for another system),
 and `missing` names what was not. A target the back end cannot build for yet has
 `build` false and `"code generation for this target"` in `missing`.
+The `host` flag identifies the profile selected by default on a recognized
+host, even when native builds are unavailable. On x86-64 Linux that profile
+is `x86_64-linux-baseline`. If no host profile matches, all `host` flags are
+false and checking defaults to `aarch64-macos-m4`.
 
 ### `ingot deps [update NAME [--rev R] | fetch]`
 

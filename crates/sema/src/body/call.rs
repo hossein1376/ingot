@@ -61,10 +61,6 @@ impl Checker<'_, '_, '_> {
                 name,
                 name_span,
             } => {
-                if self.is_target_builtin(*base) && name == "has" {
-                    // `@target.has(.feature)`: an unknown feature is E1606 (name resolution).
-                    return (self.bool_(), ExprRes::None);
-                }
                 if let Some(iface) = self.interface_of_path(*base) {
                     return self
                         .interface_call(e, callee, iface, name, *name_span, args, args_span);

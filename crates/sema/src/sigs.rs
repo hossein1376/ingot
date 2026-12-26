@@ -536,6 +536,8 @@ pub struct BuiltinNames {
 
 /// Everything phase 6 knows. Phase 7 starts from this.
 pub struct Declarations {
+    /// The profile that determined conditional declarations and layout.
+    pub target: crate::Target,
     pub types: TypeTable,
     /// The signature of every item, member and generic owner, keyed by definition.
     pub items: BTreeMap<DefId, ItemSig>,
@@ -590,7 +592,12 @@ pub struct Declarations {
 
 impl Declarations {
     pub fn new() -> Declarations {
+        Self::for_target(crate::Target::default_target())
+    }
+
+    pub(crate) fn for_target(target: crate::Target) -> Declarations {
         Declarations {
+            target,
             types: TypeTable::new(),
             items: BTreeMap::new(),
             self_types: BTreeMap::new(),

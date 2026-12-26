@@ -2105,6 +2105,18 @@ impl<'a> Evaluator<'a> {
         a: Value,
         b: Value,
     ) -> Result<Value, Fail> {
+        fn compare<T: PartialOrd>(op: BinOp, x: T, y: T) -> Value {
+            Value::Bool(match op {
+                BinOp::Eq => x == y,
+                BinOp::Ne => x != y,
+                BinOp::Lt => x < y,
+                BinOp::Le => x <= y,
+                BinOp::Gt => x > y,
+                BinOp::Ge => x >= y,
+                _ => unreachable!("not a comparison"),
+            })
+        }
+
         match (&a, &b) {
             (Value::Int { ty, value: x }, Value::Int { value: y, .. }) => {
                 let it = match host.declarations().types.kind(*ty) {
@@ -2115,15 +2127,7 @@ impl<'a> Evaluator<'a> {
                     }
                 };
                 if op.is_comparison() {
-                    let r = match op {
-                        BinOp::Eq => x == y,
-                        BinOp::Ne => x != y,
-                        BinOp::Lt => x < y,
-                        BinOp::Le => x <= y,
-                        BinOp::Gt => x > y,
-                        _ => x >= y,
-                    };
-                    return Ok(Value::Bool(r));
+                    return Ok(compare(op, x, y));
                 }
                 match consteval::int_binary(op, it, *x, *y) {
                     Ok(value) => Ok(Value::Int { ty: *ty, value }),
@@ -2142,21 +2146,32 @@ impl<'a> Evaluator<'a> {
                 let xv = self.float_of(host, *ty, *x);
                 let yv = self.float_of(host, *ty, *y);
                 if op.is_comparison() {
-                    let r = match op {
-                        BinOp::Eq => xv == yv,
-                        BinOp::Ne => xv != yv,
-                        BinOp::Lt => xv < yv,
-                        BinOp::Le => xv <= yv,
-                        BinOp::Gt => xv > yv,
-                        _ => xv >= yv,
-                    };
-                    return Ok(Value::Bool(r));
+                    return Ok(compare(op, xv, yv));
                 }
                 let r = consteval::float_binary(op, ft, xv, yv);
                 Ok(Value::Float {
                     ty: *ty,
                     bits: self.float_bits(host, *ty, r),
                 })
+            }
+            // Including the hidden enums behind @target.cpu, .arch and
+            // .os. Compare declared tags, which can differ from ordinals.
+            (
+                Value::Variant {
+                    ty,
+                    index: i,
+                    payload: None,
+                },
+                Value::Variant {
+                    ty: rhs,
+                    index: j,
+                    payload: None,
+                },
+            ) if ty == rhs && op.is_comparison() => {
+                match (variant_tag(host, *ty, *i), variant_tag(host, *ty, *j)) {
+                    (Some(x), Some(y)) => Ok(compare(op, x, y)),
+                    _ => Err(self.inconsistent(host, "an enum comparison with no tags")),
+                }
             }
             (Value::Bool(x), Value::Bool(y)) if matches!(op, BinOp::Eq | BinOp::Ne) => {
                 Ok(Value::Bool(if op == BinOp::Eq { x == y } else { x != y }))
@@ -3297,6 +3312,16 @@ mod tests {
             Some(ingot_sema::consteval::ValueState::Done(Ok(v))) => v.clone(),
             other => panic!("`{name}` has no value: {other:?}"),
         }
+    }
+
+    #[test]
+    fn constant_enum_comparisons_use_the_tag() {
+        let b = build(
+            "copy enum Kind: i32 { later = 2, earlier = -1 }
+             fn test_tag(k: Kind) -> bool { return k != .later && k < .later; }
+             const result: bool = test_tag(.earlier);",
+        );
+        assert_eq!(value(&b, "result"), Value::Bool(true));
     }
 
     #[test]

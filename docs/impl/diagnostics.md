@@ -339,7 +339,7 @@ Their `file` is `ingot.toml` or the file concerned.
 | Code | Name | Reported when | Primary span | Fix |
 |---|---|---|---|---|
 | E1701 | `bad_manifest` | `ingot.toml` is missing, is not valid TOML, has an unknown or ill-typed key, or contains an invalid system library or framework name | the key, invalid name or 1:1 | — |
-| E1702 | `unknown_target` | a target name that is not one of the three | the name | — |
+| E1702 | `unknown_target` | a target name absent from the compiler's target list | the name | — |
 | E1703 | `dependency_hash_mismatch` | a dependency's content does not match its pinned hash | the hash | — |
 | E1704 | `no_entry_point` | `build` or `run` of a package with no `main.ingot` or no `main` in it | 1:1 of `main.ingot`, or of `ingot.toml` | — |
 | E1705 | `bad_module_name` | a file or directory name that is not a value identifier | 1:1 of the file | — |

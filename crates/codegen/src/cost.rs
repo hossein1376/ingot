@@ -41,9 +41,9 @@ pub fn optimized_costs(
     retain_library(&mut cg, index.frames.values().map(|(symbol, _)| symbol));
     let clang = llvm::find().map_err(BuildError::Toolchain)?;
     let work = llvm::Work::new(&std::env::temp_dir())?;
-    let target = cg.target.clone();
+    let target = cg.target;
     let ir = cg.finish()?;
-    let dump = work.compile(&clang, ir.as_bytes(), false, &target, true)?;
+    let dump = work.compile(&clang, ir.as_bytes(), false, target, true)?;
     let read = |name: &str| {
         std::fs::read_to_string(work.0.join(name))
             .map_err(|e| BuildError::Io(format!("reading LLVM's {name}: {e}")))

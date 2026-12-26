@@ -24,6 +24,9 @@ dependencies = [
 [[package]]
 name = "ingot-diag"
 version = "0.1.0"
+dependencies = [
+ "ingot-targets",
+]
 
 [[package]]
 name = "ingot-driver"
@@ -50,6 +53,7 @@ version = "0.1.0"
 dependencies = [
  "ingot-diag",
  "ingot-syntax",
+ "ingot-targets",
 ]
 
 [[package]]
@@ -58,3 +62,7 @@ version = "0.1.0"
 dependencies = [
  "ingot-diag",
 ]
+
+[[package]]
+name = "ingot-targets"
+version = "0.1.0"

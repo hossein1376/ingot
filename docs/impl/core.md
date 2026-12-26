@@ -251,13 +251,14 @@ open in the model.
 
 ## Targets and trusted assumptions
 
-Keep the [three existing targets](../04-hardware.md) and share the pure Core
+All [target profiles](../04-hardware.md) share the pure Core
 proof across them. The byte proof uses 64-bit addresses, eight-byte aligned
 `i64` loads and little-endian storage. No CPU model, ABI or page size enters
 it. A change to those layout assumptions needs a new representation proof.
 Target-dependent operations need a statement conditional on the target.
-Start native validation on M4 macOS, then use Zen 4 Linux to exercise another
-architecture. Zen 4 Windows still has its own ABI and runtime obligations.
+Start native validation on M4 macOS, then use baseline x86-64 Linux to exercise
+another architecture. The Zen 4 profile needs additional instruction coverage.
+Windows has its own ABI and runtime obligations.
 
 For every claim, identify the exact body, contract, dependencies, layout,
 proof checker and outstanding assumptions. For this experiment the files in

@@ -101,7 +101,7 @@ impl<'a, 'i> Cx<'a, 'i> {
             pkgs,
             sources,
             target,
-            d: Declarations::new(),
+            d: Declarations::for_target(*target),
             cur: Cur {
                 pkg: 0,
                 file: 0,

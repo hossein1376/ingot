@@ -343,6 +343,16 @@ impl FnGen<'_, '_> {
         table: &Operand,
         idx: &Operand,
     ) -> Result<(String, String), BuildError> {
+        match self.cg.target {
+            llvm::NativeTarget::DarwinArm64(_) => self.neon_lookup(table, idx),
+        }
+    }
+
+    fn neon_lookup(
+        &mut self,
+        table: &Operand,
+        idx: &Operand,
+    ) -> Result<(String, String), BuildError> {
         // Each TBL takes the entire table, selecting zero for byte
         // indices outside it. Only the output is grouped by index chunks.
         let table = self.byte_parts(table)?;
