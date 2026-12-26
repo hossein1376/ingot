@@ -1,0 +1,51 @@
+//! expect: run
+//! section: 27.1, 27.2
+
+import std.Env;
+import std.exec;
+
+// Read across chunk boundaries, including the endpoints of the
+// dispatch, and update each output in place exactly once.
+kernel fn stencil(i: Idx, src: []i32, bias: i32, dst: []mut i32) {
+    let a = src.at_or(i.offset(-1), -1);
+    let b = src.at_clamped(i.offset(1));
+    dst[i] = dst[i] +% a +% src[i] +% b +% bias;
+}
+
+fn apply[E: Executor](
+    e: E,
+    src: []i32,
+    dst: []mut i32,
+    lo: i64,
+    hi: i64,
+    bias: i32,
+) {
+    dispatch stencil(src, bias, dst) over lo..hi on e;
+}
+
+fn check() {
+    var src: [4099]i32 = @zero;
+    var got: [4099]i32 = @zero;
+    var want: [4099]i32 = @zero;
+    for j in 0..src.len {
+        src[j] = @narrow(i32, j) * 7;
+    }
+    for round in 0..24 {
+        let tag = @narrow(i32, round);
+        let lo = round % 5;
+        let hi = src.len - round % 4;
+        apply(exec.seq, &src[..], &mut want[..], lo, hi, tag);
+        apply(exec.par, &src[..], &mut got[..], lo, hi, tag);
+        for j in 0..src.len {
+            @assert(want[j] == got[j]);
+        }
+    }
+}
+
+pub fn main(env: &Env) {
+    check();
+    // A fresh batch can borrow data on a child stack as well.
+    scope s {
+        spawn check() in s;
+    }
+}

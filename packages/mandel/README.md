@@ -37,9 +37,12 @@ allocate. `render` returns `.output` before writing if the supplied
 slice is too short. It leaves any extra elements untouched. The caller
 can reuse the same storage across renders.
 
-Select `.scalar` for the ordinary loop, `.seq` for scalar dispatch or
-`.simd` for masked vector batches. The [tests](tests.ingot) run with both
-native compilation modes.
+Select `.scalar` for the ordinary loop, `.seq` for scalar dispatch,
+`.simd` for masked vector batches or `.par` for
+[parallel SIMD chunks](../../docs/impl/kernels.md#parallel-dispatch).
+The caller can [configure the worker count](../../docs/std/sched.md#kernel-worker-count)
+before the first nonempty parallel dispatch. The [tests](tests.ingot)
+run with both native compilation modes.
 
 ```sh
 target/release/ingot test packages/mandel

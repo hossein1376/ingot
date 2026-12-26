@@ -215,6 +215,24 @@ fn check_batch_memory(body: &str, element: &str, loads: usize) {
 }
 
 #[test]
+fn parallel_dispatch_submits_a_simd_callback_to_the_kernel_pool() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kernels/par.ingot");
+    let ir = ir_at(&source);
+    let chunk = function_of(&ir, "par_chunk");
+    check_batch_memory(chunk, "i32", 4);
+    assert!(chunk.contains("add <4 x i32>"));
+    assert!(
+        !chunk.contains(".stencil\"("),
+        "scalar callback in parallel kernel"
+    );
+    assert!(
+        ir.lines()
+            .any(|line| line.contains("call void") && line.contains(".kernel_chunks\"("))
+    );
+    assert!(ir.contains("@pthread_create("));
+}
+
+#[test]
 fn simd_dispatch_emits_vector_arithmetic_and_both_memory_paths() {
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kernels/saxpy.ingot");

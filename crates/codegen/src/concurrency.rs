@@ -149,7 +149,7 @@ impl<'p> Codegen<'p> {
         Ok(state + value)
     }
 
-    fn u8_ptr_ty(&mut self) -> TypeId {
+    pub(super) fn u8_ptr_ty(&mut self) -> TypeId {
         let u8_ty = self.program.decls.types.intern(TyKind::Int(IntTy::U8));
         self.program
             .decls
@@ -163,7 +163,7 @@ impl<'p> Codegen<'p> {
 
     /// A function written by this module: its signature is its CFG's own, and `generate`
     /// writes the blocks. Written once per symbol.
-    fn emit_synthetic(
+    pub(super) fn emit_synthetic(
         &mut self,
         symbol: String,
         cfg: Cfg,
@@ -275,7 +275,7 @@ impl<'p> Codegen<'p> {
     }
 
     /// A CFG with only locals, for a function this module writes by hand.
-    fn synthetic_cfg(
+    pub(super) fn synthetic_cfg(
         &self,
         owner: DefId,
         file: usize,

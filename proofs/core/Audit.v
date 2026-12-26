@@ -1081,3 +1081,34 @@ Check KernelPool.seen_stable.
 Print Assumptions KernelPool.seen_stable.
 Check KernelPool.reuse.
 Print Assumptions KernelPool.reuse.
+
+(* Parallel kernel ranges, SIMD lanes and ordered partials. *)
+Require KernelRange.
+Check KernelRange.grain_bits.
+Print Assumptions KernelRange.grain_bits.
+Check KernelRange.grain_bounds.
+Print Assumptions KernelRange.grain_bounds.
+Check KernelRange.plan.
+Print Assumptions KernelRange.plan.
+Check KernelRange.submit_count.
+Print Assumptions KernelRange.submit_count.
+Check KernelRange.chunk_bounds.
+Print Assumptions KernelRange.chunk_bounds.
+Check KernelRange.full_interior.
+Print Assumptions KernelRange.full_interior.
+Check KernelRange.partition.
+Print Assumptions KernelRange.partition.
+Check KernelRange.lane.
+Print Assumptions KernelRange.lane.
+Check KernelRange.batch_bounds.
+Print Assumptions KernelRange.batch_bounds.
+Check KernelRange.empty.
+Print Assumptions KernelRange.empty.
+Check KernelRange.cover.
+Print Assumptions KernelRange.cover.
+Check KernelRange.after_join.
+Print Assumptions KernelRange.after_join.
+Check KernelRange.partial_storage.
+Print Assumptions KernelRange.partial_storage.
+Check KernelRange.ordered.
+Print Assumptions KernelRange.ordered.

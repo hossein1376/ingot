@@ -180,8 +180,9 @@ steps R2, R3 and R4).
 3. **Workers** (R4). A deque per worker with stealing; an unstolen spawn is run by its
    parent at `join` (§23); the two groups on macOS (performance and efficiency cores,
    by quality-of-service class); per-worker caches for task records, stacks and the
-   heap; `exec.par`. The same tests on all workers, and a `bench` that shows a `par
-   for` scaling.
+   heap. [`exec.par`](../impl/kernels.md#parallel-dispatch) uses a dedicated
+   kernel pool today. General worker support should run the same tests on
+   all workers and demonstrate `par for` scaling.
 
 ## Rules that hold in every stage
 

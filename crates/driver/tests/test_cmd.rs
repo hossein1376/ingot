@@ -452,7 +452,7 @@ test "unsigned maximum" { _ = unsigned_shift(0xffff_ffff_ffff_ffff); }
 
 #[test]
 fn dispatch_checks_the_whole_domain_and_each_buffer_at_the_call() {
-    for executor in ["exec.seq", "exec.simd"] {
+    for executor in ["exec.seq", "exec.simd", "exec.par"] {
         check_dispatch_bounds(executor);
     }
 }
@@ -1976,40 +1976,29 @@ unsafe fn scripted_atexit(f: extern fn() -> void) -> i32 {
 }
 "#,
     );
-    // A test helper in this scratch copy exercises the same entry
-    // as generated code without needing a particular kernel or grain size.
-    let rt = std.join("sys/rt.ingot");
-    let mut src = fs::read_to_string(&rt).unwrap();
-    src.push_str(
-        r#"
-static visited: Atomic[i64] = Atomic[i64].init(0);
-fn visit_chunk(data: *mut u8, i: i64) {
-    _ = visited.add(1, .relaxed);
-}
-pub fn exercise_chunks() {
-    for i in 1..65 {
-        visited.store(0, .relaxed);
-        unsafe("callback touches only the atomic counter and each dispatch waits for completion") {
-            kernel_chunks(@wrap(u64, 0) as *mut u8, i, visit_chunk);
-        }
-        @assert(visited.load(.relaxed) == i);
-    }
-}
-"#,
-    );
-    fs::write(rt, src).unwrap();
     write(
         &dir,
         "main.ingot",
         r#"import std.Env;
+import std.exec;
 import std.par.set_kernel_workers;
-import std.sys.rt.exercise_chunks;
+
+kernel fn count(i: Idx) -> i64 reduce(+) {
+    return 1;
+}
 
 pub fn main(env: &Env) {
+    // An empty range must leave both configuration and startup untouched.
+    let empty = dispatch count() over 0..0 on exec.par;
+    @assert(empty == 0);
     if env.args.len > 1 {
         @assert(set_kernel_workers(2));
     }
-    exercise_chunks();
+    for i in 1..65 {
+        let n = i * 257;
+        let total = dispatch count() over 0..n on exec.par;
+        @assert(total == n);
+    }
     @assert(!set_kernel_workers(1));
 }
 "#,

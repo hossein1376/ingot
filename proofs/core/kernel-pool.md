@@ -33,6 +33,39 @@ proves that every helper then compares unequal on the next publication,
 including when the 64-bit generation wraps. This relies on the barrier
 between every pair of jobs.
 
+## Chunk and lane coverage
+
+[KernelRange.v](KernelRange.v) starts after T16 has established
+`0 ≤ lo ≤ hi ≤ 2³¹−1` and `hi ≤ len` for each buffer. For `n = hi − lo`,
+the [parallel lowering](../../crates/codegen/src/kernel/parallel.rs)
+rounds `max(256, ceil(n / 1024))` up to a multiple of four.
+`grain_bits` checks the shift and mask. On nonempty input,
+`submit_count` proves that dividing `n − 1` by the grain and adding
+one gives exactly the ceiling count, between one and 1,024. An empty
+range has no chunk IDs or active lanes and bypasses submission.
+
+`chunk_bounds` proves that each submitted chunk is nonempty and ends
+at or before `hi`. Every chunk before the last ends at the start of
+the next and contains whole batches of either width. The proof permits
+any starting offset. `batch_bounds` keeps even inactive tail positions
+in signed 64-bit range. Only positions below the chunk end may be
+used as indices. Those fit signed 32 bits and fall inside every checked
+buffer.
+
+`after_join` uses `KernelPool.joined` to prove that each index in
+`[lo, hi)` has exactly one completed chunk, batch and active lane.
+`cover` applies the same arithmetic to serial callbacks in ID order.
+Completed chunk IDs are distinct and below 1,024. For scalar strides
+from one through eight bytes, `partial_storage` proves their reduction
+slots are disjoint and fit the 8 KiB scratch area.
+
+Given one partial value per chunk, `ordered` shows that every slot
+read by the caller has been written. The fold starts with slot zero
+and combines the remaining slots in ascending ID order for any
+completion order. Only an empty fold returns the supplied identity
+without reading a slot. This fixes grouping without assuming associativity
+or proving floating-point equivalence to a sequential fold.
+
 ## Assumptions
 
 The serial shortcut for one participant or one chunk bypasses the pool.
@@ -47,6 +80,8 @@ not publish captures.
 Callbacks must obey their memory and range contracts, finish their
 accesses before returning, retain no capture pointer and never dispatch
 recursively. Shutdown wakes and joins helpers only while idle. This
-model proves safety conditional on reaching the barrier. It does not
-prove progress, thread-library behavior, compiler lowering or the
-partition of iteration ranges into chunks.
+model proves safety conditional on reaching the barrier. The arithmetic
+model assumes that the [SIMD loop](../../crates/codegen/src/kernel/simd.rs)
+steps by the chosen width and honors its masks, and that the descriptors
+and storage remain valid. It does not verify code generation, callback
+bodies, thread-library behavior or progress.

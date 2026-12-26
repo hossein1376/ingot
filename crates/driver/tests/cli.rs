@@ -2256,11 +2256,8 @@ fn b64_cli_streams_blocks_and_rejects_noncanonical_input_in_both_pipelines() {
 }
 
 #[test]
-fn simd_dispatch_reports_unsupported_vector_elements() {
-    let dir = package(
-        "simd-elements",
-        "name = \"app\"\n",
-        r#"import std.Env;
+fn vector_dispatch_reports_unsupported_vector_elements_on_the_requested_executor() {
+    let source = r#"import std.Env;
 import std.exec;
 
 kernel fn twice(i: Idx, xs: []mut f32x4) {
@@ -2269,34 +2266,62 @@ kernel fn twice(i: Idx, xs: []mut f32x4) {
 
 pub fn main(env: &Env) {
     var xs: [4]f32x4 = @zero;
-    dispatch twice(&mut xs[..]) over 0..4 on exec.simd;
+    dispatch twice(&mut xs[..]) over 0..4 on EXECUTOR;
 }
-"#,
-    );
-    let o = ingot(&["build"], &dir);
-    assert_eq!(o.status.code(), Some(2), "{o:?}");
-    assert!(
-        stderr(&o).contains("not implemented: dispatch on exec.simd: non-scalar value"),
-        "{o:?}"
-    );
-    fs::remove_dir_all(dir).unwrap();
+"#;
+    for executor in ["exec.simd", "exec.par"] {
+        let dir = package(
+            "vector-elements",
+            "name = \"app\"\n",
+            &source.replace("EXECUTOR", executor),
+        );
+        let o = ingot(&["build"], &dir);
+        assert_eq!(o.status.code(), Some(2), "{o:?}");
+        assert!(
+            stderr(&o).contains(&format!(
+                "not implemented: dispatch on {executor}: non-scalar value"
+            )),
+            "{o:?}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]
-fn dispatch_on_exec_par_reports_the_missing_executor() {
+fn parallel_reduction_folds_in_chunk_order_at_every_worker_count() {
     let dir = package(
         "par",
         "name = \"app\"\n",
-        "import std.Env;\nimport std.exec;\n\n\
-         kernel fn visit(i: Idx) {}\n\n\
-         pub fn main(env: &Env) { dispatch visit() over 0..1 on exec.par; }\n",
+        r#"import std.Env;
+import std.exec;
+
+// Each nonzero value is in a different chunk. Reordering the final two
+// partials loses 3.25 when it is added to a much larger value.
+kernel fn partial(i: Idx) -> f32 reduce(+) {
+    if i.pos() == 1 { return 1.0e30; }
+    if i.pos() == 257 { return -1.0e30; }
+    if i.pos() == 513 { return 3.25; }
+    return 0.0;
+}
+
+pub fn main(env: &Env) {
+    for _ in 0..32 {
+        let x = dispatch partial() over 1..514 on exec.par;
+        @assert(x == 3.25);
+    }
+}
+"#,
     );
-    let o = ingot(&["build"], &dir);
-    assert_eq!(o.status.code(), Some(2), "{o:?}");
-    assert!(
-        stderr(&o).contains("not implemented: dispatch on exec.par"),
-        "{o:?}"
-    );
+    let exe = dir.join("ordered");
+    for fast in [true, false] {
+        build_native(&dir, &exe, fast);
+        for workers in [1, 2, 4, 8] {
+            let mut cmd = Command::new(&exe);
+            cmd.env("INGOT_KERNEL_WORKERS", workers.to_string())
+                .stderr(std::process::Stdio::piped());
+            expect_filter(finish_workers(cmd.spawn().unwrap()), 0, b"", "");
+        }
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 

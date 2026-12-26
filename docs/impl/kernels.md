@@ -2,8 +2,9 @@
 
 [Section 27](../04-hardware.md#27-kernels) defines the language contract.
 On the M4, `exec.seq` runs an increasing scalar loop and `exec.simd` runs
-vector batches on the current task. The compiler resolves a generic
-`E: Executor` at each instantiation. Native `exec.par` remains open.
+vector batches on the current task. `exec.par` distributes those vector
+batches over native threads. The compiler resolves a generic
+`E: Executor` at each instantiation.
 
 ## Before the first iteration
 
@@ -123,6 +124,49 @@ also covers saturating multiplication and conversions.
 These arguments assume stable descriptors, initialized storage and the
 usual loan guarantees. They explain the arithmetic and masks. Native
 lowering has no machine-checked proof.
+
+## Parallel dispatch
+
+The M4 compiler lowers `exec.par` using a restricted form of parallel
+iteration. The caller performs the same evaluations and T16 checks as
+for `exec.simd`. Empty ranges skip the pool. On a nonempty range, a
+compiler-generated callback receives a pointer to the captured arguments
+and a chunk number. The [runtime](../std/rt.md#41-parallel-kernel-workers)
+waits for every callback before returning. Storage borrowed by the
+dispatch remains live through this barrier.
+
+For `n = hi - lo`, choose `g` by rounding `max(256, ceil(n / 1024))` up
+to a multiple of four. There are `ceil(n / g)` chunks. Chunk `j` runs
+the existing SIMD loop over the half-open range
+
+```text
+[lo + j * g, min(hi, lo + (j + 1) * g))
+```
+
+The compiler computes bounds in `i64`. Each index belongs to exactly
+one chunk. A kernel can write only at its own index. The callback keeps
+the original slice bases and lengths, so offsets, clamping and neighbor
+reads still see the entire input, even across chunk boundaries. All
+interior chunks contain whole batches of either two or four lanes.
+The [stencil test](../../conformance/kernels/par.ingot) compares repeated
+subrange writes and neighboring reads against `exec.seq`.
+
+For a reduction, each callback writes one result to its own slot.
+After the barrier, the caller starts with slot zero and combines the
+other partials in ascending chunk order. An empty reduction returns
+the operator identity. Neither assignment of chunks to workers nor
+completion order affects grouping. A floating sum can round differently
+from `exec.seq` or `exec.simd`. [Reduction tests](../../conformance/kernels/par_reduce.ingot)
+exercise partial batches, an empty range, signed zero and the upper
+`i32` index limit.
+
+The compiler reserves one 8 KiB area in a function containing parallel
+reductions and reuses it across calls within that frame. Up to 1024
+scalar partials fit there. The [range proof](../../proofs/core/kernel-pool.md#chunk-and-lane-coverage)
+relates the worker barrier to unique chunk and lane coverage, checks
+the slot bounds and models the ordered fold. It assumes the argument
+descriptors and partial values are correct. LLVM emission and floating
+point operations are tested separately.
 
 ## Reductions
 

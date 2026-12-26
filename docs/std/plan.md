@@ -320,11 +320,12 @@ Seeded hashing remains open.
 documented; no language gap.
 
 **`std.exec`, `std.gpu`.** `exec.seq`, `exec.simd`, `exec.par` are the CPU executors;
-`gpu.Device`, `Queue`, `Buffer`, `Grid` are the GPU side. Needs the kernel ABI and the
-compiler's kernel IR, `rt.par_for` for `exec.par`, `std.sys` for Metal/Vulkan, and
+`gpu.Device`, `Queue`, `Buffer`, `Grid` are the GPU side. The M4 backend
+implements [CPU kernels](../impl/kernels.md) with `rt.kernel_chunks` for
+`exec.par`. GPU support needs `std.sys` for Metal/Vulkan and
 `std.mem` for buffers. The GPU API is the least mature part of the specification;
 `f64` is excluded from Metal, `view` exists only under `when @target.gpu_unified`, and
-grid kernels are reserved and must not be accepted. The kernel IR and its emitters are
+grid kernels are reserved and must not be accepted. GPU emitters remain
 a pipeline gap (pipeline §11).
 
 **`std.linalg`.** Dense vectors and matrices, `matmul` with target-specific optimizations such as SME on M4 and AVX-512

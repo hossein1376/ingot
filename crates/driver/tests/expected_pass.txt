@@ -474,6 +474,8 @@ kernels/local_array.ingot
 kernels/match_payload_enum.ingot
 kernels/no_index.ingot
 kernels/not_executor.ingot
+kernels/par.ingot
+kernels/par_reduce.ingot
 kernels/payload_enum_uniform.ingot
 kernels/recursion.ingot
 kernels/reduce_not_kernel.ingot

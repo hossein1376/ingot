@@ -9,7 +9,7 @@ use ingot_syntax::ast::UnOp;
 type Result<T> = std::result::Result<T, BuildError>;
 
 fn unsupported(what: impl fmt::Display) -> BuildError {
-    BuildError::NotImplemented(format!("dispatch on exec.simd: {what}"))
+    BuildError::NotImplemented(what.to_string())
 }
 
 struct Batch<'g, 'a, 'p> {
@@ -90,6 +90,31 @@ fn is_straight_line(cfg: &Cfg) -> bool {
 
 impl FnGen<'_, '_> {
     pub(super) fn dispatch_simd(&mut self, plan: &KernelPlan<'_>) -> Result<()> {
+        let lo = self.index_i64(plan.lo)?;
+        let hi = self.index_i64(plan.hi)?;
+        let args = plan
+            .args
+            .iter()
+            .map(|op| self.value(op))
+            .collect::<Result<_>>()?;
+        let value = self.simd_range(plan, lo, hi, args)?;
+        if let (Some(r), Some(dest), Some(out)) = (&plan.reduction, plan.dest, value) {
+            let addr = self.place_addr(dest)?;
+            self.emit(format!("store {} {out}, ptr {addr}", r.ll));
+        }
+        self.emit(format!("br label %{}", self.label_of(plan.next)));
+        Ok(())
+    }
+
+    /// The same absolute-index loop for exec.simd and one exec.par chunk.
+    /// Only lo and hi change across chunks, never the slice descriptors.
+    pub(super) fn simd_range(
+        &mut self,
+        plan: &KernelPlan<'_>,
+        lo: String,
+        hi: String,
+        inputs: Vec<(String, String)>,
+    ) -> Result<Option<String>> {
         let mut bodies = BTreeMap::new();
         let mut n = 4;
         self.kernel_bodies(plan.kernel.owner, &mut bodies, &mut n)?;
@@ -100,7 +125,16 @@ impl FnGen<'_, '_> {
             base,
             interior: None,
         };
-        batch.dispatch(plan, &bodies)
+        let mut args = Vec::new();
+        for ((value, ll), &ty) in inputs.into_iter().zip(&plan.params) {
+            args.push(if matches!(batch.kind(ty), TyKind::Slice(..)) {
+                value
+            } else {
+                batch.splat(&ll, &value)
+            });
+        }
+        let acc = batch.f.fresh_tmp();
+        batch.dispatch(plan, &bodies, LoopValues { lo, hi, args, acc })
     }
 
     // Include helpers when choosing a width, so 64-bit kernels run two lanes
@@ -180,31 +214,22 @@ impl Batch<'_, '_, '_> {
         ))
     }
 
-    fn dispatch(&mut self, plan: &KernelPlan<'_>, bodies: &BTreeMap<DefId, Cfg>) -> Result<()> {
+    fn dispatch(
+        &mut self,
+        plan: &KernelPlan<'_>,
+        bodies: &BTreeMap<DefId, Cfg>,
+        values: LoopValues,
+    ) -> Result<Option<String>> {
         let n = self.n;
         let i = self.base.clone();
-        let lo = self.f.index_i64(plan.lo)?;
-        let hi = self.f.index_i64(plan.hi)?;
-        let mut args = Vec::new();
-        for op in &plan.args {
-            let (v, ll) = self.f.value(op)?;
-            let ty = self.f.operand_ty(op)?;
-            args.push(if matches!(self.kind(ty), TyKind::Slice(..)) {
-                v
-            } else {
-                self.splat(&ll, &v)
-            });
-        }
         let entry = self.f.blocks[self.f.cur].label.clone();
         let head = self.f.fresh_label("simd.head");
         let body = self.f.fresh_label("simd.body");
         let exit = self.f.fresh_label("simd.exit");
-        let acc = self.f.fresh_tmp();
         self.f.emit(format!("br label %{head}"));
         let head_block = self.f.new_block(head.clone());
         self.f.cur = self.f.new_block(body.clone());
 
-        let values = LoopValues { lo, hi, args, acc };
         let has_buffers = plan
             .params
             .iter()
@@ -233,7 +258,7 @@ impl Batch<'_, '_, '_> {
         self.f
             .emit(format!("br i1 {more}, label %{body}, label %{exit}"));
         self.f.cur = self.f.new_block(exit);
-        if let (Some(r), Some(dest)) = (&plan.reduction, plan.dest) {
+        if let Some(r) = &plan.reduction {
             // Only reduce lanes that have seen at least one active element.
             // For an empty domain lane zero still contains the identity.
             let ll = &r.ll;
@@ -245,12 +270,9 @@ impl Batch<'_, '_, '_> {
                 let present = self.inst(format!("icmp ugt i64 {len}, {j}"));
                 out = self.inst(format!("select i1 {present}, {ll} {both}, {ll} {out}"));
             }
-            let addr = self.f.place_addr(dest)?;
-            self.f.emit(format!("store {ll} {out}, ptr {addr}"));
+            return Ok(Some(out));
         }
-        self.f
-            .emit(format!("br label %{}", self.f.label_of(plan.next)));
-        Ok(())
+        Ok(None)
     }
 
     /// Emit one widened body per path but keep the loop induction, captures

@@ -404,8 +404,8 @@ Length checks alone cannot detect substituted or duplicated values.
 
 Every iteration completes before the caller resumes. Future workers
 may steal halves and run them out of order. The worker scheduler will
-target at least eight chunks per worker by default. The planned `exec.par`
-will run each kernel chunk as `exec.simd`.
+target at least eight chunks per worker by default. M4 `exec.par` uses
+the more restricted kernel worker interface below.
 
 ### 4.1 Parallel kernel workers
 

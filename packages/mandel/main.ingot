@@ -13,6 +13,7 @@ pub copy enum Mode {
     scalar,
     seq,
     simd,
+    par,
 }
 
 pub copy enum RenderErr {
@@ -69,7 +70,8 @@ impl Image {
     }
 
     /// Fill the first len() elements with raw iteration counts in
-    /// 1..=limit. Leave any extra space alone. No allocations.
+    /// 1..=limit. Leave any extra space alone. Parallel dispatch
+    /// starts a reusable worker pool on first multi-chunk use.
     pub fn render(
         self: &Image,
         mode: Mode,
@@ -91,6 +93,7 @@ impl Image {
             }
             .seq => { dispatch_escape(exec.seq, self, output); }
             .simd => { dispatch_escape(exec.simd, self, output); }
+            .par => { dispatch_escape(exec.par, self, output); }
         }
     }
 

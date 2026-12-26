@@ -3,6 +3,7 @@
 //! one-time domain check, argument snapshots, iteration and reduction.
 use super::*;
 
+mod parallel;
 mod simd;
 
 struct KernelPlan<'a> {
@@ -17,6 +18,7 @@ struct KernelPlan<'a> {
 }
 
 struct Reduction {
+    ty: TypeId,
     ll: String,
     identity: String,
     combine: Combine,
@@ -142,12 +144,18 @@ impl FnGen<'_, '_> {
             dest: dest.as_ref(),
             next: *next,
         };
-        match exec.name.as_str() {
-            "Seq" => self.dispatch_seq(&plan),
-            "Simd" => self.dispatch_simd(&plan),
-            "Par" => self.cg.ni("dispatch on exec.par"),
-            _ => self.cg.ni("dispatch on this executor"),
-        }
+        let (executor, generated) = match exec.name.as_str() {
+            "Seq" => return self.dispatch_seq(&plan),
+            "Simd" => ("simd", self.dispatch_simd(&plan)),
+            "Par" => ("par", self.dispatch_par(&plan)),
+            _ => return self.cg.ni("dispatch on this executor"),
+        };
+        generated.map_err(|e| match e {
+            BuildError::NotImplemented(what) => {
+                BuildError::NotImplemented(format!("dispatch on exec.{executor}: {what}"))
+            }
+            other => other,
+        })
     }
 
     fn dispatch_seq(&mut self, plan: &KernelPlan<'_>) -> Result<(), BuildError> {
@@ -287,6 +295,7 @@ impl FnGen<'_, '_> {
             identity
         };
         Ok(Reduction {
+            ty,
             ll,
             identity,
             combine,

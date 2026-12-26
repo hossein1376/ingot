@@ -9,7 +9,7 @@ test "small full frame has known row-major counts and grayscale" {
     @assert(image.gray(1) == 255 && image.gray(7) == 216);
     @assert(image.gray(39) == 7 && image.gray(40) == 0);
     var out: [16]i32 = @zero;
-    for mode in [3]Mode.{ .scalar, .seq, .simd } {
+    for mode in [4]Mode.{ .scalar, .seq, .simd, .par } {
         try image.render(mode, &mut out[..]);
         for i in 0..image.len() {
             @assert(out[i] == expected[i]);
@@ -23,7 +23,7 @@ test "uniform workloads and both iteration endpoints" {
     let outside = try Image.init(9, 1, 2147483647, .exterior);
     let once = try Image.init(3, 3, 1, .boundary);
     var out: [9]i32 = @zero;
-    for mode in [3]Mode.{ .scalar, .seq, .simd } {
+    for mode in [4]Mode.{ .scalar, .seq, .simd, .par } {
         try inside.render(mode, &mut out[..]);
         for n in out {
             @assert(n == 513 && inside.gray(n) == 0);
@@ -47,7 +47,7 @@ test "odd rows, all SIMD tails and divergent lanes agree with the scalar loop" {
         for width in 64..68 {
             let image = try Image.init(width, 41, 257, view);
             try image.render(.scalar, &mut reference[..]);
-            for mode in [2]Mode.{ .seq, .simd } {
+            for mode in [3]Mode.{ .seq, .simd, .par } {
                 out[image.len()] = -1;
                 try image.render(mode, &mut out[..]);
                 @assert(out[image.len()] == -1);
@@ -84,7 +84,7 @@ test "check products and limits before narrowing or touching output" {
     let huge = try Image.init(2147483647, 1, 1, .full);
     @assert(huge.len() == 2147483647);
     var short = [2]i32.{ 17, 23 };
-    for mode in [3]Mode.{ .scalar, .seq, .simd } {
+    for mode in [4]Mode.{ .scalar, .seq, .simd, .par } {
         match huge.render(mode, &mut short[..]) {
             .err(.output) => {}
             else => { @panic("short output"); }

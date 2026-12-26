@@ -826,6 +826,16 @@ execution. [Driver tests](crates/driver/tests/test_cmd.rs) inject partial
 initialization failures and count joins. The [proof](proofs/core/kernel-pool.md)
 covers claims, acknowledgements and reuse.
 
+## `mandel` phase 3. Parallel CPU dispatch
+
+[`exec.par`](docs/impl/kernels.md#parallel-dispatch) divides a checked
+domain into disjoint SIMD chunks. Each callback sees the original
+buffers. The caller combines scalar partials by chunk index after all
+workers return. The [range proof](proofs/core/kernel-pool.md#chunk-and-lane-coverage)
+connects completed chunk IDs to active lanes and partial slots. The
+[renderer](packages/mandel/main.ingot) uses the same kernel on all
+three CPU executors.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
@@ -921,12 +931,12 @@ implemented.
    `Arena`, `FixedBuf` and `Box`. `std.list` and `std.str` use those allocators.
    The [library plan](docs/std/plan.md) tracks the remaining modules.
 6. **B4–B5 in progress.** Native vector loads, masks, arithmetic and
-   reductions work. Kernels run on `exec.seq` and `exec.simd`. Explicit
+   reductions work. Kernels run on `exec.seq`, `exec.simd` and `exec.par`. Explicit
    vector writes and indexed memory builtins remain open.
 7. **R3 in progress.** The [scheduler](docs/std/sched.md) runs tasks on separate
    stacks on one worker. Channels, timers, `select` and cancellation can wake
-   parked tasks. Parallel loops still execute chunks in order. Additional workers
-   and kqueue I/O remain open.
+   parked tasks. Parallel kernels use native workers. General parallel loops
+   still execute chunks in order. Task workers and kqueue I/O remain open.
 8. **Tools.** Packages, workspaces, dependencies, `check`, `fix`, `fmt`, reports,
    cost analysis, queries and the language server work. The server implements a
    subset of the [tool protocol](docs/impl/tools.md). Open work includes line
