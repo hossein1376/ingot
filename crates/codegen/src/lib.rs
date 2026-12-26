@@ -337,7 +337,9 @@ struct Codegen<'p> {
     next_site: usize,
     /// Debug scopes, locations and profile weights share LLVM's metadata IDs.
     metadata: Vec<String>,
-    debug_unit: Option<(usize, usize)>,
+    debug_unit: Option<usize>,
+    debug_types: BTreeMap<TypeId, usize>,
+    debug_open: BTreeMap<DefId, TypeId>,
     debug_files: BTreeMap<usize, usize>,
     next_global: usize,
     externs: BTreeMap<String, String>,
@@ -397,6 +399,8 @@ impl<'p> Codegen<'p> {
             next_site: 0,
             metadata: Vec::new(),
             debug_unit: None,
+            debug_types: BTreeMap::new(),
+            debug_open: BTreeMap::new(),
             debug_files: BTreeMap::new(),
             next_global: 0,
             externs: BTreeMap::new(),
@@ -2192,7 +2196,7 @@ const BULK_BYTES: u64 = 256;
 impl<'a, 'p> FnGen<'a, 'p> {
     fn emit(&mut self, line: impl Into<String>) {
         let mut line = line.into();
-        if !line.starts_with(';') {
+        if !line.starts_with(';') && !self.debug.prologue {
             line.push_str(&format!(", !dbg !{}", self.debug.current));
         }
         self.blocks[self.cur].lines.push(line);
@@ -2255,8 +2259,13 @@ impl<'a, 'p> FnGen<'a, 'p> {
         }
         self.cur = cfg.entry as usize;
         // Allocations and incoming parameters live at the top of the entry block.
+        // Mark the first source instruction as the prologue end so a name
+        // breakpoint cannot stop halfway through unpacking the arguments.
+        self.debug.prologue = true;
         self.emit_locals()?;
         self.emit_params()?;
+        self.debug.prologue = false;
+        self.describe_variables();
         for (i, block) in cfg.blocks.iter().enumerate() {
             self.cur = i;
             self.block_index = i;
@@ -2595,7 +2604,8 @@ impl<'a, 'p> FnGen<'a, 'p> {
 
     fn emit_block(&mut self, block: &BlockData) -> Result<(), BuildError> {
         self.known_variants.clear();
-        for stmt in &block.stmts {
+        for (i, stmt) in block.stmts.iter().enumerate() {
+            self.debug.select_lexical(self.block_index, i);
             self.at(stmt.span);
             match &stmt.kind {
                 StmtKind::StorageStart(local) => {
@@ -2614,6 +2624,8 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 StmtKind::Check(check) => self.check(check, stmt.span)?,
             }
         }
+        self.debug
+            .select_lexical(self.block_index, block.stmts.len());
         self.at(debug::term_span(&self.body.cfg, block));
         self.terminator(&block.term, block.term_span)
     }

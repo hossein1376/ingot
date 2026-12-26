@@ -584,7 +584,8 @@ fn call_uses_local(call: &CallTarget, l: Local) -> bool {
     }
 }
 
-fn successors(term: &Terminator) -> Vec<Block> {
+/// Successor blocks in terminator order, including each select arm.
+pub fn successors(term: &Terminator) -> Vec<Block> {
     match term {
         Terminator::Goto(t) => vec![*t],
         Terminator::Branch {

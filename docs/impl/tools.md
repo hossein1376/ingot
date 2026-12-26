@@ -137,8 +137,10 @@ and `target`.
 On M4, both modes of `ingot build -o dir/prog` write the executable,
 the compiler's LLVM input `dir/prog.ll` and a matching `dir/prog.dSYM`.
 Keep the bundle with the executable for source-level debugging. The bundle
-contains function names and package-relative line and column information.
-Local variables and source types are outside the current debug information.
+contains qualified function names, package-relative lines and columns,
+source types, parameters and scoped locals. Use `--fast` to inspect values
+that optimization can remove. See [M4 source debugging](pipeline.md#m4-source-debugging)
+for how LLDB displays slices, enum payloads and generic records.
 
 ### `ingot run [--fast] [-- ARGS]`
 

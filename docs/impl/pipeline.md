@@ -593,6 +593,38 @@ These hold for any back end. With LLVM they translate as noted.
   interfaces. `export fn` uses its name unchanged. Mangling is deterministic
   and can change between compiler versions.
 
+### M4 source debugging
+
+Both native pipelines emit DWARF 4 by default. The adjacent `.dSYM` carries
+function names, source lines and columns, types and variable locations.
+Function names use the qualified Ingot spelling for debugger breakpoints.
+The first statement follows parameter unpacking so a function breakpoint
+can inspect the incoming values.
+
+* The back end describes concrete types using §25 sizes and field offsets.
+  References and pointers retain the Ingot spelling and their pointee type.
+  Slices expose `ptr` and `len`. Arrays, vectors and masks expose their stored
+  elements. Tagged payloads use a discriminant and overlapping union members.
+  Only the member selected by the tag is meaningful. Nullable optionals use
+  the underlying pointer or slice layout.
+* LLVM debug declarations refer to existing argument and local storage,
+  including reconstructed arguments passed in multiple registers. A local's
+  lexical range begins after initialization and ends at its CFG storage exit.
+  Control-flow joins retain the common enclosing scopes of their incoming
+  edges. These ranges describe lexical storage, not ownership or permission
+  to dereference a moved value.
+* Debug metadata adds no value copies, stack slots or optimizer lifetime
+  markers. LLVM tracks fragments and register locations during optimization.
+  An optimized-out value may have a name and type without a location, or
+  disappear entirely. Compiler temporaries and zero-sized bindings have
+  no variable entries. Closure capture storage is opaque, as are pointees
+  where a generic recursive type would need unbounded expansion.
+
+The [native debug fixture](../../crates/driver/tests/ir/debug_values.ingot)
+covers a split slice argument, a padded generic record, a signed enum and a
+branch-local binding. The [driver test](../../crates/driver/tests/reproducible.rs)
+checks the linked dSYM in both pipelines.
+
 ### M4 C ABI
 
 [Section 29](../04-hardware.md#29-foreign-functions) defines which types
@@ -849,5 +881,3 @@ so that earlier work does not rule it out.
   remains open. See the [cross-executor requirements](../../COMPILER.md#simd-and-kernels).
 * The compiler recognizes the `Mutex` operations in §8 and reports their lock costs.
   The `RwLock` operations remain open.
-* The M4 back end emits DWARF line tables and function names. Local variables
-  and source types remain open.

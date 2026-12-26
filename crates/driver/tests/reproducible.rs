@@ -204,3 +204,115 @@ fn linked_debug_info_matches_the_binary_and_points_into_the_source() {
     }
     std::fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn native_debug_values_have_source_layouts_and_scoped_locations() {
+    let (base, root) = scratch("values", &["source"]);
+    std::fs::write(root.join("ingot.toml"), "name = \"prog\"\n").unwrap();
+    std::fs::write(
+        root.join("main.ingot"),
+        include_str!("ir/debug_values.ingot"),
+    )
+    .unwrap();
+    let out = base.join("output");
+    for fast in [true, false] {
+        let files = build(&root, &out, fast);
+        let run = Command::new(out.join(ARTIFACT)).output().unwrap();
+        assert!(run.status.success(), "fast={fast}: {run:?}");
+
+        let ir = std::str::from_utf8(&files[Path::new("prog.ll")]).unwrap();
+        let inspect = ir
+            .split("define internal i64 @")
+            .find(|body| {
+                body.lines()
+                    .next()
+                    .is_some_and(|line| line.contains("prog.inspect\"("))
+            })
+            .expect("inspect body")
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        // One reconstructed []i64 argument despite the two physical arguments.
+        // No compiler temporaries or extra stores for debugging.
+        assert_eq!(inspect.matches("#dbg_declare(").count(), 4);
+        for (name, slot, arg) in [("record", 0, 1), ("data", 1, 2)] {
+            let id = ir
+                .lines()
+                .find_map(|l| {
+                    l.split_once(&format!(
+                        " = !DILocalVariable(name: \"{name}\", arg: {arg},"
+                    ))
+                    .map(|p| p.0)
+                })
+                .unwrap();
+            assert!(inspect.contains(&format!("#dbg_declare(ptr %l{slot}, {id},")));
+        }
+
+        let bundle = out.join("prog.dSYM");
+        dwarf(&bundle, &["--verify"]);
+        let info = dwarf(&bundle, &["--debug-info"]);
+        let body = info
+            .split("DW_TAG_subprogram")
+            .find(|entry| entry.contains("(\"prog.inspect\")"))
+            .unwrap();
+        for (name, ty, tag) in [
+            ("record", "&Record[i64]", "DW_TAG_formal_parameter"),
+            ("data", "[]i64", "DW_TAG_formal_parameter"),
+            ("sum", "i64", "DW_TAG_variable"),
+            ("shifted", "i64", "DW_TAG_variable"),
+        ] {
+            let die = body
+                .split("\n\n")
+                .find(|d| d.contains(&format!("(\"{name}\")")))
+                .unwrap();
+            assert!(
+                die.contains(tag) && die.contains(&format!(" \"{ty}\")")),
+                "{die}"
+            );
+            assert!(
+                die.contains("DW_AT_location") && die.contains("DW_OP_"),
+                "{die}"
+            );
+            if fast {
+                assert!(die.contains("DW_OP_fbreg"), "{die}");
+            }
+        }
+        // A narrower lexical scope for shifted, inside the scope of sum.
+        let inner = body
+            .split_once("(\"sum\")")
+            .unwrap()
+            .1
+            .split_once("(\"shifted\")")
+            .unwrap()
+            .0;
+        assert!(inner.contains("DW_TAG_lexical_block"));
+        for (ty, field) in [("Record[i64]", "value"), ("[]i64", "len")] {
+            let data = info
+                .split("DW_TAG_structure_type")
+                .find(|d| d.contains(&format!("(\"{ty}\")")))
+                .unwrap();
+            let member = data
+                .split("\n\n")
+                .find(|m| m.contains(&format!("(\"{field}\")")))
+                .unwrap();
+            // Both fields are at byte 8; the struct starts with a two-byte tag.
+            assert!(
+                member.contains("DW_AT_data_member_location\t(0x08)"),
+                "{member}"
+            );
+        }
+        assert!(info.contains("(\"[2]i64\")"));
+        let negative = info
+            .split("\n\n")
+            .find(|d| d.contains("(\"negative\")"))
+            .unwrap();
+        assert!(negative.contains("DW_TAG_enumerator") && negative.contains("(-1)"));
+        if fast {
+            let table = dwarf(&bundle, &["--debug-line"]);
+            // The name breakpoint follows all parameter unpacking.
+            assert!(table.lines().any(|l| l.contains("prologue_end")
+                && l.split_whitespace().skip(1).take(2).eq(["14", "5"])));
+        }
+    }
+    std::fs::remove_dir_all(base).unwrap();
+}

@@ -1,0 +1,30 @@
+import std.Env;
+
+copy enum Sign: i16 {
+    negative = -1,
+    positive = 1,
+}
+
+struct Record[T] {
+    sign: Sign,
+    value: T,
+}
+
+noinline fn inspect(record: &Record[i64], data: []i64) -> i64 {
+    var sum = record.value;
+    if record.sign == .positive {
+        let shifted = data[0] + 1;
+        sum += shifted;
+    }
+    return sum + data[1];
+}
+
+export fn calculate(input: i64) -> i64 {
+    let sample = Record[i64].{ sign: .positive, value: input };
+    let pair = [2]i64.{ 10, 20 };
+    return inspect(&sample, &pair[..]);
+}
+
+pub fn main(env: &Env) {
+    @assert(calculate(11) == 42);
+}
