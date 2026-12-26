@@ -1167,6 +1167,7 @@ impl<'a> Parser<'a> {
         while !self.at(RBrace) && !self.at_eof() {
             let outer = self.enter_unit(Some(RBrace));
             let before = self.pos;
+            let member_start = self.span().start;
             let mods = self.member_modifiers();
             if self.eat_kw(Kw::Type) {
                 let (n, sp) = self.expect_type_ident();
@@ -1178,7 +1179,7 @@ impl<'a> Parser<'a> {
                     pkg: mods.pkg,
                     generics: Vec::new(),
                     ty: Ty::Poison(sp),
-                    span: Span::new(sp.start, end),
+                    span: Span::new(member_start, end),
                 }));
             } else if self.at_kw(Kw::Fn) {
                 members.push(Item::Fn(self.fn_decl(mods, self.span().start)));

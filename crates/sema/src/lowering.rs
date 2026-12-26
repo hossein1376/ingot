@@ -258,15 +258,7 @@ impl<'a, 'i> Cx<'a, 'i> {
     }
 
     fn hir_generics(&self, def: DefId) -> &'a [hir::GenericParam] {
-        match self.hir_item(def) {
-            Some(hir::Item::Fn(f)) => &f.generics,
-            Some(hir::Item::Struct(s)) => &s.generics,
-            Some(hir::Item::Enum(e)) => &e.generics,
-            Some(hir::Item::Interface(i)) => &i.generics,
-            Some(hir::Item::Impl(i)) => &i.generics,
-            Some(hir::Item::Alias(a)) => &a.generics,
-            _ => &[],
-        }
+        self.hir_item(def).map_or(&[], hir::Item::generics)
     }
 
     // --------------------------------------------------------------- drivers
@@ -1489,19 +1481,8 @@ impl<'a, 'i> Cx<'a, 'i> {
         }
         // Consult the resolved declaration heads, not partially lowered
         // signatures: F: Fn(T.Item) may precede the bound on T itself.
-        if let TyKind::Param(param) = self.d.types.kind(base).clone()
-            && let Some(owner) = self.sema.def(param).parent
-        {
-            let mut roots = Vec::new();
-            if self.sema.def(param).kind == DefKind::SelfTy {
-                roots.push(owner);
-            } else if let Some(g) = self.hir_generics(owner).iter().find(|g| g.def == param) {
-                roots.extend(g.bounds.iter().filter_map(|b| match b.res {
-                    Res::Def(d) => Some(d),
-                    _ => None,
-                }));
-            }
-            let found = self.associated_types(roots, name);
+        if let TyKind::Param(param) = *self.d.types.kind(base) {
+            let found = hir::associated_types(self.sema, self.pkgs, param, name);
             return match found.as_slice() {
                 [a] => self.d.types.intern(TyKind::Projection(base, *a)),
                 [] => {
@@ -1535,35 +1516,9 @@ impl<'a, 'i> Cx<'a, 'i> {
 
     /// The associated type `name` declared by interface `i` or one of its supertraits.
     pub fn interface_declares(&self, i: DefId, name: &str) -> Option<DefId> {
-        self.associated_types(vec![i], name).first().copied()
-    }
-
-    /// A diamond contributes one declaration; unrelated interfaces with
-    /// identically named associated types contribute distinct declarations.
-    fn associated_types(&self, mut stack: Vec<DefId>, name: &str) -> Vec<DefId> {
-        let mut seen = BTreeSet::new();
-        let mut found = Vec::new();
-        while let Some(i) = stack.pop() {
-            if !seen.insert(i) {
-                continue;
-            }
-            let Some(hir::Item::Interface(item)) = self.hir_item(i) else {
-                continue;
-            };
-            for &a in &item.members {
-                if self.sema.def(a).name == name
-                    && matches!(self.hir_item(a), Some(hir::Item::Alias(_)))
-                {
-                    found.push(a);
-                }
-            }
-            for b in &item.bounds {
-                if let Res::Def(d) = b.res {
-                    stack.push(d);
-                }
-            }
-        }
-        found
+        hir::associated_types(self.sema, self.pkgs, i, name)
+            .first()
+            .copied()
     }
 
     fn lower_dyn(&mut self, interface: &hir::PathRef, mutable: bool, span: Span) -> TypeId {

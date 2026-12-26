@@ -8,7 +8,7 @@ repository = "https://github.com/hossein1376/ingot"
 
 [grammars.ingot]
 repository = "file:///Users/hossein/Code/ingot"
-rev = "640f41835b36530c34547e687b9670395cec5393"
+rev = "48d1b897f7565b87d815a7cec38a05ae229c69f5"
 path = "editors/tree-sitter-ingot"
 
 [language_servers.ingot-lsp]

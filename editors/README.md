@@ -13,7 +13,8 @@ Zed builds its grammar from the local
 repository and revision pinned in [extension.toml](zed/extension.toml).
 
 The [grammar tests](tree-sitter-ingot/README.md#regenerating-the-parser)
-check contextual keywords, multiline builtin calls and syntax highlighting.
+check contextual keywords, multiline builtin calls, associated type bounds
+and syntax highlighting.
 
 When [the language grammar](../docs/grammar.md) changes, update the
 [Tree-sitter grammar](tree-sitter-ingot/grammar.js), its tests and the generated

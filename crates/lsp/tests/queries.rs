@@ -533,3 +533,147 @@ fn workspace_references_map_member_files_to_their_uris() {
     assert_eq!(result[0].get("uri"), Some(&s(&app)));
     assert_eq!(result[2].get("uri"), Some(&s(&lib)));
 }
+
+#[test]
+fn associated_types_follow_unsaved_changes_to_the_bound() {
+    let lib = "pub interface Numbers { type Item; type Taken; }
+pub interface Alphabet {
+    /// The letter.
+    type Item;
+    type Taken;
+}
+";
+    let main = "import app.lib;
+struct Row {}
+impl lib.Numbers for Row { type Item = i32; type Taken = i64; }
+fn run[T.Item: Send, T: lib.Numbers](value: &T.Item) {}
+";
+    let dir = package(
+        "associated",
+        "name = \"app\"\n",
+        &[("lib.ingot", lib), ("main.ingot", "")],
+    );
+    let library = uri(&dir.join("lib.ingot"));
+    let path = dir.join("main.ingot");
+    let doc = uri(&path);
+    let mut client = Client::spawn(&[]);
+    client.initialize(true);
+    client.open(&doc, main);
+    let changed = main.replace("T: lib.Numbers", "T: lib.Alphabet");
+    for (source, target) in [(main, "Item;"), (changed.as_str(), "Item;\n")] {
+        if source == changed {
+            let range = obj(vec![
+                ("start", position(main, "T: lib.Numbers", 7)),
+                ("end", position(main, "T: lib.Numbers", 14)),
+            ]);
+            client.notify(
+                "textDocument/didChange",
+                obj(vec![
+                    (
+                        "textDocument",
+                        obj(vec![("uri", s(&doc)), ("version", n(2))]),
+                    ),
+                    (
+                        "contentChanges",
+                        arr(vec![obj(vec![("range", range), ("text", s("Alphabet"))])]),
+                    ),
+                ]),
+            );
+        }
+        let Json::Array(locations) = location(&mut client, &doc, source, "T.Item", 2) else {
+            panic!("definition missing")
+        };
+        assert_eq!(locations.len(), 1);
+        assert_eq!(locations[0].get("uri"), Some(&s(&library)));
+        assert_eq!(
+            locations[0].get("range").and_then(|r| r.get("start")),
+            Some(&position(lib, target, 0))
+        );
+    }
+    let mut request = |method, delta, extra| {
+        let mut params = vec![
+            ("textDocument", obj(vec![("uri", s(&doc))])),
+            ("position", position(&changed, "T.Item", delta)),
+        ];
+        params.extend(extra);
+        let id = client.request(method, obj(params));
+        client.response(id)
+    };
+    let response = request("textDocument/hover", 2, vec![]);
+    let hover = response
+        .get("result")
+        .and_then(|r| r.get("contents"))
+        .and_then(|r| r.get("value"))
+        .and_then(Json::as_str)
+        .unwrap();
+    assert!(
+        hover.contains("type Item") && hover.contains("The letter."),
+        "{hover}"
+    );
+    let response = request("textDocument/documentHighlight", 2, vec![]);
+    let Some(Json::Array(highlights)) = response.get("result") else {
+        panic!("{response:?}")
+    };
+    assert_eq!(highlights.len(), 2);
+    for (h, needle) in highlights.iter().zip(["T.Item", "T.Item)"]) {
+        assert_eq!(
+            h.get("range").and_then(|r| r.get("start")),
+            Some(&position(&changed, needle, 2))
+        );
+    }
+    let response = request(
+        "textDocument/references",
+        2,
+        vec![(
+            "context",
+            obj(vec![("includeDeclaration", Json::Bool(true))]),
+        )],
+    );
+    let Some(Json::Array(references)) = response.get("result") else {
+        panic!("{response:?}")
+    };
+    assert_eq!(references.len(), 3);
+    for (delta, name, count) in [(0, "Input", 3), (2, "Element", 2)] {
+        let response = request("textDocument/prepareRename", delta, vec![]);
+        let first = response.get("result").unwrap();
+        assert_eq!(
+            first.get("start"),
+            Some(&position(&changed, "T.Item", delta))
+        );
+        assert_eq!(
+            first.get("end"),
+            Some(&position(
+                &changed,
+                "T.Item",
+                if delta == 0 { 1 } else { 6 }
+            ))
+        );
+        let response = request("textDocument/rename", delta, vec![("newName", s(name))]);
+        let changes = response
+            .get("result")
+            .and_then(|r| r.get("changes"))
+            .unwrap_or_else(|| panic!("{response:?}"));
+        let Some(Json::Array(edits)) = changes.get(&doc) else {
+            panic!("{changes:?}")
+        };
+        assert_eq!(edits.len(), count);
+        assert_eq!(edits[0].get("range"), Some(first));
+        assert!(edits.iter().all(|e| e.get("newText") == Some(&s(name))));
+        if delta == 0 {
+            assert!(changes.get(&library).is_none());
+        } else {
+            let Some(Json::Array(edits)) = changes.get(&library) else {
+                panic!("{changes:?}")
+            };
+            assert_eq!(edits.len(), 1);
+            assert_eq!(
+                edits[0].get("range").and_then(|r| r.get("start")),
+                Some(&position(lib, "Item;\n", 0))
+            );
+        }
+    }
+    let response = request("textDocument/rename", 2, vec![("newName", s("Taken"))]);
+    assert!(response.get("error").is_some(), "{response:?}");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "");
+    assert_eq!(std::fs::read_to_string(dir.join("lib.ingot")).unwrap(), lib);
+}

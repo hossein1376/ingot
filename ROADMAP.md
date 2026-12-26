@@ -5,14 +5,10 @@
 Work through these in order. Use [existing applications](README.md#examples)
 for regression tests and measurements.
 
-1. **Associated type navigation.** Resolve associated type references in
-   bounds and signatures in the [language server](LSP.md#status).
-   Check definition lookup, references and rename after incremental edits.
-   Keep the [editor grammar](editors/README.md) in sync.
-2. **Mutable chunks.** Build `chunks_mut` on [disjoint slice splitting](docs/02-memory.md).
+1. **Mutable chunks.** Build `chunks_mut` on [disjoint slice splitting](docs/02-memory.md).
    Verify exclusive access across successive yields, splits and calls to
    `for_each`, including partial iteration and short final chunks.
-3. **Worker execution for chunks.** Share one eligibility decision between
+2. **Worker execution for chunks.** Share one eligibility decision between
    native lowering and `ingot cost`. Check that eligible chunk callbacks
    really overlap and that scheduler-dependent callbacks remain inline.
    Measure a complete program against its sequential version.

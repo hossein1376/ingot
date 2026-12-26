@@ -539,6 +539,14 @@ The rules shared by the queries:
   interface it is written in, or the target type of the impl. A name that resolved to
   nothing (poison) names nothing, and so does a built-in name (a scalar type, `Option`,
   a built-in interface): it has no declaration in a file.
+* **Associated types.** In `T.Item`, the two identifiers select different
+  declarations. `T` selects the generic parameter even if the clause
+  `T.Item: Send` comes before its binder. `Item` selects the member of the
+  declaring interface. The same member can be reached through an inherited
+  bound, `Self.Item` or the name of an implementing alias. Multiple paths to
+  the same declaration count once. An ambiguous member has no unique target.
+  The built-in `Iter.Item` has source references, but no file-backed
+  definition or editable declaration.
 * **`item`** is one of `module`, `fn` (functions, methods, `extern` functions),
   `struct`, `enum`, `variant`, `field`, `interface`, `type` (aliases and associated
   types), `const`, `static`, `test`, `generic` (a generic parameter), `param` and
@@ -556,8 +564,9 @@ The rules shared by the queries:
 * **`signature`** is the declaration as written, without its body: what comes before
   the `{` of a function's or test's block or of a struct's, enum's, interface's or
   impl's members, with the space before it removed. A `const`, `static`, alias, field
-  or variant is written whole, without a final `;` or `,`. Parameters, locals,
-  generic parameters and modules have none.
+  or variant is written whole, without a final `;` or `,`. A generic parameter
+  shows its own declaration, including bounds written on the binder.
+  Function parameters, locals and modules have none.
 * **`doc`** is the doc comment (specification §1): the run of lines that start,
   after spaces, with `///`, ending on the line just before the declaration's first
   token. Each line loses its `///` and one following space; the lines are joined with
@@ -595,7 +604,7 @@ package. Selecting a captured variable follows it back to its outer binding.
 | `move` | a use that moves it |
 | `borrow`, `borrow_mut` | a borrow of it |
 | `call` | a call of a function |
-| `type` | a use of a type in a type position |
+| `type` | a type use, including the name of an implementing associated type alias |
 | `construct`, `match` | of a struct or variant |
 
 Roles describe the source use. For example, passing an exclusive reference
@@ -712,7 +721,10 @@ including unedited uses. An invalid identifier class (E0104), duplicate
 definition (E0308) or shadowed binding (E0309) yields a diagnostic and no
 edits. When needed, the compiler expands a shorthand field pattern to
 preserve the other binding. Renaming the original item preserves explicit
-aliases. Select the declaration in its own package to rename a public item.
+aliases. Renaming an associated type also changes implementing aliases and
+uses of that same interface member. Renaming a generic parameter changes
+the root of its projections. Select the declaration in its own package to
+rename a public item.
 Callers in other packages, module names, import aliases and receivers are
 outside the edit set.
 

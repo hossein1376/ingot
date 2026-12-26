@@ -14,11 +14,16 @@ find references, document highlights, rename and document formatting.
 See [editor support](editors/README.md) for the separate Tree-sitter grammar
 and Zed extension.
 
+In a bound such as `T.Item: Send`, selecting `T` goes to the parameter
+that declares it. Selecting `Item` goes to the declaring interface, even
+when inherited. References and rename distinguish the two names and link
+the member to its implementing aliases. Built-in interfaces such as
+`Iter` have no source file to open.
+
 Reference search covers the containing workspace. Rename edits only the
 declaring package and requires it to check successfully. Module names and
 import aliases have no rename support yet. Borrow queries and inlay hints
-remain open. `query def` still misses the `.Item` in
-`T.Item`, returns a single result for ambiguous names and lacks `--name`.
+remain open. `query def` returns at most one result and lacks `--name`.
 
 ## Architecture
 

@@ -1405,3 +1405,166 @@ fn rename_rejects_a_well_typed_change_to_the_called_function() {
     assert_eq!(text_field(&lines[0], "code"), "E0309");
     assert_eq!(fs::read_to_string(file).unwrap(), source);
 }
+
+#[test]
+fn associated_types_follow_the_declaring_member_and_keep_roots_independent() {
+    let source = r#"interface Parent {
+    /// Payload type.
+    type Item;
+    type Taken;
+    fn get(self: &Self) -> Self.Item;
+}
+interface Left: Parent {}
+interface Right: Parent {}
+interface Other {
+    type Item;
+}
+struct Entry {}
+impl Parent for Entry {
+    type Item = i64;
+    type Taken = bool;
+    fn get(self: &Entry) -> Self.Item {
+        let n: Self.Item = 5;
+        return n;
+    }
+}
+fn visit[T.Item: Send, F: Fn(T.Item), T: Left + Right](x: T.Item, f: F) {
+    let y: T.Item = x;
+    f(y);
+}
+fn unrelated[T: Other](x: &T.Item) {}
+"#;
+    let file = package("associated", &[("main.ingot", source)]).join("main.ingot");
+
+    // The interface declaration, both Self contexts, the implementing
+    // alias, an early clause, nested callback, argument and body.
+    let member = at(&file, "Item", 0);
+    let decl = def(&member);
+    assert_eq!(text_field(&decl[0], "path"), "main.Parent.Item");
+    assert_eq!(text_field(&decl[0], "signature"), "type Item");
+    assert_eq!(text_field(&decl[0], "doc"), "Payload type.");
+    for n in [1, 3, 4, 5, 6, 7, 8, 9] {
+        assert_eq!(def(&at(&file, "Item", n)), decl, "Item #{n}");
+    }
+    let impl_name = at(&file, "Item", 3);
+    assert_eq!(
+        roles(&impl_name),
+        [
+            "definition",
+            "type",
+            "type",
+            "type",
+            "type",
+            "type",
+            "type",
+            "type",
+            "type"
+        ]
+    );
+    assert_eq!(roles(&at(&file, "Item", 2)), ["definition", "type"]);
+
+    let root = at(&file, "T.Item", 0);
+    let binder = at(&file, "T: Left", 0);
+    let root_definition = def(&root);
+    assert_eq!(root_definition, def(&binder));
+    assert_eq!(
+        text_field(&root_definition[0], "signature"),
+        "T: Left + Right"
+    );
+    let extent = field(&root_definition[0], "extent");
+    let offset = |key| field(field(extent, key), "offset").as_i64().unwrap() as usize;
+    assert_eq!(&source[offset("start")..offset("end")], "T: Left + Right");
+    assert_eq!(roles(&root), ["type", "type", "definition", "type", "type"]);
+    assert_ne!(rename(&impl_name, "Taken", false).1, 0);
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
+
+    assert_eq!(rename(&root, "Receiver", false).1, 0);
+    let expected = source
+        .replacen("T.Item", "Receiver.Item", 4)
+        .replace("T: Left", "Receiver: Left");
+    assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    assert_eq!(rename(&impl_name, "Element", false).1, 0);
+    let expected = expected
+        .replace("Item", "Element")
+        .replace(
+            "interface Other {\n    type Element;",
+            "interface Other {\n    type Item;",
+        )
+        .replace("x: &T.Element", "x: &T.Item");
+    assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+}
+
+#[test]
+fn associated_types_in_other_packages_are_referenced_but_not_renamed() {
+    let library = "pub interface Source { type Item; }\n";
+    let consumer = "import lib.Source;
+struct Row {}
+impl Source for Row { type Item = i64; }
+fn run[S: Source, S.Item: Send](x: &S.Item) {}
+";
+    let dir = package(
+        "associated-members",
+        &[
+            ("ingot.toml", "[workspace]\nmembers = [\"tools/*\"]\n"),
+            ("tools/lib/ingot.toml", "name = \"lib\"\n"),
+            ("tools/lib/main.ingot", library),
+            (
+                "tools/app/ingot.toml",
+                "name = \"app\"\n[deps]\nlib = { path = \"../lib\" }\n",
+            ),
+            ("tools/app/main.ingot", consumer),
+        ],
+    );
+    let lib = dir.join("tools/lib/main.ingot");
+    let app = dir.join("tools/app/main.ingot");
+    for pos in [
+        at(&lib, "Item", 0),
+        at(&app, "Item", 0),
+        at(&app, "Item", 2),
+    ] {
+        assert_eq!(roles(&pos), ["type", "type", "type", "definition"]);
+        assert_eq!(text_field(&def(&pos)[0], "path"), "lib.Source.Item");
+    }
+    for i in 0..3 {
+        assert_ne!(rename(&at(&app, "Item", i), "Element", false).1, 0);
+    }
+    assert_eq!(fs::read_to_string(&app).unwrap(), consumer);
+    assert_eq!(fs::read_to_string(&lib).unwrap(), library);
+}
+
+#[test]
+fn associated_types_of_builtin_iter_have_only_source_references() {
+    let src = "import std.par.Split;
+struct Numbers {}
+impl Iter for Numbers {
+    type Item = i64;
+    fn next(self: &mut Numbers) -> ?Self.Item { return .none; }
+}
+fn loop_it[S.Item: Send, S: Split](x: &S.Item) {}
+interface Other { type Item; }
+";
+    let file = package("associated-iter", &[("main.ingot", src)]).join("main.ingot");
+    for n in [0, 2, 3] {
+        let pos = at(&file, "Item", n);
+        assert_eq!(roles(&pos), ["type", "type", "type", "type"]);
+        assert!(def(&pos).is_empty());
+        assert_ne!(rename(&pos, "Element", true).1, 0);
+    }
+    assert_eq!(roles(&at(&file, "Item", 4)), ["definition"]);
+}
+
+#[test]
+fn associated_types_do_not_guess_ambiguous_members() {
+    let source = "interface Left { type Item; }
+interface Right { type Item; }
+fn both[T: Left + Right](x: &T.Item) {}
+";
+    let file = package("associated-ambiguous", &[("main.ingot", source)]).join("main.ingot");
+    let ambiguous = at(&file, "Item", 2);
+    assert!(def(&ambiguous).is_empty());
+    assert!(roles(&ambiguous).is_empty());
+    for member in [0, 1] {
+        assert_eq!(roles(&at(&file, "Item", member)), ["definition"]);
+    }
+    assert_ne!(rename(&ambiguous, "Element", false).1, 0);
+}

@@ -8,7 +8,7 @@
 //! 4.3): field names, the variant in `.name`, method names, members reached through
 //! a value, and associated type names.
 
-use crate::defs::{DefId, ModuleId};
+use crate::defs::{DefId, DefKind, ModuleId, Sema};
 use ingot_diag::source::Span;
 use ingot_syntax::ast::{AssignOp, BinOp, FnMods, StructKind, UnOp};
 
@@ -761,6 +761,84 @@ pub enum Item {
     Static(StaticItem),
     Alias(AliasItem),
     Test(TestItem),
+}
+
+impl Item {
+    /// Declared parameters, each with its ordinary and projected bounds.
+    pub fn generics(&self) -> &[GenericParam] {
+        match self {
+            Self::Fn(f) => &f.generics,
+            Self::Struct(s) => &s.generics,
+            Self::Enum(e) => &e.generics,
+            Self::Interface(i) => &i.generics,
+            Self::Impl(i) => &i.generics,
+            Self::Alias(a) => &a.generics,
+            _ => &[],
+        }
+    }
+}
+
+/// Resolve an associated name from declaration heads, before type
+/// substitution can erase it. Checking and source queries must agree:
+/// a diamond contributes one declaration and two unrelated interfaces
+/// with the same member name contribute two.
+pub fn associated_types(sema: &Sema, packages: &[Package], root: DefId, name: &str) -> Vec<DefId> {
+    let item = |def| {
+        let pkg = sema.module(sema.def(def).module).package;
+        packages.get(pkg.0 as usize)?.items.get(&def)
+    };
+    let mut stack = Vec::new();
+    let data = sema.def(root);
+    match data.kind {
+        DefKind::GenericParam { .. } => {
+            if let Some(g) = data
+                .parent
+                .and_then(item)
+                .and_then(|owner| owner.generics().iter().find(|g| g.def == root))
+            {
+                stack.extend(g.bounds.iter().filter_map(|p| match p.res {
+                    Res::Def(d) => Some(d),
+                    _ => None,
+                }));
+            }
+        }
+        DefKind::SelfTy => stack.extend(data.parent),
+        DefKind::Interface | DefKind::Impl => stack.push(root),
+        _ => return Vec::new(),
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut found = Vec::new();
+    while let Some(d) = stack.pop() {
+        if !seen.insert(d) {
+            continue;
+        }
+        match item(d) {
+            Some(Item::Impl(imp)) => {
+                if let Some(PathRef {
+                    res: Res::Def(iface),
+                    ..
+                }) = &imp.interface
+                {
+                    stack.push(*iface);
+                }
+            }
+            Some(Item::Interface(iface)) => {
+                for &member in &iface.members {
+                    if sema.def(member).name == name && matches!(item(member), Some(Item::Alias(_)))
+                    {
+                        found.push(member);
+                    }
+                }
+                for b in &iface.bounds {
+                    if let Res::Def(supertrait) = b.res {
+                        stack.push(supertrait);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// The module-level items of one module, in source order. Members of interfaces and

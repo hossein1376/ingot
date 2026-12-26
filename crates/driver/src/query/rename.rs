@@ -157,6 +157,7 @@ fn editable_name<'a>(
                     | DefKind::Const
                     | DefKind::Static
                     | DefKind::TypeAlias
+                    | DefKind::AssocType
                     | DefKind::GenericParam { .. }
                     | DefKind::Interface
             ) {

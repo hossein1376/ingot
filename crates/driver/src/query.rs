@@ -653,21 +653,18 @@ impl<'a> Context<'a> {
     fn collect_definitions(&mut self) {
         for pkg in self.packages {
             for item in pkg.items.values() {
+                for generic in item.generics() {
+                    self.add_item_info(generic.def, generic.name_span, generic.span);
+                }
                 match item {
                     hir::Item::Fn(f) => {
                         self.add_item_info(f.def, f.name_span, f.span);
-                        for generic in &f.generics {
-                            self.add_name_info(generic.def, generic.name_span);
-                        }
                     }
                     hir::Item::Struct(s) => {
                         let name = self.sema.def(s.def).span;
                         self.add_item_info(s.def, name, s.span);
                         for field in &s.fields {
                             self.add_member_info(field.def, field.name_span, field.span);
-                        }
-                        for generic in &s.generics {
-                            self.add_name_info(generic.def, generic.name_span);
                         }
                     }
                     hir::Item::Enum(e) => {
@@ -676,22 +673,13 @@ impl<'a> Context<'a> {
                         for variant in &e.variants {
                             self.add_member_info(variant.def, variant.name_span, variant.span);
                         }
-                        for generic in &e.generics {
-                            self.add_name_info(generic.def, generic.name_span);
-                        }
                     }
                     hir::Item::Interface(i) => {
                         let name = self.sema.def(i.def).span;
                         self.add_item_info(i.def, name, i.span);
-                        for generic in &i.generics {
-                            self.add_name_info(generic.def, generic.name_span);
-                        }
                     }
                     hir::Item::Impl(i) => {
                         self.impl_targets.insert(i.def, i.target_path_res());
-                        for generic in &i.generics {
-                            self.add_name_info(generic.def, generic.name_span);
-                        }
                     }
                     hir::Item::Const(c) => {
                         let name = self.sema.def(c.def).span;
@@ -704,9 +692,6 @@ impl<'a> Context<'a> {
                     hir::Item::Alias(a) => {
                         let name = self.sema.def(a.def).span;
                         self.add_item_info(a.def, name, a.span);
-                        for generic in &a.generics {
-                            self.add_name_info(generic.def, generic.name_span);
-                        }
                     }
                     hir::Item::Test(t) => {
                         let name = test_name_span(self.sources, self.sema.def(t.def).file, t.span)
@@ -759,19 +744,6 @@ impl<'a> Context<'a> {
                     file,
                     name,
                     extent: Some(extent),
-                },
-            );
-        }
-    }
-
-    fn add_name_info(&mut self, def: DefId, name: Span) {
-        if let Some(file) = self.sema.def(def).file {
-            self.infos.insert(
-                def,
-                DefInfo {
-                    file,
-                    name,
-                    extent: None,
                 },
             );
         }
@@ -879,9 +851,11 @@ impl<'a> Context<'a> {
                 cut_signature(text, extent, Some(after_name))?
             }
             DefKind::Field | DefKind::Variant => cut_member_signature(text, info.extent?)?,
-            DefKind::Const | DefKind::Static | DefKind::TypeAlias | DefKind::AssocType => {
-                cut_signature(text, info.extent?, None)?
-            }
+            DefKind::Const
+            | DefKind::Static
+            | DefKind::TypeAlias
+            | DefKind::AssocType
+            | DefKind::GenericParam { .. } => cut_signature(text, info.extent?, None)?,
             _ => return Some(None),
         };
         Some(Some(signature))
@@ -1450,6 +1424,17 @@ impl Collector<'_, '_> {
         });
     }
 
+    // Record only an unambiguous member. The spelling of the binder and
+    // the member are separate occurrences with independent rename targets.
+    fn associated(&mut self, file: usize, root: DefId, name: &str, span: Span) {
+        let context = self.context;
+        if let [member] =
+            hir::associated_types(context.sema, context.packages, root, name).as_slice()
+        {
+            self.record(file, span, Target::Def(*member), Role::Type);
+        }
+    }
+
     fn collect(&mut self) {
         let sema = self.context.sema;
         let pkg = self.context.checked_package();
@@ -1458,7 +1443,9 @@ impl Collector<'_, '_> {
             if def.module == ModuleId(0) || def.file.is_none() {
                 continue;
             }
-            if sema.module(def.module).package != self.context.package_id {
+            if sema.module(def.module).package != self.context.package_id
+                || self.context.is_hidden(def_id)
+            {
                 continue;
             }
             if matches!(
@@ -1473,7 +1460,16 @@ impl Collector<'_, '_> {
                 continue;
             }
             if let Some(info) = self.context.infos.get(&def_id) {
-                self.record(info.file, info.name, Target::Def(def_id), Role::Definition);
+                if def.kind == DefKind::AssocType
+                    && let Some(parent) = def.parent
+                    && sema.def(parent).kind == DefKind::Impl
+                {
+                    // An implementing alias binds the interface member. Treat
+                    // its name as a use even when the RHS is a concrete type.
+                    self.associated(info.file, parent, &def.name, info.name);
+                } else {
+                    self.record(info.file, info.name, Target::Def(def_id), Role::Definition);
+                }
             }
         }
         for module in &pkg.modules {
@@ -1506,9 +1502,9 @@ impl Collector<'_, '_> {
         let module = owner.module;
         let previous = self.owner.replace(def);
         let body = self.context.typed_body(def);
+        self.generics(item.generics(), file, module);
         match &item {
             hir::Item::Fn(f) => {
-                self.generics(&f.generics, file, module);
                 for param in &f.params {
                     self.record(
                         file,
@@ -1536,7 +1532,6 @@ impl Collector<'_, '_> {
                 }
             }
             hir::Item::Struct(s) => {
-                self.generics(&s.generics, file, module);
                 for field in &s.fields {
                     self.ty(file, module, &field.ty);
                     if let Some(align) = field.align {
@@ -1548,7 +1543,6 @@ impl Collector<'_, '_> {
                 }
             }
             hir::Item::Enum(e) => {
-                self.generics(&e.generics, file, module);
                 if let Some(tag) = &e.tag {
                     self.ty(file, module, tag);
                 }
@@ -1562,7 +1556,6 @@ impl Collector<'_, '_> {
                 }
             }
             hir::Item::Interface(i) => {
-                self.generics(&i.generics, file, module);
                 for bound in &i.bounds {
                     self.path(file, module, bound);
                 }
@@ -1571,7 +1564,6 @@ impl Collector<'_, '_> {
                 }
             }
             hir::Item::Impl(i) => {
-                self.generics(&i.generics, file, module);
                 if let Some(interface) = &i.interface {
                     self.path(file, module, interface);
                 }
@@ -1592,7 +1584,6 @@ impl Collector<'_, '_> {
                 self.expr(s.value, file, module, body);
             }
             hir::Item::Alias(a) => {
-                self.generics(&a.generics, file, module);
                 if let Some(ty) = &a.ty {
                     self.ty(file, module, ty);
                 }
@@ -1608,6 +1599,13 @@ impl Collector<'_, '_> {
         for generic in generics {
             for bound in &generic.bounds {
                 self.path(file, module, bound);
+            }
+            for clause in &generic.projections {
+                self.record(file, clause.root_span, Target::Def(generic.def), Role::Type);
+                self.associated(file, generic.def, &clause.name, clause.span);
+                for bound in &clause.bounds {
+                    self.path(file, module, bound);
+                }
             }
             if let Some(ty) = &generic.const_ty {
                 self.ty(file, module, ty);
@@ -1725,6 +1723,9 @@ impl Collector<'_, '_> {
             if let Some(error) = &sig.error {
                 self.ty(file, module, error);
             }
+        }
+        if let (Res::Def(root), Some((name, span))) = (path.res, &path.assoc) {
+            self.associated(file, root, name, *span);
         }
         if path.segments.is_empty() {
             return;
@@ -2797,15 +2798,7 @@ impl Context<'_> {
             if !span_contains(span, cursor) {
                 continue;
             }
-            let generics: &[hir::GenericParam] = match item {
-                hir::Item::Fn(item) => &item.generics,
-                hir::Item::Struct(item) => &item.generics,
-                hir::Item::Enum(item) => &item.generics,
-                hir::Item::Interface(item) => &item.generics,
-                hir::Item::Impl(item) => &item.generics,
-                hir::Item::Alias(item) => &item.generics,
-                _ => &[],
-            };
+            let generics = item.generics();
             if !generics.is_empty() {
                 found.push((span.end - span.start, generics));
             }

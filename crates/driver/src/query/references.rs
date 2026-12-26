@@ -119,20 +119,24 @@ impl Context<'_> {
     ) -> QueryOutcome {
         let mut uses = Vec::new();
         if let Target::Def(def) = target {
-            let Some(info) = self.infos.get(&def) else {
-                return empty("refs", started);
-            };
             if self.is_hidden(def) {
+                // Builtin Iter.Item has no file-backed declaration, but
+                // impl aliases and projections in source are still uses.
+                if self.sema.def(def).kind != DefKind::AssocType {
+                    return empty("refs", started);
+                }
+            } else if let Some(info) = self.infos.get(&def) {
+                // Standard library declarations can be outside the checked bodies.
+                uses.push(Occurrence {
+                    file: info.file,
+                    span: info.name,
+                    target,
+                    owner: Some(def),
+                    role: Role::Definition,
+                });
+            } else {
                 return empty("refs", started);
             }
-            // Standard library declarations can be outside the checked bodies.
-            uses.push(Occurrence {
-                file: info.file,
-                span: info.name,
-                target,
-                owner: Some(def),
-                role: Role::Definition,
-            });
         }
         uses.extend(
             occurrences
