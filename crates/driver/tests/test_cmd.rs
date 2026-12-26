@@ -2102,6 +2102,77 @@ fn check_concurrent_traps(operation: &str, location: &str, source: &str) {
 }
 
 #[test]
+fn positional_read_retries_only_interrupted_syscalls_and_consumes_a_failed_close() {
+    let (std, dir) = scripted_io(
+        &[("let n = ", "pread"), ("return ", "close")],
+        r#"
+static read_fd: Atomic[i32] = Atomic[i32].init(-1);
+static attempts: Atomic[i64] = Atomic[i64].init(0);
+static closes: Atomic[i64] = Atomic[i64].init(0);
+
+unsafe fn scripted_pread(fd: i32, buf: *mut u8, len: i64, offset: i64) -> i64 {
+    read_fd.store(fd, .relaxed);
+    @assert(len == 3 && offset == 12);
+    let step = attempts.add(1, .relaxed);
+    unsafe("the caller lends three writable bytes and errno is thread local") {
+        let errno = __error() as *mut i32;
+        if step == 1 {
+            errno.* = 4; // stale EINTR with positive progress
+            buf.* = 99;
+            return 1;
+        }
+        errno.* = if step == 0 { 4 } else { 5 };
+        return -1;
+    }
+}
+
+unsafe fn scripted_close(fd: i32) -> i32 {
+    let result = unsafe("close the real descriptor exactly once") { close(fd) };
+    if fd == read_fd.load(.relaxed) {
+        _ = closes.add(1, .relaxed);
+        return -1;
+    }
+    return result;
+}
+
+test "scripted positional read" {
+    let fs = @test_env().env.fs;
+    let out = try fs.create("file");
+    try out.close();
+    let file = try fs.open_read_at("file");
+    var buf = [3]u8.{ 1, 2, 3 };
+    @assert((file.read_at(12, &mut buf[..]) catch _ => 0) == 1);
+    @assert(buf[0] == 99 && buf[1] == 2 && buf[2] == 3);
+    match file.read_at(12, &mut buf[..]) {
+        .err(.failed) => {}
+        else => { @panic("expected read failure"); }
+    }
+    match file.close() {
+        .err(.failed) => {}
+        else => { @panic("expected close failure"); }
+    }
+    @assert(attempts.load(.relaxed) == 3 && closes.load(.relaxed) == 1);
+}
+"#,
+    );
+    for opt in BOTH {
+        let mut cmd = command(&["test", "--json", "--filter", "scripted positional"], &dir);
+        if opt {
+            cmd.arg("--opt");
+        }
+        let output = cmd
+            .arg(std.join("sys/macos.ingot"))
+            .env("INGOT_STD", &std)
+            .output()
+            .unwrap();
+        let run = Run::of(&output, true);
+        assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+        assert_eq!(int(run.summary(), "passed"), 1, "{}", run.stdout);
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn tcp_connect_requires_socket_success_and_closes_on_cancellation() {
     // Keep the real freshly created fd, but control when the nonblocking
     // connect completes. No handshake, network timeout or sleep is needed.

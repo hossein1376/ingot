@@ -19,7 +19,7 @@ The following modules have implementations.
 | [task](../../std/task.ingot) | `Scope`, cancellation, [`Task.wait`](sched.md#selecting-on-task-completion) and `Task.join` on one thread |
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
 | [io](../../std/io.ingot) | Synchronous streams through `Reader.read` and `Writer.write_all`, [copying](#stream-copy), [buffered line reading](#buffered-line-reading) and [buffered output](#buffered-output) |
-| [fs](fs.md) | Byte paths, linear files and directories, borrowed readers, writers and entry names, isolated test roots |
+| [fs](fs.md) | Byte paths, linear files and directories, [shared positional reads](fs.md#positional-reads), borrowed readers, writers and entry names, isolated test roots |
 | [net](net.md) | IPv4 TCP listeners and linear streams, with nonblocking and task-aware operations |
 | [time](time.md) | Durations, monotonic instants, waitable timers and a manually stepped test clock |
 

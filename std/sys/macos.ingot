@@ -24,6 +24,7 @@ extern "c" {
     fn closedir(stream: *mut u8) -> i32;
     fn close(fd: i32) -> i32;
     fn read(fd: i32, buf: *mut u8, len: i64) -> i64;
+    fn pread(fd: i32, buf: *mut u8, len: i64, offset: i64) -> i64;
     fn write(fd: i32, buf: *u8, len: i64) -> i64;
     fn __error() -> *i32;
     fn signal(sig: i32, handler: *u8) -> *u8;
@@ -375,8 +376,8 @@ pub(pkg) fn os_create(
 }
 
 // macOS arm64 sys/stat.h: struct stat is 144 bytes, alignment 8.
-// st_dev (32 bits), st_mode (16 bits) and st_ino (64 bits) start
-// at offsets 0, 4 and 8. Only the S_IFMT bits of st_mode matter here.
+// st_dev (32 bits), st_mode (16 bits), st_ino (64 bits) and st_size
+// (signed 64 bits) start at offsets 0, 4, 8 and 96 respectively.
 const regular: u16 = 0x8000;
 const folder: u16 = 0x4000;
 const symlink: u16 = 0xa000;
@@ -388,6 +389,7 @@ copy struct Metadata {
     kind: u16,
     device: u32,
     inode: u64,
+    size: i64,
 }
 
 fn metadata(fd: i32, name: ?[]u8) -> Metadata ! OpenErr {
@@ -406,6 +408,7 @@ fn metadata(fd: i32, name: ?[]u8) -> Metadata ! OpenErr {
                     kind: @wrap(u16, buf[0] >> 32) & 0xf000,
                     device: @wrap(u32, buf[0]),
                     inode: buf[1],
+                    size: @wrap(i64, buf[12]),
                 };
             }
             let err = __error().*;
@@ -427,6 +430,14 @@ pub(pkg) fn os_regular_file(fd: i32) -> ?(u32, u64) ! OpenErr {
         return .none;
     }
     return .some((info.device, info.inode));
+}
+
+pub(pkg) fn os_file_size(fd: i32) -> i64 ! ReadErr {
+    let info = metadata(fd, .none) catch _ => { fail .failed; };
+    if info.size < 0 {
+        fail .failed;
+    }
+    return info.size;
 }
 
 pub(pkg) fn os_truncate_regular(fd: i32) -> bool {
@@ -602,6 +613,21 @@ pub(pkg) fn os_read_bytes(fd: i32, buf: []mut u8) -> i64 {
             let n = read(fd, buf.ptr, count);
             if n >= 0 || __error().* != eintr {
                 return n;
+            }
+        }
+    }
+}
+
+pub(pkg) fn os_pread(fd: i32, offset: i64, buf: []mut u8) -> i64 ! ReadErr {
+    let count = io_count(buf.len);
+    unsafe("the file stays open, buf exclusively lends count writable bytes, and Darwin off_t is i64") {
+        loop {
+            let n = pread(fd, buf.ptr, count, offset);
+            if n >= 0 {
+                return n;
+            }
+            if __error().* != eintr {
+                fail .failed;
             }
         }
     }

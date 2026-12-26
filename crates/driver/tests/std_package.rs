@@ -104,7 +104,10 @@ fn capability_types_have_no_public_field() {
     for (file, names) in [
         ("main.ingot", &["Vars"][..]),
         ("mem.ingot", &["Heap", "Vm"]),
-        ("fs.ingot", &["Fs", "File", "Dir", "WriteFile"]),
+        (
+            "fs.ingot",
+            &["Fs", "File", "ReadAtFile", "Dir", "WriteFile"],
+        ),
         ("net.ingot", &["Net", "TcpListener", "TcpStream"]),
         ("time.ingot", &["Clock", "Instant", "Duration"]),
         ("testing.ingot", &["ManualClock"]),
@@ -209,9 +212,11 @@ fn capability_constructors_are_package_private() {
                     (Some("Fs"), "init" | "rooted") => internal,
                     (
                         Some("Fs"),
-                        "open" | "open_node" | "create_new" | "open_write" | "create" | "append",
+                        "open" | "open_node" | "open_read_at" | "create_new" | "open_write"
+                        | "create" | "append",
                     )
                     | (Some("File"), "read" | "reader" | "close")
+                    | (Some("ReadAtFile"), "size" | "read_at" | "close")
                     | (Some("WriteFile"), "writer" | "truncate_regular" | "close")
                     | (Some("Dir"), "next" | "open_node" | "close") => f.mods.public,
                     _ => !f.mods.pkg && !f.mods.public,

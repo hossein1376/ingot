@@ -78,6 +78,35 @@ For [buffered line reading](plan.md#buffered-line-reading), pass
 `file.reader()` to `LineReader[A].init`. Register the file's deferred close
 first so the line reader's deferred `deinit` runs before it.
 
+## Positional reads
+
+`fs.open_read_at(path)` opens a regular file as a linear `ReadAtFile`.
+It uses the same path resolution as [`open_node`](#directory-traversal).
+Directories, special files and final symlinks give `OpenErr.failed`.
+A test root denies symlinks with `.denied`. The handle retains no
+borrow of the path.
+
+`ReadAtFile` is `Send` and `Sync`. Several scoped tasks can borrow the
+same file and read independent offsets. Each supplies its own mutable
+buffer. A single owner calls `close` once, after the borrows end. A
+failed close consumes the file. The existing `File` with a shared
+cursor stays task-local.
+
+- `file.size()` returns `i64 ! std.io.ReadErr`. It queries the current
+  length each time. Other writers can change the contents or length
+  between calls. Opening a file does not freeze its contents.
+- `file.read_at(offset, buf)` reads from the absolute byte offset without
+  changing a cursor. The offset must be nonnegative and `offset + buf.len`
+  must fit in `i64`, even if the file is shorter. Invalid ranges fail
+  before any OS read. An empty buffer at a valid offset returns zero.
+- A positive result initializes the prefix `buf[..n]` and may be short.
+  Advance the offset by `n`. With a nonempty buffer, zero signals EOF.
+  If a caller promised a specific byte count, early EOF is truncation.
+
+The initial macOS implementation calls `pread` synchronously, retries
+interruptions and allocates no buffer. Open, size and close also run
+on the calling worker.
+
 ## Writing
 
 Each operation accepts a byte path and returns `WriteFile ! CreateErr`.

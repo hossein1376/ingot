@@ -1,0 +1,21 @@
+//! expect: accept
+//! section: 10, 18, 20, 35
+
+import std.fs.CloseErr;
+import std.fs.ReadAtFile;
+
+fn byte(file: &ReadAtFile, at: i64) -> u8 {
+    var buf: [1]u8 = @zero;
+    _ = file.read_at(at, &mut buf[..]) catch _ => 0;
+    return buf[0];
+}
+
+fn check(file: ReadAtFile) -> void ! CloseErr {
+    scope s {
+        let a = spawn byte(&file, 0) in s;
+        let b = spawn byte(&file, 1) in s;
+        _ = a.join();
+        _ = b.join();
+    }
+    try file.close();
+}

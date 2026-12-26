@@ -1007,6 +1007,14 @@ mirror cut median time from 56.50 ms to 11.11 ms with a delayed primary.
 For a healthy 1 MiB body, racing took 18% longer and doubled the payload
 sent by the servers.
 
+## `iserve` phase 1. Shared positional reads
+
+A linear [`ReadAtFile`](docs/std/fs.md#positional-reads) lets scoped
+tasks read independent byte offsets through shared borrows. The file
+has no cursor. The checker [rejects closing it](conformance/ownership/read_at_file.ingot)
+while a task still holds a borrow. The synchronous implementation
+provides a baseline for measuring the cost of handing reads to workers.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

@@ -135,6 +135,7 @@ concurrency/par_for_split_send.ingot
 concurrency/par_for_sync_captures.ingot
 concurrency/par_for_workers.ingot
 concurrency/raw_pointer_to_view_is_owned.ingot
+concurrency/read_at_file.ingot
 concurrency/scope_handle_escapes.ingot
 concurrency/scope_name_escapes.ingot
 concurrency/scope_stored_escapes.ingot
@@ -637,6 +638,7 @@ ownership/partial_move_outside_module/main.ingot
 ownership/partial_move_reassigned.ingot
 ownership/partial_move_use_other_field.ingot
 ownership/partial_move_use_whole.ingot
+ownership/read_at_file.ingot
 ownership/reborrow_argument_twice.ingot
 ownership/reborrow_binding_moves.ingot
 ownership/static_move.ingot

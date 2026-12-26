@@ -141,6 +141,8 @@ The M4 runtime supports synchronous standard input, output, error and
 [files and directories](docs/std/fs.md). `env.fs.open(path)` takes a byte slice
 and returns a linear `File`. Its borrowed reader shares the file position
 and uses the same interface as standard input.
+[`env.fs.open_read_at(path)`](docs/std/fs.md#positional-reads) returns a
+linear file that scoped tasks can share for independent positional reads.
 `env.fs.create_new`, `create` and `append` return a linear
 [`WriteFile`](docs/std/fs.md#writing) that lends an `&Writer`.
 `env.fs.open_node(path)` distinguishes regular files, directories and other
@@ -173,7 +175,7 @@ over ranges and slices share the [native worker pool](docs/std/rt.md#indexed-wor
 Remaining work includes explicit vector stores
 and indexed memory builtins, the full C ABI, IPv6 and UDP, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **857 cases**.
+contains all **859 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.

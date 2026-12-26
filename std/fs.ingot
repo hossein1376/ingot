@@ -7,9 +7,12 @@ import std.io.WriteErr;
 import std.io.Writer;
 import std.mem;
 import std.sys.macos.DirStream;
+import std.sys.macos.os_close;
 import std.sys.macos.os_create;
+import std.sys.macos.os_file_size;
 import std.sys.macos.os_open;
 import std.sys.macos.os_open_node;
+import std.sys.macos.os_pread;
 
 pub copy enum OpenErr {
     invalid_path,
@@ -52,6 +55,19 @@ impl Fs {
     pub fn open(self: &Fs, path: []u8) -> File ! OpenErr {
         let fd = try os_open(path, self.root, false);
         return File.{ input: Reader.from_fd(fd) };
+    }
+
+    /// Open a regular file for positional reads. Like open_node, refuse
+    /// final symlinks and special files without waiting for a FIFO peer.
+    pub fn open_read_at(self: &Fs, path: []u8) -> ReadAtFile ! OpenErr {
+        let (fd, directory) = try os_open_node(path, self.root, true) orelse {
+            fail .failed;
+        };
+        if directory {
+            _ = os_close(fd);
+            fail .failed;
+        }
+        return ReadAtFile.{ fd: fd };
     }
 
     /// Create an empty file exclusively. An existing name gives .exists.
@@ -157,6 +173,43 @@ impl File {
     pub fn close(self: File) -> void ! CloseErr {
         let File.{ input } = self;
         if !input.close() {
+            fail .failed;
+        }
+    }
+}
+
+/// A regular file with no shared cursor. Multiple scoped tasks may borrow
+/// it concurrently. Its contents can still change through other handles.
+pub linear struct ReadAtFile {
+    fd: i32,
+}
+
+impl ReadAtFile {
+    /// Query the current byte length of the open file.
+    pub fn size(self: &ReadAtFile) -> i64 ! ReadErr {
+        return try os_file_size(self.fd);
+    }
+
+    /// Synchronously read at offset, possibly short. Returns zero for
+    /// EOF or an empty buffer. The requested range must fit in 0..i64::MAX.
+    pub fn read_at(
+        self: &ReadAtFile,
+        offset: i64,
+        buf: []mut u8,
+    ) -> i64 ! ReadErr {
+        if offset < 0 || offset > 9223372036854775807 - buf.len {
+            fail .failed;
+        }
+        if buf.len == 0 {
+            return 0;
+        }
+        return try os_pread(self.fd, offset, buf);
+    }
+
+    /// Consume the handle even when the OS reports an error.
+    pub fn close(self: ReadAtFile) -> void ! CloseErr {
+        let ReadAtFile.{ fd } = self;
+        if !os_close(fd) {
             fail .failed;
         }
     }
@@ -415,4 +468,71 @@ test "fs checks identity through buffered output before truncation" {
     }
     try output.close();
     expect_contents(fs, "other", "new");
+}
+
+fn read_pair(file: &ReadAtFile, offset: i64) -> [2]u8 ! ReadErr {
+    var bytes: [2]u8 = @zero;
+    @assert(try file.read_at(offset, &mut bytes[..]) == 2);
+    return bytes;
+}
+
+test "positional reads share a file across scoped tasks and observe later growth" {
+    let fs = @test_env().env.fs;
+    let output = try fs.create("source");
+    defer {
+        output.close() catch _ => { @panic("close output"); };
+    }
+    let file = try fs.open_read_at("source");
+    defer {
+        file.close() catch _ => { @panic("close input"); };
+    }
+    @assert(try file.size() == 0);
+    try output.writer().write_all("ab\0\xff");
+    @assert(try file.size() == 4);
+    scope s {
+        let tail = spawn read_pair(&file, 2) in s;
+        let head = spawn read_pair(&file, 0) in s;
+        let first = head.join() catch _ => { @panic("head"); };
+        let last = tail.join() catch _ => { @panic("tail"); };
+        @assert(mem.eq(&first[..], "ab") && mem.eq(&last[..], "\0\xff"));
+    }
+    var bytes = [3]u8.{ 42, 43, 44 };
+    @assert(try file.read_at(3, &mut bytes[..]) == 1);
+    @assert(try file.read_at(4, &mut bytes[..]) == 0);
+    @assert(try file.read_at(500, &mut bytes[..]) == 0);
+    @assert(bytes[0] == 255 && bytes[1] == 43 && bytes[2] == 44);
+    @assert(try file.read_at(0, &mut bytes[..]) == 3);
+    @assert(mem.eq(&bytes[..], "ab\0"));
+}
+
+test "positional reads require a regular file and a representable range" {
+    let fs = @test_env().env.fs;
+    match fs.open_read_at(".") {
+        .err(.failed) => {}
+        else => { @panic("accepted a directory"); }
+    }
+    match fs.open_read_at("../x") {
+        .err(.denied) => {}
+        else => { @panic("escaped test root"); }
+    }
+    match fs.open_read_at("x\0y") {
+        .err(.invalid_path) => {}
+        else => { @panic("truncated name"); }
+    }
+    let output = try fs.create("x");
+    try output.close();
+    let file = try fs.open_read_at("x");
+    defer {
+        file.close() catch _ => { @panic("close input"); };
+    }
+    var bytes = [2]u8.{ 1, 2 };
+    let max: i64 = 9223372036854775807;
+    @assert(try file.read_at(max, &mut bytes[..0]) == 0);
+    for offset in [3]i64.{ -1, max - 1, max } {
+        match file.read_at(offset, &mut bytes[..]) {
+            .err(.failed) => {}
+            else => { @panic("bad offset"); }
+        }
+    }
+    @assert(bytes[0] == 1 && bytes[1] == 2);
 }

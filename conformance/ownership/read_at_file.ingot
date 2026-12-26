@@ -1,0 +1,28 @@
+//! expect: reject
+//! section: 10, 12, 13, 18, 35
+
+import std.fs.ReadAtFile;
+
+fn use_size(file: &ReadAtFile) {
+    _ = file.size() catch _ => 0;
+}
+
+fn close_while_shared(file: ReadAtFile) {
+    scope s {
+        spawn use_size(&file) in s;
+        file.close() catch _ => {}; //~ E1104
+    }
+}
+
+fn escape(file: ReadAtFile) -> &ReadAtFile from static {
+    defer {
+        file.close() catch _ => {}; //~ E1104
+    }
+    return &file; //~ E1203
+}
+
+fn retry(file: ReadAtFile) {
+    file.close() catch _ => {
+        file.close() catch _ => {}; //~ E1001
+    };
+}

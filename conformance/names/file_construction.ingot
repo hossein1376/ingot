@@ -3,6 +3,7 @@
 
 import std.fs.Dir;
 import std.fs.File;
+import std.fs.ReadAtFile;
 import std.fs.WriteFile;
 
 fn make_dir() -> Dir {
@@ -19,6 +20,14 @@ fn forge(raw: u64) -> File {
 
 fn unpack(file: File) {
     let File.{ .. } = file; //~ E0307
+}
+
+fn forge_positional(fd: i32) -> ReadAtFile {
+    return @bits(ReadAtFile, fd); //~ E0315
+}
+
+fn unpack_positional(file: ReadAtFile) {
+    let ReadAtFile.{ .. } = file; //~ E0307
 }
 
 fn make_output() -> WriteFile from static {
