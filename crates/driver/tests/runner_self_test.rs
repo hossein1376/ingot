@@ -210,6 +210,60 @@ fn original_that_no_longer_needs_the_fix_fails() {
 }
 
 #[test]
+fn conformance_help_and_list_never_run_fixtures() {
+    let dir = scratch("selection");
+    let tests = dir.join("conformance");
+    let package = tests.join("nested");
+    fs::create_dir_all(&package).unwrap();
+    // Valid headers and an invalid program distinguish listing from execution.
+    fs::write(package.join("main.ingot"), "//! expect: run\nfn (\n").unwrap();
+    fs::write(package.join("lib.ingot"), "struct X {}\n").unwrap();
+    copy_test(REJECT, &tests.join("bad.ingot"));
+    let command = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_ingot"))
+            .arg("conformance")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    for flag in ["--help", "-h"] {
+        let result = command(&[flag]);
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("--list"));
+        assert!(result.stderr.is_empty());
+    }
+    let all = command(&["--list"]);
+    assert!(all.status.success(), "{all:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&all.stdout).replace('\\', "/"),
+        "reject\tconformance/bad.ingot\nrun\tconformance/nested/main.ingot\n"
+    );
+    let one = command(&["conformance/bad.ingot", "--list"]);
+    assert!(one.status.success(), "{one:?}");
+    assert_eq!(one.stdout, b"reject\tconformance/bad.ingot\n");
+    for invalid in [
+        &["--lsit"][..],
+        &["--list", "--list"],
+        &["conformance", "other"],
+        &["--help", "conformance"],
+    ] {
+        let result = command(invalid);
+        assert_eq!(result.status.code(), Some(2), "{invalid:?}: {result:?}");
+        assert!(!String::from_utf8_lossy(&result.stderr).contains(" passed,"));
+    }
+    let empty = command(&["--list", "missing"]);
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("no conformance cases"));
+    fs::write(tests.join("oops.ingot"), "//! expect: fake\n").unwrap();
+    let malformed = command(&["--list"]);
+    assert_eq!(malformed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&malformed.stderr).contains("oops.ingot"));
+    assert!(malformed.stdout.is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn unknown_expect_value_fails() {
     let dir = scratch("bad-expect");
     let case = dir.join("case.ingot");

@@ -13,10 +13,17 @@ From the repository root, [build the compiler](../README.md#trying-it)
 and select one case, a directory or the whole suite. Empty selections fail.
 
 ```sh
+target/release/ingot conformance --list conformance/concurrency
 target/release/ingot conformance conformance/types/builtin_ord_composite.ingot
 target/release/ingot conformance conformance/format
 target/release/ingot conformance conformance
 ```
+
+With no path the selection is the entire `conformance` directory. Use
+`--help` for usage or `--list` to check the selected headers and markers
+without compiling or running the programs. The list has one tab-separated
+expectation and path per case, including cases for other targets. An empty
+selection or malformed metadata fails before any rows are printed.
 
 The [runner](../crates/driver/src/conformance.rs) checks the expected
 diagnostics or behavior of each program. The [workspace test](../crates/driver/tests/conformance.rs)
@@ -123,9 +130,13 @@ expects `accept`.
 
 ## What is covered
 
-The 900 cases comprise 173 `accept`, 491 `reject`, 162 `run`, 12 `trap` and 62 `cost`.
-Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
-belongs to a directory test.
+Count the current cases by expected outcome from the repository root.
+Like the runner, this counts a directory with a `main.ingot` once. A
+standalone `.fixed.ingot` file counts as its own `accept` case.
+
+```sh
+target/release/ingot conformance --list | cut -f1 | sort | uniq -c
+```
 
 The table counts explicit diagnostic and trap markers. A `run` case can also check a trap through its expected stderr,
 as [stack_exhausted](concurrency/stack_exhausted.ingot) does for T11 and

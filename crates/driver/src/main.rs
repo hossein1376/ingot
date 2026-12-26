@@ -37,6 +37,7 @@ const USAGE: &str = "usage: ingot <check|fix|fmt|query|rename|api|cost|asm|audit
 const RENAME: &str = "ingot rename FILE:LINE:COL NEW [--dry-run] [--json]";
 const REFS: &str = "ingot query refs FILE:LINE:COL [--json]";
 const BUILD: &str = "ingot build [--target NAME] [--emit=obj] [--fast] [-o OUTPUT] [PATH]";
+const CONFORMANCE: &str = "ingot conformance [--list] [PATH]";
 const ASM: &str = "ingot asm FILE --fn NAME";
 const BENCH: &str = "ingot bench [PATH] [--filter TEXT] [--iterations N] [--json]";
 
@@ -56,7 +57,7 @@ fn run(args: &[String]) -> Result<u8, String> {
         return Err(USAGE.into());
     };
     if matches!(command, "help" | "--help" | "-h") {
-        println!("{USAGE}\n  {BUILD}\n  {ASM}\n  {BENCH}\n  {REFS}\n  {RENAME}");
+        println!("{USAGE}\n  {BUILD}\n  {ASM}\n  {BENCH}\n  {REFS}\n  {RENAME}\n  {CONFORMANCE}");
         return Ok(0);
     }
     let options = driver_args(args);
@@ -513,12 +514,17 @@ fn run(args: &[String]) -> Result<u8, String> {
             })
         }
         "conformance" => {
-            let root = args
-                .iter()
-                .skip(1)
-                .find(|a| !a.starts_with('-'))
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("conformance"));
+            if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h") {
+                println!(
+                    "{CONFORMANCE}\n  Run one file or a directory (default conformance).\n  --list prints expectations and paths without running any cases."
+                );
+                return Ok(0);
+            }
+            validate_options(args, &[], &["--list"])?;
+            let root = positional(args, &[]).unwrap_or_else(|| PathBuf::from("conformance"));
+            if has_flag(args, "--list") {
+                return list_conformance(&root);
+            }
             let report = conformance::run(&root);
             for (path, reason) in &report.skips {
                 eprintln!("SKIP {}: {reason}", path.display());
@@ -533,6 +539,36 @@ fn run(args: &[String]) -> Result<u8, String> {
             Ok(if report.failed == 0 { 0 } else { 1 })
         }
         other => Err(format!("unknown command `{other}`")),
+    }
+}
+
+fn list_conformance(root: &std::path::Path) -> Result<u8, String> {
+    use conformance::Expect;
+    let cases = conformance::discover(root);
+    if cases.is_empty() {
+        eprintln!("FAIL {}: no conformance cases found", root.display());
+        return Ok(1);
+    }
+    // Validate the entire selection before printing a usable inventory.
+    let mut inventory = String::new();
+    for case in cases {
+        if !case.errors.is_empty() {
+            eprintln!("FAIL {}: {}", case.path.display(), case.errors.join(", "));
+            return Ok(1);
+        }
+        let kind = match case.expect {
+            Expect::Accept => "accept",
+            Expect::Reject => "reject",
+            Expect::Run => "run",
+            Expect::Trap => "trap",
+            Expect::Cost => "cost",
+        };
+        inventory.push_str(&format!("{kind}\t{}\n", case.path.display()));
+    }
+    match std::io::stdout().write_all(inventory.as_bytes()) {
+        Ok(()) => Ok(0),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(0),
+        Err(e) => Err(e.to_string()),
     }
 }
 
