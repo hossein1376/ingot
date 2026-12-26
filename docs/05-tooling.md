@@ -535,16 +535,35 @@ given. What each part of `spec` allows:
 | `.precision` | floats |
 | `x`, `X`, `b`, `o` | integers; `x` and `X` also on `[]u8` and `[]mut u8` |
 
-The decimal `width` sets a minimum field size in output bytes. The largest
-width is `9223372036854775807`. Longer values print in full. Count the
-minus sign as one byte and each hex-encoded byte as two. Raw byte slices
+The decimal `width` sets a minimum field size in output bytes. Both width
+and precision range from 0 to `9223372036854775807` inclusive. Leading
+zeros are allowed. A precision requires at least one digit after the
+period. Longer values print in full. Count the minus sign as one byte
+and each hex-encoded byte as two. Raw byte slices
 use their byte length even when the bytes form multibyte characters.
 
 `<` aligns left, adding spaces after the value. `>` aligns right, adding
-spaces before it. Integers default to right alignment and byte slices to
-left alignment. For a right-aligned integer, `0` inserts zeros after any
-minus sign. Explicit `<` takes precedence over `0`. For example, `{:06x}`
-prints `-31` as `-0001f`, while `{:<05}` prints `-31` followed by two spaces.
+spaces before it. Integers and floats default to right alignment and byte
+slices to left alignment. For a right-aligned finite number, `0` inserts
+zeros after any minus sign. Explicit `<` takes precedence over `0`.
+For example, `{:06x}` prints `-31` as `-0001f`, while `{:<05}` prints
+`-31` followed by two spaces.
+
+For a finite float, `.p` requests fixed-point decimal notation with exactly
+`p` digits after the decimal point. Round the exact binary value to the
+nearest such decimal. On a tie, choose the one with an even last digit.
+With `.0`, omit the decimal point. Preserve the sign of negative zero,
+including a negative value rounded to zero. Apply padding after rounding.
+Without precision, a field uses the same digits and exponent as `{}`.
+Infinity and NaN print as `inf`, `-inf` and `NaN`. They ignore precision
+and always use spaces for padding.
+
+| Field | Input | Output |
+|---|---|---|
+| `{:.0}` | `2.5` | `2` |
+| `{:.0}` | `3.5` | `4` |
+| `{:.2}` | `9.999` | `10.00` |
+| `{:08.2}` | `-0.001` | `-0000.00` |
 
 A malformed placeholder, a spec the argument's type does not support, or a count
 mismatch is E0422. The [library plan](std/plan.md) records which formats the

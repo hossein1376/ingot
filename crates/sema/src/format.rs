@@ -24,7 +24,7 @@ pub struct Spec {
     pub alignment: Option<Alignment>,
     pub zero: bool,
     pub width: i64,
-    pub precision: bool,
+    pub precision: Option<i64>,
     pub conv: Option<Conv>,
 }
 
@@ -38,6 +38,7 @@ pub enum Part {
 pub enum Error {
     Malformed(Range<usize>),
     WidthOverflow(Range<usize>),
+    PrecisionOverflow(Range<usize>),
 }
 
 /// Recognize {}, {:spec}, {{ and }}. Coalesce adjacent literal bytes so
@@ -75,6 +76,15 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Part>, Error> {
     Ok(parts)
 }
 
+fn digits(bytes: &[u8], i: &mut usize) -> Option<i64> {
+    let mut value = Some(0_i64);
+    while let Some(&digit @ b'0'..=b'9') = bytes.get(*i) {
+        value = value.and_then(|n| n.checked_mul(10)?.checked_add(i64::from(digit - b'0')));
+        *i += 1;
+    }
+    value
+}
+
 fn field(bytes: &[u8], start: usize) -> Result<(Spec, usize), Error> {
     let mut i = start + 1;
     if bytes.get(i) == Some(&b'}') {
@@ -92,21 +102,16 @@ fn field(bytes: &[u8], start: usize) -> Result<(Spec, usize), Error> {
     i += usize::from(alignment.is_some());
     let zero = bytes.get(i) == Some(&b'0');
     i += usize::from(zero);
-    let mut width = Some(0_i64);
-    while let Some(&digit @ b'0'..=b'9') = bytes.get(i) {
-        width = width.and_then(|n| n.checked_mul(10)?.checked_add(i64::from(digit - b'0')));
-        i += 1;
-    }
-    let precision = bytes.get(i) == Some(&b'.');
-    if precision {
+    let width = digits(bytes, &mut i);
+    let precision = if bytes.get(i) == Some(&b'.') {
         i += 1;
         if !bytes.get(i).is_some_and(u8::is_ascii_digit) {
             return Err(Error::Malformed(start..i));
         }
-        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
-            i += 1;
-        }
-    }
+        digits(bytes, &mut i).map(Some)
+    } else {
+        Some(None)
+    };
     let conv = match bytes.get(i) {
         Some(b'x') => Some(Conv::HexLower),
         Some(b'X') => Some(Conv::HexUpper),
@@ -120,6 +125,7 @@ fn field(bytes: &[u8], start: usize) -> Result<(Spec, usize), Error> {
     }
     i += 1;
     let width = width.ok_or(Error::WidthOverflow(start..i))?;
+    let precision = precision.ok_or(Error::PrecisionOverflow(start..i))?;
     Ok((
         Spec {
             alignment,
@@ -149,7 +155,7 @@ mod tests {
                         zero: true,
                         width: 8,
                         conv: Some(Conv::HexUpper),
-                        precision: false,
+                        precision: None,
                     },
                 },
                 Part::Field {

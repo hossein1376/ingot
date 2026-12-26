@@ -1609,3 +1609,23 @@ fn format_width_diagnostics_point_at_the_grouped_literals_field() {
         assert_eq!(&source[span.start..span.end], field);
     }
 }
+
+#[test]
+fn float_precision_is_checked_as_a_decimal_i64() {
+    let b =
+        build(r#"fn f(x: f32) { @debug("{:.0}{:>07.00002}{:.9223372036854775807}", x, x, x); }"#);
+    assert!(b.only_codes().is_empty());
+    for field in [
+        "{:.}",
+        "{:.-1}",
+        "{:.+2}",
+        "{:.9223372036854775808}",
+        "{:.2x}",
+    ] {
+        let source = format!(r#"fn f(x: f64) {{ @debug("field {field}", x); }}"#);
+        let b = build(&source);
+        assert_eq!(b.only_codes(), vec!["E0422".to_string()], "{field}");
+        let span = b.bodies.diagnostics[0].span;
+        assert_eq!(span.start, source.find(field).unwrap());
+    }
+}

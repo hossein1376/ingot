@@ -49,7 +49,7 @@ import std.sys.workers;
 import std.task.Wait;
 import std.task.WaitCx;
 import std.testing;
-import std.text.append_finite;
+import std.text;
 import std.time.Clock;
 
 /// The traps of the catalog (diagnostics.md §18).
@@ -1933,26 +1933,47 @@ fn format_integer_field(
         return failed;
     }
     var digits: [65]u8 = @zero;
-    var i = integer_digits(&mut digits[..], bits, signed, conversion);
-    let pad = width - (digits.len - i);
-    if pad <= 0 {
-        return format_bytes(writer, &digits[i..], 0);
+    let i = integer_digits(&mut digits[..], bits, signed, conversion);
+    return format_number(writer, &digits[i..], 0, width, left, zero);
+}
+
+// Trailing fractional zeros can number i64::MAX. Subtract from positive
+// space instead of adding to the rendered length, which could overflow.
+fn format_number(
+    writer: ?&Writer,
+    digits: []u8,
+    trailing: i64,
+    width: i64,
+    left: bool,
+    zero: bool,
+) -> u8 {
+    var pad = width - digits.len;
+    if pad > 0 {
+        pad -= trailing;
     }
-    if left {
-        if format_bytes(writer, &digits[i..], 0) != 0 {
+    var start: i64 = 0;
+    if !left && pad > 0 {
+        if zero && digits[0] == '-' {
+            if format_bytes(writer, "-", 0) != 0 {
+                return 1;
+            }
+            start = 1;
+        }
+        let fill: u8 = if zero { '0' } else { ' ' };
+        if format_padding(writer, pad, fill) != 0 {
             return 1;
         }
+    }
+    if format_bytes(writer, digits[start..], 0) != 0 {
+        return 1;
+    }
+    if trailing > 0 && format_padding(writer, trailing, '0') != 0 {
+        return 1;
+    }
+    if left && pad > 0 {
         return format_padding(writer, pad, ' ');
     }
-    if zero && digits[i] == '-' {
-        if format_bytes(writer, "-", 0) != 0 {
-            return 1;
-        }
-        i += 1;
-    }
-    let fill: u8 = if zero { '0' } else { ' ' };
-    let status = format_padding(writer, pad, fill);
-    return format_bytes(writer, &digits[i..], status);
+    return 0;
 }
 
 fn format_slice_field(
@@ -2055,10 +2076,7 @@ fn format_quoted(writer: ?&Writer, bytes: []u8, failed: u8) -> u8 {
 
 // Raw binary64 bits or zero-extended binary32 bits. Keep nonfinite
 // spellings here, outside std.text's finite decimal conversions.
-fn format_float(writer: ?&Writer, bits: i64, single: bool, failed: u8) -> u8 {
-    if failed != 0 {
-        return failed;
-    }
+fn nonfinite(bits: i64, single: bool) -> ?[]u8 from static {
     let mask: i64 = if single { 0x7fff_ffff } else { 0x7fff_ffff_ffff_ffff };
     let infinity: i64 = if single {
         0x7f80_0000
@@ -2067,16 +2085,63 @@ fn format_float(writer: ?&Writer, bits: i64, single: bool, failed: u8) -> u8 {
     };
     let magnitude = bits & mask;
     if magnitude > infinity {
-        return format_bytes(writer, "NaN", 0);
+        return .some("NaN");
     }
     if magnitude == infinity {
-        return format_bytes(
-            writer,
-            if bits == magnitude { "inf" } else { "-inf" },
-            0,
-        );
+        return .some(if bits == magnitude { "inf" } else { "-inf" });
     }
+    return .none;
+}
 
+fn format_float(writer: ?&Writer, bits: i64, single: bool, failed: u8) -> u8 {
+    if failed != 0 {
+        return failed;
+    }
+    if let .some(special) = nonfinite(bits, single) {
+        return format_bytes(writer, special, 0);
+    }
+    return format_shortest(writer, bits, single, 0, false, false);
+}
+
+// Keep the larger fixed-point scratch out of ordinary shortest calls.
+// Precision -1 retains the same shortest spelling, including exponents.
+fn format_float_field(
+    writer: ?&Writer,
+    bits: i64,
+    single: bool,
+    width: i64,
+    precision: i64,
+    left: bool,
+    zero: bool,
+    failed: u8,
+) -> u8 {
+    if failed != 0 {
+        return failed;
+    }
+    if let .some(special) = nonfinite(bits, single) {
+        return format_number(writer, special, 0, width, left, false);
+    }
+    if precision < 0 {
+        return format_shortest(writer, bits, single, width, left, zero);
+    }
+    var digits: [1077]u8 = @zero;
+    let (i, trailing) = text.fixed_finite(
+        &mut digits[..],
+        bits,
+        single,
+        precision,
+    );
+    return format_number(writer, &digits[i..], trailing, width, left, zero);
+}
+
+fn format_shortest(
+    writer: ?&Writer,
+    bits: i64,
+    single: bool,
+    width: i64,
+    left: bool,
+    zero: bool,
+) -> u8 {
     // At most 17 digits, a sign, a point and "e-324". Fixed notation
     // adds at most "0.000" to those digits. Reserve once on the stack.
     var storage: [32]u8 = @zero;
@@ -2084,8 +2149,11 @@ fn format_float(writer: ?&Writer, bits: i64, single: bool, failed: u8) -> u8 {
     var out = Str[&FixedBuf].init(&arena);
     defer { out.deinit(); }
     out.reserve(storage.len) catch _ => { @unreachable(); };
-    append_finite(&mut out, bits, single) catch _ => { @unreachable(); };
-    return format_bytes(writer, out.bytes(), 0);
+    text.append_finite(&mut out, bits, single) catch _ => { @unreachable(); };
+    if width == 0 {
+        return format_bytes(writer, out.bytes(), 0);
+    }
+    return format_number(writer, out.bytes(), 0, width, left, zero);
 }
 
 // Generated Hash methods only pass values, never raw aggregate storage.

@@ -53,6 +53,10 @@ impl Checker<'_, '_, '_> {
                         r,
                         format!("the field width of `@{what}` exceeds {}", i64::MAX),
                     ),
+                    Error::PrecisionOverflow(r) => (
+                        r,
+                        format!("the precision of `@{what}` exceeds {}", i64::MAX),
+                    ),
                 };
                 self.err("E0422", message, at(range));
                 return false;
@@ -115,7 +119,7 @@ impl Checker<'_, '_, '_> {
         let mut bad = None;
         if p.zero && !(int || float) {
             bad = Some("zero padding");
-        } else if p.precision && !float {
+        } else if p.precision.is_some() && !float {
             bad = Some("a precision");
         } else if let Some(c) = p.conv {
             let ok = match c {

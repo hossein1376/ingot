@@ -119,11 +119,17 @@ inside structural values. `format_float` passes the original precision
 and bits to [`std.text`](text.md#decimal-numbers) for finite numbers,
 using a 32-byte stack buffer for the output.
 
-Fields with a positive width use `format_integer_field` or
-`format_slice_field`. Both write padding in chunks of at most 128 bytes
-with constant stack space. The integer helper shares digit conversion
-with `format_integer` and emits a negative sign before any zero padding.
-For hex slices, the slice helper subtracts the input length from the
+For float fields, `format_float_field` takes a signed 64-bit precision.
+`-1` selects the shortest spelling. Otherwise, `std.text.fixed_finite`
+rounds finite values once and returns digits in a 1,077-byte stack buffer.
+This fits `-0.` and the 1,074 fractional digits of the smallest binary64
+subnormal. The writer streams any additional zeros.
+
+`format_integer_field` and `format_float_field` share `format_number`.
+It places a minus sign before any zero padding and subtracts trailing
+zeros from the remaining width to avoid overflowing the length. Padding
+and repeated zeros use chunks of at most 128 bytes. For hex slices,
+`format_slice_field` subtracts the input length from the
 width twice, stopping as soon as no padding is needed. This avoids
 overflow from doubling the length of a large input.
 

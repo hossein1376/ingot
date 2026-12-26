@@ -3,13 +3,13 @@
 ## Next up — native formatting on M4
 
 Make the formats accepted by `ingot check` work in fast builds, optimized
-builds and `ingot cost`. Start with `@debug("{:.2}", 1.5)`. Use the
+builds and `ingot cost`. Start with a custom `Format` implementation
+inside an optional value. Use the
 [formatting rules](docs/05-tooling.md#35-standard-library-outline) and
 [format tests](conformance/format/) to drive each change.
 
 | Order | Work | Completion criteria |
 |---|---|---|
-| R5a | Float precision, width, alignment and zero padding | Specify rounding, precision limits and special values. Preserve the precision digits in the [shared parser](crates/sema/src/format.rs). Check exact bytes for `f32` and `f64` through both `@format` and `@debug`, including negative zero and rounding across a digit boundary. |
 | R5b | User-defined `Format` | Give [`Formatter`](std/fmt.ingot) a writer and first-error handling. Call the selected implementation exactly once, including for nested values. Test partial writes and failure inside a custom printer. |
 | R5c | Structural output | Define the missing representations and implement field widths for the remaining [value types](docs/std/plan.md#standard-output-and-formatting). Test vectors, masks, private fields and nested values across modules. |
 | R5d | Agreement between checking and native compilation | Audit accepted programs that still reach unsupported lowering. Replace [expected build failures](crates/driver/tests/test_cmd.rs) with regression tests as each gap closes. Check output, diagnostics and traps in both modes. Test that the native linker receives libraries and frameworks declared in the manifest. |

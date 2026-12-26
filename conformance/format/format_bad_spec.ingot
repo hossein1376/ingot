@@ -14,4 +14,6 @@ fn f(x: i64, y: f64, s: []u8) {
 fn g(w: &Writer, y: f64) {
     @format(w, "{:x}", y) catch _ => {}; //~ E0422
     @format(w, "{:>03}", true) catch _ => {}; //~ E0422
+    @format(w, "{:7.3x}", y) catch _ => {}; //~ E0422
+    @format(w, "{:.0009223372036854775808}", y) catch _ => {}; //~ E0422
 }

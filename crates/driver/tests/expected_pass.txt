@@ -421,6 +421,7 @@ errors/void_handlers.ingot
 format/buffered_writer.ingot
 format/format_bad_spec.ingot
 format/format_count.ingot
+format/format_float.ingot
 format/format_linear_argument.ingot
 format/format_malformed.ingot
 format/format_not_literal.ingot

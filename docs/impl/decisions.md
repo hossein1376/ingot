@@ -532,6 +532,13 @@ code alone.
   `std.io.Writer` capability. Both `write_all` and `@format` report the first
   write failure through `void ! std.io.WriteErr`. See the
   [stream contract](../std/plan.md#standard-output-and-formatting).
+* **Explicit float precision** counts decimal places, including trailing zeros.
+  Round the exact binary value once, with ties to even. Rounding a shortest
+  decimal a second time can change the result. For example, the nearest
+  `f64` to `2.675` is just below halfway and prints as `2.67` at two
+  places. Keep the original sign even when rounding to zero. Use the same
+  limit for width and precision so padding and trailing zeros can both be
+  streamed through the writer. See [§35](../05-tooling.md#35-standard-library-outline).
 * **The `alloc` cost item is a call whose error type is `AllocErr` or `AllocFail[T]`**
   (found reviewing P3, 2026-11-16; 05 §31). The old words, "`AllocErr` or converts to
   it by `from`", matched nothing beyond `AllocErr` (it has no `from` variants), so every

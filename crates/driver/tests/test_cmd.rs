@@ -1502,12 +1502,12 @@ fn a_file_whose_package_has_errors_elsewhere_prints_them_and_runs_nothing() {
 
 #[test]
 fn a_construct_the_back_end_lacks_is_a_compiler_failure_exit_2() {
-    let dir = scratch("precision");
-    write(&dir, "ingot.toml", "name = \"precision\"\n");
+    let dir = scratch("bool-width");
+    write(&dir, "ingot.toml", "name = \"prog\"\n");
     write(
         &dir,
         "main.ingot",
-        "test \"precision\" { @debug(\"{:.2}\", 1.5); }\n",
+        "test \"bool width\" { @debug(\"{:8}\", true); }\n",
     );
     let run = ingot_test(&dir, &[], false);
     assert_eq!(run.code, 2, "{}{}", run.stdout, run.stderr);
@@ -1965,23 +1965,77 @@ pub fn main(env: &Env) -> void ! WriteErr {
 }
 
 #[test]
+fn float_formatting_matches_fixed_decimal_at_both_exponent_limits() {
+    let dir = scratch("float-format");
+    write(&dir, "ingot.toml", "name = \"prog\"\n");
+    write(
+        &dir,
+        "main.ingot",
+        r#"
+import std.Env;
+import std.io.BufferedWriter;
+import std.io.WriteErr;
+
+pub fn main(env: &Env) -> void ! WriteErr {
+    let tiny64: u64 = 1;
+    let tiny32: u32 = 1;
+    let max64: u64 = 0x7fef_ffff_ffff_ffff;
+    let max32: u32 = 0x7f7f_ffff;
+    let d = -@bits(f64, tiny64);
+    let s = @bits(f32, tiny32);
+    var storage: [7]u8 = @zero;
+    let output = BufferedWriter.init(env.stdout, &mut storage[..]);
+    {
+        errdefer { output.discard(); }
+        let w = output.writer();
+        try @format(w, "{:.1073}|{:01100.1074}|{:<1100.1080}\n", d, d, d);
+        try @format(w, "{:.148}|{:.149}|{:0160.151}\n", s, s, s);
+        try @format(w, "{:.0}|{:.3}|{:.4097}\n", @bits(f64, max64), @bits(f32, max32), 1.25);
+    }
+    try output.finish();
+    @debug("{:.2}", 1.5);
+}
+"#,
+    );
+    let d = -f64::from_bits(1);
+    let s = f32::from_bits(1);
+    let expected = format!(
+        "{d:.1073}|{d:01100.1074}|{d:<1100.1080}\n{s:.148}|{s:.149}|{s:0160.151}\n{:.0}|{:.3}|{:.4097}\n",
+        f64::MAX,
+        f32::MAX,
+        1.25,
+    );
+    for args in [&["build", "--fast"][..], &["build"][..]] {
+        let build = command(args, &dir).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let run = Command::new(dir.join("target/ingot/prog"))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(String::from_utf8(run.stdout).unwrap(), expected);
+        assert_eq!(run.stderr, b"1.50");
+    }
+    let cost = command(&["cost", "--json"], &dir).output().unwrap();
+    assert!(cost.status.success(), "{cost:?}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn checked_but_unsupported_formats_fail_native_build() {
     let dir = scratch("format-ni");
     write(&dir, "ingot.toml", "name = \"prog\"\n");
-    for args in [r#""{:8}", true"#, r#""{:.2}", 1.5"#] {
-        write(
-            &dir,
-            "main.ingot",
-            &format!("import std.Env;\npub fn main(env: &Env) {{ @debug({args}); }}\n"),
-        );
-        let out = command(&["build", "--fast"], &dir).output().unwrap();
-        assert_eq!(out.status.code(), Some(2), "{out:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("not implemented") && stderr.contains("@debug"),
-            "{out:?}"
-        );
-    }
+    write(
+        &dir,
+        "main.ingot",
+        "import std.Env;\npub fn main(env: &Env) { @debug(\"{:8}\", true); }\n",
+    );
+    let out = command(&["build", "--fast"], &dir).output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("not implemented") && stderr.contains("@debug"),
+        "{out:?}"
+    );
     // An explicit Format implementation opts out of structural printing,
     // even when the value is nested and the caller can see its fields.
     write(
@@ -3100,22 +3154,26 @@ pub fn main(env: &Env) -> void ! WriteErr {
 }
 
 #[test]
-fn formatting_stops_mid_padding_even_at_the_largest_width() {
+fn formatting_stops_mid_padding_at_maximum_width_and_precision() {
     let (std, app) = scripted_io(
         &[("let n = ", "write")],
         r#"
-static calls: Atomic[i64] = Atomic[i64].init(0);
+static sent: Atomic[i64] = Atomic[i64].init(0);
 
 fn scripted_write(fd: i32, buf: *u8, len: i64) -> i64 {
     unsafe("the runtime passes a readable buffer for the requested count") {
         if fd == 1 {
-            let step = calls.add(1, .relaxed);
-            if step == 0 {
-                @assert(len > 0);
-                return write(fd, buf, 1);
+            // Fail after 80 bytes regardless of how the field is split.
+            // Any write following the failure is a bug.
+            let left = 80 - sent.load(.relaxed);
+            @assert(left >= 0 && len > 0);
+            if left == 0 {
+                sent.store(81, .relaxed);
+                return 0;
             }
-            @assert(step == 1);
-            return 0;
+            let amount = if len < left { len } else { left };
+            _ = sent.add(amount, .relaxed);
+            return write(fd, buf, amount);
         }
         return write(fd, buf, len);
     }
@@ -3128,23 +3186,45 @@ fn scripted_write(fd: i32, buf: *u8, len: i64) -> i64 {
         r#"
 import std.Env;
 pub fn main(env: &Env) -> u8 {
-    @format(env.stdout, "{:>9223372036854775807X}{:08x}END", "Hi", 31) catch e => {
-        @assert(e == .failed);
-        return 7;
+    let result = if env.args.len == 1 {
+        @format(env.stdout, "{:>9223372036854775807X}{:08x}END", "Hi", 31)
+    } else if env.args.len == 2 {
+        @format(env.stdout, "{:09223372036854775807.2}END", -1.25)
+    } else if env.args.len == 3 {
+        @format(env.stdout, "{:09223372036854775807.9223372036854775807}END", -1.25)
+    } else {
+        @format(env.stdout, "{:.9223372036854775807}END", -0.0)
     };
-    return 0;
+    match result {
+        .err(.failed) => { return 7; }
+        .ok(_) => { return 0; }
+    }
 }
 "#,
     );
     for args in [&["build", "--fast"][..], &["build"][..]] {
         let build = command(args, &app).env("INGOT_STD", &std).output().unwrap();
         assert!(build.status.success(), "{build:?}");
-        let run = Command::new(app.join("target/ingot/prog"))
-            .output()
-            .unwrap();
-        assert_eq!(run.status.code(), Some(7), "{run:?}");
-        assert_eq!(run.stdout, b" ");
-        assert!(run.stderr.is_empty(), "{run:?}");
+        for (args, prefix) in [
+            (&[][..], " ".repeat(80)),
+            (&["width"][..], format!("-{}", "0".repeat(79))),
+            (
+                &["width", "precision"][..],
+                format!("-1.25{}", "0".repeat(75)),
+            ),
+            (
+                &["precision", "only", "zero"][..],
+                format!("-0.{}", "0".repeat(77)),
+            ),
+        ] {
+            let run = Command::new(app.join("target/ingot/prog"))
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(run.status.code(), Some(7), "{run:?}");
+            assert_eq!(run.stdout, prefix.as_bytes());
+            assert!(run.stderr.is_empty(), "{run:?}");
+        }
     }
     fs::remove_dir_all(app.parent().unwrap()).unwrap();
 }

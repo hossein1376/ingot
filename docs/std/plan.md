@@ -157,7 +157,7 @@ the single runtime thread. A [timer](sched.md#timers) cannot interrupt
 a synchronous write. See [the runtime boundary](rt.md#1-core) for
 the process-wide broken-pipe policy.
 
-The compiler checks format strings against [§35](../05-tooling.md).
+The compiler checks format strings against [§35](../05-tooling.md#35-standard-library-outline).
 `@format` accepts a `&std.io.Writer` and returns `void ! std.io.WriteErr`.
 `@debug` writes to standard error and discards write failures. Both
 evaluate their arguments once before writing. A failed write stops
@@ -168,18 +168,19 @@ output even in the middle of a nested value.
 | `{{`, `}}` | One literal brace |
 | `{}` on integers and booleans | Decimal digits or `true` / `false` |
 | `{}` on `f32` and `f64` | [Round-tripping decimal](text.md#decimal-numbers), `inf`, `-inf` or `NaN` |
+| `{:.2}` on floats | Round to two decimal places with ties to even. `{:.0}` omits the point. |
+| `{:08.2}` on floats | Pad with zeros after any minus sign. For example, `-1.5` prints as `-0001.50`. Nonfinite values ignore precision and use spaces. |
 | `{}` on byte slices | Exact bytes at the top level, a quoted and escaped literal inside a structural value |
 | `{}` on structs, enums, tuples, arrays, other slices and optionals | Structural form for supported fields, with `..` for fields hidden from the caller |
 | `{:b}`, `{:o}`, `{:x}`, `{:X}` on integers | Magnitude in the requested base, with a leading minus for negative values |
 | `{:x}`, `{:X}` on byte slices | Two lowercase or uppercase hex digits per byte |
-| `{:8}`, `{:<8}`, `{:>8}` on integers and byte slices | Minimum width in output bytes, with default, left or right alignment. Integers default to right and byte slices to left. |
+| `{:8}`, `{:<8}`, `{:>8}` on numbers and byte slices | Minimum width in output bytes, with default, left or right alignment. Numbers default to right and byte slices to left. |
 | `{:08x}` on integers | Pad with zeros after any sign. Also works in decimal, binary, octal and uppercase hex. |
 | `{:<32x}` on byte slices | Print hex digits, then spaces up to 32 bytes. A longer slice prints in full. |
 
-Native field widths currently cover integers and byte slices. Float
-precision and user-defined `Format` implementations also remain open.
-A type with an explicit implementation opts out
-of structural printing. Pointers, references, function values, `&dyn`,
+Field widths on other types and user-defined `Format` implementations
+remain open. A type with an explicit implementation opts out of
+structural printing. Pointers, references, function values, `&dyn`,
 closures, `Idx`, vectors and masks also lack native printers. A checked use
 of an unsupported form reports a build error.
 

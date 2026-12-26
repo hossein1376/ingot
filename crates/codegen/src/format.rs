@@ -109,9 +109,6 @@ impl FnGen<'_, '_> {
         spec: Spec,
         failed: &str,
     ) -> Result<String, BuildError> {
-        if spec.precision {
-            return self.cg.ni(format!("precision in `@{name}`"));
-        }
         let conv = spec.conv.map_or(0, |c| c as u8);
         let width = spec.width;
         let op = match arg {
@@ -120,6 +117,29 @@ impl FnGen<'_, '_> {
         };
         let ty = self.operand_ty(op)?;
         match self.cg.program.decls.types.kind(ty).clone() {
+            TyKind::Float(f) if spec != Spec::default() => {
+                let single = f == FloatTy::F32;
+                let (value, ll) = self.value(op)?;
+                let bits = self.fresh_tmp();
+                let bits = if single {
+                    self.emit(format!("{bits} = bitcast {ll} {value} to i32"));
+                    let wide = self.fresh_tmp();
+                    self.emit(format!("{wide} = zext i32 {bits} to i64"));
+                    wide
+                } else {
+                    self.emit(format!("{bits} = bitcast {ll} {value} to i64"));
+                    bits
+                };
+                let precision = spec.precision.unwrap_or(-1);
+                let left = spec.alignment == Some(Alignment::Left);
+                let zero = spec.zero && !left;
+                let callee = self.cg.runtime_helper("format_float_field")?;
+                let out = self.fresh_tmp();
+                self.emit(format!(
+                    "{out} = call i8 {callee}(ptr {writer}, i64 {bits}, i1 {single}, i64 {width}, i64 {precision}, i1 {left}, i1 {zero}, i8 {failed})"
+                ));
+                Ok(out)
+            }
             TyKind::Int(int) => {
                 let value = self.index_i64(op)?;
                 let out = self.fresh_tmp();

@@ -133,10 +133,10 @@ pub fn is_finite(x: f64) -> bool {
     return (@bits(i64, x) & infinity) != infinity;
 }
 
-// Unsigned base 2^30 arithmetic for the two exact conversions. The largest
+// Unsigned base 2^30 arithmetic for exact decimal conversion. The largest
 // input denominator is 10^1091 (768 digits, first digit at 10^-324). After
 // binary normalization both operands, including doubled remainders, fit
-// in 3626 bits. Output needs fewer than 1200. Use 128 * 30 = 3840 bits.
+// in 3626 bits. Fixed output needs fewer than 2550. Use 128 * 30 = 3840 bits.
 copy struct Wide {
     words: [128]i64,
     used: i64,
@@ -181,6 +181,23 @@ impl Wide {
             }
             self.mul_add(factor, 0);
         }
+    }
+
+    // 1 <= divisor <= radix. The intermediate fits in 60 bits and
+    // a division by at most one limb can remove at most one high limb.
+    fn div_small(self: &mut Wide, divisor: i64) -> i64 {
+        var rem: i64 = 0;
+        var i = self.used;
+        while i > 0 {
+            i -= 1;
+            let value = rem * radix + self.words[i];
+            self.words[i] = value / divisor;
+            rem = value % divisor;
+        }
+        if self.used != 0 && self.words[self.used - 1] == 0 {
+            self.used -= 1;
+        }
+        return rem;
     }
 
     fn bits(self: &Wide) -> i64 {
@@ -387,12 +404,10 @@ pub fn append_i64[B: Allocator](out: &mut Str[B], n: i64) -> void ! AllocErr {
     try out.append(&digits[i..]);
 }
 
-// Shortest decimal coefficient and power of ten for positive, finite,
-// nonzero bits. Generate digits until a candidate is in the exact interval
-// that rounds to the input. Track both margins to the adjacent midpoints.
-fn shortest(bits: i64, single: bool) -> (i64, i64) {
-    // Work with the original precision. Widening f32 to f64 first would
-    // use the wrong neighboring floats for the rounding interval.
+// Decode a signless finite value as m * 2^k at its original precision.
+// At powers of two above the smallest normal, the previous float is
+// only half as far away as the next one.
+fn finite_parts(bits: i64, single: bool) -> (i64, i64, bool) {
     let fraction: i64 = if single { 23 } else { 52 };
     let implicit: i64 = 1 << fraction;
     let field = bits >> fraction;
@@ -402,10 +417,81 @@ fn shortest(bits: i64, single: bool) -> (i64, i64) {
         m += implicit;
         k += field - 1;
     }
-    // m * 2^k. At powers of two above the smallest normal, the previous
-    // float is only half as far away as the next one.
+    return (m, k, field > 1 && m == implicit);
+}
+
+// The runtime supplies at least 1077 bytes and finite input bits. Return
+// the start of the rendered suffix and how many more zeros to stream.
+// For negative k, m * 5^(-k) has at most 768 decimal digits. Including
+// leading zeros the longest expansion is "-0." plus 1074 fractional
+// digits. For nonnegative k even the largest integer has only 309 digits.
+pub(pkg) fn fixed_finite(
+    digits: []mut u8,
+    bits: i64,
+    single: bool,
+    precision: i64,
+) -> (i64, i64) {
+    let sign = if single { 1 << 31 } else { sign_bit };
+    let (m, k, _) = finite_parts(bits & ~sign, single);
+
+    // Scale m * 2^k by 10^places, stopping when the fraction is exact.
+    // Divide out the remaining power of two, keeping the discarded low
+    // bits as a sticky bit for the single ties-to-even rounding decision.
+    var n = Wide.init(m);
+    var places: i64 = 0;
+    if k >= 0 {
+        n.scale(2, k);
+    } else if m != 0 {
+        places = if precision < -k { precision } else { -k };
+        n.scale(5, places);
+        var shift = -k - places;
+        var sticky = false;
+        while shift > 30 {
+            let low = n.div_small(radix);
+            sticky = sticky || low != 0;
+            shift -= 30;
+        }
+        if shift > 0 {
+            let divisor: i64 = 1 << shift;
+            let twice = n.div_small(divisor) * 2;
+            if twice > divisor
+                || twice == divisor && (sticky || n.words[0] % 2 != 0) {
+                n.mul_add(1, 1);
+            }
+        }
+    }
+
+    // Extract nine decimal digits per division, from right to left.
+    var i = digits.len;
+    var written: i64 = 0;
+    loop {
+        var group = n.div_small(1000000000);
+        for _ in 0..9 {
+            if written == places && precision > 0 {
+                i -= 1;
+                digits[i] = '.';
+            }
+            i -= 1;
+            digits[i] = '0' + @narrow(u8, group % 10);
+            group /= 10;
+            written += 1;
+            if written > places && group == 0 && n.used == 0 {
+                if (bits & sign) != 0 {
+                    i -= 1;
+                    digits[i] = '-';
+                }
+                return (i, precision - places);
+            }
+        }
+    }
+}
+
+// Shortest decimal coefficient and power of ten for positive, finite,
+// nonzero bits. Generate digits until a candidate is in the exact interval
+// that rounds to the input. Track both margins to the adjacent midpoints.
+fn shortest(bits: i64, single: bool) -> (i64, i64) {
+    let (m, k, asymmetric) = finite_parts(bits, single);
     let even = m % 2 == 0;
-    let asymmetric = field > 1 && m == implicit;
     var num = Wide.init(4 * m);
     var den = Wide.init(4);
     var lower = Wide.init(if asymmetric { 1 } else { 2 });
@@ -649,4 +735,48 @@ test "failed float append restores a nonempty prefix after growth" {
     @assert(out.eq("abc") && out.capacity() > before);
     try out.push('!');
     @assert(out.eq("abc!"));
+}
+
+test "fixed digits round exact bits once with ties to even" {
+    let check = fn [](x: f64, p: i64, want: []u8) {
+        var digits: [1077]u8 = @zero;
+        let (i, zeros) = fixed_finite(&mut digits[..], @bits(i64, x), false, p);
+        @assert(zeros == 0 && (&digits[i..]).eq(&want));
+    };
+    check(2.5, 0, "2");
+    check(3.5, 0, "4");
+    check(-0.5, 0, "-0");
+    // Only the discarded low limb distinguishes this from an exact tie.
+    check(0.5000000000000001, 0, "1");
+    check(-0.0001, 2, "-0.00");
+    check(0.125, 2, "0.12");
+    check(0.375, 2, "0.38");
+    check(9.999, 2, "10.00");
+    check(2.675, 2, "2.67");
+    check(1.0, 3, "1.000");
+
+    var digits: [1077]u8 = @zero;
+    let (i, zeros) = fixed_finite(&mut digits[..], 0x3f80_0001, true, 23);
+    @assert(zeros == 0 && (&digits[i..]).eq(&"1.00000011920928955078125"));
+}
+
+test "fixed digits bound storage for subnormals, large values and precision" {
+    var digits: [1077]u8 = @zero;
+    let max: i64 = 9223372036854775807;
+    let (d, zeros64) = fixed_finite(&mut digits[..], sign_bit | 1, false, max);
+    @assert(d == 0 && zeros64 == max - 1074);
+    @assert(
+        (&digits[..3]).eq(&"-0.") && (&digits[1052..]).eq(
+            &"2506419718265533447265625",
+        ),
+    );
+
+    let (s, zeros32) = fixed_finite(&mut digits[..], 1, true, max);
+    @assert(digits.len - s == 151 && zeros32 == max - 149);
+    @assert((&digits[1052..]).eq(&"0148663818836212158203125"));
+
+    let (l, zeros) = fixed_finite(&mut digits[..], infinity - 1, false, 0);
+    @assert(digits.len - l == 309 && zeros == 0);
+    @assert((&digits[l..l + 16]).eq(&"1797693134862315"));
+    @assert((&digits[1052..]).eq(&"9881250404026184124858368"));
 }

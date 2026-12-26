@@ -120,7 +120,7 @@ expects `accept`.
 
 ## What is covered
 
-The 878 cases comprise 174 `accept`, 483 `reject`, 148 `run`, 11 `trap` and 62 `cost`.
+The 879 cases comprise 174 `accept`, 483 `reject`, 149 `run`, 11 `trap` and 62 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 
