@@ -701,14 +701,15 @@ impl<'r, 'a> Lowerer<'r, 'a> {
     fn push_generics(&mut self, params: &[ast::GenericParam]) -> Vec<hir::GenericParam> {
         let mut scope = BTreeMap::new();
         let mut defs = Vec::new();
-        for g in params {
+        for g in params.iter().filter(|g| g.assoc.is_none()) {
             let def = self.def_at(g.name_span.start);
             scope.entry(g.name.clone()).or_insert(def);
             defs.push(def);
         }
         self.generics.push(scope);
-        params
+        let mut out: Vec<_> = params
             .iter()
+            .filter(|g| g.assoc.is_none())
             .zip(defs)
             .map(|(g, def)| hir::GenericParam {
                 def,
@@ -716,10 +717,34 @@ impl<'r, 'a> Lowerer<'r, 'a> {
                 name_span: g.name_span,
                 is_const: g.is_const,
                 bounds: g.bounds.iter().map(|b| self.lower_path(b)).collect(),
+                projections: Vec::new(),
                 const_ty: g.const_ty.as_ref().map(|t| self.lower_ty(t)),
                 span: g.span,
             })
-            .collect()
+            .collect();
+        for clause in params {
+            let Some((name, span)) = &clause.assoc else {
+                continue;
+            };
+            let Some(root) = out
+                .iter_mut()
+                .find(|g| g.name == clause.name && !g.is_const)
+            else {
+                self.diag(
+                    "E0519",
+                    format!("an associated bound needs a type parameter declared in this list, found `{}`", clause.name),
+                    clause.name_span,
+                );
+                continue;
+            };
+            root.projections.push(hir::ProjectionClause {
+                root_span: clause.name_span,
+                name: name.clone(),
+                span: *span,
+                bounds: clause.bounds.iter().map(|b| self.lower_path(b)).collect(),
+            });
+        }
+        out
     }
 
     fn pop_generics(&mut self) {

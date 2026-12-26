@@ -139,6 +139,9 @@ fn histogram(data: []u8, bins: &[256]Atomic[i64]) {
   and `Discard` because the final `next` leaves an exhausted iterator.
   Each item must be `Send` even if the loop ignores it. A linear item
   needs a binding and must be consumed on every path.
+  A generic loop can express both requirements with
+  [`S: Split + Send + Discard, S.Item: Send`](01-core.md#8-generics).
+  Ignoring the item also requires `S.Item: Discard`.
 * The body is checked as a closure that is `Sync` and is called once per item: it may
   read outer variables through shared borrows of `Sync` types, and it may not assign to,
   move or exclusively borrow anything declared outside the loop. Each item (`x`,

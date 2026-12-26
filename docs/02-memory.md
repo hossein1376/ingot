@@ -261,11 +261,17 @@ For `List[[]u8, Heap]`, `push` adds the item's origins to the list, `pop` return
 value with the list's origins (and does not keep the list borrowed), and `get` returns a
 borrow of the list whose pointee has the list's origins. This is the one place flow is
 derived instead of written, because a generic body cannot tell a view `T` from any
-other `T`. The caller can: where a call fixes `T` to a type with no borrow in it at any
-depth (`u8`, a struct of scalars), nothing flows through `T`, so `l.extend(text)` on a
-`List[u8, Heap]` needs no `into l` on `text`.
+other `T`. A caller can skip this flow when `T` and its projected types in
+the signature are known to carry no borrows. For example,
+`l.extend(text)` on a `List[u8, Heap]` needs no `into l` on `text`.
 
-A parameter whose type is a type parameter bounded by `Fn(..) -> R`, `FnMut(..) -> R`
+An occurrence of `T.Item` mentions `T`. Even an empty struct can
+implement an interface with `type Item = &i64;`. The caller must keep
+the item's origins through returns, failures and stores, including when
+the item is a field of another value. The [projection regression](../conformance/origins/projected_flow.ingot)
+shows why `T: Owned` alone cannot justify dropping those origins.
+
+A parameter whose type is a type parameter or associated type bounded by `Fn(..) -> R`, `FnMut(..) -> R`
 or `FnOnce(..) -> R` mentions the type parameters of that signature. So
 `fn pick[R, A: FnOnce() -> R](a: A) -> R` needs no `from a`: the caller adds the
 closure's origins to the result, as it would with the clause.

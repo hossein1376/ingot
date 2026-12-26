@@ -1519,7 +1519,7 @@ impl<'a> Cx<'a> {
                     let Some(payload) = payload else {
                         continue;
                     };
-                    let payload = self.decls.types.subst(payload, &subst);
+                    let payload = self.decls.instantiate(payload, &subst);
                     if self.counts_linear(payload) {
                         out.insert(i as u32);
                     }
@@ -1610,7 +1610,7 @@ impl<'a> Cx<'a> {
         };
         let field_ty = self.decls.struct_sig(def)?.fields.get(index as usize)?.ty;
         let subst = self.decls.subst_for(def, &args);
-        Some(self.decls.types.subst(field_ty, &subst))
+        Some(self.decls.instantiate(field_ty, &subst))
     }
 
     fn payload_ty(&mut self, ty: TypeId, variant: u32) -> Option<TypeId> {
@@ -1629,7 +1629,7 @@ impl<'a> Cx<'a> {
                     .get(variant as usize)?
                     .payload?;
                 let subst = self.decls.subst_for(def, &args);
-                Some(self.decls.types.subst(payload, &subst))
+                Some(self.decls.instantiate(payload, &subst))
             }
             _ => None,
         }
@@ -1667,7 +1667,7 @@ impl<'a> Cx<'a> {
                 let subst = self.decls.subst_for(def, &args);
                 let mut out = Vec::new();
                 for (i, field) in fields.into_iter().enumerate() {
-                    out.push((Step::Field(i as u32), self.decls.types.subst(field, &subst)));
+                    out.push((Step::Field(i as u32), self.decls.instantiate(field, &subst)));
                 }
                 out
             }

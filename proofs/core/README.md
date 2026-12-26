@@ -22,6 +22,10 @@ successful allocation, including repeated allocations at the same address
 inside a loop and exits after a later allocation fails.
 The [call rule](calls.md) composes these guarantees across independently
 checked functions, including the caller's success and failure handlers.
+The [projection proof](projection-bounds.md) checks that properties granted
+to `S.Item` hold through generic forwarding and concrete substitution.
+It also checks [origin flow](projection-bounds.md#projected-origins) when
+an item holds loans even though its iterator holds none.
 The [borrowing contract](borrowed-calls.md) checks which loans each
 outcome releases, returns to the caller or retains for a named holder.
 The [aggregate checker](aggregates.md) follows those loans through

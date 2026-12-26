@@ -1,0 +1,23 @@
+//! expect: reject
+//! section: 4.4, 8
+
+interface Source {
+    type Value;
+}
+
+struct Test[T] {}
+impl[T] Source for Test[T] {
+    type Value = T;
+}
+
+fn require[S: Source, S.Value: Send](x: &S) {}
+fn bad(x: &Test[*u8]) {
+    require(x); //~ E0801
+    require.[Test[*u8]](x); //~ E0801
+    let p = require.[Test[*u8]]; //~ E0801
+    _ = p;
+}
+
+fn missing[S: Source + Send](x: &S) {
+    require(x); //~ E0801
+}

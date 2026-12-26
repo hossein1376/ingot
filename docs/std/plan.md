@@ -292,9 +292,10 @@ applies to `push`, `insert` and `reserve`.
 
 **`std.par`.** Eligible range and slice loops use the [native worker pool](rt.md#indexed-worker-batches).
 Loops over a [`Split`](rt.md#4-par-for) run inline.
-The compiler can check `par for` over `Chunks[T]` with `T: Sync`
-and over user-defined iterators with a known `Send` item. The language
-cannot yet express a bound on `S.Item` for an arbitrary `S: Split`.
+For a generic `par for`, write
+[`S: Split + Send + Discard, S.Item: Send`](../01-core.md#8-generics).
+For `Chunks[T]`, `T: Sync` makes both the iterator and its shared slices
+safe to send.
 [`map_reduce`](../03-concurrency.md#191-deterministic-reductions) works
 with a generic `S` because each leaf consumes its own item. It splits by
 remaining length alone. [Eligible reductions](rt.md#deterministic-reduction-batches)

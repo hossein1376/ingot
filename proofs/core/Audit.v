@@ -1402,3 +1402,27 @@ Check WriterPrefix.balanced.
 Print Assumptions WriterPrefix.balanced.
 Check WriterPrefix.no_retry.
 Print Assumptions WriterPrefix.no_retry.
+
+Require Projection.
+Check Projection.implication.
+Print Assumptions Projection.implication.
+Check Projection.source.
+Print Assumptions Projection.source.
+Check Projection.substitution_sound.
+Print Assumptions Projection.substitution_sound.
+Check Projection.Controls.forwarding.
+Print Assumptions Projection.Controls.forwarding.
+Check Projection.Controls.isolation.
+Print Assumptions Projection.Controls.isolation.
+Check Projection.Controls.distinctions.
+Print Assumptions Projection.Controls.distinctions.
+
+Require ProjectionOrigins.
+Check ProjectionOrigins.may_borrow.
+Print Assumptions ProjectionOrigins.may_borrow.
+Check ProjectionOrigins.retained.
+Print Assumptions ProjectionOrigins.retained.
+Check ProjectionOrigins.projected_handle.
+Print Assumptions ProjectionOrigins.projected_handle.
+Check ProjectionOrigins.identity_escape.
+Print Assumptions ProjectionOrigins.identity_escape.

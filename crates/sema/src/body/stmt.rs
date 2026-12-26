@@ -899,7 +899,7 @@ impl Checker<'_, '_, '_> {
         let Some(it) = self.int_of(l) else {
             let name = self.name(l);
             let span = self.span_of(lo);
-            if matches!(self.kind(l), TyKind::Param(_)) {
+            if matches!(self.kind(l), TyKind::Param(_) | TyKind::Projection(..)) {
                 self.ni("a range over a type parameter");
                 return None;
             }

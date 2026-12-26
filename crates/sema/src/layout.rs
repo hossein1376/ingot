@@ -181,8 +181,7 @@ impl Declarations {
                 }
                 let mut fields = Vec::new();
                 for (i, t) in sig.fields.iter().enumerate() {
-                    let t = self.types.subst(*t, &subst);
-                    let t = self.fold_layout_exprs(t);
+                    let t = self.instantiate(*t, &subst);
                     let l = self.layout_inner(t, stack)?;
                     fields.push((i.to_string(), l, 1u64));
                 }
@@ -298,8 +297,7 @@ impl Declarations {
             Some(ItemSig::Struct(st)) => {
                 let mut fields = Vec::new();
                 for f in &st.fields {
-                    let t = self.types.subst(f.ty, &s);
-                    let t = self.fold_layout_exprs(t);
+                    let t = self.instantiate(f.ty, &s);
                     let l = self.layout_inner(t, stack)?;
                     let raised = f.align.and_then(|a| valid_align(a.value)).unwrap_or(1);
                     fields.push((f.name.clone(), l, raised));
@@ -324,8 +322,7 @@ impl Declarations {
                 for v in &en.variants {
                     let p = match v.payload {
                         Some(t) => {
-                            let t = self.types.subst(t, &s);
-                            let t = self.fold_layout_exprs(t);
+                            let t = self.instantiate(t, &s);
                             Some(self.layout_inner(t, stack)?)
                         }
                         None => None,

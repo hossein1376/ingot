@@ -107,10 +107,10 @@ impl Checker<'_, '_, '_> {
         }
         let kind = self.kind(t);
         let int = matches!(kind, TyKind::Int(_))
-            || matches!(kind, TyKind::Param(_))
+            || matches!(kind, TyKind::Param(_) | TyKind::Projection(..))
                 && self.poss(t).verdict((true, true, false)) == super::ops::Verdict::Ok;
         let float = matches!(kind, TyKind::Float(_))
-            || matches!(kind, TyKind::Param(_))
+            || matches!(kind, TyKind::Param(_) | TyKind::Projection(..))
                 && self.poss(t).verdict((false, false, true)) == super::ops::Verdict::Ok;
         let bytes = matches!(
             kind,

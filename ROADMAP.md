@@ -5,14 +5,10 @@
 Work through these in order. Use [existing applications](README.md#examples)
 for regression tests and measurements.
 
-1. **Associated type bounds.** Express requirements such as `S.Item: Send`
-   for `S: Split`. Check the same constraints in generic bodies, calls
-   and concrete instances. Cover forwarding, explicit type arguments,
-   diagnostics and formatting.
-2. **Generic parallel iteration.** Add a reusable `std.par.for_each`
+1. **Generic parallel iteration.** Add a reusable `std.par.for_each`
    over `Split` and test it with borrowed chunks and user-defined iterators.
    Compare instance selection, native behavior and `ingot cost`.
-3. **Associated type navigation.** Resolve associated type references in
+2. **Associated type navigation.** Resolve associated type references in
    bounds and signatures in the [language server](LSP.md#status).
    Check definition lookup, references and rename after incremental edits.
 

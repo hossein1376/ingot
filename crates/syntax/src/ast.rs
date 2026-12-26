@@ -106,6 +106,8 @@ pub struct FnMods {
 pub struct GenericParam {
     pub name: String,
     pub name_span: Span,
+    /// A clause `T.Item: ...` constrains T; it does not declare a parameter.
+    pub assoc: Option<(String, Span)>,
     pub is_const: bool,
     pub bounds: Vec<PathTy>,
     pub const_ty: Option<Ty>,

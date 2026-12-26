@@ -11,7 +11,7 @@ use ingot_sema::defs::{DefId, Sema};
 use ingot_sema::hir::{
     self, BlockId, ExprId, ExprKind, LocalId, PatId, PatKind, StmtId, StmtKind as HirStmt,
 };
-use ingot_sema::sigs::{Bound, Declarations, PropBound, Tri};
+use ingot_sema::sigs::{Declarations, PropBound, Tri};
 use ingot_sema::ty::{ConstArg, ConstValue, FnKind, GenericArg, IntTy, Mutability, TyKind, TypeId};
 use ingot_sema::typed::{
     BindMode, Bodies, BodyKind, BodyRoot, CallMode, Callee, CaptureMode, ClosureInfo, ExprRes,
@@ -697,21 +697,13 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     fn int_like(&mut self, ty: TypeId) -> bool {
         match self.kind(ty) {
             TyKind::Int(_) => true,
-            TyKind::Param(d) => {
-                let mut ok = false;
-                if let Some(bs) = self.cx.decls.param_bounds.get(&d).cloned() {
-                    for b in bs {
-                        if matches!(
-                            b,
-                            Bound::Prop(
-                                PropBound::Int | PropBound::SInt | PropBound::UInt | PropBound::Num
-                            )
-                        ) {
-                            ok = true;
-                        }
-                    }
-                }
-                ok
+            TyKind::Param(_) | TyKind::Projection(..) => {
+                self.cx.decls.granted(ty).iter().any(|p| {
+                    matches!(
+                        p,
+                        PropBound::Int | PropBound::SInt | PropBound::UInt | PropBound::Num
+                    )
+                })
             }
             _ => false,
         }
@@ -720,7 +712,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     fn shift_like(&mut self, ty: TypeId) -> bool {
         match self.kind(ty) {
             TyKind::Int(_) | TyKind::Vector(..) => true,
-            TyKind::Param(_) => self.int_like(ty),
+            TyKind::Param(_) | TyKind::Projection(..) => self.int_like(ty),
             _ => false,
         }
     }

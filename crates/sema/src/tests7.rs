@@ -1228,6 +1228,52 @@ fn a_function_value_fixes_the_parameters_of_its_bound() {
 }
 
 #[test]
+fn missing_projected_method_bound_edits_the_item_and_rechecks() {
+    for (params, fixed) in [
+        ("T: Iter", "T: Iter, T.Item: Ord"),
+        ("T.Item: Copy, T: Iter", "T.Item: Copy + Ord, T: Iter"),
+    ] {
+        let mut text = format!(
+            "fn less[{params}](x: &T.Item, y: &T.Item) -> bool {{ return x.cmp(y) == .less; }}\n"
+        );
+        let b = build(&text);
+        assert_eq!(b.only_codes(), ["E0802"]);
+        let d = &b.bodies.diagnostics[0];
+        assert!(d.related.iter().any(|r| r.role == "declared"));
+        let edit = &d.fixes[0].edits[0];
+        text.replace_range(edit.span.start..edit.span.end, &edit.text);
+        assert!(text.contains(fixed), "{text}");
+        let b = build(&text);
+        assert_eq!(b.phase6(), 0);
+        assert!(b.only_codes().is_empty(), "{:?}", b.bodies.diagnostics);
+    }
+}
+
+#[test]
+fn conditional_impl_checks_the_projected_closure_signature() {
+    let b = build(
+        r#"interface Source { type Value; }
+struct Payload[T] { value: T }
+impl[T] Source for Payload[T] { type Value = T; }
+struct Work[T] { x: T }
+interface Callable {}
+impl[S: Source, S.Value: Fn(i64) -> i64] Callable for Work[S] {}
+fn make[F](f: F) -> Work[Payload[F]] from f { return .{ x: .{ value: f } }; }
+fn need[T: Callable](x: &T) {}
+fn run() {
+    let good = make(fn [](x: i64) -> i64 { return x; });
+    need(&good);
+    let bad = make(fn [](x: i64) -> bool { return false; });
+    need(&bad);
+}
+"#,
+    );
+    assert_eq!(b.phase6(), 0);
+    assert!(b.ni().is_empty());
+    assert_eq!(b.codes(), [("E0801".into(), 13)]);
+}
+
+#[test]
 fn callback_inference_and_bound_checks_resolve_the_iterators_item() {
     let src = r#"
 import std.par.Chunks;

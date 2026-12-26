@@ -399,7 +399,7 @@ impl<'a> Cx<'a> {
                     if let Some(sig) = cx.decls.struct_sig(def).cloned() {
                         let subst = cx.decls.subst_for(def, &args);
                         for field in &sig.fields {
-                            let ft = cx.decls.types.subst(field.ty, &subst);
+                            let ft = cx.decls.instantiate(field.ty, &subst);
                             if holds(cx.decls, ft, send) {
                                 continue;
                             }
@@ -609,7 +609,7 @@ fn proj_ty(decls: &mut Declarations, ty: TypeId, proj: &Projection) -> Option<Ty
             };
             let field = decls.struct_sig(def)?.fields.get(*index)?.ty;
             let subst = decls.subst_for(def, &args);
-            Some(decls.types.subst(field, &subst))
+            Some(decls.instantiate(field, &subst))
         }
         Projection::TupleField(i) => match kind {
             TyKind::Tuple(parts) => parts.get(*i).copied(),

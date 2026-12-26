@@ -5,7 +5,7 @@ use super::Checker;
 use crate::defs::{Builtin, DefId, DefKind};
 use crate::hir::{self, ExprId, ExprKind, Handler, Res};
 use crate::sigs::*;
-use crate::traits::{MethodCandidate, MethodSource};
+use crate::traits::{ImplMatch, MethodCandidate, MethodSource};
 use crate::ty::*;
 use crate::typed::*;
 use ingot_diag::source::Span;
@@ -652,6 +652,9 @@ impl Checker<'_, '_, '_> {
                 }
             }
         }
+        for g in &generics {
+            self.check_parameter_bounds(g, &s, self.span_of(e));
+        }
         // An `extern` function's value has the `extern fn` type, which says what it is.
         if self.is_kernel_sig(&sig) {
             let name = sig.name.clone();
@@ -756,19 +759,28 @@ impl Checker<'_, '_, '_> {
         self.cx.unknown_member(name, name_span, candidates, on);
     }
 
+    /// Identify the binder and optional associated type to constrain.
+    pub(super) fn bound_parameter(&self, t: TypeId) -> Option<(DefId, Option<DefId>)> {
+        match self.kind(t) {
+            TyKind::Param(p) => Some((p, None)),
+            TyKind::Projection(base, assoc) => match self.kind(base) {
+                TyKind::Param(p) => Some((p, Some(assoc))),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// E0802: an operation the bounds of a type parameter do not grant.
     pub(crate) fn missing_bound(&mut self, t: TypeId, span: Span, what: &str) {
         let name = self.name(t);
-        let param = match self.kind(t) {
-            TyKind::Param(d) => Some(d),
-            _ => None,
-        };
+        let param = self.bound_parameter(t);
         self.err(
             "E0802",
             format!("{what} is not granted by the bounds of `{name}`"),
             span,
         );
-        if let Some(p) = param {
+        if let Some((p, _)) = param {
             let decl = self.cx.sema.def(p).span;
             let file = self.cx.sources.get(self.cx.file_of(p)).path.clone();
             self.cx_diag_related(&file, decl);
@@ -1295,7 +1307,9 @@ impl Checker<'_, '_, '_> {
                 continue;
             };
             if let Some(&c) = sig.consts.get(name) {
-                if !self.check_member_visibility(c, name_span) {
+                if !self.check_member_visibility(c, name_span)
+                    || !self.check_inherent_bounds(t, name, name_span, &m)
+                {
                     return (self.poison(), ExprRes::None);
                 }
                 if explicit.is_some() {
@@ -1326,6 +1340,29 @@ impl Checker<'_, '_, '_> {
         (self.poison(), ExprRes::None)
     }
 
+    fn check_inherent_bounds(
+        &mut self,
+        t: TypeId,
+        name: &str,
+        name_span: Span,
+        m: &ImplMatch,
+    ) -> bool {
+        match self.cx.d.impl_bounds_hold(m) {
+            Tri::Yes => true,
+            Tri::No => {
+                self.unmet_impl_bound(t, name, name_span, m);
+                false
+            }
+            Tri::Unknown => {
+                self.ni(format!(
+                    "whether the bounds of an `impl` hold for `{}` (the specification does not define it)",
+                    self.name(t)
+                ));
+                false
+            }
+        }
+    }
+
     /// `T.name` naming an inherent function or method: a `fn` value whose first
     /// parameter is `self` when the function is a method (section 4.4).
     fn inherent_method_value(
@@ -1350,19 +1387,8 @@ impl Checker<'_, '_, '_> {
         if !self.check_member_visibility(method, name_span) {
             return Some((self.poison(), ExprRes::None));
         }
-        match self.cx.d.impl_bounds_hold(&m) {
-            Tri::Yes => {}
-            Tri::No => {
-                self.unmet_impl_bound(t, name, name_span, &m);
-                return Some((self.poison(), ExprRes::None));
-            }
-            Tri::Unknown => {
-                self.ni(format!(
-                    "whether the bounds of an `impl` hold for `{}` (the specification does not define it)",
-                    self.name(t)
-                ));
-                return Some((self.poison(), ExprRes::None));
-            }
+        if !self.check_inherent_bounds(t, name, name_span, &m) {
+            return Some((self.poison(), ExprRes::None));
         }
         self.cx.ensure_sig(method);
         let c = MethodCandidate {

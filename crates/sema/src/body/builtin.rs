@@ -242,7 +242,9 @@ impl Checker<'_, '_, '_> {
                         }
                     }
                     _ => {
-                        if matches!(&tk, TyKind::Param(_)) || matches!(&xk, TyKind::Param(_)) {
+                        if matches!(&tk, TyKind::Param(_) | TyKind::Projection(..))
+                            || matches!(&xk, TyKind::Param(_) | TyKind::Projection(..))
+                        {
                             self.ni("`@nearest` involving a type parameter");
                             (poison, Some(t))
                         } else if !matches!(tk, TyKind::Float(_)) {
@@ -641,7 +643,9 @@ impl Checker<'_, '_, '_> {
                 }
             }
             _ => {
-                if matches!(tk, TyKind::Param(_)) || matches!(xk, TyKind::Param(_)) {
+                if matches!(tk, TyKind::Param(_) | TyKind::Projection(..))
+                    || matches!(xk, TyKind::Param(_) | TyKind::Projection(..))
+                {
                     self.ni(format!("`@{name}` involving a type parameter"));
                     (poison, Some(t))
                 } else if !matches!(tk, TyKind::Int(_)) {
@@ -1009,7 +1013,7 @@ impl Checker<'_, '_, '_> {
         if matches!(self.kind(t), TyKind::Int(_)) {
             return true;
         }
-        if matches!(self.kind(t), TyKind::Param(_))
+        if matches!(self.kind(t), TyKind::Param(_) | TyKind::Projection(..))
             && self.poss(t).verdict((true, true, false)) == super::ops::Verdict::Ok
         {
             return true;
@@ -1245,8 +1249,8 @@ impl Checker<'_, '_, '_> {
                 }
                 _ => Zero::Unknown,
             },
-            TyKind::Param(p) => {
-                let g = self.cx.d.granted(p);
+            TyKind::Param(_) | TyKind::Projection(..) => {
+                let g = self.cx.d.granted(t);
                 use crate::sigs::PropBound::*;
                 if [Num, Int, SInt, UInt, Float].iter().any(|b| g.contains(b)) {
                     Zero::Ok
@@ -1261,7 +1265,7 @@ impl Checker<'_, '_, '_> {
             // `T ! E` is the enum `Result { ok: T, err: E }` (section 3): its first variant
             // is `ok`, so it allows `@zero` when `T` does (section 7).
             TyKind::Result(ok, _) => self.zero_verdict(ok, depth + 1),
-            TyKind::Void | TyKind::Never | TyKind::Closure(..) | TyKind::Projection(..) => {
+            TyKind::Void | TyKind::Never | TyKind::Closure(..) => {
                 Zero::Bad("the type has no all-zero value".to_string())
             }
             TyKind::Poison => Zero::Ok,
@@ -1546,7 +1550,7 @@ impl Checker<'_, '_, '_> {
         if self.poss(scalar).verdict(allowed) == Verdict::Ok {
             return true;
         }
-        if matches!(self.kind(ty), TyKind::Param(_)) {
+        if matches!(self.kind(ty), TyKind::Param(_) | TyKind::Projection(..)) {
             self.missing_bound(ty, self.span_of(e), &format!("`@{name}`"));
         } else {
             let got = self.name(ty);

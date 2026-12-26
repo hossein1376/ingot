@@ -502,6 +502,44 @@ fn only_an_unsafe_impl_states_send_or_sync() {
 }
 
 #[test]
+fn declared_types_check_projected_callables_and_borrows() {
+    let d = app(r#"interface Source { type Value; }
+struct Slot[T] {}
+impl[T] Source for Slot[T] { type Value = T; }
+struct Work[S: Source, S.Value: FnMut(i64) -> i64] {}
+fn valid[T: Source, T.Value: Fn(i64) -> i64](a: &Work[T], b: &Work[Slot[&fn(i64) -> i64]]) {}
+fn scalar(x: &Work[Slot[i64]]) {}
+fn wrong(x: &Work[Slot[fn(i64) -> bool]]) {}
+fn once[T: Source, T.Value: FnOnce(i64) -> i64](x: &Work[T]) {}
+fn shared[F: FnMut(i64) -> i64](x: &Work[Slot[&F]]) {}
+fn exclusive[F: FnMut(i64) -> i64](x: &Work[Slot[&mut F]]) {}
+"#);
+    assert!(d.gaps().is_empty(), "{:?}", d.gaps());
+    assert_eq!(d.codes(), [6, 7, 8, 9].map(|line| ("E0801".into(), line)));
+}
+
+#[test]
+fn projected_requirements_participate_in_the_send_and_sync_fixed_point() {
+    let mut d = app("interface Source { type Value; }\n\
+         struct Handle[S] { p: *u8 }\n\
+         unsafe impl[T: Source, T.Value: Send] Send for Handle[T] {}\n\
+         unsafe impl[T: Source, T.Value: Sync] Sync for Handle[T] {}\n\
+         struct Probe[A: Source, A.Value: Send, B: Source, B.Value: Sync, C: Source] {\n\
+             a: Handle[A], b: Handle[B], c: Handle[C]\n\
+         }\n");
+    assert_eq!(d.codes(), vec![]);
+    for (field, send, sync) in [
+        ("a", Tri::Yes, Tri::No),
+        ("b", Tri::No, Tri::Yes),
+        ("c", Tri::No, Tri::No),
+    ] {
+        let ty = d.field("Probe", field);
+        let p = d.decls.props(ty);
+        assert_eq!((p.send, p.sync), (send, sync), "{field}");
+    }
+}
+
+#[test]
 fn a_type_parameter_has_exactly_what_its_bounds_grant() {
     let mut d = app(
         "struct S[A, B: Copy, C: Num, D: Send + Sync + Owned, E: Discard] { a: A, b: B, c: C, d: D, e: E }\n\
@@ -1729,6 +1767,40 @@ fn generic_interfaces_and_their_impls_are_matched_with_their_arguments() {
     assert!(got.contains(&("E0507".to_string(), 5)), "{got:?}");
     assert!(got.contains(&("E0509".to_string(), 7)), "{got:?}");
     assert!(!got.iter().any(|(c, l)| c == "E0507" && *l == 4), "{got:?}");
+}
+
+#[test]
+fn projected_supertraits_substitute_each_path_and_terminate_on_cycles() {
+    let d = app("interface Source { type Value; }\n\
+         interface Top[A] {}\n\
+         interface Mid[B]: Top[B] {}\n\
+         interface PathA: Mid[i32] {}\n\
+         interface PathB: Mid[i64] {}\n\
+         interface Multi: PathA + PathB {}\n\
+         struct Pair[T: Top[i64] + Top[i32]] {}\n\
+         struct Other[T: Top[u8]] {}\n\
+         fn pass[S: Source, S.Value: Multi](x: &Pair[S.Value]) {}\n\
+         fn bad[S: Source, S.Value: Multi](x: &Other[S.Value]) {}\n\
+         interface Loop[T]: Loop[?T] {}\n\
+         fn cycle[T: Loop[i32]](x: &Other[T]) {}\n");
+    assert_eq!(
+        d.codes(),
+        vec![("E0801".to_string(), 10), ("E0801".to_string(), 12)]
+    );
+}
+
+#[test]
+fn projected_bounds_keep_one_member_per_target_and_preserve_arity() {
+    let d = app("interface Source[T] { type Value; }\n\
+         struct A {} struct B {}\n\
+         impl Source[i64] for A { type Value = i32; }\n\
+         impl Source[u8] for B { type Value = u32; }\n\
+         fn use_it[S.Value: Int, S: Source[i64], S.Value: Send](s: &S) {}\n\
+         impl Source[u8] for A { type Value = u32; }\n");
+    assert_eq!(d.codes(), vec![("E0507".to_string(), 6)]);
+    let args = d.decls.generics_of(d.value_def("use_it"));
+    assert_eq!(args.len(), 1);
+    assert_eq!(args[0].projections.len(), 2);
 }
 
 #[test]

@@ -1,0 +1,118 @@
+//! expect: run
+//! section: 4.4, 8, 19
+
+import std.Env;
+import std.par.Split;
+import std.sync.Atomic;
+
+fn each[S: Split + Send + Discard, S.Item: Send, F: Sync + Fn(S.Item)](
+    xs: S,
+    f: F,
+) {
+    par for item in xs {
+        f(item);
+    }
+}
+
+fn forward[T.Item: Send, F: Sync + Fn(T.Item), T: Split + Discard + Send](
+    xs: T,
+    f: F,
+) {
+    each.[T, F](xs, f);
+}
+
+interface Source {
+    type Value;
+}
+
+struct Test[T] {}
+impl[T] Source for Test[T] {
+    type Value = T;
+}
+
+fn twice[S: Source, S.Value: Int, S.Value: Send](
+    source: &S,
+    x: S.Value,
+) -> S.Value {
+    return x + x;
+}
+
+struct Wrap[S: Source] {}
+impl[S: Source] Source for Wrap[S] {
+    type Value = S.Value;
+}
+
+type ValueOf[S: Source, S.Value: Send] = S.Value;
+
+struct Holder[S: Source, S.Value: Copy] {
+    item: S.Value,
+}
+
+impl[S: Source, S.Value: Int] Holder[S] {
+    fn inc(self: &Holder[S]) -> S.Value {
+        return self.item + 1;
+    }
+}
+
+fn through_alias(x: ValueOf[Test[i32]]) -> i32 {
+    return x;
+}
+
+fn call[S: Source, S.Value: Fn(i64) -> i64](s: &S, f: S.Value) -> i64 {
+    return f(9);
+}
+
+fn plus_one(x: i64) -> i64 {
+    return x + 1;
+}
+
+interface Parent[A] {
+    fn value(self: &Self) -> A;
+}
+interface Child[B]: Parent[B] {}
+struct Number {}
+impl Parent[i32] for Number {
+    fn value(self: &Number) -> i32 {
+        return 42;
+    }
+}
+impl Child[i32] for Number {}
+
+fn parent[T: Parent[i32]](x: &T) -> i32 {
+    return x.value();
+}
+
+fn child[T: Child[i32]](x: &T) -> i32 {
+    return parent(x) + x.value();
+}
+
+fn needs_parent[S: Source, S.Value: Parent[i32]](s: &S) {}
+
+fn via_super[S: Source, S.Value: Child[i32]](s: &S, x: &S.Value) -> i32 {
+    needs_parent(s);
+    return x.value();
+}
+
+pub fn main(env: &Env) {
+    let n = Number.{};
+    let source = Test[Number].{};
+    @assert(child(&n) == 84);
+    @assert(via_super(&source, &n) == 42);
+    let data: []u8 = "abcde";
+    let total = Atomic[i64].init(0);
+    forward(
+        data.chunks(2),
+        fn [&total](part: []u8) { _ = total.add(part.len, .relaxed); },
+    );
+    @assert(total.load(.relaxed) == 5);
+    let a = Test[i32].{};
+    let b = Test[u64].{};
+    @assert(twice(&a, 3) == 6);
+    let double = twice.[Test[u64]];
+    @assert(double(&b, 10) == 20);
+    let nested = Wrap[Wrap[Test[i32]]].{};
+    let holder = Holder[Wrap[Test[i32]]].{ item: twice(&nested, 5) };
+    @assert(through_alias(holder.inc()) == 11);
+    let callable = Test[fn(i64) -> i64].{};
+    @assert(call(&callable, plus_one) == 10);
+}

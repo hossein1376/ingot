@@ -561,8 +561,17 @@ pub struct GenericParam {
     pub name_span: Span,
     pub is_const: bool,
     pub bounds: Vec<PathRef>,
+    pub projections: Vec<ProjectionClause>,
     pub const_ty: Option<Ty>,
     pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProjectionClause {
+    pub root_span: Span,
+    pub name: String,
+    pub span: Span,
+    pub bounds: Vec<PathRef>,
 }
 
 #[derive(Clone, Debug)]

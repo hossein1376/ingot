@@ -1,0 +1,52 @@
+//! expect: reject
+//! section: 4.4
+
+interface Source {
+    type Value;
+}
+
+struct Test[T] {}
+impl[T] Source for Test[T] {
+    type Value = T;
+}
+
+struct Nominal[S: Source, S.Value: Send] {}
+type Aliased[S: Source, S.Value: Send] = S;
+
+interface Action {
+    fn act(self: &Self);
+}
+
+struct Wrapper[S] {}
+impl[S: Source, S.Value: Send] Action for Wrapper[S] {
+    fn act(self: &Wrapper[S]) {}
+}
+impl[S: Source, S.Value: Send] Wrapper[S] {
+    fn start(self: &Wrapper[S]) {}
+    const ok: i64 = 0;
+}
+
+fn named(a: &Nominal[Test[*u8]]) {} //~ E0801
+fn alias(b: &Aliased[Test[*u8]]) {} //~ E0801
+
+fn calls(c: &Wrapper[Test[*u8]]) {
+    c.act(); //~ E0801
+    Action.act(c); //~ E0801
+    c.start(); //~ E0801
+    let method = Wrapper[Test[*u8]].start; //~ E0801
+    _ = method;
+    _ = Wrapper[Test[*u8]].ok; //~ E0801
+}
+
+struct Recursive {}
+impl Source for Recursive {
+    type Value = Wrapper[Recursive];
+}
+
+interface Check {}
+impl[S: Source, S.Value: Check] Check for Wrapper[S] {}
+
+fn require[T: Check](x: &T) {}
+fn recursive(c: &Wrapper[Recursive]) {
+    require(c); //~ E0801
+}

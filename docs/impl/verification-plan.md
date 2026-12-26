@@ -17,6 +17,7 @@ obligations.
 | Change | Evidence to reuse | Boundary to watch |
 |---|---|---|
 | Bounds-check removal | [Guarded reads](../../proofs/core/replay.md) and [typed graph export](core-export.md) | A structurally valid graph can still return a different value or trap. Validate each deletion against the actual graph. |
+| Generic property bounds | [Associated type substitution and compiler comparison](../../proofs/core/projection-bounds.md) | Check declaration identity, implementation selection and normalization independently. A bound on an iterator cannot authorize sending its items. |
 | Moves, origins or loans | [Loan model](../../proofs/core/automatic.md) and [receiver reservations](../../proofs/core/borrowing/reservation/README.md#current-comparison) | The compiler comparison covers seven acyclic callers. [Loop tests](../../crates/driver/tests/ownership_loans.rs) exercise back edges separately. |
 | Resource transfer and retention | [Owned calls](../../proofs/core/calls.md), [borrowed calls](../../proofs/core/borrowed-calls.md) and [aggregates](../../proofs/core/aggregates.md) | Check each exit, including failed insertion, returned arguments and deferred cleanup. |
 | Collection operations | [Dynamic list bounds](../../proofs/core/list-dynamic.md) and [slice operations](../../proofs/core/slice-operations.md) | Relate live slots and loans to raw slice construction, relocation and allocator behavior. |

@@ -254,21 +254,24 @@ For `dest = f(a_1, ..., a_n)`, after the arguments are evaluated. `A_i = S(a_i)`
    `A_q` if `T` occurs in the type of `q` outside any borrow, and `inner⁺(A_q)` if it
    occurs inside one. `inner⁺(S)` is `inner*(inner(S))`: what is hidden inside the
    borrow, without the borrow's own origins (its loan, `Param(q)`), which are not a `T`. Then for every parameter `p` passed by `&mut` or `[]mut` whose type mentions
-   `T`, store `U_T` through `a_p` as in step 1. When the call fixes `T` to a type that
-   is not and may not be a view (no borrow, slice, `dyn` or type parameter at any
-   depth), `U_T` is empty: a value of that type carries no origins, whatever the
-   argument it was read out of (02-memory §13.3).
+   `T`, store `U_T` through `a_p` as in step 1. If `T` occurs both inside
+   and outside a borrow, include both contributions. `U_T` may be skipped
+   only when the argument for `T` and its projected occurrences in the
+   signature are known to carry no borrows. Inspect fields, variant
+   payloads and callable bounds too. Each projection activates only its
+   own parameters. An unrelated allocator in `List[u8, A]` cannot make
+   a byte carry origins. An unknown property keeps the union
+   ([02-memory §13.3](../02-memory.md#133-type-parameters-carry-their-own-flow)).
    When following a chain of loans for this store or a builtin store in step 6,
    skip a terminal local of integer, boolean or floating-point type. For example,
    swapping two elements of `[]mut &mut i64` can move loans between the slots.
    The integers they point to cannot themselves hold those loans. This exception
    leaves the loans on those integers intact and does not apply to explicit
    `into` contracts.
-3. **Result.** `S(dest)` is the union of:
-   * for each `from p`: `A_p ∪ inner*(A_p)`;
-   * for each `from p.*`: `inner(A_p)`;
-   * for each type parameter `T` that the result type mentions: `U_T`;
-   * nothing for `from static`.
+3. **Result.** For each `from p` add `A_p ∪ inner*(A_p)` to `S(dest)`.
+   For `from p.*` add `inner(A_p)`. For each type parameter `T` mentioned
+   by the success or error type, add `U_T`. A `from static` clause
+   contributes no origins.
 4. A call through a `fn` value, a closure or `&dyn Fn` has no clauses (§13.5): the
    result's set is the union of all `A_i ∪ inner*(A_i)` and the set of the callable.
 5. `@slice_from_raw`, `@borrow_from_raw`, `@offset` and a raw pointer cast give the empty

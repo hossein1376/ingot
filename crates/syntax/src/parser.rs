@@ -804,15 +804,22 @@ impl<'a> Parser<'a> {
                 } else {
                     self.expect_ident()
                 }
+            } else if self.peek_at(1).kind.is_punct(Dot)
+                && matches!(self.kind(), TokenKind::Ident(_))
+            {
+                // Let resolution diagnose a constant used as a projection root.
+                self.expect_ident()
             } else {
                 self.expect_type_ident()
             };
+            let assoc = (!is_const && self.eat(Dot)).then(|| self.expect_type_ident());
             let mut bounds = Vec::new();
             let mut const_ty = None;
             if is_const {
                 self.expect(Colon);
                 const_ty = Some(self.ty());
-            } else if self.eat(Colon) {
+            } else if assoc.is_some() || self.at(Colon) {
+                self.expect(Colon);
                 loop {
                     bounds.push(self.bound());
                     if !self.eat(Plus) {
@@ -824,6 +831,7 @@ impl<'a> Parser<'a> {
             out.push(GenericParam {
                 name,
                 name_span,
+                assoc,
                 is_const,
                 bounds,
                 const_ty,

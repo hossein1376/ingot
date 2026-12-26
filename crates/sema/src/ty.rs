@@ -681,6 +681,13 @@ impl TypeTable {
         })
     }
 
+    pub(crate) fn contains_child(&self, parent: TypeId, child: TypeId) -> bool {
+        child != parent
+            && self.any(parent, &mut Vec::new(), &mut |kind| {
+                kind == self.kind(child)
+            })
+    }
+
     fn any(&self, id: TypeId, seen: &mut Vec<TypeId>, f: &mut impl FnMut(&TyKind) -> bool) -> bool {
         if seen.contains(&id) {
             return false;

@@ -326,7 +326,7 @@ impl<'a> Resolver<'a> {
         generics: &[ast::GenericParam],
     ) {
         let mut seen = BTreeMap::new();
-        for g in generics {
+        for g in generics.iter().filter(|g| g.assoc.is_none()) {
             self.new_def(
                 DefKind::GenericParam {
                     is_const: g.is_const,

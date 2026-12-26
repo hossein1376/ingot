@@ -18,7 +18,7 @@ use ingot_diag::diagnostic::{Diagnostic, Edit};
 use ingot_diag::source::{Source, Sources, Span};
 use ingot_sema::defs::{DefId, Sema};
 use ingot_sema::sigs::{Bound, Declarations, FnSig, ItemSig, OriginSig, Tri};
-use ingot_sema::ty::{GenericArg, Mutability, TyKind, TypeId};
+use ingot_sema::ty::{GenericArg, Mutability, Subst, TyKind, TypeId};
 use ingot_sema::typed::{FnRef, FnSource, InterfaceVia};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -1763,15 +1763,10 @@ impl<'a> Cx<'a> {
             }
         }
         let type_params = self.callee_type_params(fn_ref);
+        let flowing = self.flowing_parameters(fn_ref, &sig, &type_params);
         let mut u_of: Vec<(DefId, OriginSet)> = Vec::new();
         for t in &type_params {
-            // A `T` that this call fixes to a type with no view in it (`u8`, a struct
-            // of scalars) holds no borrow, so nothing flows through it: `l.extend(text)`
-            // copies bytes into `l`, not the view `text` (checker.md §4.5 step 2).
-            if let Some(arg) = self.type_arg(fn_ref, *t)
-                && !self.carries(arg)
-            {
-                u_of.push((*t, OriginSet::new()));
+            if !flowing.contains(t) {
                 continue;
             }
             let mut parts = Vec::new();
@@ -1828,11 +1823,87 @@ impl<'a> Cx<'a> {
             }
         }
         for (t, u) in &u_of {
-            if mentions_any(&self.mentions(sig.ret, *t)) {
+            if mentions_any(&self.mentions(sig.ret, *t))
+                || sig
+                    .error
+                    .is_some_and(|e| mentions_any(&self.mentions(e, *t)))
+            {
                 result.extend(u.iter().copied());
             }
         }
         result
+    }
+
+    /// §4.5 step 2. Skip the origin union for a known borrow-free argument
+    /// only when its dependent values are also borrow-free. An empty source
+    /// can yield a reference, including through a field of a generic record.
+    fn flowing_parameters(
+        &mut self,
+        reference: &FnRef,
+        sig: &FnSig,
+        params: &[DefId],
+    ) -> BTreeSet<DefId> {
+        let mut flowing = BTreeSet::new();
+        let mut subst = Subst::new();
+        for &p in params {
+            if let Some(t) = self.type_arg(reference, p) {
+                subst.insert(p, GenericArg::Ty(t));
+                if !self.decls.types.has_poison(t) && !self.carries(t) {
+                    continue;
+                }
+            }
+            flowing.insert(p);
+        }
+        if flowing.len() == params.len() {
+            return flowing;
+        }
+        let mut stack: Vec<_> = sig.params.iter().map(|p| (p.ty, 0)).collect();
+        stack.push((sig.ret, 0));
+        stack.extend(sig.error.map(|t| (t, 0)));
+        let mut seen = BTreeSet::new();
+        while let Some((t, depth)) = stack.pop() {
+            if !seen.insert(t) || !self.decls.types.has_params(t) {
+                continue;
+            }
+            match self.kind(t) {
+                TyKind::Projection(..) => {
+                    let actual = self.decls.instantiate(t, &subst);
+                    if self.decls.types.has_poison(actual) || self.carries(actual) {
+                        flowing.extend(self.param_defs(t));
+                    }
+                }
+                TyKind::Adt(def, args) => {
+                    // Inspect the field templates before normalizing projections.
+                    // A borrow in List[T, A]'s allocator must not activate T.
+                    if depth >= 64 {
+                        // Expanding polymorphic recursion. Keep the union.
+                        flowing.extend(self.param_defs(t));
+                        continue;
+                    }
+                    let s = self.decls.subst_for(def, &args);
+                    let fields: Vec<_> = match self.decls.items.get(&def) {
+                        Some(ItemSig::Struct(st)) => st.fields.iter().map(|f| f.ty).collect(),
+                        Some(ItemSig::Enum(en)) => {
+                            en.variants.iter().filter_map(|v| v.payload).collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    for field in fields {
+                        stack.push((self.decls.types.subst(field, &s), depth + 1));
+                    }
+                }
+                _ => {}
+            }
+            for bound in self.decls.bounds_on(t) {
+                if let Bound::Fn(_, f) = bound {
+                    stack.extend(f.params.iter().map(|&t| (t, depth)));
+                    stack.push((f.ret, depth));
+                    stack.extend(f.error.map(|t| (t, depth)));
+                }
+            }
+            stack.extend(self.decls.types.children(t).into_iter().map(|t| (t, depth)));
+        }
+        flowing
     }
 
     /// The type this call gives the callee's type parameter `t`, when it says.
@@ -2497,7 +2568,7 @@ impl<'a> Cx<'a> {
         };
         let field = self.decls.struct_sig(def)?.fields.get(index)?.ty;
         let subst = self.decls.subst_for(def, &args);
-        Some(self.decls.types.subst(field, &subst))
+        Some(self.decls.instantiate(field, &subst))
     }
 
     fn payload_ty(&mut self, ty: TypeId, variant: u32) -> Option<TypeId> {
@@ -2516,7 +2587,7 @@ impl<'a> Cx<'a> {
                     .get(variant as usize)?
                     .payload?;
                 let subst = self.decls.subst_for(def, &args);
-                Some(self.decls.types.subst(payload, &subst))
+                Some(self.decls.instantiate(payload, &subst))
             }
             _ => None,
         }
@@ -2528,12 +2599,12 @@ fn mention_rec(
     ty: TypeId,
     param: DefId,
     inside: bool,
-    seen: &mut Vec<TypeId>,
+    seen: &mut Vec<(TypeId, bool)>,
 ) -> (bool, bool) {
-    if seen.contains(&ty) {
+    if seen.contains(&(ty, inside)) {
         return (false, false);
     }
-    seen.push(ty);
+    seen.push((ty, inside));
     let kind = cx.kind(ty);
     match kind {
         TyKind::Param(p) if p == param => {
@@ -2545,10 +2616,13 @@ fn mention_rec(
         }
         // 02-memory §13.3: a type parameter bounded by `Fn(..) -> R`, `FnMut` or
         // `FnOnce` mentions the type parameters of that signature.
-        TyKind::Param(p) => {
-            let bounds = cx.decls.param_bounds.get(&p).cloned().unwrap_or_default();
-            let mut out = (false, false);
-            for bound in bounds {
+        TyKind::Param(_) | TyKind::Projection(..) => {
+            let mut out = if let TyKind::Projection(base, _) = kind {
+                mention_rec(cx, base, param, inside, seen)
+            } else {
+                (false, false)
+            };
+            for bound in cx.decls.bounds_on(ty) {
                 if let Bound::Fn(_, sig) = bound {
                     let m = mention_sig(cx, &sig.params, sig.ret, sig.error, param, inside, seen);
                     out = (out.0 || m.0, out.1 || m.1);
@@ -2557,10 +2631,9 @@ fn mention_rec(
             out
         }
         TyKind::Ref(_, t) | TyKind::Slice(_, t) => mention_rec(cx, t, param, true, seen),
-        TyKind::RawPtr(_, t)
-        | TyKind::Optional(t)
-        | TyKind::Array(t, _)
-        | TyKind::Projection(t, _) => mention_rec(cx, t, param, inside, seen),
+        TyKind::RawPtr(_, t) | TyKind::Optional(t) | TyKind::Array(t, _) => {
+            mention_rec(cx, t, param, inside, seen)
+        }
         TyKind::Tuple(ts) => fold_mentions(cx, &ts, param, inside, seen),
         TyKind::Result(a, b) => {
             let l = mention_rec(cx, a, param, inside, seen);
@@ -2582,7 +2655,7 @@ fn mention_args(
     args: &[GenericArg],
     param: DefId,
     inside: bool,
-    seen: &mut Vec<TypeId>,
+    seen: &mut Vec<(TypeId, bool)>,
 ) -> (bool, bool) {
     let mut out = (false, false);
     for a in args {
@@ -2601,7 +2674,7 @@ fn mention_sig(
     error: Option<TypeId>,
     param: DefId,
     inside: bool,
-    seen: &mut Vec<TypeId>,
+    seen: &mut Vec<(TypeId, bool)>,
 ) -> (bool, bool) {
     let mut ts = params.to_vec();
     ts.push(ret);
@@ -2616,7 +2689,7 @@ fn fold_mentions(
     ts: &[TypeId],
     param: DefId,
     inside: bool,
-    seen: &mut Vec<TypeId>,
+    seen: &mut Vec<(TypeId, bool)>,
 ) -> (bool, bool) {
     let mut out = (false, false);
     for t in ts {
@@ -2636,12 +2709,16 @@ fn collect_params(cx: &Cx<'_>, ty: TypeId, out: &mut BTreeSet<DefId>, seen: &mut
     }
     seen.push(ty);
     match cx.kind(ty) {
-        TyKind::Param(p) => {
-            out.insert(p);
+        TyKind::Param(_) | TyKind::Projection(..) => {
+            if let TyKind::Param(p) = cx.kind(ty) {
+                out.insert(p);
+            }
+            if let TyKind::Projection(base, _) = cx.kind(ty) {
+                collect_params(cx, base, out, seen);
+            }
             // 02-memory §13.3: an `Fn`-bounded parameter mentions the type
             // parameters of its signature.
-            let bounds = cx.decls.param_bounds.get(&p).cloned().unwrap_or_default();
-            for bound in bounds {
+            for bound in cx.decls.bounds_on(ty) {
                 if let Bound::Fn(_, sig) = bound {
                     for t in &sig.params {
                         collect_params(cx, *t, out, seen);

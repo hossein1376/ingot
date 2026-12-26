@@ -167,7 +167,7 @@ A file with any E01xx or E02xx error is not analyzed further. Other files still 
 | E0504 | `duplicate_from_variant` | two variants of one enum are `from` the same type | the second (`previous`) | — |
 | E0505 | `bad_enum_tag` | an explicit tag value without a tag type, a value that does not fit, or two variants with one value | the value | — |
 | E0506 | `impl_wrong_module` | `impl I for T` in a module that declares neither `I` nor `T`, or an inherent `impl T` outside the module that declares `T` (for a built-in type, outside `std`) | the `impl` | — |
-| E0507 | `duplicate_impl` | `I` is implemented for one type twice, including an `impl` of a built-in interface for a type the language already implements it for (§4.4) | the second (`previous`), or the `impl` | — |
+| E0507 | `duplicate_impl` | overlapping implementations of the same interface, including an existing built-in implementation. Different interface arguments still conflict when the interface declares associated types (§4.4) | the second (`previous`), or the `impl` | — |
 | E0508 | `impl_for_type_parameter` | `impl I for T` or `impl T` where `T` is a bare type parameter | the type | — |
 | E0509 | `impl_mismatch` | an implementation lacks a required function, adds a function or a constant the interface does not declare, or declares a signature that differs from the interface's, including a `from` or `into` clause the interface does not have | the function name, or the `impl` for a missing one (`signature`) | for a missing function, insert its signature with a body of `@panic("todo")` |
 | E0510 | `not_dyn_capable` | `dyn I` where `I` declares an associated type, or a function of `I` has no `self`, takes `self` by value, has generic parameters, or mentions `Self` outside the receiver. Also covers a dynamic callable other than `&dyn Fn` or `&mut dyn FnMut` | the dynamic type (`declared` for the offending function or associated type) | — |
@@ -179,7 +179,7 @@ A file with any E01xx or E02xx error is not analyzed further. Other files still 
 | E0516 | `infinite_type` | a struct or enum contains itself by value | the field's type | — |
 | E0517 | `bad_self_type` | a parameter named `self` whose type is not the implementing type, `&` of it or `&mut` of it; or `self` outside an `impl` or interface | the type | — |
 | E0518 | `missing_body` | a function without a body outside an interface or `extern` block, or with one inside an `extern` block | the function name | — |
-| E0519 | `bad_associated_type` | an implementation omits an associated type, or a path names one the interface does not declare | the name, or the `impl` for an omitted one (`signature`: the `type` line of the interface) | — |
+| E0519 | `bad_associated_type` | an implementation omits an associated type, or an associated type reference or bound has no valid type parameter or no unique declaration | the name, or the `impl` for an omitted one (`signature`: the `type` line of the interface) | — |
 | E0520 | `alias_cycle` | a type alias expands, directly or through other aliases, to a type that contains itself | the alias name | — |
 | E0521 | `negative_length` | an array length is negative or above 2^62, or a type's size is above 2^62 bytes, including a length computed from a constant generic argument (01-core §3: phase 6 for a concrete type, phase 11 per instance) | the length (`instantiation` per instance) | — |
 | E0522 | `bad_tag_type` | the tag type of an enum is not an integer type | the type | — |
@@ -224,9 +224,9 @@ A file with any E01xx or E02xx error is not analyzed further. Other files still 
 
 | Code | Name | Reported when | Primary span | Fix |
 |---|---|---|---|---|
-| E0801 | `bound_not_satisfied` | a type argument does not have a bound's property or implement its interface. This includes a view type where `Owned` is required, the type of an `impl I for T` that does not implement a supertrait of `I`, and a function of an `impl` whose bounds the type it is called on or named through does not meet (`l.extend(xs)` on a `List[T, A]` whose `T` is not `Copy`) | the argument, the `impl`, or the function's name (`signature`: the bound) | — |
-| E0802 | `missing_bound` | a generic body uses an operation on `T` that its bounds do not grant | the operation (`declared`: the parameter) | add the one built-in bound that grants it, if there is exactly one |
-| E0803 | `cannot_infer_type_argument` | a type parameter is not determined by the argument types | the callee name | — |
+| E0801 | `bound_not_satisfied` | a type argument or its associated type fails a bound. Examples include a view where `Owned` is required, an iterator with a raw pointer item where `S.Item: Send` is required, a missing supertrait of an `impl`, and calling `l.extend(xs)` on a `List[T, A]` whose `T` lacks `Copy` | the argument, the `impl`, or the function's name (`signature`: the bound) | — |
+| E0802 | `missing_bound` | a generic body uses an operation on a parameter or associated type that its bounds do not grant | the operation (`declared`: the parameter) | add the one built-in bound that grants it, if there is exactly one |
+| E0803 | `cannot_infer_type_argument` | the argument types do not determine a type parameter, or an `impl` with associated type bounds has a parameter its target does not determine | the callee name or the undetermined parameter | — |
 | E0804 | `wrong_type_argument_count` | too few or too many generic arguments | the argument list | — |
 | E0805 | `not_generic` | generic arguments on something that takes none | the argument list | delete them |
 | E0806 | `constant_evaluation_trapped` | a constant expression traps, or an operation in a body whose operands are all constants traps (pipeline §6, rule 5: for a bounds check, a constant index against a constant length), unless only an untaken branch on a constant condition reaches it. The message carries the trap code | the operation that trapped (`call`: the call in the constant expression that led there, when the operation is in a called function; `instantiation` if inside a generic) | — |

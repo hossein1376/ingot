@@ -177,9 +177,9 @@ The compiler reports every independent error and nothing that merely follows fro
   by defaulting (`i64`, `f64`). The expected type flows down from annotations,
   parameter types, return types, field types and the other operand of a binary
   operator. It never flows from a later use of the variable.
-* Method lookup for `v.name(...)`: strip borrows from the type of `v` to get `T`; search
-  `impl T`; then the interfaces `T` implements; then, if `T` is a type parameter, its
-  bounds. Then insert the receiver borrow the method's `self` type asks for.
+* For `v.name(...)`, strip borrows from the type of `v` to get `T`. Search
+  `impl T`, the interfaces `T` implements and the bounds of a type parameter
+  or associated type. Insert the receiver borrow the method's `self` type asks for.
 * Exhaustiveness of `match` uses the usual matrix algorithm over constructors. Integer
   ranges are intervals. A guard makes its arm count for nothing.
 
@@ -196,9 +196,19 @@ property" for `Copy`, `Send`, `Sync` and `Owned` and from "not linear":
 | view | any part is a view |
 | `Send`, `Sync` | every part is, unless an `unsafe impl` says so directly |
 
-A type parameter has a property only if a bound grants it. That makes an unbounded `T`
-"maybe linear, maybe a view, not `Copy`, not `Send`", which is the most restrictive
-reading and is what makes one check of a generic body valid for every instance.
+A parameter or associated type has a property only if a bound grants it.
+The key for `S.Item` includes both the parameter and the associated
+declaration. A call, reference to a generic function, type application
+or implementation match substitutes its arguments, resolves the
+associated aliases and checks each requirement on its own subject.
+The [proof and comparison](../../proofs/core/projection-bounds.md)
+cover the built-in property implications. The [origin analysis](checker.md#45-calls)
+also accounts for references held by the resolved types.
+
+The checker rejects a cyclic requirement on an implementation. It
+currently allows up to 64 nested checks of implementations with associated
+type bounds. Re-entering an associated alias during expansion requires
+a strictly smaller base contained in the previous base.
 
 ### 4.6 Constant evaluation
 

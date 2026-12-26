@@ -88,7 +88,30 @@ pub struct GenericSig {
     pub bounds: Vec<Bound>,
     /// The source spans of the bounds, parallel to `bounds`.
     pub bound_spans: Vec<Span>,
+    /// Additional obligations on associated types, not on the binder itself.
+    pub projections: Vec<ProjectionBound>,
     pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProjectionBound {
+    pub assoc: DefId,
+    pub bound: Bound,
+    pub span: Span,
+}
+
+impl GenericSig {
+    pub(crate) fn requirements(&self) -> impl Iterator<Item = (Option<DefId>, &Bound, Span)> {
+        self.bounds
+            .iter()
+            .zip(&self.bound_spans)
+            .map(|(b, span)| (None, b, *span))
+            .chain(
+                self.projections
+                    .iter()
+                    .map(|p| (Some(p.assoc), &p.bound, p.span)),
+            )
+    }
 }
 
 /// The argument of an `align(...)` attribute, as evaluated.
@@ -256,13 +279,15 @@ pub struct StaticSig {
     pub span: Span,
 }
 
-/// The capture record of a closure type: the owner's generic parameters (in the
-/// order `TyKind::Closure` stores its arguments), and the type of each capture in
-/// capture-list order. The layout is a struct with these fields.
+/// A closure's generic parameters in `TyKind::Closure` order, capture record
+/// in capture-list order and callable contract. The same contract is checked
+/// at calls and when selecting an implementation for a type containing it.
 #[derive(Clone, Debug)]
 pub struct ClosureSig {
     pub params: Vec<DefId>,
     pub fields: Vec<TypeId>,
+    pub kind: FnKind,
+    pub call: FnPtrSig,
 }
 
 #[derive(Clone, Debug)]
@@ -547,9 +572,13 @@ pub struct Declarations {
     pub generics: BTreeMap<DefId, Vec<GenericSig>>,
     /// The bounds of every generic parameter.
     pub param_bounds: BTreeMap<DefId, Vec<Bound>>,
+    /// Explicit grants on `T.Item`, keyed by binder and associated declaration
+    /// through the interned projection. Never inherited from T.
+    pub projection_bounds: BTreeMap<TypeId, Vec<Bound>>,
     /// The type of every constant generic parameter.
     pub param_const_ty: BTreeMap<DefId, TypeId>,
     pub impls: ImplTables,
+    pub(crate) active_impls: Vec<(DefId, Subst)>,
     /// The state of every constant whose value was asked for.
     pub consts: BTreeMap<DefId, ConstState>,
     /// The richer value tree of every `const` and `static` that the interpreter
@@ -603,8 +632,10 @@ impl Declarations {
             self_types: BTreeMap::new(),
             generics: BTreeMap::new(),
             param_bounds: BTreeMap::new(),
+            projection_bounds: BTreeMap::new(),
             param_const_ty: BTreeMap::new(),
             impls: ImplTables::default(),
+            active_impls: Vec::new(),
             consts: BTreeMap::new(),
             values: BTreeMap::new(),
             bodies: BTreeMap::new(),

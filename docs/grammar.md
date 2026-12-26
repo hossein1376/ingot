@@ -27,8 +27,9 @@ result       = "->" type [ "!" type ] [ "from" origin { "," origin } ] [ "reduce
 origin       = IDENT [ ".*" ] | "static" ;
 reduce_op    = "+" | "*" | "&" | "|" | "^" | IDENT ;          (* IDENT: min, max *)
 
-gparams      = "[" gparam { "," gparam } "]" ;
-gparam       = TYPE [ ":" bound { "+" bound } ] | "const" IDENT ":" type ;
+gparams      = "[" gparam { "," gparam } [ "," ] "]" ;
+gparam       = TYPE [ ":" bound { "+" bound } ] | "const" IDENT ":" type
+             | TYPE "." TYPE ":" bound { "+" bound } ;
 bound        = path_type | fn_bound ;
 fn_bound     = ( "Fn" | "FnMut" | "FnOnce" ) "(" [ type { "," type } ] ")" [ "->" type [ "!" type ] ] ;
 

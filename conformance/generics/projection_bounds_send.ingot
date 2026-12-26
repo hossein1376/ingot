@@ -1,0 +1,8 @@
+//! expect: reject
+//! section: 4.4, 19
+
+import std.par.Split;
+
+fn items[S: Split + Send + Discard, S.Item: Discard](xs: S) {
+    par for _ in xs {} //~ E1401
+}

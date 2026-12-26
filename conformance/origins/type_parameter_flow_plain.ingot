@@ -24,3 +24,17 @@ fn bytes(s: &mut Slot[u8], xs: []u8) {
 fn points(s: &mut Slot[Point], xs: []Point) {
     put_first(s, xs);
 }
+
+// An unrelated field can still hold a borrow, as in List[u8, A].
+struct Buffer[T, A] {
+    value: T,
+    allocator: A,
+}
+
+fn copy_first[T: Copy, A](dst: &mut Buffer[T, A], xs: []T) {
+    dst.value = xs[0];
+}
+
+fn copy_byte[A](dst: &mut Buffer[u8, A], xs: []u8) {
+    copy_first(dst, xs);
+}

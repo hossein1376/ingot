@@ -1,0 +1,80 @@
+//! expect: reject
+//! section: 8, 13.3, 13.4
+
+interface Source {
+    type Value;
+}
+
+// The owner contains no borrow. Its associated value can still be a view.
+struct Empty {}
+impl Source for Empty {
+    type Value = &i64;
+}
+
+struct Holder[S: Source, S.Value: Copy] {
+    item: S.Value,
+}
+
+fn identity[S: Source, S.Value: Copy](x: S.Value) -> S.Value {
+    return x;
+}
+
+fn forward[T: Owned + Source, T.Value: Copy](x: T.Value) -> T.Value {
+    return identity.[T](x);
+}
+
+fn store[S: Source, S.Value: Copy](out: &mut S.Value, x: S.Value) {
+    out.* = x;
+}
+
+fn wrap[S: Source, S.Value: Copy](h: Holder[S]) -> Holder[S] {
+    return h;
+}
+
+fn problem[S: Source, S.Value: Copy](x: S.Value) -> void ! S.Value {
+    fail x;
+}
+
+fn mixed[S: Source, S.Value: Copy](xs: (&S.Value, S.Value)) -> S.Value {
+    let (_, x) = xs;
+    return x;
+}
+
+fn valid(x: &i64) -> &i64 from x {
+    return forward.[Empty](x);
+}
+
+fn escaped() -> &i64 from static {
+    let x: i64 = 1;
+    return identity.[Empty](&x); //~ E1203
+}
+
+fn forwarded() -> &i64 from static {
+    let x: i64 = 1;
+    return forward.[Empty](&x); //~ E1203
+}
+
+fn wrapped() -> &i64 from static {
+    let x: i64 = 1;
+    let h = Holder[Empty].{ item: &x };
+    let r = wrap(h);
+    return r.item; //~ E1203
+}
+
+fn stored(out: &mut &i64) {
+    let x: i64 = 1;
+    store.[Empty](out, &x); //~ E1205
+}
+
+fn failed() -> &i64 from static {
+    let x: i64 = 1;
+    problem.[Empty](&x) catch e => {
+        return e; //~ E1203
+    };
+    @panic("missing failure");
+}
+
+fn pair(a: & &i64) -> &i64 from a {
+    let x: i64 = 1;
+    return mixed.[Empty]((a, &x)); //~ E1203
+}

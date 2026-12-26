@@ -1,0 +1,17 @@
+//! expect: reject
+//! section: 4.4
+
+interface Source {
+    type Value;
+}
+
+struct Concrete {}
+struct Wrapper[T: Source] {}
+
+fn missing[X.Value: Send]() {} //~ E0519
+fn constant[const n: i64, n.Value: Send]() {} //~ E0519
+fn concrete[Concrete.Value: Send]() {} //~ E0519
+
+impl[T: Source] Wrapper[T] {
+    fn outside[T.Value: Send]() {} //~ E0519
+}

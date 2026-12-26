@@ -451,6 +451,21 @@ impl Declarations {
     /// Whether the generics of impl `m` are satisfied by its match.
     pub fn impl_bounds_hold(&mut self, m: &ImplMatch) -> Tri {
         let generics: Vec<GenericSig> = self.generics_of(m.impl_def).to_vec();
+        // A conditional impl cannot be the proof of its own premise.
+        // Record only projected obligations, which can reintroduce the
+        // complete receiver even when the impl target is a wrapper.
+        let projected = generics.iter().any(|g| !g.projections.is_empty());
+        if projected {
+            if self.active_impls.len() >= 64
+                || self
+                    .active_impls
+                    .iter()
+                    .any(|(d, s)| *d == m.impl_def && s == &m.subst)
+            {
+                return Tri::No;
+            }
+            self.active_impls.push((m.impl_def, m.subst.clone()));
+        }
         let mut result = Tri::Yes;
         for g in &generics {
             let Some(arg) = m.subst.get(g.def).cloned() else {
@@ -460,10 +475,14 @@ impl Declarations {
             let GenericArg::Ty(ty) = arg else {
                 continue;
             };
-            for b in &g.bounds {
+            for (assoc, b, _) in g.requirements() {
+                let ty = self.bound_subject(ty, assoc);
                 let b = self.subst_bound(b, &m.subst);
                 result = result.and(self.satisfies(ty, &b));
             }
+        }
+        if projected {
+            self.active_impls.pop();
         }
         result
     }
@@ -474,7 +493,12 @@ impl Declarations {
             Bound::Fn(k, sig) => Bound::Fn(*k, self.subst_sig(sig, s)),
             Bound::Interface(d, args) => Bound::Interface(
                 *d,
-                args.iter().map(|a| self.types.subst_arg(a, s)).collect(),
+                args.iter()
+                    .map(|a| match a {
+                        GenericArg::Ty(t) => GenericArg::Ty(self.instantiate(*t, s)),
+                        _ => self.types.subst_arg(a, s),
+                    })
+                    .collect(),
             ),
         }
     }
@@ -626,31 +650,54 @@ impl Declarations {
         }
     }
 
-    /// Replace `Base.Item` by the type the impl of the interface for `Base` gives.
+    /// Normalize the result of selecting an associated type as well as its
+    /// base. For example, Wrapper[Source[T]].Item may alias Source[T].Item.
     pub fn normalize(&mut self, ty: TypeId) -> TypeId {
-        let mut reduce: Vec<(TypeId, DefId)> = Vec::new();
-        let mut seen = Vec::new();
-        collect_projections(&self.types, ty, &mut reduce, &mut seen);
-        if reduce.is_empty() {
-            return ty;
+        self.try_normalize(ty).unwrap_or(ty)
+    }
+
+    pub(crate) fn try_normalize(&mut self, ty: TypeId) -> Option<TypeId> {
+        self.normalize_inner(ty, &mut Vec::new(), &mut BTreeMap::new())
+    }
+
+    fn normalize_inner(
+        &mut self,
+        ty: TypeId,
+        active: &mut Vec<(DefId, TypeId)>,
+        done: &mut BTreeMap<TypeId, TypeId>,
+    ) -> Option<TypeId> {
+        let mut projections = Vec::new();
+        collect_projections(&self.types, ty, &mut projections, &mut Vec::new());
+        if projections.is_empty() {
+            return Some(ty);
         }
-        let mut replacements: BTreeMap<TypeId, TypeId> = BTreeMap::new();
-        for (proj, _) in reduce.clone() {
-            if let TyKind::Projection(base, assoc) = self.types.kind(proj).clone()
-                && let Some(r) = self.project(base, assoc)
+        // Postorder: when looking up an outer projection, its base can
+        // already be rebuilt using all inner replacements.
+        for p in projections {
+            let key = self.types.fold(p, &mut |_, t| done.get(&t).copied());
+            let TyKind::Projection(base, assoc) = *self.types.kind(key) else {
+                continue;
+            };
+            let Some((alias, replacement)) = self.project(base, assoc) else {
+                continue;
+            };
+            // Re-entering an alias is permitted on a strictly smaller type
+            // argument (nested wrappers), never on itself or a growing base.
+            if let Some(&(_, prior)) = active.iter().rev().find(|(a, _)| *a == alias)
+                && !self.types.contains_child(prior, base)
             {
-                replacements.insert(proj, r);
+                return None;
             }
+            active.push((alias, base));
+            let result = self.normalize_inner(replacement, active, done)?;
+            active.pop();
+            done.insert(key, result);
         }
-        if replacements.is_empty() {
-            return ty;
-        }
-        self.types
-            .fold(ty, &mut |_, t| replacements.get(&t).copied())
+        Some(self.types.fold(ty, &mut |_, t| done.get(&t).copied()))
     }
 
     /// The type `base.assoc` is, when an impl for `base` declares it.
-    fn project(&mut self, base: TypeId, assoc: DefId) -> Option<TypeId> {
+    fn project(&mut self, base: TypeId, assoc: DefId) -> Option<(DefId, TypeId)> {
         if matches!(
             self.types.kind(base),
             TyKind::Param(_) | TyKind::Projection(..) | TyKind::Poison
@@ -667,7 +714,7 @@ impl Declarations {
             if let Some(ItemSig::Alias(a)) = self.items.get(&alias)
                 && let Some(t) = a.ty
             {
-                return Some(self.types.subst(t, &m.subst));
+                return Some((alias, self.types.subst(t, &m.subst)));
             }
         }
         None
@@ -675,18 +722,32 @@ impl Declarations {
 
     // ------------------------------------------------------------------ bounds
 
-    /// The properties granted to the type parameter `p` by its bounds.
-    pub fn granted(&self, p: DefId) -> BTreeSet<PropBound> {
-        let mut out = BTreeSet::new();
-        let mut seen = BTreeSet::new();
-        self.grant_from(p, &mut out, &mut seen);
-        out
+    /// The subject of a generic obligation after binding the argument.
+    pub(crate) fn bound_subject(&mut self, arg: TypeId, assoc: Option<DefId>) -> TypeId {
+        let Some(assoc) = assoc else { return arg };
+        let ty = self.types.intern(TyKind::Projection(arg, assoc));
+        self.normalize(ty)
     }
 
-    fn grant_from(&self, p: DefId, out: &mut BTreeSet<PropBound>, seen: &mut BTreeSet<DefId>) {
-        for b in self.param_bounds.get(&p).into_iter().flatten() {
-            self.grant_bound(b, out, seen);
+    /// Bounds granted to exactly this abstract type. A projection's grants
+    /// are independent of both its base and the same projection on another binder.
+    pub fn bounds_on(&self, ty: TypeId) -> &[Bound] {
+        match self.types.kind(ty) {
+            TyKind::Param(p) => self.param_bounds.get(p),
+            TyKind::Projection(..) => self.projection_bounds.get(&ty),
+            _ => None,
         }
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    }
+
+    pub fn granted(&self, ty: TypeId) -> BTreeSet<PropBound> {
+        let mut out = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        for b in self.bounds_on(ty) {
+            self.grant_bound(b, &mut out, &mut seen);
+        }
+        out
     }
 
     fn grant_bound(&self, b: &Bound, out: &mut BTreeSet<PropBound>, seen: &mut BTreeSet<DefId>) {
@@ -770,8 +831,8 @@ impl Declarations {
                 }
             }
             PropBound::AtomicValue => match self.types.kind(ty).clone() {
-                TyKind::Param(p) => {
-                    let g = self.granted(p);
+                TyKind::Param(_) | TyKind::Projection(..) => {
+                    let g = self.granted(ty);
                     // A parameter granted `Int`, `SInt` or `UInt` is a scalar integer,
                     // and every integer satisfies `AtomicValue`. `Float` and `Num` do
                     // not: a float is not an atomic value.
@@ -799,8 +860,8 @@ impl Declarations {
             | PropBound::UInt
             | PropBound::Float
             | PropBound::Num => match self.types.kind(ty) {
-                TyKind::Param(p) => {
-                    let g = self.granted(*p);
+                TyKind::Param(_) | TyKind::Projection(..) => {
+                    let g = self.granted(ty);
                     // `Int`, `SInt`, `UInt`, `Float` and `Num` are each satisfied by
                     // exactly the bound of that name; `Num` also by `Int`/`Float`.
                     Tri::from_bool(
@@ -821,32 +882,58 @@ impl Declarations {
                     _ => true,
                 }),
                 TyKind::Float(_) => Tri::from_bool(matches!(pb, PropBound::Float | PropBound::Num)),
-                TyKind::Projection(..) => Tri::No,
                 _ => Tri::No,
             },
         }
     }
 
+    /// A callable requirement has the same meaning on a function, a nominal
+    /// type and a conditional impl, including when its subject is projected.
     fn satisfies_fn(&mut self, ty: TypeId, kind: FnKind, sig: &FnPtrSig) -> Tri {
-        if let TyKind::Param(p) = self.types.kind(ty).clone() {
-            let has = self
-                .param_bounds
-                .get(&p)
-                .into_iter()
-                .flatten()
-                .any(|b| matches!(b, Bound::Fn(k, s) if *k == kind && s == sig));
-            return Tri::from_bool(has);
+        match self.types.kind(ty).clone() {
+            TyKind::Param(_) | TyKind::Projection(..) => Tri::from_bool(
+                self.bounds_on(ty)
+                    .iter()
+                    .any(|b| matches!(b, Bound::Fn(k, s) if fn_kind_meets(*k, kind) && s == sig)),
+            ),
+            TyKind::Closure(owner, idx, args) => {
+                let Some(c) = self.closure_sigs.get(&(owner, idx)).cloned() else {
+                    return Tri::Unknown;
+                };
+                let mut subst = Subst::new();
+                for (p, arg) in c.params.into_iter().zip(args) {
+                    subst.insert(p, arg);
+                }
+                Tri::from_bool(
+                    fn_kind_meets(c.kind, kind) && self.subst_sig(&c.call, &subst) == *sig,
+                )
+            }
+            TyKind::FnPtr(f) => Tri::from_bool(!f.ext && f == *sig),
+            TyKind::DynFn(_, k, f) => Tri::from_bool(fn_kind_meets(k, kind) && f == *sig),
+            TyKind::Ref(m, inner) => {
+                // Calling through a borrow cannot consume the referent, even
+                // when the caller only requires FnOnce.
+                let required = if m == Mutability::Shared || kind == FnKind::Fn {
+                    FnKind::Fn
+                } else {
+                    FnKind::FnMut
+                };
+                self.satisfies_fn(inner, required, sig)
+            }
+            TyKind::Poison => Tri::Unknown,
+            _ => Tri::No,
         }
-        Tri::Unknown
     }
 
     fn satisfies_interface(&mut self, ty: TypeId, iface: DefId, args: &[GenericArg]) -> Tri {
         match self.types.kind(ty).clone() {
-            TyKind::Param(p) => {
-                let mut seen = BTreeSet::new();
-                return Tri::from_bool(self.param_has_interface(p, iface, args, &mut seen));
+            TyKind::Param(_) | TyKind::Projection(..) => {
+                return Tri::from_bool(
+                    self.bound_interfaces(ty)
+                        .iter()
+                        .any(|(i, a)| *i == iface && a == args),
+                );
             }
-            TyKind::Projection(..) => return Tri::No,
             TyKind::Dyn(_, d, a) if d == iface && a == args => return Tri::Yes,
             _ => {}
         }
@@ -951,13 +1038,8 @@ impl Declarations {
                 });
             }
         }
-        if let TyKind::Param(p) = self.types.kind(ty).clone() {
-            let mut seen = BTreeSet::new();
-            let mut found = Vec::new();
-            for b in self.param_bounds.get(&p).cloned().unwrap_or_default() {
-                self.bound_interfaces(&b, &mut seen, &mut found);
-            }
-            for (iface, args) in found {
+        if let TyKind::Param(_) | TyKind::Projection(..) = self.types.kind(ty) {
+            for (iface, args) in self.bound_interfaces(ty) {
                 if let Some(f) = self.interface_method(iface, name) {
                     out.push(MethodCandidate {
                         method: f,
@@ -1016,13 +1098,8 @@ impl Declarations {
                 .unwrap_or_default();
             add(&methods, &mut out, &mut seen);
         }
-        if let TyKind::Param(p) = self.types.kind(ty).clone() {
-            let mut interfaces = BTreeSet::new();
-            let mut found = Vec::new();
-            for b in self.param_bounds.get(&p).cloned().unwrap_or_default() {
-                self.bound_interfaces(&b, &mut interfaces, &mut found);
-            }
-            for (iface, _) in found {
+        if let TyKind::Param(_) | TyKind::Projection(..) = self.types.kind(ty) {
+            for (iface, _) in self.bound_interfaces(ty) {
                 let methods: Vec<DefId> = self
                     .interface_sig(iface)
                     .map(|sig| sig.methods.clone())
@@ -1061,92 +1138,76 @@ impl Declarations {
         out
     }
 
-    /// The interfaces a bound names, with their supertraits, each once.
-    fn bound_interfaces(
-        &self,
-        b: &Bound,
-        seen: &mut BTreeSet<DefId>,
+    /// Enumerate exactly the interfaces a parameter or projection grants.
+    /// Instantiate each edge (Child[B]: Parent[B]) before forwarding it, so
+    /// method lookup and obligation checking see the same concrete arguments.
+    fn bound_interfaces(&mut self, ty: TypeId) -> Vec<(DefId, Vec<GenericArg>)> {
+        let mut out = Vec::new();
+        let mut active = BTreeSet::new();
+        for bound in self.bounds_on(ty).to_vec() {
+            self.visit_interface_bound(ty, bound, &mut active, &mut out);
+        }
+        out
+    }
+
+    fn visit_interface_bound(
+        &mut self,
+        ty: TypeId,
+        bound: Bound,
+        active: &mut BTreeSet<DefId>,
         out: &mut Vec<(DefId, Vec<GenericArg>)>,
     ) {
-        // `AtomicValue` implies `Eq` (01-core §8).
-        if matches!(b, Bound::Prop(PropBound::AtomicValue))
-            && let Some(eq) = self.builtins.eq
-            && seen.insert(eq)
-        {
-            out.push((eq, Vec::new()));
-        }
-        if let Bound::Interface(i, args) = b
-            && seen.insert(*i)
-        {
-            out.push((*i, args.clone()));
-            if let Some(sig) = self.interface_sig(*i) {
-                for s in &sig.supers {
-                    self.bound_interfaces(s, seen, out);
-                }
+        let (iface, args) = match bound {
+            Bound::Interface(d, a) => (d, a),
+            // `AtomicValue` implies `Eq` (§8).
+            Bound::Prop(PropBound::AtomicValue) => {
+                let Some(eq) = self.builtins.eq else { return };
+                (eq, Vec::new())
             }
+            _ => return,
+        };
+        // Distinct specializations reached by different paths count
+        // separately. A cycle on the *current* path stops even if the
+        // arguments would grow without bound.
+        if out.iter().any(|(i, a)| *i == iface && *a == args) || !active.insert(iface) {
+            return;
         }
-    }
-
-    fn param_has_interface(
-        &self,
-        p: DefId,
-        iface: DefId,
-        args: &[GenericArg],
-        seen: &mut BTreeSet<DefId>,
-    ) -> bool {
-        for b in self.param_bounds.get(&p).into_iter().flatten() {
-            // `AtomicValue` implies `Eq` (01-core §8).
-            if matches!(b, Bound::Prop(PropBound::AtomicValue))
-                && self.builtins.eq == Some(iface)
-                && args.is_empty()
-            {
-                return true;
-            }
-            if self.bound_has_interface(b, iface, args, seen) {
-                return true;
+        let mut s = self.subst_for(iface, &args);
+        out.push((iface, args));
+        if let Some(sig) = self.interface_sig(iface) {
+            s.insert(sig.self_def, GenericArg::Ty(ty));
+            for sup in sig.supers.clone() {
+                let sup = self.subst_bound(&sup, &s);
+                self.visit_interface_bound(ty, sup, active, out);
             }
         }
-        false
-    }
-
-    fn bound_has_interface(
-        &self,
-        b: &Bound,
-        iface: DefId,
-        args: &[GenericArg],
-        seen: &mut BTreeSet<DefId>,
-    ) -> bool {
-        if let Bound::Interface(i, a) = b {
-            if *i == iface && a == args {
-                return true;
-            }
-            if seen.insert(*i)
-                && let Some(sig) = self.interface_sig(*i)
-            {
-                return sig
-                    .supers
-                    .iter()
-                    .any(|s| self.bound_has_interface(s, iface, args, seen));
-            }
-        }
-        false
+        active.remove(&iface);
     }
 }
 
 fn collect_projections(
     types: &TypeTable,
     ty: TypeId,
-    out: &mut Vec<(TypeId, DefId)>,
+    out: &mut Vec<TypeId>,
     seen: &mut Vec<TypeId>,
 ) {
     if seen.contains(&ty) {
         return;
     }
     seen.push(ty);
-    if let TyKind::Projection(_, d) = types.kind(ty) {
-        out.push((ty, *d));
-    }
     for c in types.children(ty) {
         collect_projections(types, c, out, seen);
+    }
+    if matches!(types.kind(ty), TyKind::Projection(..)) {
+        out.push(ty);
+    }
+}
+
+/// `Fn` implies `FnMut`, which implies `FnOnce` (section 5.6).
+fn fn_kind_meets(actual: FnKind, wanted: FnKind) -> bool {
+    match wanted {
+        FnKind::Fn => actual == FnKind::Fn,
+        FnKind::FnMut => matches!(actual, FnKind::Fn | FnKind::FnMut),
+        FnKind::FnOnce => true,
     }
 }

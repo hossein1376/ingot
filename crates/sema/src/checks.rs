@@ -46,6 +46,18 @@ impl Cx<'_, '_> {
         // section 4.6). A signature constant that needs the interpreter during
         // `lower_all` builds them first, through `ensure_impl_tables`.
         self.ensure_impl_tables();
+        // Fields/variant payloads are instantiated on access, but function
+        // bodies use the declaration types directly for their own signature.
+        for owner in std::mem::take(&mut self.projected_alias_users) {
+            if let Some(ItemSig::Fn(mut sig)) = self.d.items.get(&owner).cloned() {
+                for p in &mut sig.params {
+                    p.ty = self.d.normalize(p.ty);
+                }
+                sig.ret = self.d.normalize(sig.ret);
+                sig.error = sig.error.map(|t| self.d.normalize(t));
+                self.d.items.insert(owner, ItemSig::Fn(sig));
+            }
+        }
         self.eval_constants();
         self.check_impls();
         self.check_member_namespaces();
@@ -345,6 +357,20 @@ impl Cx<'_, '_> {
                     misplaced.insert(*def);
                 }
             }
+            // Impl selection sees only the target. A missing substitution
+            // must not turn a conditional impl into an unconditional one.
+            let binders = self.d.generics_of(*def);
+            if binders.iter().any(|g| !g.projections.is_empty()) {
+                let matched = self.d.match_impl(*def, sig.target);
+                if let Some(g) = binders
+                    .iter()
+                    .find(|g| matched.as_ref().and_then(|m| m.subst.get(g.def)).is_none())
+                {
+                    self.error("E0803", "an impl with associated bounds must determine its parameters from its target", file, g.span);
+                    self.poison_impl(*def);
+                    continue;
+                }
+            }
             self.d.register_impl(*def);
         }
         // E0507: the same interface twice for overlapping types, one of them the
@@ -391,7 +417,11 @@ impl Cx<'_, '_> {
                 vars.extend(self.d.generics_of(j).iter().map(|g| g.def));
                 let mut a = vec![GenericArg::Ty(si.target)];
                 let mut b = vec![GenericArg::Ty(sj.target)];
-                if let (ImplOf::Interface(_, x), ImplOf::Interface(_, y)) = (&si.of, &sj.of) {
+                // A projection identifies the declaring interface and
+                // member, not a choice of interface type arguments.
+                if let (ImplOf::Interface(iface, x), ImplOf::Interface(_, y)) = (&si.of, &sj.of)
+                    && !self.declares_associated_types(*iface)
+                {
                     a.extend(x.iter().cloned());
                     b.extend(y.iter().cloned());
                 }
@@ -410,6 +440,15 @@ impl Cx<'_, '_> {
                 }
             }
         }
+    }
+
+    fn declares_associated_types(&self, iface: DefId) -> bool {
+        let Some(hir::Item::Interface(item)) = self.hir_item(iface) else {
+            return false;
+        };
+        item.members
+            .iter()
+            .any(|&m| matches!(self.hir_item(m), Some(hir::Item::Alias(_))))
     }
 
     fn poison_impl(&mut self, def: DefId) {
@@ -593,6 +632,16 @@ impl Cx<'_, '_> {
                 declared_assoc.insert(self.sema.def(a).name.clone());
             }
             for (name, &a) in &sig.assoc {
+                if let Some(ItemSig::Alias(AliasSig { ty: Some(t), .. })) = self.d.items.get(&a)
+                    && self.d.try_normalize(*t).is_none()
+                {
+                    self.error(
+                        "E0520",
+                        format!("the associated type `{name}` expands recursively"),
+                        file,
+                        self.sema.def(a).span,
+                    );
+                }
                 if !declared_assoc.contains(name) && self.interface_declares(iface, name).is_none()
                 {
                     let span = self.sema.def(a).span;
@@ -741,7 +790,19 @@ impl Cx<'_, '_> {
             let mut y = b.bounds.clone();
             x.sort();
             y.sort();
-            if x != y {
+            let mut xp: Vec<_> = a
+                .projections
+                .iter()
+                .map(|p| (p.assoc, self.d.subst_bound(&p.bound, &s)))
+                .collect();
+            let mut yp: Vec<_> = b
+                .projections
+                .iter()
+                .map(|p| (p.assoc, p.bound.clone()))
+                .collect();
+            xp.sort();
+            yp.sort();
+            if x != y || xp != yp {
                 return Some(format!("the bounds of `{}` differ", b.name));
             }
         }
@@ -2284,17 +2345,22 @@ impl Cx<'_, '_> {
         let generics = self.d.generics_of(item).to_vec();
         let mut s = Subst::new();
         for (g, a) in generics.iter().zip(args) {
-            s.insert(g.def, a.clone());
+            let arg = match a {
+                GenericArg::Ty(t) => GenericArg::Ty(self.d.normalize(*t)),
+                _ => a.clone(),
+            };
+            s.insert(g.def, arg);
         }
         let ipath = self.path_of(self.file_of(item));
         for (i, g) in generics.iter().enumerate() {
-            let Some(GenericArg::Ty(arg)) = args.get(i).cloned() else {
+            let Some(GenericArg::Ty(arg)) = s.get(g.def).cloned() else {
                 continue;
             };
             if self.d.types.has_poison(arg) {
                 continue;
             }
-            for (j, b) in g.bounds.iter().enumerate() {
+            for (assoc, b, bspan) in g.requirements() {
+                let arg = self.d.bound_subject(arg, assoc);
                 if *b == Bound::Poison {
                     continue;
                 }
@@ -2304,10 +2370,10 @@ impl Cx<'_, '_> {
                     Tri::No => {
                         let at = self.ty_name(arg);
                         let bn = self.bound_name(&b);
-                        let bspan = g.bound_spans.get(j).copied().unwrap_or(g.span);
+                        let subject = self.bound_subject_name(g, assoc);
                         self.error(
                             "E0801",
-                            format!("`{at}` does not satisfy the bound `{bn}` of `{}`", g.name),
+                            format!("`{at}` does not satisfy the bound `{bn}` of `{subject}`"),
                             o.file,
                             span,
                         )
@@ -2324,6 +2390,13 @@ impl Cx<'_, '_> {
                     Tri::Yes => {}
                 }
             }
+        }
+    }
+
+    pub fn bound_subject_name(&self, g: &GenericSig, assoc: Option<DefId>) -> String {
+        match assoc {
+            Some(a) => format!("{}.{}", g.name, self.sema.def(a).name),
+            None => g.name.clone(),
         }
     }
 

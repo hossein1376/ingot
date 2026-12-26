@@ -68,6 +68,9 @@ pub struct Cx<'a, 'i> {
     pub(crate) const_stack: Vec<DefId>,
     /// The impl tables are complete.
     pub(crate) impl_tables_ready: bool,
+    /// Signatures spelling an alias such as ItemOf[Concrete]. These can
+    /// only be normalized after impl headers and members are all known.
+    pub(crate) projected_alias_users: BTreeSet<DefId>,
     /// The impl tables are being built: a constant they need must stay on the direct
     /// path (E0812 otherwise, pipeline section 4.6).
     pub(crate) impl_tables_building: bool,
@@ -121,6 +124,7 @@ impl<'a, 'i> Cx<'a, 'i> {
             body_owner: None,
             const_stack: Vec::new(),
             impl_tables_ready: false,
+            projected_alias_users: BTreeSet::new(),
             impl_tables_building: false,
         }
     }
@@ -325,6 +329,7 @@ impl<'a, 'i> Cx<'a, 'i> {
                 const_ty,
                 bounds: Vec::new(),
                 bound_spans: Vec::new(),
+                projections: Vec::new(),
                 span: g.span,
             });
         }
@@ -339,6 +344,26 @@ impl<'a, 'i> Cx<'a, 'i> {
             self.d.param_bounds.insert(g.def, bounds.clone());
             sigs[i].bounds = bounds;
             sigs[i].bound_spans = spans;
+            for clause in &g.projections {
+                let base = self.d.types.param(g.def);
+                let ty = self.projection(g.def, base, &clause.name, clause.span);
+                let TyKind::Projection(_, assoc) = self.d.types.kind(ty).clone() else {
+                    continue;
+                };
+                for b in &clause.bounds {
+                    let bound = self.lower_bound(b);
+                    self.d
+                        .projection_bounds
+                        .entry(ty)
+                        .or_default()
+                        .push(bound.clone());
+                    sigs[i].projections.push(ProjectionBound {
+                        assoc,
+                        bound,
+                        span: b.span,
+                    });
+                }
+            }
         }
         self.d.generics.insert(owner, sigs);
         self.cur = prev;
@@ -1394,7 +1419,7 @@ impl<'a, 'i> Cx<'a, 'i> {
             }
         };
         match &p.assoc {
-            Some((name, span)) => self.projection(p, def, base, name, *span),
+            Some((name, span)) => self.projection(def, base, name, *span),
             None => base,
         }
     }
@@ -1421,18 +1446,17 @@ impl<'a, 'i> Cx<'a, 'i> {
             return poison;
         };
         let s = self.d.subst_for(def, args);
-        self.d.types.subst(ty, &s)
+        let ty = self.d.types.subst(ty, &s);
+        if let Some(&owner) = self.sig_stack.last() {
+            self.projected_alias_users.insert(owner);
+            ty
+        } else {
+            self.d.normalize(ty)
+        }
     }
 
     /// `T.Item`, `Self.Item`.
-    fn projection(
-        &mut self,
-        p: &hir::PathRef,
-        base_def: DefId,
-        base: TypeId,
-        name: &str,
-        span: Span,
-    ) -> TypeId {
+    fn projection(&mut self, base_def: DefId, base: TypeId, name: &str, span: Span) -> TypeId {
         let poison = self.d.types.poison;
         if self.d.types.has_poison(base) {
             return poison;
@@ -1463,28 +1487,21 @@ impl<'a, 'i> Cx<'a, 'i> {
             self.bad_assoc(name, span);
             return poison;
         }
-        // `T.Item` for a type parameter, or `Self.Item` in an interface: found through
-        // the bounds.
-        if let TyKind::Param(param) = self.d.types.kind(base).clone() {
-            let owner = self.sema.def(param).parent;
-            if let Some(o) = owner {
-                self.ensure_generics(o);
-                if self.sema.def(o).kind == DefKind::Interface {
-                    self.ensure_sig(o);
-                }
+        // Consult the resolved declaration heads, not partially lowered
+        // signatures: F: Fn(T.Item) may precede the bound on T itself.
+        if let TyKind::Param(param) = self.d.types.kind(base).clone()
+            && let Some(owner) = self.sema.def(param).parent
+        {
+            let mut roots = Vec::new();
+            if self.sema.def(param).kind == DefKind::SelfTy {
+                roots.push(owner);
+            } else if let Some(g) = self.hir_generics(owner).iter().find(|g| g.def == param) {
+                roots.extend(g.bounds.iter().filter_map(|b| match b.res {
+                    Res::Def(d) => Some(d),
+                    _ => None,
+                }));
             }
-            let bounds = self.d.param_bounds.get(&param).cloned().unwrap_or_default();
-            let mut found = Vec::new();
-            for b in &bounds {
-                if let Bound::Interface(i, _) = b {
-                    // `Executor` is a bound without a declaration and declares nothing.
-                    if let Some(a) = self.interface_declares(*i, name)
-                        && !found.contains(&a)
-                    {
-                        found.push(a);
-                    }
-                }
-            }
+            let found = self.associated_types(roots, name);
             return match found.as_slice() {
                 [a] => self.d.types.intern(TyKind::Projection(base, *a)),
                 [] => {
@@ -1492,15 +1509,15 @@ impl<'a, 'i> Cx<'a, 'i> {
                     poison
                 }
                 _ => {
-                    self.ni(format!(
-                        "an associated type `{name}` declared by more than one bound of the \
-                         same parameter"
-                    ));
+                    self.err(
+                        "E0519",
+                        format!("more than one bound declares an associated type `{name}`"),
+                        span,
+                    );
                     poison
                 }
             };
         }
-        let _ = p;
         self.ni(format!(
             "the associated type `{name}` of a type that is not a type parameter or `Self`"
         ));
@@ -1517,23 +1534,36 @@ impl<'a, 'i> Cx<'a, 'i> {
     }
 
     /// The associated type `name` declared by interface `i` or one of its supertraits.
-    pub fn interface_declares(&mut self, i: DefId, name: &str) -> Option<DefId> {
-        self.ensure_sig(i);
-        let sig = self.d.interface_sig(i)?.clone();
-        for &a in &sig.assoc {
-            if self.sema.def(a).name == name {
-                return Some(a);
+    pub fn interface_declares(&self, i: DefId, name: &str) -> Option<DefId> {
+        self.associated_types(vec![i], name).first().copied()
+    }
+
+    /// A diamond contributes one declaration; unrelated interfaces with
+    /// identically named associated types contribute distinct declarations.
+    fn associated_types(&self, mut stack: Vec<DefId>, name: &str) -> Vec<DefId> {
+        let mut seen = BTreeSet::new();
+        let mut found = Vec::new();
+        while let Some(i) = stack.pop() {
+            if !seen.insert(i) {
+                continue;
+            }
+            let Some(hir::Item::Interface(item)) = self.hir_item(i) else {
+                continue;
+            };
+            for &a in &item.members {
+                if self.sema.def(a).name == name
+                    && matches!(self.hir_item(a), Some(hir::Item::Alias(_)))
+                {
+                    found.push(a);
+                }
+            }
+            for b in &item.bounds {
+                if let Res::Def(d) = b.res {
+                    stack.push(d);
+                }
             }
         }
-        for s in &sig.supers {
-            if let Bound::Interface(j, _) = s
-                && *j != i
-                && let Some(a) = self.interface_declares(*j, name)
-            {
-                return Some(a);
-            }
-        }
-        None
+        found
     }
 
     fn lower_dyn(&mut self, interface: &hir::PathRef, mutable: bool, span: Span) -> TypeId {

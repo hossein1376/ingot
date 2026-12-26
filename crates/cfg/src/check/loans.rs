@@ -1931,7 +1931,7 @@ impl<'a> Types<'a> {
         };
         let field = self.decls.struct_sig(def)?.fields.get(index)?.ty;
         let subst = self.decls.subst_for(def, &args);
-        Some(self.decls.types.subst(field, &subst))
+        Some(self.decls.instantiate(field, &subst))
     }
 
     fn payload_ty(&mut self, ty: TypeId, variant: u32) -> Option<TypeId> {
@@ -1950,7 +1950,7 @@ impl<'a> Types<'a> {
                     .get(variant as usize)?
                     .payload?;
                 let subst = self.decls.subst_for(def, &args);
-                Some(self.decls.types.subst(payload, &subst))
+                Some(self.decls.instantiate(payload, &subst))
             }
             _ => None,
         }

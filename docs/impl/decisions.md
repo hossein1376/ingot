@@ -76,6 +76,14 @@ code alone.
 
 ## 2. Types, interfaces and generics
 
+* **Bind properties to the exact associated type** ([§8](../01-core.md#8-generics)).
+  A `Send` iterator can produce a raw pointer. A generic parallel loop
+  therefore needs separate evidence for `S.Item: Send`. Keeping the
+  requirement in the parameter list lets ordinary calls, forwarded calls
+  and implementation selection check it without adding an argument.
+  A projection names its parameter and the declaring interface's member.
+  Since it carries no interface arguments, two implementations of that
+  interface for the same target would make the projection ambiguous.
 * **Arrays, slices, tuples and `?T` implement `Eq`, `Ord` and `Hash` structurally**
   (review 1, D13), element by element, a slice by its elements and never its address.
   *Why:* otherwise `Map[[]u8, V, A]` could not exist. `==` stays IEEE on floats, while

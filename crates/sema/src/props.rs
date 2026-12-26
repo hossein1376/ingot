@@ -110,7 +110,7 @@ impl Declarations {
             ItemSig::Struct(st) => {
                 let kind = st.kind;
                 let tys: Vec<TypeId> = st.fields.iter().map(|f| f.ty).collect();
-                let parts = tys.into_iter().map(|t| self.types.subst(t, &s)).collect();
+                let parts = tys.into_iter().map(|t| self.instantiate(t, &s)).collect();
                 Some(AdtParts {
                     parts,
                     copy_declared: kind == ingot_syntax::ast::StructKind::Copy,
@@ -120,7 +120,7 @@ impl Declarations {
             ItemSig::Enum(en) => {
                 let copy = en.copy;
                 let tys: Vec<TypeId> = en.variants.iter().filter_map(|v| v.payload).collect();
-                let parts = tys.into_iter().map(|t| self.types.subst(t, &s)).collect();
+                let parts = tys.into_iter().map(|t| self.instantiate(t, &s)).collect();
                 Some(AdtParts {
                     parts,
                     copy_declared: copy,
@@ -149,17 +149,28 @@ impl Declarations {
                 if let Some(p) = self.adt_parts(def, &args) {
                     out.extend(p.parts);
                 }
-                // An `unsafe impl Send/Sync` with bounds reads the arguments.
-                let head = Head::Adt(def);
-                let has_impl = [PropBound::Send, PropBound::Sync]
-                    .iter()
-                    .any(|pb| self.impls.props.contains_key(&(*pb, head.clone())));
-                if has_impl {
-                    for a in &args {
-                        if let GenericArg::Ty(x) = a {
-                            out.push(*x);
+                // Include every subject that impl_bounds_hold_with can read
+                // from this fixed point. A projected argument need not occur
+                // in the fields, or even among the outer type's arguments.
+                let mut subjects = Vec::new();
+                for pb in [PropBound::Send, PropBound::Sync] {
+                    let Some(impls) = self.impls.props.get(&(pb, Head::Adt(def))) else {
+                        continue;
+                    };
+                    for &i in impls {
+                        let Some(m) = self.match_impl(i, t) else {
+                            continue;
+                        };
+                        for g in self.generics_of(i) {
+                            if let Some(GenericArg::Ty(arg)) = m.subst.get(g.def) {
+                                subjects
+                                    .extend(g.requirements().map(|(assoc, _, _)| (*arg, assoc)));
+                            }
                         }
                     }
+                }
+                for (arg, assoc) in subjects {
+                    out.push(self.bound_subject(arg, assoc));
                 }
                 out
             }
@@ -249,17 +260,12 @@ impl Declarations {
                 sync: Tri::No,
                 ..leaf
             },
-            TyKind::Param(p) => {
-                let g = self.granted(p);
+            TyKind::Param(_) | TyKind::Projection(..) => {
+                let g = self.granted(t);
                 // A bound that failed to resolve is `Poison`. Linearity is unknown,
                 // and unknown is not a linear obligation. `Fn` and `FnMut` grant
                 // `Discard` (spec §8), so those parameters are not linear either.
-                let poison = self
-                    .param_bounds
-                    .get(&p)
-                    .into_iter()
-                    .flatten()
-                    .any(|b| matches!(b, Bound::Poison));
+                let poison = self.bounds_on(t).iter().any(|b| matches!(b, Bound::Poison));
                 let maybe_linear = if poison {
                     Tri::Unknown
                 } else {
@@ -275,15 +281,6 @@ impl Declarations {
                     sync: Tri::from_bool(g.contains(&PropBound::Sync)),
                 }
             }
-            TyKind::Projection(..) => Props {
-                copy: Tri::No,
-                linear: Tri::No,
-                maybe_linear: Tri::Yes,
-                view: Tri::No,
-                maybe_view: Tri::Yes,
-                send: Tri::No,
-                sync: Tri::No,
-            },
             TyKind::Poison => Props::unknown(),
             // A closure's properties come from its captures and are entered into the
             // table when the closure is typed (phase 7), before any use of the type.
@@ -412,7 +409,8 @@ impl Declarations {
             let Some(GenericArg::Ty(ty)) = m.subst.get(g.def).cloned() else {
                 continue;
             };
-            for b in &g.bounds {
+            for (assoc, b, _) in g.requirements() {
+                let ty = self.bound_subject(ty, assoc);
                 let r = match b {
                     Bound::Prop(
                         pb @ (PropBound::Copy

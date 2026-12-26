@@ -472,6 +472,12 @@ generics/negative_generic_argument.ingot
 generics/negative_length_from_argument.ingot
 generics/negative_length_in_body.ingot
 generics/polymorphic_recursion.ingot
+generics/projection_bound_impl.ingot
+generics/projection_bound_names.ingot
+generics/projection_bound_roots.ingot
+generics/projection_bounds.ingot
+generics/projection_bounds_bad.ingot
+generics/projection_bounds_send.ingot
 generics/wrong_explicit_argument_count.ingot
 generics/zero_of_type_parameter.ingot
 kernels/at_or_output.ingot
@@ -602,6 +608,7 @@ origins/missing_from_literal.fixed.ingot
 origins/missing_from_literal.ingot
 origins/missing_from_two_params.fixed.ingot
 origins/missing_from_two_params.ingot
+origins/projected_flow.ingot
 origins/reborrow_is_not_inner.ingot
 origins/reborrow_needs_param.ingot
 origins/rest_reassigns_parser.ingot

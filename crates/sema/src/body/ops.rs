@@ -92,9 +92,9 @@ impl Checker<'_, '_, '_> {
                 float: true,
                 ..Poss::default()
             },
-            TyKind::Param(p) => {
+            TyKind::Param(_) | TyKind::Projection(..) => {
                 // The numeric bounds intersect: `Int + SInt` is `SInt`.
-                let g = self.cx.d.granted(p);
+                let g = self.cx.d.granted(t);
                 let (mut signed, mut unsigned, mut float) = (true, true, true);
                 let mut any = false;
                 for b in [
@@ -221,10 +221,9 @@ impl Checker<'_, '_, '_> {
                 }
                 h
             }
-            Some(TyKind::Param(p)) => {
+            Some(TyKind::Param(_) | TyKind::Projection(..)) => {
                 let h = hint.expect("a hint");
                 let poss = self.poss(h);
-                let _ = p;
                 if poss.other || !(poss.signed || poss.unsigned || poss.float) {
                     return self.default_int_literal(e, value, negative);
                 }
@@ -327,7 +326,7 @@ impl Checker<'_, '_, '_> {
                 }
                 h
             }
-            Some((h, TyKind::Param(_))) => {
+            Some((h, TyKind::Param(_) | TyKind::Projection(..))) => {
                 let poss = self.poss(h);
                 if poss.float && !(poss.signed || poss.unsigned) {
                     h
@@ -481,7 +480,7 @@ impl Checker<'_, '_, '_> {
         sym: &str,
         op_span: Span,
     ) -> bool {
-        if !matches!(self.kind(t), TyKind::Param(_)) {
+        if !matches!(self.kind(t), TyKind::Param(_) | TyKind::Projection(..)) {
             return false;
         }
         let name = self.name(t);
@@ -573,7 +572,7 @@ impl Checker<'_, '_, '_> {
                     self.poison()
                 }
             }
-            TyKind::Param(_) => {
+            TyKind::Param(_) | TyKind::Projection(..) => {
                 let poss = self.poss(t);
                 let allowed = match op {
                     UnOp::Neg => (true, false, true),
@@ -732,7 +731,7 @@ impl Checker<'_, '_, '_> {
                     self.poison()
                 }
             }
-            TyKind::Param(_) => match self.poss(l).verdict(allowed) {
+            TyKind::Param(_) | TyKind::Projection(..) => match self.poss(l).verdict(allowed) {
                 Verdict::Ok => l,
                 Verdict::Undefined => {
                     self.err(
@@ -766,7 +765,7 @@ impl Checker<'_, '_, '_> {
         // The count may have any integer type.
         let count_ok = match self.kind(r) {
             TyKind::Int(_) => true,
-            TyKind::Param(_) => {
+            TyKind::Param(_) | TyKind::Projection(..) => {
                 let p = self.poss(r);
                 if p.verdict((true, true, false)) == Verdict::Ok {
                     true
@@ -790,21 +789,23 @@ impl Checker<'_, '_, '_> {
         match self.kind(l) {
             TyKind::Int(_) => l,
             TyKind::Vector(Lane::Int(_), _) => l,
-            TyKind::Param(_) => match self.poss(l).verdict((true, true, false)) {
-                Verdict::Ok => l,
-                Verdict::Undefined => {
-                    self.err(
-                        "E0406",
-                        format!("`{sym}` is not defined for any type `{name}` can be"),
-                        op_span,
-                    );
-                    self.poison()
+            TyKind::Param(_) | TyKind::Projection(..) => {
+                match self.poss(l).verdict((true, true, false)) {
+                    Verdict::Ok => l,
+                    Verdict::Undefined => {
+                        self.err(
+                            "E0406",
+                            format!("`{sym}` is not defined for any type `{name}` can be"),
+                            op_span,
+                        );
+                        self.poison()
+                    }
+                    Verdict::NotGranted => {
+                        self.missing_bound(l, op_span, &format!("the operator `{sym}`"));
+                        self.poison()
+                    }
                 }
-                Verdict::NotGranted => {
-                    self.missing_bound(l, op_span, &format!("the operator `{sym}`"));
-                    self.poison()
-                }
-            },
+            }
             _ => {
                 self.err(
                     "E0406",
@@ -832,8 +833,8 @@ impl Checker<'_, '_, '_> {
         // `AtomicValue` implies `Eq`, and every `AtomicValue` type (integers, `bool`,
         // raw pointers, payload-free enums) supports `==` and `!=` (01-core §8).
         let atomic_eq = matches!(op, BinOp::Eq | BinOp::Ne)
-            && matches!(self.kind(l), TyKind::Param(p)
-                if self.cx.d.granted(p).contains(&PropBound::AtomicValue));
+            && matches!(self.kind(l), TyKind::Param(_) | TyKind::Projection(..)
+                if self.cx.d.granted(l).contains(&PropBound::AtomicValue));
         if !atomic_eq
             && (self.param_operand_fails(l, accepts(op), sym, op_span)
                 || self.param_operand_fails(r, accepts(op), sym, op_span))
@@ -854,8 +855,8 @@ impl Checker<'_, '_, '_> {
             TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool | TyKind::RawPtr(..) => self.bool_(),
             TyKind::Vector(_, n) => self.mk(TyKind::Mask(n)),
             TyKind::Adt(d, _) if self.cx.d.is_payload_free_enum(d) => self.bool_(),
-            TyKind::Param(_) if atomic_eq => self.bool_(),
-            TyKind::Param(_) => match self.poss(l).verdict(accepts(op)) {
+            TyKind::Param(_) | TyKind::Projection(..) if atomic_eq => self.bool_(),
+            TyKind::Param(_) | TyKind::Projection(..) => match self.poss(l).verdict(accepts(op)) {
                 Verdict::Ok => self.bool_(),
                 Verdict::Undefined => {
                     self.err(
@@ -1052,7 +1053,8 @@ impl Checker<'_, '_, '_> {
             (TyKind::RawPtr(..), TyKind::RawPtr(..)) => Ok(CastKind::PtrToPtr),
             (TyKind::RawPtr(..), TyKind::Int(IntTy::U64)) => Ok(CastKind::PtrToInt),
             (TyKind::Int(IntTy::U64), TyKind::RawPtr(..)) => Ok(CastKind::IntToPtr),
-            (TyKind::Param(_), _) | (_, TyKind::Param(_)) => Err(CastError::Unspecified(
+            (TyKind::Param(_) | TyKind::Projection(..), _)
+            | (_, TyKind::Param(_) | TyKind::Projection(..)) => Err(CastError::Unspecified(
                 "`as` between a type parameter and another type (the specification does not say \
                  when a conversion is lossless for every instance)"
                     .to_string(),

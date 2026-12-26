@@ -1,0 +1,40 @@
+//! expect: reject
+//! section: 4.4
+
+interface Source {
+    type Value;
+}
+
+interface Other {
+    type Value;
+}
+
+interface Left: Source {}
+interface Right: Source {}
+
+fn diamond[S: Left + Right, S.Value: Send]() {}
+fn missing[S: Source, S.Unknown: Send]() {} //~ E0519
+fn ambiguous[S: Left + Other, S.Value: Send]() {} //~ E0519
+fn unbounded[S, S.Value: Send]() {} //~ E0519
+
+struct Empty {}
+impl[S: Source, S.Value: Send] Empty { //~ E0803
+    fn use_it(s: &S) {}
+}
+
+interface Generic[T] {
+    type Data;
+}
+
+impl Generic[i32] for Empty {
+    type Data = i32;
+}
+impl Generic[i64] for Empty { //~ E0507
+    type Data = i64;
+}
+
+type Item[S: Source] = S.Value;
+struct Cycle {}
+impl Source for Cycle {
+    type Value = Item[Cycle]; //~ E0520
+}

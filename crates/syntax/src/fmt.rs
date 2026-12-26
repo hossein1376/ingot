@@ -764,6 +764,10 @@ impl Formatter<'_> {
                 docs.push(text("const ", generic.span));
             }
             docs.push(text(generic.name.clone(), generic.name_span));
+            if let Some((name, span)) = &generic.assoc {
+                docs.push(text(".", generic.span));
+                docs.push(text(name.clone(), *span));
+            }
             if let Some(ty) = &generic.const_ty {
                 docs.push(text(": ", generic.span));
                 docs.push(self.ty(ty));
@@ -2823,4 +2827,16 @@ fn preserve_closure_result_clauses() {
         verify(src, &once).unwrap();
         assert_eq!(format_text(&once).unwrap(), once);
     }
+}
+
+#[test]
+fn preserve_projection_constraints_in_source_order() {
+    let src = "fn f[ S.Item:Send+Sync,S:Iter,S.Item : Copy ](s:S) {}";
+    let once = format_text(src).unwrap();
+    assert!(
+        once.contains("S.Item: Send + Sync, S: Iter, S.Item: Copy"),
+        "{once}"
+    );
+    verify(src, &once).unwrap();
+    assert_eq!(format_text(&once).unwrap(), once);
 }

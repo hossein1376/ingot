@@ -507,11 +507,12 @@ impl Checker<'_, '_, '_> {
                     let Some(GenericArg::Ty(arg_ty)) = s.get(g.def).cloned() else {
                         continue;
                     };
-                    let Some(actual) = self.fn_sig_of(arg_ty) else {
-                        continue;
-                    };
-                    for b in &g.bounds {
+                    for (assoc, b, _) in g.requirements() {
                         let Bound::Fn(_, bsig) = b else { continue };
+                        let arg_ty = self.cx.d.bound_subject(arg_ty, assoc);
+                        let Some(actual) = self.fn_sig_of(arg_ty) else {
+                            continue;
+                        };
                         let unresolved: Vec<DefId> = binders
                             .iter()
                             .copied()
@@ -568,47 +569,12 @@ impl Checker<'_, '_, '_> {
         if any_poison || !missing.is_empty() {
             return None;
         }
-        // The bounds of the function's own parameters (E0801).
         for g in &generics {
-            let Some(GenericArg::Ty(arg_ty)) = s.get(g.def).cloned() else {
-                continue;
-            };
-            if self.is_poison(arg_ty) {
-                continue;
-            }
-            for (j, b) in g.bounds.iter().enumerate() {
-                if *b == Bound::Poison {
-                    continue;
-                }
-                let bound = self.cx.d.subst_bound(b, &s);
-                let span = first_mention
-                    .get(&g.def)
-                    .map(|i| self.span_of(args[*i]))
-                    .unwrap_or(site.name_span);
-                match self.satisfies_ext(arg_ty, &bound) {
-                    Tri::Yes => {}
-                    Tri::No => {
-                        let at = self.name(arg_ty);
-                        let bn = self.cx.bound_name(&bound);
-                        let dpath = self.cx.sources.get(self.cx.file_of(t.def)).path.clone();
-                        let bspan = g.bound_spans.get(j).copied().unwrap_or(g.span);
-                        self.err(
-                            "E0801",
-                            format!("`{at}` does not satisfy the bound `{bn}` of `{}`", g.name),
-                            span,
-                        )
-                        .relate_in("signature", &dpath, bspan);
-                    }
-                    Tri::Unknown => {
-                        let at = self.name(arg_ty);
-                        let bn = self.cx.bound_name(&bound);
-                        self.ni(format!(
-                            "whether `{at}` satisfies the bound `{bn}` (the specification does \
-                             not define it for this type)"
-                        ));
-                    }
-                }
-            }
+            let span = first_mention
+                .get(&g.def)
+                .map(|i| self.span_of(args[*i]))
+                .unwrap_or(site.name_span);
+            self.check_parameter_bounds(g, &s, span);
         }
         let ret = self.cx.d.instantiate(sig.ret, &s);
         let error = sig.error.map(|e| self.cx.d.instantiate(e, &s));
@@ -627,6 +593,46 @@ impl Checker<'_, '_, '_> {
             fn_args,
             subst: s,
         })
+    }
+
+    /// Check the same constraints when a function is called directly or
+    /// instantiated as a value (the resulting pointer no longer has bounds).
+    pub(crate) fn check_parameter_bounds(&mut self, g: &GenericSig, s: &Subst, span: Span) {
+        let Some(GenericArg::Ty(arg)) = s.get(g.def).cloned() else {
+            return;
+        };
+        if self.is_poison(arg) {
+            return;
+        }
+        for (assoc, b, bspan) in g.requirements() {
+            if *b == Bound::Poison {
+                continue;
+            }
+            let arg_ty = self.cx.d.bound_subject(arg, assoc);
+            let bound = self.cx.d.subst_bound(b, s);
+            match self.cx.d.satisfies(arg_ty, &bound) {
+                Tri::Yes => {}
+                Tri::No => {
+                    let at = self.name(arg_ty);
+                    let bn = self.cx.bound_name(&bound);
+                    let subject = self.cx.bound_subject_name(g, assoc);
+                    let dpath = self.cx.sources.get(self.cx.file_of(g.def)).path.clone();
+                    self.err(
+                        "E0801",
+                        format!("`{at}` does not satisfy the bound `{bn}` of `{subject}`"),
+                        span,
+                    )
+                    .relate_in("signature", &dpath, bspan);
+                }
+                Tri::Unknown => {
+                    let at = self.name(arg_ty);
+                    let bn = self.cx.bound_name(&bound);
+                    self.ni(format!(
+                        "whether `{at}` satisfies the bound `{bn}` (the specification does not define it for this type)"
+                    ));
+                }
+            }
+        }
     }
 
     /// E1602: a variadic argument is an integer of at least 32 bits, `f64` or a raw
@@ -673,66 +679,14 @@ impl Checker<'_, '_, '_> {
                 self.out.closures.get(&ExprId(idx)).map(|c| c.sig.clone())
             }
             TyKind::FnPtr(s) | TyKind::DynFn(_, _, s) => Some(FnPtrSig { ext: false, ..s }),
-            TyKind::Param(p) => self
-                .cx
-                .d
-                .param_bounds
-                .get(&p)
-                .into_iter()
-                .flatten()
-                .find_map(|b| match b {
+            TyKind::Param(_) | TyKind::Projection(..) => {
+                self.cx.d.bounds_on(ty).iter().find_map(|b| match b {
                     Bound::Fn(_, s) => Some(s.clone()),
                     _ => None,
-                }),
+                })
+            }
             _ => None,
         }
-    }
-
-    /// `satisfies`, with the function-like types that `Bound::Fn` is about.
-    pub(crate) fn satisfies_ext(&mut self, ty: TypeId, b: &Bound) -> Tri {
-        if let Bound::Fn(kind, sig) = b {
-            let found: Option<FnPtrSig> = match self.kind(ty) {
-                TyKind::Closure(_, idx, _) => {
-                    let Some(c) = self.out.closures.get(&ExprId(idx)) else {
-                        return Tri::Unknown;
-                    };
-                    if !fn_kind_meets(c.kind, *kind) {
-                        return Tri::No;
-                    }
-                    Some(c.sig.clone())
-                }
-                TyKind::FnPtr(s) if !s.ext => Some(s),
-                TyKind::DynFn(_, k, s) => {
-                    if !fn_kind_meets(k, *kind) {
-                        return Tri::No;
-                    }
-                    Some(s)
-                }
-                TyKind::Ref(m, inner) => {
-                    // A borrowed callable never owns the captures. Even if the
-                    // caller consumes the reference (FnOnce), the referent
-                    // must support a shared or exclusive call (§5.6).
-                    let required = if m == Mutability::Shared || *kind == FnKind::Fn {
-                        FnKind::Fn
-                    } else {
-                        FnKind::FnMut
-                    };
-                    return self.satisfies_ext(inner, &Bound::Fn(required, sig.clone()));
-                }
-                TyKind::Param(p) => {
-                    return Tri::from_bool(self.cx.d.param_bounds.get(&p).into_iter().flatten()
-                        .any(|b| matches!(b, Bound::Fn(k, s) if fn_kind_meets(*k, *kind) && s == sig)));
-                }
-                TyKind::Poison | TyKind::Projection(..) => None,
-                _ => return Tri::No,
-            };
-            if let Some(f) = found {
-                return Tri::from_bool(
-                    f.params == sig.params && f.ret == sig.ret && f.error == sig.error,
-                );
-            }
-        }
-        self.cx.d.satisfies(ty, b)
     }
 
     // -------------------------------------------------------------- value calls
@@ -766,17 +720,12 @@ impl Checker<'_, '_, '_> {
                 .get(&ExprId(idx))
                 .map(|c| (c.sig.clone(), ValueCall::Closure(ExprId(idx)))),
             TyKind::DynFn(_, k, s) => Some((s, ValueCall::DynFn(k))),
-            TyKind::Param(p) => self
-                .cx
-                .d
-                .param_bounds
-                .get(&p)
-                .into_iter()
-                .flatten()
-                .find_map(|b| match b {
+            TyKind::Param(_) | TyKind::Projection(..) => {
+                self.cx.d.bounds_on(t).iter().find_map(|b| match b {
                     Bound::Fn(k, s) => Some((s.clone(), ValueCall::Bound(*k))),
                     _ => None,
-                }),
+                })
+            }
             _ => None,
         };
         let Some((sig, kind)) = found else {
@@ -794,7 +743,11 @@ impl Checker<'_, '_, '_> {
         };
         if ct != t
             && !matches!(kind, ValueCall::FnPtr)
-            && self.satisfies_ext(ct, &Bound::Fn(FnKind::FnOnce, sig.clone())) != Tri::Yes
+            && self
+                .cx
+                .d
+                .satisfies(ct, &Bound::Fn(FnKind::FnOnce, sig.clone()))
+                != Tri::Yes
         {
             let name = self.name(ct);
             self.err(
@@ -1095,7 +1048,8 @@ impl Checker<'_, '_, '_> {
             let Some(GenericArg::Ty(arg)) = m.subst.get(g.def).cloned() else {
                 continue;
             };
-            for (j, b) in g.bounds.iter().enumerate() {
+            for (assoc, b, bspan) in g.requirements() {
+                let arg = self.cx.d.bound_subject(arg, assoc);
                 if *b == Bound::Poison {
                     continue;
                 }
@@ -1106,13 +1060,12 @@ impl Checker<'_, '_, '_> {
                 let tname = self.name(t0);
                 let at = self.name(arg);
                 let bn = self.cx.bound_name(&bound);
-                let bspan = g.bound_spans.get(j).copied().unwrap_or(g.span);
+                let subject = self.cx.bound_subject_name(g, assoc);
                 self.err(
                     "E0801",
                     format!(
-                        "`{tname}.{name}` needs `{at}` to satisfy the bound `{bn}` of `{}`, \
-                         which its `impl` declares",
-                        g.name
+                        "`{tname}.{name}` needs `{at}` to satisfy the bound `{bn}` of `{subject}`, \
+                         which its `impl` declares"
                     ),
                     name_span,
                 )
@@ -1128,7 +1081,7 @@ impl Checker<'_, '_, '_> {
     /// E0314, or E0802 for a function that an interface declares but the bounds of a
     /// type parameter do not grant.
     fn no_such_method(&mut self, t0: TypeId, name: &str, name_span: Span) {
-        if let TyKind::Param(p) = self.kind(t0) {
+        if let Some((p, assoc)) = self.bound_parameter(t0) {
             // The interfaces that declare a function of this name.
             let mut declaring: Vec<DefId> = Vec::new();
             let all: Vec<DefId> = self
@@ -1151,7 +1104,7 @@ impl Checker<'_, '_, '_> {
                     .filter(|i| declaring.contains(i))
                     .collect();
                 let fix = if builtin_ifaces.len() == 1 && declaring.len() == 1 {
-                    self.add_bound_edit(p, builtin_ifaces[0])
+                    self.add_bound_edit(p, assoc, builtin_ifaces[0])
                 } else {
                     None
                 };
@@ -1180,10 +1133,11 @@ impl Checker<'_, '_, '_> {
         self.unknown_member(name, name_span, &names, t0);
     }
 
-    /// The edit that adds the bound `iface` to the generic parameter `p`.
+    /// Add the missing bound to its exact subject in the generic list.
     fn add_bound_edit(
         &self,
         p: DefId,
+        assoc: Option<DefId>,
         iface: DefId,
     ) -> Option<(String, ingot_diag::diagnostic::Edit)> {
         // Find the generic parameter in the HIR of the function being checked or its
@@ -1198,9 +1152,26 @@ impl Checker<'_, '_, '_> {
         };
         let g = generics.iter().find(|g| g.def == p)?;
         let name = self.cx.sema.def(iface).name.clone();
-        let edit = match g.bounds.last() {
-            Some(last) => self.edit(Span::empty(last.span.end), format!(" + {name}")),
-            None => self.edit(Span::empty(g.name_span.end), format!(": {name}")),
+        let edit = if let Some(a) = assoc {
+            let item = &self.cx.sema.def(a).name;
+            let last = g
+                .projections
+                .iter()
+                .rev()
+                .find(|c| &c.name == item)
+                .and_then(|c| c.bounds.last());
+            match last {
+                Some(last) => self.edit(Span::empty(last.span.end), format!(" + {name}")),
+                None => self.edit(
+                    Span::empty(g.span.end),
+                    format!(", {}.{item}: {name}", g.name),
+                ),
+            }
+        } else {
+            match g.bounds.last() {
+                Some(last) => self.edit(Span::empty(last.span.end), format!(" + {name}")),
+                None => self.edit(Span::empty(g.name_span.end), format!(": {name}")),
+            }
         };
         Some((format!("add the bound `{name}`"), edit))
     }
@@ -1231,8 +1202,8 @@ impl Checker<'_, '_, '_> {
                 }
             }
         }
-        if let TyKind::Param(p) = self.kind(t0) {
-            for b in self.cx.d.param_bounds.get(&p).cloned().unwrap_or_default() {
+        if let TyKind::Param(_) | TyKind::Projection(..) = self.kind(t0) {
+            for b in self.cx.d.bounds_on(t0).to_vec() {
                 if let Bound::Interface(i, _) = b
                     && let Some(sig) = self.cx.d.interface_sig(i)
                 {
@@ -1947,7 +1918,7 @@ impl Checker<'_, '_, '_> {
         args: &[GenericArg],
     ) -> Option<InterfaceVia> {
         match self.kind(ty) {
-            TyKind::Param(_) => {
+            TyKind::Param(_) | TyKind::Projection(..) => {
                 let b = Bound::Interface(iface, args.to_vec());
                 (self.cx.d.satisfies(ty, &b) == Tri::Yes).then_some(InterfaceVia::Bound)
             }
@@ -2047,6 +2018,8 @@ impl Checker<'_, '_, '_> {
             crate::sigs::ClosureSig {
                 params: owner_params,
                 fields: part_tys.clone(),
+                kind,
+                call: sig.clone(),
             },
         );
         self.out.closures.insert(
@@ -2430,14 +2403,5 @@ impl Checker<'_, '_, '_> {
             ExprKind::Call { .. } => "call",
             _ => "other",
         }
-    }
-}
-
-/// `Fn` implies `FnMut`, which implies `FnOnce` (section 5.6).
-fn fn_kind_meets(actual: FnKind, wanted: FnKind) -> bool {
-    match wanted {
-        FnKind::Fn => actual == FnKind::Fn,
-        FnKind::FnMut => matches!(actual, FnKind::Fn | FnKind::FnMut),
-        FnKind::FnOnce => true,
     }
 }

@@ -275,7 +275,10 @@ impl Length for Vec3 {
 * `impl I for T` must be in the module that declares `I` or the module that declares `T`.
   If `I` has supertraits (`interface Ord: Eq`), `T` must implement each of them as well,
   by an `impl` or as a built-in type.
-  A type implements an interface at most once. `T` is a named type, possibly generic
+  A type implements a given interface with a given set of arguments at most
+  once. When the interface declares associated types, each target type can
+  have only one implementation across all argument lists. This keeps
+  `T.Item` unambiguous. `T` is a named type, possibly generic
   (`impl[K: Hash] Hash for Pair[K, K]`), or a shared borrow of a named type declared in
   the same module (`impl Allocator for &Arena`), never a bare type parameter, so two
   implementations can never overlap.
@@ -754,6 +757,10 @@ fn sum[T: Num](xs: []T) -> T {
     return s;
 }
 
+fn duplicate[S: Iter, S.Item: Copy](it: &S, x: S.Item) -> (S.Item, S.Item) from x {
+    return (x, x);
+}
+
 struct Ring[T, const n: i64] { items: [n]T, head: i64 }
 ```
 
@@ -773,6 +780,19 @@ struct Ring[T, const n: i64] { items: [n]T, head: i64 }
   (E0521).
 * A generic body is checked **once**, against its bounds. An operation not granted by a
   bound is an error in the generic, not in some instantiation.
+* `S.Item: Copy` places a bound on the associated type `Item` of `S`.
+  It takes no type argument. For example, `duplicate` has one type parameter,
+  and its body can copy `x` even when the iterator itself is linear.
+  A bound on `S` grants no such permission on `S.Item`.
+  The root must be a type parameter in this list. Its interface bounds
+  and their supertraits must identify exactly one declaration of `Item`.
+  Reaching the same declaration through two interfaces is unambiguous.
+* Clauses may appear in any order. Repeating a subject combines its bounds
+  just like `+`. At a use of the generic, substitute the arguments and
+  check each bound on the resulting type. A generic caller forwarding
+  `T` for `S` must establish the same requirements on `T.Item`.
+  When an `impl` uses associated type bounds, its target must determine
+  all its parameters so the compiler can check the bounds during selection.
 * Each distinct instantiation is compiled as its own copy. Checking the generic once is
   the whole check: an instantiation can fail only because a constant expression that
   depends on an argument traps or is out of range (a length, an alignment, a lane
