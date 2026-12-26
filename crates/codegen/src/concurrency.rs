@@ -18,6 +18,8 @@ use ingot_cfg::model::{
     BodyKey, CfgId, CfgKey, CfgLocal, Local, PlaceUse, SelectOp, SelectOperation,
 };
 
+mod worker;
+
 /// Scheduler entry points. Function-valued callbacks are discovered
 /// when emitting the body that takes their address.
 const SCHEDULER_ROOTS: [&str; 6] = [
@@ -723,6 +725,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
             BuildError::Internal("the body of a `par for` was not discovered".to_string())
         })?;
         if let Some(f) = split {
+            self.emit("; par_for: inline");
             let ParIterand::Value(it) = iterand else {
                 return Err(BuildError::Internal(
                     "a range with a Split runtime call".into(),
@@ -898,6 +901,11 @@ impl<'a, 'p> FnGen<'a, 'p> {
         self.cg
             .emit_synthetic(chunk.clone(), cfg, |g| g.generate_chunk(&plan))?;
 
+        self.emit(if worker::eligible(self.cg, item_cfg, &plan.iter) {
+            "; par_for: pool-eligible"
+        } else {
+            "; par_for: inline"
+        });
         self.rt_call(
             "par_for_range",
             &[

@@ -867,6 +867,15 @@ call the same ordinary function in a fixed source order. The [tests](packages/nb
 check the physical update, buffer boundaries and bitwise agreement
 over multiple steps. At this stage both loops still run on the caller.
 
+## `nbody` phase 2. Worker eligibility
+
+After the normal `Send`, `Sync` and capture checks, the M4 compiler
+[inspects the item body](docs/impl/pipeline.md#worker-eligibility-for-par-for)
+and its direct callees. The [IR tests](crates/driver/tests/ir/par_for.ingot)
+distinguish numeric helpers from loops that need the caller, including
+a nested dispatch and a helper that yields. This phase records the
+choice in IR and leaves execution on the caller.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

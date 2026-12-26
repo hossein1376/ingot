@@ -215,6 +215,29 @@ fn check_batch_memory(body: &str, element: &str, loads: usize) {
 }
 
 #[test]
+fn par_for_checks_the_transitive_body_before_selecting_workers() {
+    let ir = ir_at(&dir().join("par_for.ingot"));
+    for name in ["numeric", "stepped"] {
+        let body = function_of(&ir, name);
+        assert!(body.contains("; par_for: pool-eligible"), "{name}");
+    }
+    for name in [
+        "via_pointer",
+        "recursive",
+        "suspends",
+        "foreign",
+        "large_frame",
+        "submits",
+        "nested",
+        "split",
+    ] {
+        let body = function_of(&ir, name);
+        assert!(body.contains("; par_for: inline"), "{name}");
+        assert!(!body.contains("; par_for: pool-eligible"), "{name}");
+    }
+}
+
+#[test]
 fn parallel_dispatch_submits_a_simd_callback_to_the_kernel_pool() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kernels/par.ingot");
     let ir = ir_at(&source);

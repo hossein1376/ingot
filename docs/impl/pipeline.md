@@ -536,6 +536,36 @@ These hold for any back end. With LLVM they translate as noted.
   interfaces. `export fn` uses its name unchanged. Mangling is deterministic
   and can change between compiler versions.
 
+### Worker eligibility for `par for`
+
+For an ordinary range or slice, the M4 back end inspects the checked
+item body and its direct callees. The LLVM comment `par_for: pool-eligible`
+identifies a loop that can use synchronous workers. `par_for: inline`
+identifies a loop that stays on the caller. Both paths use the usual
+[parallel iteration rules](../03-concurrency.md#19-par-for), including
+`Send` items, shared `Sync` captures and disjoint mutable elements.
+
+The pool helpers have native stacks and no current task. A helper may
+compute with numbers, read shared data, update its own item and call a
+checked numeric function. Bounds and arithmetic checks still apply.
+The compiler keeps a loop on the caller if it cannot rule out parking,
+foreign code, access to task state or another submission to the same
+pool. Indirect calls, recursion and `Split` iteration also stay inline.
+The initial subset admits direct, nongeneric user functions with
+numeric data, small aggregates, slices and borrows. Unknown operations
+or types, unsafe blocks and calls into `std` stay on the caller.
+
+The [classifier](../../crates/codegen/src/concurrency/worker.rs) limits
+aggregate expansion to 32 components and estimates stack cost across
+the call tree. Its 128 KiB budget includes 16 KiB for the wrapper and
+runtime. It charges for frames, local components and CFG operations,
+counting a callee at each call site. This is a conservative selection
+heuristic. LLVM chooses the actual frame sizes and spills.
+
+The [test cases](../../crates/driver/tests/ir/par_for.ingot) include a
+large local array in a callee and a call that reaches `task.yield`
+through two helpers. Both must stay inline.
+
 ## 8. The runtime boundary
 
 The runtime is ordinary Ingot code in `std`, built with the program. The compiler

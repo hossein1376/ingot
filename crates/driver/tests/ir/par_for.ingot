@@ -1,0 +1,114 @@
+import std.Env;
+import std.exec;
+import std.task;
+
+fn inc(n: i64) -> i64 {
+    return n + 1;
+}
+
+fn numeric(xs: []mut i64, src: []i64) {
+    par for i, x in xs {
+        x.* = inc(src[i]);
+    }
+}
+
+fn stepped() {
+    par for i in -2..11 step 3 {
+        _ = inc(i);
+    }
+}
+
+fn via_pointer(xs: []mut i64, f: fn(i64) -> i64) {
+    par for x in xs {
+        x.* = f(x.*);
+    }
+}
+
+fn recurse(n: i64) -> i64 {
+    if n == 0 {
+        return n;
+    }
+    return recurse(n - 1);
+}
+
+fn recursive(xs: []mut i64) {
+    par for i, x in xs {
+        x.* = recurse(i);
+    }
+}
+
+fn pause() {
+    task.yield();
+}
+
+fn inner() {
+    pause();
+}
+
+fn suspends() {
+    par for _ in 0..4 {
+        inner();
+    }
+}
+
+extern "c" {
+    fn getpid() -> i32;
+}
+
+fn foreign(xs: []mut i64) {
+    par for x in xs {
+        unsafe("getpid takes no arguments and returns the process id") {
+            x.* = getpid() as i64;
+        }
+    }
+}
+
+fn oversized(i: i64) -> i64 {
+    var scratch: [65536]i64 = @zero;
+    scratch[i] = i;
+    return scratch[0];
+}
+
+fn large_frame(xs: []mut i64) {
+    par for i, x in xs {
+        x.* = oversized(i);
+    }
+}
+
+kernel fn identity(i: Idx) -> i32 reduce(+) {
+    return i.pos();
+}
+
+fn submits(xs: []mut i64) {
+    par for x in xs {
+        let n = dispatch identity() over 0..8 on exec.par;
+        x.* = n as i64;
+    }
+}
+
+fn nested() {
+    par for _ in 0..4 {
+        stepped();
+    }
+}
+
+fn split(xs: []i64) {
+    par for part in xs.chunks(4) {
+        _ = part.len;
+    }
+}
+
+pub fn main(env: &Env) {
+    var data: [9]i64 = @zero;
+    let src = data;
+    numeric(&mut data[..], &src[..]);
+    stepped();
+    via_pointer(&mut data[..], inc);
+    recursive(&mut data[..]);
+    suspends();
+    foreign(&mut data[..]);
+    large_frame(&mut data[..]);
+    submits(&mut data[..]);
+    nested();
+    split(&data[..]);
+}
