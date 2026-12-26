@@ -85,3 +85,47 @@ fn positions() -> i64 {
       (return_statement
         (literal
           (integer))))))
+
+==================
+scope and spawn as ordinary values and as keywords
+==================
+
+fn use_names(scope: i64) {
+    let value = spawn(scope);
+    scope(value);
+    scope s {
+        spawn step(value) in s;
+    }
+}
+
+---
+
+(module
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (scalar_type)))
+    (block
+      (let_statement
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier))))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier))))
+      (scope_statement
+        (identifier)
+        (block
+          (expression_statement
+            (spawn_expression
+              (call_expression
+                (identifier)
+                (arguments
+                  (identifier)))
+              (identifier))))))))

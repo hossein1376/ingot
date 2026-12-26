@@ -42,6 +42,7 @@ module.exports = grammar({
     [$.type_parameter, $.path_base],
     [$._type, $._expression],
     [$._statement, $._expression],
+    [$._expression, $.spawn_expression],
   ],
 
   extras: ($) => [/\s/, $.comment],
@@ -54,11 +55,13 @@ module.exports = grammar({
     // every comment as @comment and narrows `///` to @comment.doc afterwards.
     comment: (_) => token(seq("//", /[^\n]*/)),
 
-    string: ($) =>
-      seq('"', repeat(choice($.escape_sequence, /[^"\\\n]/)), '"'),
+    string: ($) => seq('"', $._string_body),
 
-    cstring: ($) =>
-      seq('c"', repeat(choice($.escape_sequence, /[^"\\\n]/)), '"'),
+    cstring: ($) => seq('c"', $._string_body),
+
+    // Inside a string, two slashes are bytes, even just after an escape.
+    _string_body: ($) =>
+      seq(repeat(choice($.escape_sequence, token.immediate(prec(1, /[^"\\\n]+/)))), '"'),
 
     char_literal: ($) =>
       seq("'", choice($.escape_sequence, /[^'\\\n]/), "'"),
@@ -684,6 +687,11 @@ module.exports = grammar({
         $.builtin_call,
         $.literal,
         $.self,
+        // These contextual keywords can also be values and callees,
+        // including the function in `spawn step(x) in s`.
+        alias("spawn", $.identifier),
+        alias("scope", $.identifier),
+        alias("step", $.identifier),
         $.identifier,
         $.path_type,
         $.generic_type
@@ -942,7 +950,8 @@ module.exports = grammar({
         optional(
           seq(
             choice($._type, $._expression),
-            repeat(seq(",", $._expression))
+            repeat(seq(",", $._expression)),
+            optional(",")
           )
         ),
         ")"

@@ -11,12 +11,8 @@ The [language server](../LSP.md#status) handles diagnostics, quick fixes,
 navigation, symbols and completion. Zed builds its grammar from the local
 repository and revision pinned in [extension.toml](zed/extension.toml).
 
-The grammar needs coverage for two cases.
-
-- Accept the trailing comma that `ingot fmt` adds to multiline builtin calls
-  (eight files, including [std.mem](../std/mem.ingot)).
-- Parse `spawn(scope)` as a call to an ordinary function in the
-  [contextual keyword test](../conformance/syntax/scope_spawn_names.ingot).
+The [grammar tests](tree-sitter-ingot/README.md#regenerating-the-parser)
+check contextual keywords, multiline builtin calls and syntax highlighting.
 
 When [the language grammar](../docs/grammar.md) changes, update the
 [Tree-sitter grammar](tree-sitter-ingot/grammar.js), its tests and the generated

@@ -517,3 +517,47 @@ fn tuple_fields(t: (i64, (i64, i64))) -> i64 {
             (identifier)
             (integer))
           (integer))))))
+
+==================
+trailing commas in builtin calls
+==================
+
+fn convert(n: i64) {
+    let a = @sizeof(i64,);
+    let b = @wrap(
+        u8,
+        n,
+    );
+    @debug("sub//path {}", b,);
+}
+
+---
+
+(module
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (scalar_type)))
+    (block
+      (let_statement
+        (identifier)
+        (builtin_call
+          (builtin)
+          (builtin_arguments
+            (scalar_type))))
+      (let_statement
+        (identifier)
+        (builtin_call
+          (builtin)
+          (builtin_arguments
+            (scalar_type)
+            (identifier))))
+      (expression_statement
+        (builtin_call
+          (builtin)
+          (builtin_arguments
+            (literal
+              (string))
+            (identifier)))))))
