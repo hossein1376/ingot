@@ -5,15 +5,18 @@
 Work through these in order. Use [existing applications](README.md#examples)
 for regression tests and measurements.
 
-1. **Work stealing (R4g).** Balance unstarted tasks across dispatchers.
-   Extend the [scheduler proofs](proofs/core/scheduler.md#pinned-tasks)
-   to cover competing claims. Preserve seeded replay and measure scheduling
-   overhead and scaling on small and large jobs.
+1. **Directory usage (`idu`).** Exercise the [task scheduler](docs/std/sched.md#multiple-dispatchers)
+   on uneven directory trees. Add non-following filesystem metadata,
+   a serial traversal, bounded parallel traversal and a standalone CLI.
+   Compare counts, errors, resource usage and elapsed time on macOS and Linux.
+2. **Associated type bounds.** Express requirements such as `S.Item: Send`
+   for `S: Split`. Check the same constraints at generic definitions,
+   calls and concrete instantiations. Use a generic parallel iterator
+   as the first library client.
 
 ## Further work
 
-- **Language and libraries.** Investigate bounds on associated types such as
-  `S.Item` for `S: Split`. Extend [parallel iterators, synchronization,
+- **Language and libraries.** Extend [parallel iterators, synchronization,
   containers, text, filesystem and networking](docs/std/plan.md#module-notes),
   including IPv6 and UDP.
 - **Developer tools.** Add borrow queries and inlay hints

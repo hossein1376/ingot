@@ -1,0 +1,59 @@
+// One binary tree, one scoped spawn at each internal node. A dependency
+// chain per leaf controls work independently of the number of tasks.
+import std.Env;
+import std.text.parse_i64;
+
+copy struct Job {
+    iterations: i64,
+    heavy_leaves: i64,
+}
+
+noinline fn leaf(id: i64, job: Job) -> u64 {
+    // In the skewed workload the first quarter of the input accounts
+    // for almost all the work. A fixed partition leaves workers idle.
+    let work = if id < job.heavy_leaves { job.iterations } else { 8 };
+    var value = @wrap(u64, id + 1);
+    for _ in 0..work {
+        value = (value ^ (value >> 21)) *% 6364136223846793005;
+    }
+    return value;
+}
+
+fn tree(lo: i64, hi: i64, job: Job) -> u64 {
+    if hi - lo == 1 {
+        return leaf(lo, job);
+    }
+    let mid = lo + (hi - lo) / 2;
+    scope s {
+        let left = spawn tree(lo, mid, job) in s;
+        let right = tree(mid, hi, job);
+        return left.join() +% right;
+    }
+}
+
+pub fn main(env: &Env) {
+    @assert(env.args.len == 5);
+    let leaves = parse_i64(env.args[1]) catch _ => { @panic("leaves"); };
+    let work = parse_i64(env.args[2]) catch _ => { @panic("work"); };
+    let batches = parse_i64(env.args[3]) catch _ => { @panic("batches"); };
+    let heavy = parse_i64(env.args[4]) catch _ => { @panic("heavy leaves"); };
+    @assert(leaves >= 2 && leaves <= 4096 && work > 0 && batches > 0);
+    @assert(heavy > 0 && heavy <= leaves);
+    let job = Job.{ iterations: work, heavy_leaves: heavy };
+
+    // Warm up thread creation and check the tree against a serial loop.
+    var expected: u64 = 0;
+    for i in 0..leaves {
+        expected +%= leaf(i, job);
+    }
+    @assert(tree(0, leaves, job) == expected);
+
+    let start = env.clock.monotonic();
+    var total: u64 = 0;
+    for _ in 0..batches {
+        total +%= tree(0, leaves, job);
+    }
+    let ns = env.clock.monotonic().duration_since(start).as_nanos();
+    @assert(total == expected *% @wrap(u64, batches));
+    @format(env.stdout, "{} {}\n", total, ns) catch _ => { @panic("result"); };
+}

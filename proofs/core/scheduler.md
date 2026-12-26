@@ -91,6 +91,30 @@ and detachment of queue users must be implemented as specified.
 The proof abstracts from queue ordering, assembly, raw memory accesses,
 OS delivery, progress, deadlock detection and shutdown timing.
 
+## Fresh task deques
+
+[FreshDeque.v](FreshDeque.v) refines the unordered fresh queue in
+[Pinned.v](Pinned.v) for multiple dispatchers. Each deque lists tasks
+oldest first. A cooperative spawn appends to the spawning dispatcher's
+deque. The owner normally takes its newest task. A thief takes the
+oldest entry. The model also permits an owner to take its oldest
+entry, covering the round-robin search every 32nd fresh turn. A take
+and its first dispatch share one critical section. CPU submissions
+and pinned resumptions leave the deques alone.
+
+`refinement` and `inventory` prove exact membership in `Queued Local`,
+with one physical record across all deques and pinned positions.
+The total count equals the sum of the deque lengths. `idle` uses
+this equality for the [T13 check](#pinned-tasks). `single_dispatch`
+rules out a second claim even when the owner and a thief contend for
+the last item. `reuse` requires a previous occupant of the same address
+to have retired and released its record.
+
+The proof assumes serialized deque operations, valid links and
+representable counters. It abstracts from victim choice, fairness and
+the frequency of taking the oldest entry. The single-worker FIFO
+and seeded policy use the [original model](#single-worker-dispatch).
+
 ## Waiting for task completion
 
 [TaskWait.v](TaskWait.v) models [Task.wait](../../std/task.ingot)

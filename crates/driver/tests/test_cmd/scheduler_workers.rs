@@ -309,3 +309,120 @@ fn probe(q: &Chan[i64, Heap]) { _ = q.try_recv() catch _ => .none; }
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn fresh_children_are_claimed_once_from_the_correct_end() {
+    let dir = super::scratch("scheduler-steal");
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    write(&dir, "ingot.toml", "name = \"prog\"\n");
+    write(
+        &dir,
+        "main.ingot",
+        r#"
+import std.Env;
+import std.sync.Atomic;
+import std.task;
+
+fn hold(gate: &Atomic[i64]) {
+    gate.store(1, .release);
+    while gate.load(.acquire) == 1 {}
+}
+
+fn check(count: &Atomic[i64], expected: i64) {
+    @assert(task.canceled());
+    @assert(count.add(1, .acq_rel) == expected);
+}
+
+fn order() {
+    let gate = Atomic[i64].init(0);
+    let local = Atomic[i64].init(0);
+    let stolen = Atomic[i64].init(0);
+    scope outer {
+        spawn hold(&gate) in outer;
+        while gate.load(.acquire) == 0 {}
+        // Only the owner can run. The 32nd fresh turn takes the oldest
+        // task so that an unbounded stream of new siblings can't hide it.
+        scope wave {
+            for id in 0..40 {
+                let rank = if id == 0 { 31 } else if id <= 8 { 40 - id } else { 39 - id };
+                spawn check(&local, rank) in wave;
+            }
+            wave.cancel();
+        }
+        @assert(local.load(.acquire) == 40);
+        // Now only the thief can run. It must drain the other end.
+        scope remote {
+            for id in 0..40 {
+                spawn check(&stolen, id) in remote;
+            }
+            remote.cancel();
+            gate.store(2, .release);
+            while stolen.load(.acquire) != 40 {}
+        }
+    }
+}
+
+fn mark(seen: &Atomic[u64], id: i64) {
+    let bit: u64 = 1 << id;
+    @assert((seen.or(bit, .acq_rel) & bit) == 0);
+}
+
+fn thief(seen: &Atomic[u64], gate: &Atomic[i64], id: i64) {
+    _ = gate.add(1, .acq_rel);
+    while gate.load(.acquire) < 4 {}
+    mark(seen, id);
+}
+
+fn finish(seen: &Atomic[u64], payload: [16]i64) -> i64 {
+    mark(seen, 63);
+    task.yield();
+    return payload[0] + payload[15];
+}
+
+fn race() {
+    for _ in 0..32 {
+        let gate = Atomic[i64].init(0);
+        let seen = Atomic[u64].init(0);
+        scope s {
+            // Each of the three peers takes one task and cannot take a
+            // second before the whole batch is enqueued.
+            for id in 0..3 { spawn thief(&seen, &gate, id) in s; }
+            while gate.load(.acquire) != 3 {}
+            for id in 3..63 { spawn mark(&seen, id) in s; }
+            // This copy is too large to hold the scheduler lock while
+            // filling it. The record must be complete before publication.
+            var payload: [16]i64 = @zero;
+            payload[0] = 20;
+            payload[15] = 43;
+            let last = spawn finish(&seen, payload) in s;
+            payload[0] = 0;
+            gate.store(4, .release);
+            @assert(last.join() == 63);
+        }
+        @assert(seen.load(.acquire) == 18446744073709551615);
+    }
+}
+
+pub fn main(env: &Env) {
+    if env.args.len == 1 { order(); } else { race(); }
+}
+"#,
+    );
+    for opt in BOTH {
+        let exe = build(&dir, &std, opt);
+        for count in ["2", "4"] {
+            let mut cmd = Command::new(&exe);
+            if count == "4" {
+                cmd.arg("race");
+            }
+            let out = run_workers(
+                cmd.env("INGOT_SCHED_WORKERS", count)
+                    .env("INGOT_TASK_WORKERS", "1"),
+                "1",
+            );
+            assert!(out.status.success(), "workers={count}, opt={opt}: {out:?}");
+            assert!(out.stderr.is_empty(), "{out:?}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

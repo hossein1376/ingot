@@ -939,9 +939,6 @@ so that earlier work does not rule it out.
 
 ## 11. Known gaps in this document
 
-* The [runtime boundary](../std/rt.md) and [scheduler](../std/sched.md)
-  cover cross-worker parking, timers, task-aware I/O and nonparking CPU helpers.
-  Work stealing remains open.
 * [Sequential and masked SIMD dispatch](kernels.md) use the checked kernel
   CFG. The structured representation for Metal Shading Language and SPIR-V
   remains open. See the [cross-executor requirements](../../COMPILER.md#simd-and-kernels).

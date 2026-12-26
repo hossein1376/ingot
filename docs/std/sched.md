@@ -43,17 +43,28 @@ workers](rt.md#indexed-worker-batches). Other `par for` loops and
 ## Multiple dispatchers
 
 The first spawn starts additional dispatchers. If thread creation fails,
-the scheduler uses the dispatchers it started. New cooperative tasks enter
-a shared FIFO. The first dispatcher to claim a task owns its stack through
-completion. It alternates between new work and its own queue of resumed
-tasks when both are available. A yield offers the worker to a runnable
-peer. The root stays on the process stack.
+the scheduler uses the dispatchers it started. The first dispatcher to
+claim a task owns its stack through completion. It alternates between
+unstarted work and its own queue of resumed tasks when both are available.
+A yield offers the worker to a runnable peer. The root stays on the
+process stack.
+
+Each dispatcher has a double-ended queue of unstarted cooperative tasks.
+It pushes a child at the newest end and normally takes its newest child
+next. A dispatcher with no local work can steal the oldest child from a
+peer. Every 32nd turn selecting unstarted work, a dispatcher checks for
+oldest work across all queues, including its own. The search resumes
+after the last queue served. The [deque proof](../../proofs/core/scheduler.md#fresh-task-deques)
+checks unique claims, the total count used in deadlock detection and
+record reuse. One-dispatcher runs keep the original FIFO.
 
 A scheduler mutex protects queue changes, scope lists and completion.
 The worker holds it through the switch between a child and its dispatcher.
 It releases the mutex before running user code or blocking on external
 events. A wake removes the complete wait registration and queues the task
 on its owner. Other workers can wake it but cannot resume its stack.
+The owner publishes that it is going to sleep under the same lock as
+the empty-queue check. Active owners need no OS wakeup.
 The dispatcher publishes completion and decrements the scope's active
 count after the child switches out. On exit the root joins the dispatchers
 before shutting down the helper pools.
@@ -71,6 +82,18 @@ T13 requires every dispatcher to be out of user code, all runnable queues
 to be empty and no pending external wake source. The [pinned task
 model](../../proofs/core/scheduler.md#pinned-tasks) covers ownership,
 registration and retirement under these synchronization assumptions.
+
+### Measuring task size
+
+After building the release compiler, run
+`python3 scripts/bench_scheduler.py --rounds 5 --workers 1 2 4 8`.
+The [recursive fixture](../../crates/driver/tests/data/scheduler_tree.ingot)
+checks each result against a serial loop. It warms the dispatchers before
+timing small tasks, larger tasks and a tree with most of its work in the
+first quarter. Each speedup compares median elapsed time with a single
+dispatcher on the same binary. Very short tasks can spend more time
+contending for the scheduler lock than computing. Batch them before
+increasing the worker count.
 
 ## Task stacks
 

@@ -42,6 +42,8 @@ The [scheduler proof](scheduler.md) checks task record ownership across
 dispatch, yield, park, wake and recycling on one worker.
 The [cross-worker proof](scheduler.md#pinned-tasks) checks owner pinning,
 poll validation, retirement and the event queue lifetime.
+The [fresh deque proof](scheduler.md#fresh-task-deques) checks work
+stealing, task counts and unique dispatch before pinning.
 The [task wait proof](scheduler.md#waiting-for-task-completion) checks
 completion notifications, losing arms and result ownership through join.
 The [kqueue proof](scheduler.md#one-shot-io-registrations) checks

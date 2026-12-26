@@ -527,6 +527,8 @@ pub struct TaskRecord {
     open: *mut ScopeState,
     /// Scheduler queue link, independent of the scope list.
     queued: *mut TaskRecord,
+    /// Only fresh, stealable tasks have a predecessor on a scheduler queue.
+    older: *mut TaskRecord,
     /// Fixed at first dispatch. Fresh and CPU tasks have no owner.
     owner: *mut Dispatcher,
     stack: *mut u8,
@@ -561,10 +563,14 @@ struct Dispatcher {
     id: i64,
     handle: *mut u8,
     ready: Queue,
+    fresh: FreshDeque,
+    fresh_turn: i64,
+    victim: i64,
     sp: *mut u8,
     stacks: *mut u8,
     cached: i64,
     prefer_fresh: bool,
+    sleeping: bool,
 }
 
 /// Records are cut from one region reserved from the operating system, never from the
@@ -597,7 +603,8 @@ struct Sched {
     stopping: bool,
     running: i64,
     idle: i64,
-    fresh: Queue,
+    /// Sum of lengths of all fresh deques. Never used for single-worker dispatch.
+    fresh_count: i64,
     waiting: Queue,
     generation: u64,
     stack_size: i64,
@@ -849,6 +856,7 @@ pub(pkg) fn start_tasks(
         home: null_scope(),
         open: null_scope(),
         queued: null_task(),
+        older: null_task(),
         owner: @wrap(u64, 0) as *mut Dispatcher,
         stack: null_bytes(),
         sp: null_bytes(),
@@ -1196,7 +1204,12 @@ fn spawn_inner(
     let class = size_class(total);
     lock(s);
     let task = take_block(s, class);
-    unlock(s);
+    // A small record can be filled and queued in one critical section.
+    // Release the lock for argument copies larger than 64 bytes.
+    let large = args_size > 64;
+    if large {
+        unlock(s);
+    }
     let args_start = round_up(address(task) + header_size(), align);
     let copy_to = @wrap(u64, args_start) as *mut u8;
     var i: i64 = 0;
@@ -1211,6 +1224,7 @@ fn spawn_inner(
             home: state,
             open: null_scope(),
             queued: null_task(),
+            older: null_task(),
             owner: @wrap(u64, 0) as *mut Dispatcher,
             stack: null_bytes(),
             sp: null_bytes(),
@@ -1224,7 +1238,9 @@ fn spawn_inner(
             class: class,
         };
     }
-    lock(s);
+    if large {
+        lock(s);
+    }
     start_dispatchers(s);
     link(state, task);
     unsafe("the scope is open and the fresh task has not yet been scheduled") {
@@ -1237,7 +1253,8 @@ fn spawn_inner(
             if s.*.count == 1 {
                 s.*.dispatchers[0].ready.push(task);
             } else {
-                s.*.fresh.push(task);
+                parent.*.owner.*.fresh.push(task);
+                s.*.fresh_count += 1;
                 if s.*.idle > 0 {
                     posix.os_signal_worker(&s.*.mutex.*);
                 } else {
@@ -1407,7 +1424,79 @@ fn collect_cpu(s: *mut Sched) {
     }
 }
 
-// The two lists are intrusive. Each record can wait for just one
+// Only unstarted cooperative tasks can be stolen. The scheduler lock
+// protects both links. Keep the scope links untouched for cancellation.
+struct FreshDeque {
+    oldest: *mut TaskRecord,
+    newest: *mut TaskRecord,
+}
+
+impl FreshDeque {
+    fn push(self: &mut FreshDeque, task: *mut TaskRecord) {
+        unsafe("task is freshly initialized, with no successor or dispatcher") {
+            task.*.older = self.newest;
+            if is_null(self.newest) {
+                self.oldest = task;
+            } else {
+                self.newest.*.queued = task;
+            }
+            self.newest = task;
+        }
+    }
+
+    fn pop_newest(self: &mut FreshDeque) -> *mut TaskRecord {
+        let task = self.newest;
+        unsafe("the owner checked that this deque is nonempty") {
+            self.newest = task.*.older;
+            task.*.older = null_task();
+            if is_null(self.newest) {
+                self.oldest = null_task();
+            } else {
+                self.newest.*.queued = null_task();
+            }
+        }
+        return task;
+    }
+
+    fn pop_oldest(self: &mut FreshDeque) -> *mut TaskRecord {
+        let task = self.oldest;
+        unsafe("the dispatcher checked that this deque is nonempty") {
+            self.oldest = task.*.queued;
+            task.*.queued = null_task();
+            if is_null(self.oldest) {
+                self.newest = null_task();
+            } else {
+                self.oldest.*.older = null_task();
+            }
+        }
+        return task;
+    }
+}
+
+// Local depth-first execution normally leaves the oldest tasks to peers.
+// Every 32nd fresh turn takes an oldest task even with a local backlog.
+// Each dispatcher scans continuously nonempty deques at least once per
+// 32 * count of its own fresh turns, using one cursor for both scans.
+fn take_fresh(s: *mut Sched, worker: *mut Dispatcher) -> *mut TaskRecord {
+    unsafe("under the lock fresh_count is positive, so the scan visits a nonempty deque within one rotation") {
+        s.*.fresh_count -= 1;
+        worker.*.fresh_turn += 1;
+        if worker.*.fresh_turn == 32 {
+            worker.*.fresh_turn = 0;
+        } else if !is_null(worker.*.fresh.newest) {
+            return worker.*.fresh.pop_newest();
+        }
+        loop {
+            let i = worker.*.victim;
+            worker.*.victim = if i + 1 == s.*.count { 0 } else { i + 1 };
+            if !is_null(s.*.dispatchers[i].fresh.oldest) {
+                return s.*.dispatchers[i].fresh.pop_oldest();
+            }
+        }
+    }
+}
+
+// The lists are intrusive. Each record can wait for just one
 // event and belongs to at most one list. The independent scope list also
 // retains finished records for handles that have not been joined yet.
 struct Queue {
@@ -1809,7 +1898,7 @@ fn schedule(task: *mut TaskRecord) {
 
 fn any_ready(s: *mut Sched) -> bool {
     unsafe("the scheduler mutex protects all queue lengths") {
-        if s.*.fresh.len != 0 {
+        if s.*.fresh_count != 0 {
             return true;
         }
         for i in 0..s.*.count {
@@ -1897,15 +1986,19 @@ fn dispatch_ready(
             // Yield enqueues itself last, having already collected
             // notifications. Choose a different task before resuming it.
             let n = worker.*.ready.len - if yielded { 1 } else { 0 };
-            if n == 0 && s.*.fresh.len == 0 {
+            if n == 0 && s.*.fresh_count == 0 {
+                // Publish under the same lock as the empty check. A
+                // wakeup for an active owner needs no OS notification.
+                worker.*.sleeping = true;
                 idle(s);
+                worker.*.sleeping = false;
                 continue;
             }
             // Alternate fresh and pinned work when both are available.
             // The single-worker path uses the original single FIFO.
             var next = null_task();
-            if n == 0 || (worker.*.prefer_fresh && s.*.fresh.len > 0) {
-                next = s.*.fresh.pop();
+            if n == 0 || (worker.*.prefer_fresh && s.*.fresh_count > 0) {
+                next = take_fresh(s, worker);
                 worker.*.prefer_fresh = false;
             } else {
                 let index = if s.*.schedule {
@@ -1945,7 +2038,7 @@ pub(pkg) fn task_yield() {
     lock(s);
     update(s);
     unsafe("the caller may run fresh tasks and peers pinned to its own dispatcher") {
-        if task.*.owner.*.ready.len != 0 || s.*.fresh.len != 0 {
+        if task.*.owner.*.ready.len != 0 || s.*.fresh_count != 0 {
             requeue(task, true);
         }
     }
@@ -1981,7 +2074,7 @@ fn wake(event: Event, key: *u8) {
             }
             s.*.generation += 1;
         }
-        var woke = false;
+        var wake_owner = false;
         let now = if event == .select_wait { monotonic_ns() } else { 0 };
         s.*.earliest = .none;
         var delete_failed = false;
@@ -2034,7 +2127,9 @@ fn wake(event: Event, key: *u8) {
             // together, including repeated arms on the same channel.
             task.*.key = null_bytes() as *u8;
             task.*.state = task_ready;
-            woke = true;
+            if task.*.owner.*.sleeping {
+                wake_owner = true;
+            }
             if is_null(task.*.home) && !s.*.schedule {
                 // Preserve the default policy of resuming a woken root
                 // on the very next dispatch.
@@ -2043,7 +2138,7 @@ fn wake(event: Event, key: *u8) {
                 task.*.owner.*.ready.push(task);
             }
         }
-        if woke {
+        if wake_owner {
             notify(s);
         }
         if delete_failed {

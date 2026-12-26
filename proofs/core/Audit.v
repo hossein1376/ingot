@@ -1249,6 +1249,21 @@ Print Assumptions Pinned.deferred.
 Check Pinned.lease.
 Print Assumptions Pinned.lease.
 
+(* Fresh task deques under the scheduler mutex. *)
+Require FreshDeque.
+Check FreshDeque.preserves.
+Print Assumptions FreshDeque.preserves.
+Check FreshDeque.refinement.
+Print Assumptions FreshDeque.refinement.
+Check FreshDeque.inventory.
+Print Assumptions FreshDeque.inventory.
+Check FreshDeque.single_dispatch.
+Print Assumptions FreshDeque.single_dispatch.
+Check FreshDeque.reuse.
+Print Assumptions FreshDeque.reuse.
+Check FreshDeque.idle.
+Print Assumptions FreshDeque.idle.
+
 (* Serialized parallel kernel jobs. *)
 Require KernelPool.
 Check KernelPool.participants.

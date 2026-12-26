@@ -156,7 +156,8 @@ fn histogram(data: []u8, bins: &[256]Atomic[i64]) {
   The current [implementation](std/rt.md#indexed-worker-batches)
   distributes eligible range and slice loops using a shared ticket
   counter. Other bodies and `Split` iterators execute on the caller.
-  Recursive work stealing remains planned.
+  [Work stealing](std/sched.md#multiple-dispatchers) applies to fresh
+  cooperative tasks. Parallel loop batches still use the ticket counter.
 
 ### 19.1 Deterministic reductions
 
@@ -361,9 +362,9 @@ This section is normative only where it says "must".
   simultaneously. Correctness must not depend on a particular thread count,
   task order or scheduling delay. Seeded tests use one dispatcher.
 * **Spawn** must not allocate from the general heap. The runtime creates
-  a record in reserved storage. A cooperative task can start on any
-  dispatcher. Once started, the task resumes on that dispatcher after
-  every yield and park.
+  a record in reserved storage. Before its first dispatch, a cooperative
+  task can be stolen from the spawning worker's deque. Once started, it
+  resumes on that dispatcher after every yield and park.
 * **Task memory.** `spawn` is not a fallible operation. If the runtime cannot get
   memory for a task record or a stack, the program traps (section 16.1), in the same
   class as stack exhaustion. A program that must bound its memory bounds the number of
