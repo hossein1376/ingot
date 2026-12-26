@@ -1,0 +1,81 @@
+import std.Env;
+import std.task;
+
+fn twice(x: i64) -> i64 {
+    return x * 2;
+}
+
+fn calculate(a: []i64, b: []mut i64) -> bool {
+    for i in 0..a.len {
+        b[i] = twice(a[i]);
+    }
+    return b.len == a.len;
+}
+
+fn copy_one(a: []i64, b: []mut i64) {
+    b[0] = a[0];
+}
+
+fn numeric(a: []i64, b: []mut i64) {
+    scope s {
+        let result = spawn calculate(a, b) in s;
+        @assert(result.join());
+    }
+    scope s {
+        spawn copy_one(a, b) in s;
+    }
+}
+
+fn recursive(n: i64) -> i64 {
+    return if n == 0 { 0 } else { recursive(n - 1) };
+}
+
+fn large(n: i64) -> i64 {
+    var xs: [65536]i64 = @zero;
+    xs[n] = n + 1;
+    return xs[0];
+}
+
+fn pause() {
+    task.yield();
+}
+
+fn calls_pause() {
+    pause();
+}
+
+fn generic[T](x: T) -> T from x {
+    return x;
+}
+
+extern "c" {
+    fn getpid() -> i32;
+}
+
+fn foreign() -> i32 {
+    unsafe("getpid takes no arguments") { return getpid(); }
+}
+
+fn fallback(f: fn(i64) -> i64) {
+    scope s {
+        let rec = spawn recursive(2) in s;
+        let big = spawn large(0) in s;
+        let ptr = spawn f(3) in s;
+        let gen = spawn generic.[i64](4) in s;
+        let pid = spawn foreign() in s;
+        spawn calls_pause() in s;
+        @assert(rec.join() == 0);
+        @assert(big.join() == 1);
+        @assert(ptr.join() == 6);
+        @assert(gen.join() == 4);
+        @assert(pid.join() > 0);
+    }
+}
+
+pub fn main(env: &Env) {
+    let src = [2]i64.{ 3, 4 };
+    var dst: [2]i64 = @zero;
+    numeric(&src[..], &mut dst[..]);
+    @assert(dst[0] == 3 && dst[1] == 8);
+    fallback(twice);
+}

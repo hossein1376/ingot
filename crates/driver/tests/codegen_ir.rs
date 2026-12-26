@@ -139,6 +139,35 @@ fn function_of<'a>(ir: &'a str, name: &str) -> &'a str {
 }
 
 #[test]
+fn only_small_transitively_nonparking_direct_spawns_reach_the_service() {
+    let ir = ir_of("spawn_workers.ingot");
+    let numeric = function_of(&ir, "numeric");
+    assert_eq!(numeric.matches("; spawn: pool-eligible").count(), 2);
+    assert_eq!(numeric.matches(".task_spawn_pool\"(").count(), 2);
+    assert!(function_of(&ir, "twice").contains(".pool_trap\"("));
+    let fallback = function_of(&ir, "fallback");
+    assert_eq!(fallback.matches("; spawn: cooperative").count(), 6);
+    assert!(!fallback.contains(".task_spawn_pool\"("));
+
+    // Scheduler-only binaries need no thread or queue startup.
+    let driver = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ordinary = ir_at(&driver.join("../../conformance/concurrency/channel_deadlock.ingot"));
+    assert!(!ordinary.contains("@pthread_create("));
+    assert!(!ordinary.contains(".task_spawn_pool\"("));
+
+    // A realistic multi-helper codec keeps I/O on the dispatcher.
+    let pipeline = ir_at(&driver.join("tests/data/ipack_pipeline"));
+    let transform = function_of(&pipeline, "transform");
+    assert_eq!(transform.matches(".task_spawn_pool\"(").count(), 2);
+    assert_eq!(
+        function_of(&pipeline, "run")
+            .matches(".task_spawn\"(")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn large_channel_payloads_use_bulk_transfers_through_poll_and_result() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../conformance/concurrency/channel_large.ingot");

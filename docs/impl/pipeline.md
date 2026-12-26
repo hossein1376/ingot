@@ -587,6 +587,30 @@ the `map_reduce: pool-eligible` and `map_reduce: inline` comments
 for calls with the same types, closures, recursion, large results
 and a user-defined `Split`.
 
+### Worker eligibility for `spawn`
+
+After the ordinary scope, `Send`, `Sync` and borrow checks, the
+[classifier](../../crates/codegen/src/concurrency/worker.rs) considers
+direct calls from safe nongeneric bodies. The callee must be a safe,
+nongeneric user function with up to 16 parameters. It may receive
+numbers, booleans or slices of those scalars and return a scalar
+or `void`. Fallible calls stay cooperative. Direct callees must pass
+the same body and type checks as [numeric loops](#worker-eligibility-for-par-for).
+The same stack estimate applies with a 256 KiB budget for spawns,
+including 16 KiB for the wrapper and runtime. This is half the default
+Darwin helper stack. The runtime keeps smaller task reservations on the
+cooperative path.
+Helpers cannot park, call the scheduler, access task state, call
+foreign code or submit nested jobs. Checked arithmetic and indexing
+use the worker trap path.
+
+The LLVM comments `spawn: pool-eligible` and `spawn: cooperative`
+identify the two lowering choices. The first uses `task_spawn_pool`
+with the same thunk and result layout as `task_spawn`. The runtime
+[selects the route](../std/sched.md#spawn-workers) before posting.
+A helper receives a complete argument record. It never evaluates
+arguments or calls the parent.
+
 ## 8. The runtime boundary
 
 The runtime is ordinary Ingot code in `std`, built with the program. The compiler

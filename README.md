@@ -127,6 +127,8 @@ supports bounded FIFO transfers with `send`, `recv`, `try_send` and `try_recv`.
 On M4, [`exec.par`](docs/impl/kernels.md#parallel-dispatch), eligible
 range and slice loops and eligible reductions over read-only `chunks`
 share [native workers](docs/std/sched.md#kernel-worker-count).
+For direct numeric `spawn` calls, [`std.task.set_workers`](docs/std/sched.md#spawn-workers)
+can enable a separate CPU pool. Cooperative execution is the default.
 The standard library includes allocators, `List`, `Str`, `Cell`, `Atomic`,
 `Mutex`, `Guard`, `Scope` and `Task`.
 [`std.text`](docs/std/text.md) handles UTF-8 validation and encoding

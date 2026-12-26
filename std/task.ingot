@@ -9,6 +9,13 @@ import std.sync.Cell;
 import std.sync.Chan;
 import std.sys.rt;
 
+/// Before the first eligible spawn, select cooperative execution (1)
+/// or 2..16 native helpers for nonparking, bounded compute work.
+/// Returns false for invalid counts or after the setting is frozen.
+pub fn set_workers(count: i64) -> bool {
+    return rt.set_task_workers(count);
+}
+
 /// The scope of a `scope s { ... }` block. Lowering declares one per block and binds
 /// `s = &σ`, a shared borrow (spec section 18), so `s` cannot outlive the block.
 pub struct Scope {

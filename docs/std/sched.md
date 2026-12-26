@@ -1,13 +1,14 @@
 # The scheduler: how it is built
 
-**Stage 2.** The M4 [runtime](../../std/sys/rt.ingot)
-supports cooperative parking on one worker. [The language rules](../03-concurrency.md)
+The M4 [runtime](../../std/sys/rt.ingot) supports cooperative parking
+on one dispatcher and optional [CPU helpers](#spawn-workers) for
+nonparking tasks. [The language rules](../03-concurrency.md)
 describe the full design. [The runtime boundary](rt.md) describes the
 entries the compiler calls.
 
 ## Single-worker parking
 
-`spawn` puts a record on the ready queue. A task runs until it returns,
+Cooperative `spawn` puts a record on the ready queue. A task runs until it returns,
 parks, [yields or reaches a test scheduling point](#scheduling-and-replay).
 When the root parks, it dispatches ready tasks from the process
 stack until the root's condition changes. Children switch back to this
@@ -34,7 +35,7 @@ workers](rt.md#indexed-worker-batches). Other `par for` loops and
   its active count to reach zero before reclaiming unjoined results, since
   a sibling may hold the handle.
 * If no task can run and no real deadline, socket readiness or
-  outstanding file read can wake one, T13 reports the waiting tasks
+  outstanding file or CPU job can wake one, T13 reports the waiting tasks
   and their reasons.
   Standard streams still use synchronous
   I/O, which can block the entire worker.
@@ -42,10 +43,11 @@ workers](rt.md#indexed-worker-batches). Other `par for` loops and
 ## Task stacks
 
 The root package's [`task_stack` setting](../05-tooling.md#33-packages-and-builds)
-controls the reservation for every spawned task, including those in
+controls the reservation for every cooperative child, including those in
 dependencies. A cached stack stays with the scheduler that allocated it.
 The default is 1 MiB of usable space plus one 16 KiB guard page on M4.
-The root itself runs on the process stack.
+The root itself runs on the process stack. CPU helpers run on native
+thread stacks with a separate [eligibility budget](../impl/pipeline.md#worker-eligibility-for-spawn).
 
 LLVM probes large frames at each page. A [frame larger than the
 reservation](../../conformance/concurrency/stack_exhausted.ingot)
@@ -189,7 +191,7 @@ checks registration ownership and stale notifications after reuse.
 ## Positional file reads
 
 [`ReadAtFile.read_at`](fs.md#positional-reads) parks only the caller.
-The scheduler starts a separate [file pool](../../std/sys/disk.ingot)
+The scheduler starts a separate [file pool](../../std/sys/jobs.ingot)
 on first use. Set `INGOT_IO_WORKERS` to a decimal integer from 1 through
 16. The default is 4. An invalid setting or failure to create the pool
 returns `.failed`. Computation workers have a separate configuration.
@@ -219,6 +221,42 @@ The [Rocq model](../../proofs/core/scheduler.md#positional-file-reads)
 checks the permit bound, ticket and loan lifetimes and the single
 wake for each completed call. Progress depends on eventual completion
 of the OS read and scheduling of the caller.
+
+## Spawn workers
+
+The dispatcher can post [eligible direct calls](../impl/pipeline.md#worker-eligibility-for-spawn)
+to a separate CPU pool. The default count of 1 keeps cooperative
+execution. Set `INGOT_TASK_WORKERS` to 2 through 16 for that many helper
+threads **in addition to** the dispatcher. Missing or invalid settings
+select 1. A successful [`std.task.set_workers`](task.md#3-functions-in-the-module)
+overrides the environment. Seeded test scheduling and programs reserving
+less than 256 KiB per child stay cooperative. Otherwise the first eligible
+spawn freezes the setting.
+
+The dispatcher links one record into the scope and increments the
+active count once. There are 16 CPU credits, separate from the
+[read credits](#positional-file-reads). If the service cannot start,
+or all credits are in use, the dispatcher queues this task locally.
+It makes that choice before posting. No posted task runs a second time
+on the dispatcher. No task switches stacks or migrates to another CPU
+helper while running.
+
+A post copies the thunk, its argument pointer and an opaque completion
+key into the [bounded service](../../std/sys/jobs.ingot). A helper
+takes one job under the mutex, runs it outside the lock and publishes
+the answer under the lock. The helper never accesses the task record.
+The argument and result areas stay live until collection, even if
+the parent cancels. A computation already submitted can therefore
+delay scope exit. The two services use the same wake hint. Both have
+durable queues, so one hint can cover several completions.
+
+Only the dispatcher observes completed jobs, returns credits, updates
+the active count and wakes waiters. A statement-form task releases
+its record at retirement. A handle keeps its result until join or
+scope cleanup. The [Rocq model](../../proofs/core/scheduler.md#spawn-workers)
+checks these ownership transitions. The [native tests](../../crates/driver/tests/test_cmd/task_workers.rs)
+hold two helpers at a barrier, fill all 16 slots, run a seventeenth
+task locally and cancel the scope before releasing either helper.
 
 ## Kernel worker count
 
@@ -262,8 +300,9 @@ steps R2, R3 and R4).
    parent at `join` (§23); the two groups on macOS (performance and efficiency cores,
    by quality-of-service class); per-worker caches for task records, stacks and the
    heap. [`exec.par`](../impl/kernels.md#parallel-dispatch), eligible
-   `par for` loops and eligible reductions share a synchronous pool. General task workers
-   and stealing remain open.
+   `par for` loops and eligible reductions share a synchronous pool.
+   [Eligible spawns](#spawn-workers) use a separate asynchronous pool.
+   Parallel execution of parking tasks and stealing remain open.
 
 ## Rules that hold in every stage
 

@@ -1064,6 +1064,18 @@ and reuses the same buffers for the next three blocks. Generic returns
 now select their native calling convention after type substitution.
 This fixed a crash when returning an optional aggregate in fast builds.
 
+## `ipack` phase 3. Parallel compute tasks
+
+[Direct numeric spawns](docs/impl/pipeline.md#worker-eligibility-for-spawn)
+can use [CPU workers](docs/std/sched.md#spawn-workers). Both block
+transforms qualify. The positional reader and channel coordinator
+remain cooperative, as do the worker bodies in `b64` and `jsonlcheck`.
+The [Rocq model](proofs/core/scheduler.md#spawn-workers) checks exclusive
+routing, capacity and retirement. [Native tests](crates/driver/tests/test_cmd/task_workers.rs)
+cover overlap, queue saturation, cancellation, stack limits, seeded
+replay, startup rollback and concurrent traps. The next scheduler step
+is parallelism for tasks that can park.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

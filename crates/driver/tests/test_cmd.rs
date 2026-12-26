@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "test_cmd/ipack.rs"]
 mod ipack;
+#[path = "test_cmd/task_workers.rs"]
+mod task_workers;
 
 fn scratch(label: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -1986,10 +1988,8 @@ pub fn main(env: &Env) {
     );
 }
 
-// Replace syscall sites in an isolated std copy. EINTR, short transfers
-// and zero progress are otherwise timing- and OS-dependent.
-fn scripted_io(sites: &[(&str, &str)], script: &str) -> (PathBuf, PathBuf) {
-    let dir = scratch(sites[0].1);
+fn isolated_std(label: &str) -> (PathBuf, PathBuf) {
+    let dir = scratch(label);
     let std = dir.join("std");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
     for sub in ["", "sys"] {
@@ -2001,6 +2001,15 @@ fn scripted_io(sites: &[(&str, &str)], script: &str) -> (PathBuf, PathBuf) {
             }
         }
     }
+    let app = dir.join("app");
+    write(&app, "ingot.toml", "name = \"prog\"\n");
+    (std, app)
+}
+
+// Replace syscall sites in an isolated std copy. EINTR, short transfers
+// and zero progress are otherwise timing- and OS-dependent.
+fn scripted_io(sites: &[(&str, &str)], script: &str) -> (PathBuf, PathBuf) {
+    let (std, app) = isolated_std(sites[0].1);
     let os = std.join("sys/macos.ingot");
     let mut calls = fs::read_to_string(&os).unwrap();
     for (prefix, op) in sites {
@@ -2009,8 +2018,6 @@ fn scripted_io(sites: &[(&str, &str)], script: &str) -> (PathBuf, PathBuf) {
         calls = calls.replace(&site, &format!("{prefix}scripted_{op}("));
     }
     fs::write(os, format!("import std.sync.Atomic;\n{calls}{script}")).unwrap();
-    let app = dir.join("app");
-    write(&app, "ingot.toml", "name = \"prog\"\n");
     (std, app)
 }
 

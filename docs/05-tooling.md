@@ -152,7 +152,9 @@ libs = ["vulkan-1"]
   number the compiler reads (a `version` key may exist for people). See section 33.2.
 * `targets` lists the targets the package supports. A manifest without it, and a
   file with no manifest, support all targets recognized by the compiler.
-* `[runtime] task_stack` sets the usable stack of each spawned task.
+* `[runtime] task_stack` sets the usable stack of each cooperative child.
+  Optional [spawn workers](std/sched.md#spawn-workers) have native stacks
+  and require a configured reservation of at least 256 KiB.
   The executable or test package supplies the setting for the whole program.
   The default is `"1MiB"`. Use decimal digits followed immediately by
   `B`, `KiB`, `MiB` or `GiB`. The current M4 runtime requires a positive

@@ -378,7 +378,10 @@ This section is normative only where it says "must".
   needs for exception dispatch. Stacks never move, so borrows into a stack stay valid.
   The default reservation is 1 MiB and the root package can change it with
   [`[runtime] task_stack`](05-tooling.md#33-packages-and-builds). The current
-  [M4 scheduler](std/sched.md#task-stacks) uses this budget for every child.
+  [M4 scheduler](std/sched.md#task-stacks) uses this budget for every
+  cooperative child. With [spawn workers](std/sched.md#spawn-workers)
+  enabled, eligible numeric computations may run to completion on a
+  helper's native stack. Only the dispatcher schedules parking tasks.
   A future whole-program analysis could infer a smaller bound when the
   call graph has no recursion or indirect calls.
 * **Blocking.** Parking a task switches stacks in user space and saves only callee-saved

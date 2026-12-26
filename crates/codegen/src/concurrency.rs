@@ -580,9 +580,23 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let (scope_v, _) = self.value(scope)?;
         let scope_ty = self.scope_pointee(scope)?;
         let state = self.scope_state_at(&scope_v, scope_ty)?;
+        let launch = if self
+            .cg
+            .pool
+            .spawns
+            .get(&self.body.symbol)
+            .is_some_and(|sites| sites.contains(&self.block_index))
+        {
+            self.emit("; spawn: pool-eligible");
+            self.cg.runtime_helper("task_spawn_pool")?;
+            "task_spawn_pool"
+        } else {
+            self.emit("; spawn: cooperative");
+            "task_spawn"
+        };
         let task_ref = self
             .rt_call(
-                "task_spawn",
+                launch,
                 &[
                     ("ptr", state),
                     ("ptr", global_ref(&thunk)),

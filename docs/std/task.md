@@ -97,7 +97,17 @@ when the task finishes (03-concurrency §23), so a long-lived scope does not gro
 
 ## 3. Functions in the module
 
+On the M4 runtime, call `set_workers` before the first eligible
+`spawn`. A count of 1 selects cooperative execution. Counts from 2
+through 16 request that many [CPU helpers](sched.md#spawn-workers)
+for eligible computations. Other calls still run cooperatively.
+An accepted setting does not guarantee a helper will be available.
+Wait, join and cancellation have the same semantics on either route.
+
 ```ingot
+/// Returns false for an invalid count or a frozen setting.
+pub fn set_workers(count: i64) -> bool
+
 /// Whether the current task's scope is canceled. For CPU-bound code that cannot block.
 pub fn canceled() -> bool
 

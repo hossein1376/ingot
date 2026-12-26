@@ -668,9 +668,9 @@ pub(pkg) fn os_exit(status: i32) -> never {
     }
 }
 
-/// One anonymous private mapping, the memory `Env.args` points into.
+/// An anonymous read/write mapping. MAP_FAILED is the all-ones address.
 pub(pkg) fn os_map(len: i64) -> *mut u8 {
-    unsafe("the runtime reserves its one argument table from the operating system") {
+    unsafe("the runtime requests fresh private storage from the operating system") {
         return mmap(@wrap(u64, 0) as *mut u8, len, 3, 0x1002, -1, 0);
     }
 }
@@ -696,12 +696,12 @@ pub(pkg) fn os_reserve(len: i64) -> ?*mut u8 {
     return .some(p);
 }
 
-/// Unmaps a range that `os_reserve` returned.
+/// Unmaps a range that `os_reserve` or `os_map` returned.
 ///
-/// Precondition: `base` and `len` are the range `os_reserve` gave, still mapped, and
+/// Precondition: `base` and `len` are the original range, still mapped, and
 /// nothing refers into it any more.
 pub(pkg) unsafe fn os_unmap(base: *mut u8, len: i64) -> void {
-    unsafe("the caller guarantees the range is one os_reserve gave, still mapped, and unreferenced") {
+    unsafe("the caller guarantees the original range is still mapped and unreferenced") {
         _ = munmap(base, len);
     }
 }
@@ -861,6 +861,11 @@ pub(pkg) fn os_worker_count() -> i64 {
 
 pub(pkg) fn os_io_workers() -> i64 {
     return configured_workers("INGOT_IO_WORKERS\0", 16) orelse 4;
+}
+
+pub(pkg) fn os_task_workers() -> i64 {
+    let n = configured_workers("INGOT_TASK_WORKERS\0", 16) orelse 1;
+    return if n == 0 { 1 } else { n };
 }
 
 // Missing selects the default. Zero denotes invalid configuration.
@@ -1307,7 +1312,7 @@ pub(pkg) fn os_poll_change(
 
 // EVFILT_USER with udata zero is a coalescing hint, never a pointer or
 // socket token. EV_CLEAR retains the registration across notifications.
-pub(pkg) fn os_poll_files(queue: i32, trigger: bool) -> bool {
+pub(pkg) fn os_poll_jobs(queue: i32, trigger: bool) -> bool {
     var change: Event64 = @zero;
     change.filter = -10; // EVFILT_USER
     if trigger {

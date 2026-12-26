@@ -1136,6 +1136,37 @@ Print Assumptions Pread.terminal.
 Check Pread.retired.
 Print Assumptions Pread.retired.
 
+(* Exclusive spawn route, scope accounting and dispatcher retirement. *)
+Require SpawnPool.
+Check SpawnPool.admission.
+Print Assumptions SpawnPool.admission.
+Check SpawnPool.empty.
+Print Assumptions SpawnPool.empty.
+Check SpawnPool.sound.
+Print Assumptions SpawnPool.sound.
+Check SpawnPool.single_claim.
+Print Assumptions SpawnPool.single_claim.
+Check SpawnPool.milestones.
+Print Assumptions SpawnPool.milestones.
+Check SpawnPool.before_retire.
+Print Assumptions SpawnPool.before_retire.
+Check SpawnPool.pinned.
+Print Assumptions SpawnPool.pinned.
+Check SpawnPool.retirement.
+Print Assumptions SpawnPool.retirement.
+Check SpawnPool.observed.
+Print Assumptions SpawnPool.observed.
+Check SpawnPool.notify.
+Print Assumptions SpawnPool.notify.
+Check SpawnPool.join_result.
+Print Assumptions SpawnPool.join_result.
+Check SpawnPool.drained.
+Print Assumptions SpawnPool.drained.
+Check SpawnPool.terminal.
+Print Assumptions SpawnPool.terminal.
+Check SpawnPool.released.
+Print Assumptions SpawnPool.released.
+
 (* Serialized parallel kernel jobs. *)
 Require KernelPool.
 Check KernelPool.participants.

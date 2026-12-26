@@ -1,6 +1,7 @@
-// Bounded positional reads. Only the dispatcher touches task records.
-// A posted ticket is owned by exactly one of pending, a running worker,
-// completed or the dispatcher retiring the ticket, in that order.
+// Bounded positional reads and eligible compute tasks use independent
+// instances of this pool. Only the dispatcher touches task records.
+// Each job moves from pending to a worker, then to completed and
+// finally back to the dispatcher for retirement.
 import std.sys.macos;
 
 pub(pkg) const capacity: i64 = 16;
@@ -13,33 +14,48 @@ pub(pkg) struct Ticket {
     pub result: i64,
 }
 
+// The worker receives no borrow of scheduler state. The key is opaque
+// until the dispatcher collects this job through the completed ring.
+pub(pkg) copy struct Job {
+    pub start: fn(*mut u8),
+    pub args: *mut u8,
+    pub key: *u8,
+}
+
+pub(pkg) fn read(args: *mut u8) {
+    let t = args as *mut Ticket;
+    unsafe("the parked reader exclusively lends its ticket and buffer until dispatcher collection") {
+        t.*.result = macos.os_pread_raw(t.*.fd, t.*.offset, t.*.dst, t.*.len);
+    }
+}
+
 // Both rings live behind the same mutex. The submitter limits outstanding
 // work, including completions, so either ring can always accept a transfer.
 struct Ring {
-    items: [capacity]*mut Ticket,
+    items: [capacity]?Job,
     head: i64,
     count: i64,
 }
 
 impl Ring {
-    fn put(self: &mut Ring, ticket: *mut Ticket) {
-        self.items[(self.head + self.count) % capacity] = ticket;
+    fn put(self: &mut Ring, job: Job) {
+        self.items[(self.head + self.count) % capacity] = .some(job);
         self.count += 1;
     }
 
-    fn take(self: &mut Ring) -> *mut Ticket {
+    fn take(self: &mut Ring) -> Job {
         let index = self.head;
         self.head = (index + 1) % capacity;
         self.count -= 1;
-        let ticket = self.items[index];
-        self.items[index] = @wrap(u64, 0) as *mut Ticket;
-        return ticket;
+        let job = self.items[index] orelse @unreachable();
+        self.items[index] = .none;
+        return job;
     }
 }
 
 struct Pool {
     sync: macos.WorkerSync,
-    handles: [16]*mut u8,
+    handles: [capacity]*mut u8,
     workers: i64,
     // Protected by sync's mutex from here down.
     queue: ?i32,
@@ -62,21 +78,21 @@ pub(pkg) copy enum Action {
 }
 
 impl Service {
-    // A successful post lends the live ticket and destination until collection.
-    pub(pkg) unsafe fn post(self: Service, ticket: *mut Ticket, queue: ?i32) {
+    // A successful post lends the arguments and result storage until collection.
+    pub(pkg) unsafe fn post(self: Service, job: Job, queue: ?i32) {
         let p = self.pool;
-        unsafe("the dispatcher reserved capacity and will not reuse the ticket before collecting it") {
+        unsafe("the dispatcher reserved capacity and retains all job storage until collection") {
             macos.os_workers_lock(&p.*.sync);
             // Try again after failed registration, a dropped trigger or
             // detachment from a broken queue. Never keep a closed fd.
             if let .none = p.*.queue {
                 if let .some(q) = queue {
-                    if macos.os_poll_files(q, false) {
+                    if macos.os_poll_jobs(q, false) {
                         p.*.queue = .some(q);
                     }
                 }
             }
-            p.*.pending.put(ticket);
+            p.*.pending.put(job);
             macos.os_signal_worker(&p.*.sync);
             macos.os_workers_unlock(&p.*.sync);
         }
@@ -87,9 +103,9 @@ impl Service {
     }
 }
 
-export fn ingot_rt_pread_thread(data: *mut u8) -> *mut u8 {
+export fn ingot_rt_service_thread(data: *mut u8) -> *mut u8 {
     let p = data as *mut Pool;
-    unsafe("pool storage lives through join. Claim and publish under the lock; only this thread accesses the ticket and the borrowed buffer between them") {
+    unsafe("pool storage lives through join. Claim and publish under the lock; the submitting task lent the arguments and destination until collection") {
         let sync = &p.*.sync;
         macos.os_workers_lock(sync);
         loop {
@@ -100,23 +116,17 @@ export fn ingot_rt_pread_thread(data: *mut u8) -> *mut u8 {
                 macos.os_workers_unlock(sync);
                 return @wrap(u64, 0) as *mut u8;
             }
-            let t = p.*.pending.take();
+            let job = p.*.pending.take();
             macos.os_workers_unlock(sync);
-            let result = macos.os_pread_raw(
-                t.*.fd,
-                t.*.offset,
-                t.*.dst,
-                t.*.len,
-            );
+            (job.start)(job.args);
             macos.os_workers_lock(sync);
-            t.*.result = result;
             let signal = p.*.completed.count == 0;
-            p.*.completed.put(t);
-            // Never read t again after publication. A lost hint only
+            p.*.completed.put(job);
+            // Never access the arguments again after publication. A lost hint only
             // delays discovery until the dispatcher's next bounded poll.
             if signal {
                 if let .some(q) = p.*.queue {
-                    if !macos.os_poll_files(q, true) {
+                    if !macos.os_poll_jobs(q, true) {
                         p.*.queue = .none;
                     }
                 }
@@ -126,7 +136,7 @@ export fn ingot_rt_pread_thread(data: *mut u8) -> *mut u8 {
 }
 
 fn stop(p: *mut Pool) {
-    unsafe("initialization rolled back or every posted ticket retired before shutdown. Join the started prefix before freeing the pool") {
+    unsafe("initialization rolled back or every posted job retired before shutdown. Join the started prefix before freeing the pool") {
         macos.os_workers_lock(&p.*.sync);
         p.*.stopping = true;
         macos.os_workers_notify(&p.*.sync, false);
@@ -135,7 +145,7 @@ fn stop(p: *mut Pool) {
             macos.os_join_worker(p.*.handles[i]);
         }
         macos.os_workers_destroy(&p.*.sync);
-        macos.os_free(p as *mut u8);
+        macos.os_unmap(p as *mut u8, @sizeof(Pool));
     }
 }
 
@@ -152,20 +162,24 @@ fn drive(p: *mut Pool, action: Action) -> *u8 {
             // Exclude in-flight notifications before closing a broken queue.
             p.*.queue = .none;
         } else if p.*.completed.count != 0 {
-            return p.*.completed.take() as *u8;
+            return p.*.completed.take().key;
         }
         return none;
     }
 }
 
-pub(pkg) fn start() -> ?Service {
-    let count = macos.os_io_workers();
-    if count == 0 {
+pub(pkg) fn start(count: i64) -> ?Service {
+    if count < 1 || count > capacity {
         return .none;
     }
-    let data = macos.os_malloc(@sizeof(Pool)) orelse { return .none; };
+    // An eligible spawn may be the first submission. Keep even the
+    // service's fixed storage independent of the general heap.
+    let data = macos.os_map(@sizeof(Pool));
+    if data as u64 == @wrap(u64, -1) {
+        return .none;
+    }
     let p = data as *mut Pool;
-    unsafe("malloc provides stable, suitably aligned storage. Only the dispatcher uses the handles and worker count") {
+    unsafe("the private mapping is page aligned and stays live through the last helper join. Only the dispatcher uses the handles and worker count") {
         p.* = Pool.{
             sync: macos.os_worker_sync(),
             handles: @zero,
@@ -176,12 +190,12 @@ pub(pkg) fn start() -> ?Service {
             completed: @zero,
         };
         if !macos.os_workers_init(&p.*.sync) {
-            macos.os_free(data);
+            macos.os_unmap(data, @sizeof(Pool));
             return .none;
         }
         for i in 0..count {
             let handle = macos.os_start_worker(
-                ingot_rt_pread_thread,
+                ingot_rt_service_thread,
                 data,
             ) orelse {
                 stop(p);

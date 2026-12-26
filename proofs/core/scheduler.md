@@ -116,7 +116,7 @@ cancellation policy, delivery or progress.
 ## Positional file reads
 
 [Pread.v](Pread.v) follows nonempty reads through the
-[file pool](../../std/sys/disk.ingot) and
+[file pool](../../std/sys/jobs.ingot) and
 [dispatcher](../../std/sys/rt.ingot). Each invocation has a distinct
 logical identity even if task, ticket and buffer addresses recur.
 Workers never see this identity. A slot is one of 16 permits shared
@@ -149,3 +149,45 @@ The model checks safety. Progress also needs helpers and system calls
 to finish, dispatcher scans before sleep, bounded retry when hints are
 lost and eventual scheduling of ready tasks. It does not verify system
 calls, actual memory accesses, polling latency or pool shutdown.
+
+## Spawn workers
+
+[SpawnPool.v](SpawnPool.v) names each invocation in a finite execution
+once, even when later spawns recycle the same record. One block holds
+the record, arguments and result. The [scheduler](../../std/sys/rt.ingot)
+links it and charges its scope before choosing a route. `admission`
+allows posting only with worker eligibility, successful setup and
+available capacity. Otherwise the task goes to the cooperative queue.
+`single_claim` proves at most one route choice and one matching start.
+
+The CPU service has its own capacity of 16 across pending, running and
+completed jobs. It copies the thunk, argument pointer and completion
+key. The key identifies the block to the dispatcher. Helpers never
+access the task record. Collection and retirement form one transition
+because the dispatcher cannot admit another job between them.
+
+`sound` equates each scope's active count with its linked, unfinished
+tasks. It bounds pool occupancy across all scopes and excludes live
+aliases of a block. `pinned` keeps a posted task charged and exclusive
+until dispatcher retirement, including after cancellation. The helper
+can finish immediately. `before_retire` preserves its published result
+and permit independently of lost, duplicated or delayed hints.
+
+`retirement` requires a durable result and decrements the count once.
+A detached task releases its block at this point. A joinable task
+retains the result. `observed` and `notify` connect publication to the
+finished state and a single enqueue of each matching observer.
+`join_result` uses the [linear handle history](#waiting-for-task-completion)
+to transfer the value once. `drained` limits scope cleanup at count zero
+to finished joinable records. `terminal` and `released` identify the
+final disposition and exclude further actions on that invocation.
+
+The model assumes correct eligibility checks, valid disjoint blocks
+and loans, a single dispatcher, faithful queue operations and mutex
+publication. A helper executes only the nonparking thunk, uses its
+arguments and result storage exclusively and stops accessing them
+before publication. Hints carry no task identity. Joining requires the
+unique handle with no outstanding loans. Scope cleanup reclaims only
+forgotten handles. The proof omits code generation, pointer layout,
+counter overflow, OS behavior and progress. Eventual retirement also
+requires returning callbacks and continued dispatcher scans.

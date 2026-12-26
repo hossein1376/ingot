@@ -20,6 +20,7 @@ that never blocks or spawns does not link the scheduler:
 | core | entry, `trap`, stack probe | every executable |
 | sched | scope, task, park/wake, select, `par for` | a `scope`, `spawn`, `par for`, `select`, or a blocking std call is reachable |
 | compute workers | [synchronous batches](#41-parallel-kernel-workers) | a call to `kernel_chunks` or `par_for_pool` is reachable |
+| spawn workers | [asynchronous compute tasks](sched.md#spawn-workers) | an eligible `spawn` is reachable |
 | I/O workers | [positional reads](sched.md#positional-file-reads) | a task-aware `ReadAtFile.read_at` is reachable |
 | test | `test_start`, the manual clock | `ingot test` |
 | os | the `extern` declarations of the three systems | the group that uses it |
@@ -251,6 +252,12 @@ return value at `result`. The compiler knows the same offset, so `Task.join` cas
 `result` to `*mut R` and moves the value out. Argument and result records are not
 dropped by the runtime; the language's move rules require every result to be joined or
 forgotten, and statement-form spawns have `void` results.
+
+`task_spawn_pool` has the same signature, argument copy and result
+layout as `task_spawn`. It chooses the [execution route](sched.md#spawn-workers)
+before enqueueing. Both routes use the same scheduler completion and
+reclamation rules. Pool initialization maps fixed service storage once.
+Posting reuses the fixed queue and the task's existing record.
 
 A task record is recycled at `task_join`, or when the task finishes if it came from a
 statement-form `spawn`, so a scope that keeps spawning (an accept loop) does not grow

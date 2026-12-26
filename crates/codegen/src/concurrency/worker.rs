@@ -1,6 +1,6 @@
 //! Positive classification for the native pool. This runs after the usual
-//! Send/Sync and loan checks. Unknown or unsupported code stays on the
-//! submitting task, with the same chunk and per-item ABI.
+//! Send/Sync and loan checks. Unsupported loops and reductions stay on
+//! the submitting task. Unsupported spawns use the cooperative scheduler.
 use super::*;
 use ingot_cfg::BuiltinArg;
 use ingot_sema::ty::GenericArg;
@@ -12,6 +12,10 @@ use ingot_sema::typed::{FnRef, FnSource};
 // calls (even repeated calls, in case of inlining), 2 KiB per frame and
 // 128 B per scalar slot and CFG operation for temporaries and -O0 spills.
 const BUDGET: usize = (128 - 16) * 1024 / 128;
+// An independently spawned thunk needs no outer chunk/reduction machinery.
+// Allow half the native stack, with the same 16 KiB reserve. Runtime
+// admission also requires at least this much configured task stack.
+const SPAWN_BUDGET: usize = (256 - 16) * 1024 / 128;
 const FRAME: usize = 2048 / 128;
 // Bound aggregate scalarization separately, including nested arrays,
 // borrowed elements and implicit copies of tuples in the wrapper.
@@ -19,8 +23,9 @@ const MAX_PARTS: usize = 32;
 
 #[derive(Default)]
 pub(crate) struct PoolPlan {
-    /// Eligible par-for bodies and the checked helpers reached by either path.
+    /// Any bodies that may run concurrently need the shared trap guard.
     pub bodies: BTreeSet<CfgKey>,
+    pub spawns: BTreeMap<String, BTreeSet<usize>>,
     pub map_reduce: Option<DefId>,
     /// A single map_reduce instance can serve both safe and ineligible
     /// callback pairs. Key by caller instance symbol and call-site block.
@@ -39,6 +44,19 @@ pub(crate) fn classify(cg: &mut Codegen<'_>, bodies: &[Body]) -> PoolPlan {
             continue;
         }
         for (index, block) in caller.cfg.blocks.iter().enumerate() {
+            if let Terminator::Spawn {
+                target: CallTarget::Fn { fn_ref, .. },
+                ..
+            } = &block.term
+                && let Some(helpers) = spawn(cg, fn_ref)
+            {
+                result
+                    .spawns
+                    .entry(caller.symbol.clone())
+                    .or_default()
+                    .insert(index);
+                result.bodies.extend(helpers);
+            }
             if let Terminator::Call {
                 target: CallTarget::Fn { fn_ref, .. },
                 args,
@@ -86,6 +104,33 @@ pub(crate) fn classify(cg: &mut Codegen<'_>, bodies: &[Body]) -> PoolPlan {
         }
     }
     result
+}
+
+// Reuse the existing spawn thunk only for simple values, including
+// shared or exclusive scalar slices. The ordinary scope checker has
+// already checked Send, Sync and borrows for the entire task lifetime.
+fn spawn(cg: &mut Codegen<'_>, f: &FnRef) -> Option<BTreeSet<CfgKey>> {
+    let decls = &cg.program.decls;
+    let sig = decls.fn_sig(f.def)?;
+    let scalar = |ty| {
+        matches!(
+            decls.types.kind(ty),
+            TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool
+        )
+    };
+    if sig.error.is_some()
+        || (sig.ret != decls.types.void && !scalar(sig.ret))
+        || sig.params.len() > 16
+        || !sig.params.iter().all(|p| match decls.types.kind(p.ty) {
+            TyKind::Slice(_, ty) => scalar(*ty),
+            _ => scalar(p.ty),
+        })
+    {
+        return None;
+    }
+    let mut check = CheckBody::new(cg);
+    check.left = SPAWN_BUDGET;
+    check.callee(f).then_some(check.helpers)
 }
 
 // A bare named function is materialized then snapshotted for the call.
