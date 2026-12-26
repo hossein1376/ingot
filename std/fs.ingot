@@ -396,6 +396,7 @@ test "fs checks identity through buffered output before truncation" {
     var scratch: [8]u8 = @zero;
     let buffer = BufferedWriter.init(alias.writer(), &mut scratch[..]);
     buffer.writer().write_all("pending") catch _ => { @panic("buffer"); };
+    @assert(buffer.writer().is_regular_file() catch _ => false);
     @assert(buffer.writer().same_file(id) catch _ => false);
     buffer.discard();
     try alias.close();

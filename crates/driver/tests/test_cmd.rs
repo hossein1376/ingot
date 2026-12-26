@@ -1586,8 +1586,8 @@ fn ifollow_runs_its_follower_and_cli_tests_in_both_pipelines() {
 }
 
 #[test]
-fn jsonlcheck_runs_its_validation_tests_in_both_pipelines() {
-    check_package_tests(&[("packages/jsonlcheck", 7)]);
+fn jsonlcheck_runs_its_validation_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/jsonlcheck", 7), ("examples/jsonlcheck", 3)]);
 }
 
 #[test]
@@ -2804,6 +2804,38 @@ fn ifollow_reports_input_failures_and_cancels_the_other_worker() {
             assert_eq!(run.status.code(), Some(code), "{run:?}");
             assert_eq!(run.stdout, output.as_bytes(), "{run:?}");
             assert_eq!(run.stderr, diagnostic.as_bytes(), "{run:?}");
+        }
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn jsonlcheck_isolates_input_and_allocation_failures_across_batches() {
+    let (std, dir) = scripted_input_failures();
+    write(&dir, "good", "1\n{}");
+    write(&dir, "read", "@\n"); // Failure after a classified record.
+    write(&dir, "close", "c\n");
+    write(&dir, "spill", &"!".repeat(65537));
+    write(&dir, "tree", "!\n[0,1]\n");
+    for opt in BOTH {
+        let cmd = scripted_example("jsonlcheck", &std, &dir, opt);
+        for (file, status, reason) in [
+            ("read", 6, "failed to read"),
+            ("close", 6, "failed to close"),
+            ("spill", 3, "allocation failed"),
+            ("tree", 3, "allocation failed"),
+        ] {
+            // The failed file has no summary. The next batch must still run.
+            let run = Command::new(cmd.get_program())
+                .current_dir(&dir)
+                .args(["--jobs", "2", "good", file, "absent", "good"])
+                .output()
+                .unwrap();
+            assert_eq!(run.status.code(), Some(status), "{run:?}");
+            assert_eq!(run.stdout, b"good\t2\t0\ngood\t2\t0\n", "{run:?}");
+            let errors =
+                format!("jsonlcheck: {file}: {reason}\njsonlcheck: absent: file not found\n");
+            assert_eq!(run.stderr, errors.as_bytes(), "{run:?}");
         }
     }
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();

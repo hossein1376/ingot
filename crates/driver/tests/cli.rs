@@ -1162,14 +1162,14 @@ fn ijoin_matches_bytes_and_reports_both_streams_in_both_pipelines() {
 
 // These children should stop on their own, even if a worker is sleeping
 // or blocked sending. Drain any large output separately before calling.
-fn finish_follow(mut child: std::process::Child) -> Output {
+fn finish_workers(mut child: std::process::Child) -> Output {
     use std::time::{Duration, Instant};
 
     let start = Instant::now();
     while child.try_wait().unwrap().is_none() {
         if start.elapsed() > Duration::from_secs(10) {
             let _ = child.kill();
-            panic!("ifollow failed to exit: {:?}", child.wait_with_output());
+            panic!("workers failed to exit: {:?}", child.wait_with_output());
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -1239,7 +1239,7 @@ fn ifollow_streams_appends_and_releases_workers_in_both_pipelines() {
                 .open(dir.join("-b"))
                 .unwrap();
             second.write_all(b"late\n").unwrap();
-            expect_filter(finish_follow(child), 0, b"", "");
+            expect_filter(finish_workers(child), 0, b"", "");
             initial.sort();
             assert_eq!(
                 initial,
@@ -1272,13 +1272,13 @@ fn ifollow_streams_appends_and_releases_workers_in_both_pipelines() {
             &["bad\tpath"],
             &["bad\npath"],
         ] {
-            expect_filter(finish_follow(run(args).spawn().unwrap()), 4, b"", usage);
+            expect_filter(finish_workers(run(args).spawn().unwrap()), 4, b"", usage);
         }
         // An open failure in one task must prevent every other task from
         // publishing data. With no idle timeout, only cancellation can exit.
         for (name, reason) in [("absent", "file not found"), (".", "not a regular file")] {
             expect_filter(
-                finish_follow(run(&["busy", name]).spawn().unwrap()),
+                finish_workers(run(&["busy", name]).spawn().unwrap()),
                 6,
                 b"",
                 &format!("ifollow: {name}: {reason}\n"),
@@ -1293,7 +1293,7 @@ fn ifollow_streams_appends_and_releases_workers_in_both_pipelines() {
             .spawn()
             .unwrap();
         expect_filter(
-            finish_follow(out),
+            finish_workers(out),
             5,
             b"",
             "ifollow: empty: input and stdout are the same file\n",
@@ -1303,15 +1303,125 @@ fn ifollow_streams_appends_and_releases_workers_in_both_pipelines() {
         let idle = run(&["--poll-ms", "60000", "--idle-ms", "20", "empty"])
             .spawn()
             .unwrap();
-        expect_filter(finish_follow(idle), 0, b"", "");
+        expect_filter(finish_workers(idle), 0, b"", "");
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
         let pipe = run(&["empty", "busy"]).stdout(writer).spawn().unwrap();
         expect_filter(
-            finish_follow(pipe),
+            finish_workers(pipe),
             5,
             b"",
             "ifollow: failed to write stdout\n",
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn jsonlcheck_orders_file_reports_and_handles_output_failures_in_both_pipelines() {
+    use std::process::Stdio;
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/jsonlcheck");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("jsonlcheck");
+    let exe = dir.join("jsonlcheck");
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(&exe);
+        cmd.current_dir(&dir)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    };
+    fs::write(dir.join("first"), b"{\"ok\":true}\r\n".repeat(4097)).unwrap();
+    fs::write(dir.join("empty"), b"").unwrap();
+    fs::write(dir.join("-"), b"42").unwrap();
+    fs::write(dir.join("-b"), b"true\n\"\xff\"\n\n{}").unwrap();
+    fs::write(dir.join("a log"), b" 1e500\nnull\n[1,]\n").unwrap();
+    fs::hard_link(dir.join("-"), dir.join("alias")).unwrap();
+    std::os::unix::fs::symlink("first", dir.join("link")).unwrap();
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        let check = |args: &[&str]| finish_workers(run(args).spawn().unwrap());
+        expect_filter(check(&["-", "empty"]), 0, b"-\t1\t0\nempty\t0\t0\n", "");
+        for jobs in ["1", "2", "4", "9223372036854775807"] {
+            expect_filter(
+                check(&["--jobs", jobs, "first", "-b", "empty", "a log", "-b"]),
+                2,
+                b"first\t4097\t0\n-b\t4\t2\nempty\t0\t0\na log\t3\t2\n-b\t4\t2\n",
+                concat!(
+                    "jsonlcheck: -b: line 2, byte 1: syntax error\n",
+                    "jsonlcheck: a log: line 1, byte 1: number out of range\n",
+                    "jsonlcheck: -b: line 2, byte 1: syntax error\n",
+                ),
+            );
+        }
+        expect_filter(
+            check(&["--", "-b", "absent", ".", "link", "-", "a log"]),
+            6,
+            b"-b\t4\t2\n-\t1\t0\na log\t3\t2\n",
+            concat!(
+                "jsonlcheck: -b: line 2, byte 1: syntax error\n",
+                "jsonlcheck: absent: file not found\n",
+                "jsonlcheck: .: not a regular file\n",
+                "jsonlcheck: link: not a regular file\n",
+                "jsonlcheck: a log: line 1, byte 1: number out of range\n",
+            ),
+        );
+        for args in [
+            &[][..],
+            &["--jobs", "0", "-"],
+            &["--jobs", "9223372036854775808", "-"],
+            &["tab\tname"],
+        ] {
+            expect_filter(
+                check(args),
+                4,
+                b"",
+                "usage: jsonlcheck [--jobs N] [--] FILE...\n",
+            );
+        }
+
+        // Redirecting to a regular file introduces an identity check before
+        // the first batch. Preserve the order of all diagnostics either way.
+        let mixed = ["absent", "a log", ".", "link", "-", "-b", "absent"];
+        let piped = check(&mixed);
+        assert_eq!(piped.status.code(), Some(6), "{piped:?}");
+        let output = dir.join("summaries");
+        let regular = run(&mixed)
+            .stdout(fs::File::create(&output).unwrap())
+            .spawn()
+            .unwrap();
+        let regular = finish_workers(regular);
+        assert_eq!(regular.status.code(), Some(6), "{regular:?}");
+        assert_eq!(regular.stderr, piped.stderr);
+        assert_eq!(fs::read(output).unwrap(), piped.stdout);
+
+        // The first batch must not write into a later input through a hard link.
+        let alias = fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("alias"))
+            .unwrap();
+        let out = run(&["--jobs", "1", "first", "-"])
+            .stdout(alias)
+            .spawn()
+            .unwrap();
+        expect_filter(
+            finish_workers(out),
+            5,
+            b"",
+            "jsonlcheck: -: input and stdout are the same file\n",
+        );
+        assert_eq!(fs::read(dir.join("-")).unwrap(), b"42");
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let pipe = run(&["empty", "first"]).stdout(writer).spawn().unwrap();
+        expect_filter(
+            finish_workers(pipe),
+            5,
+            b"",
+            "jsonlcheck: failed to write stdout\n",
         );
     }
     fs::remove_dir_all(dir).unwrap();

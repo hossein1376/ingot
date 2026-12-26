@@ -1,0 +1,279 @@
+import jsonlcheck.FileErr;
+import jsonlcheck.Report;
+import jsonlcheck.check;
+import std.Env;
+import std.io.WriteErr;
+import std.list.List;
+import std.mem.Heap;
+import std.mem.eq;
+import std.text.parse_i64;
+
+copy struct Options {
+    paths: [][]u8,
+    jobs: i64,
+}
+
+fn options(args: [][]u8) -> ?Options from args {
+    var jobs: i64 = 4;
+    var i: i64 = 1;
+    while i < args.len {
+        let arg = args[i];
+        if eq(arg, "--") {
+            i += 1;
+            break;
+        }
+        if arg.len <= 1 || arg[0] != '-' {
+            break;
+        }
+        if !eq(arg, "--jobs") || i + 1 == args.len {
+            return .none;
+        }
+        let value = args[i + 1];
+        if value.len == 0 || value[0] == '+' {
+            return .none;
+        }
+        jobs = parse_i64(value) catch _ => { return .none; };
+        if jobs <= 0 {
+            return .none;
+        }
+        i += 2;
+    }
+    if i >= args.len {
+        return .none;
+    }
+    for path in args[i..] {
+        if path.len == 0 {
+            return .none;
+        }
+        for b in path {
+            if b == '\t' || b == '\n' {
+                return .none;
+            }
+        }
+    }
+    return .some(Options.{ paths: args[i..], jobs: jobs });
+}
+
+fn usage(env: &Env) -> u8 {
+    env.stderr.write_all(
+        "usage: jsonlcheck [--jobs N] [--] FILE...\n",
+    ) catch _ => {};
+    return 4;
+}
+
+fn write_failure(env: &Env) -> u8 {
+    env.stderr.write_all("jsonlcheck: failed to write stdout\n") catch _ => {};
+    return 5;
+}
+
+fn message(e: FileErr) -> []u8 from static {
+    match e {
+        .open(.not_found) => { return "file not found"; }
+        .open(.denied) => { return "permission denied"; }
+        .open(.invalid_path) => { return "invalid path"; }
+        .open(.too_long) => { return "path too long"; }
+        .open(.failed) => { return "failed to open"; }
+        .not_regular => { return "not a regular file"; }
+        .read => { return "failed to read"; }
+        .close => { return "failed to close"; }
+        .alloc => { return "allocation failed"; }
+        .overflow => { return "line count overflow"; }
+    }
+}
+
+enum ProbeErr {
+    input: FileErr,
+    alias,
+    output: from WriteErr,
+}
+
+// Only needed when stdout is a regular file. Check every path before
+// emitting the first batch, including hard links in a later batch.
+fn preflight(env: &Env, path: []u8) -> void ! ProbeErr {
+    let node = env.fs.open_node(path) catch e => { fail .input(.open(e)); };
+    match node {
+        .file(file) => {
+            {
+                errdefer {
+                    file.close() catch _ => {};
+                }
+                let id = file.reader().regular_file() catch _ => {
+                    fail .input(.read);
+                };
+                if try env.stdout.same_file(id) {
+                    fail .alias;
+                }
+            }
+            file.close() catch _ => { fail .input(.close); };
+        }
+        .dir(dir) => {
+            dir.close() catch _ => { fail .input(.close); };
+            fail .input(.not_regular);
+        }
+        .other => { fail .input(.not_regular); }
+    }
+}
+
+// An allocation error takes precedence over file errors. Either wins
+// over invalid JSON. A failed stdout write stops delivery immediately.
+fn file_error(env: &Env, path: []u8, e: FileErr, status: &mut u8) {
+    @format(env.stderr, "jsonlcheck: {}: {}\n", path, message(e)) catch _ => {};
+    match e {
+        .alloc => { status.* = 3; }
+        else => {
+            if status.* != 3 {
+                status.* = 6;
+            }
+        }
+    }
+}
+
+fn report(
+    env: &Env,
+    path: []u8,
+    r: Report,
+    status: &mut u8,
+) -> void ! WriteErr {
+    if let .some(e) = r.error {
+        file_error(env, path, e, status);
+        return;
+    }
+    try @format(env.stdout, "{}\t{}\t{}\n", path, r.total, r.invalid);
+    if let .some(first) = r.first {
+        let reason = match first.kind {
+            .syntax => "syntax error",
+            .range => "number out of range",
+        };
+        @format(
+            env.stderr,
+            "jsonlcheck: {}: line {}, byte {}: {}\n",
+            path,
+            first.line,
+            first.byte,
+            reason,
+        ) catch _ => {};
+        if status.* == 0 {
+            status.* = 2;
+        }
+    }
+}
+
+fn run(env: &Env, opts: Options, failed: [](i64, FileErr)) -> u8 {
+    var status: u8 = 0;
+    let paths = opts.paths;
+    var start: i64 = 0;
+    // Visit the healthy spans between failed preflight probes. Do not
+    // reopen a failed operand or move its diagnostic ahead of others.
+    for i in 0..=failed.len {
+        let end = if i < failed.len { failed[i].0 } else { paths.len };
+        let batch = paths[start..end];
+        let visit = fn [env, batch, &mut status](at: i64, r: Report) -> bool {
+            report(env, batch[at], r, status) catch _ => { return false; };
+            return true;
+        };
+        check(env.fs, env.heap, batch, opts.jobs, visit) catch e => {
+            match e {
+                .invalid_jobs => { return usage(env); }
+                .callback => { return write_failure(env); }
+                .alloc => { return allocation_failure(env); }
+                .canceled => {
+                    env.stderr.write_all(
+                        "jsonlcheck: canceled\n",
+                    ) catch _ => {};
+                    return if status == 3 { 3 } else { 6 };
+                }
+            }
+        };
+        if i < failed.len {
+            file_error(env, paths[end], failed[i].1, &mut status);
+            start = end + 1;
+        }
+    }
+    return status;
+}
+
+fn allocation_failure(env: &Env) -> u8 {
+    env.stderr.write_all("jsonlcheck: allocation failed\n") catch _ => {};
+    return 3;
+}
+
+pub fn main(env: &Env) -> u8 {
+    let opts = options(env.args) orelse { return usage(env); };
+    var failed = List[(i64, FileErr), Heap].init(env.heap);
+    defer { failed.deinit(); }
+    let regular = env.stdout.is_regular_file() catch _ => {
+        return write_failure(env);
+    };
+    if regular {
+        for i, path in opts.paths {
+            preflight(env, path) catch err => {
+                match err {
+                    .alias => {
+                        @format(
+                            env.stderr,
+                            "jsonlcheck: {}: input and stdout are the same file\n",
+                            path,
+                        ) catch _ => {};
+                        return 5;
+                    }
+                    .output(_) => { return write_failure(env); }
+                    .input(e) => {
+                        failed.push((i, e)) catch _ => {
+                            return allocation_failure(env);
+                        };
+                    }
+                }
+            };
+        }
+    }
+    return run(env, opts, failed.items());
+}
+
+test "the first operand or separator ends options and dash is a file" {
+    let plain = [4][]u8.{ "jsonlcheck", "-", "--jobs", "5" };
+    let defaults = options(&plain[..]) orelse @panic("plain paths");
+    @assert(defaults.jobs == 4 && defaults.paths.len == 3);
+    @assert(eq(defaults.paths[0], "-") && eq(defaults.paths[1], "--jobs"));
+    let args = [7][]u8.{
+        "jsonlcheck",
+        "--jobs",
+        "1",
+        "--jobs",
+        "0003",
+        "--",
+        "-x",
+    };
+    let opts = options(&args[..]) orelse @panic("separator");
+    @assert(opts.jobs == 3 && opts.paths.len == 1 && eq(opts.paths[0], "-x"));
+}
+
+test "jobs must be positive decimal i64 and file names must fit the output" {
+    let good = [4][]u8.{ "jsonlcheck", "--jobs", "9223372036854775807", "x" };
+    let opts = options(&good[..]) orelse @panic("max jobs");
+    @assert(opts.jobs == 9223372036854775807);
+    for i in 0..4 {
+        if let .some(_) = options(&good[..i]) {
+            @panic("missing operand");
+        }
+    }
+    let bad = [6][]u8.{ "", "0", "+1", "-2", "1x", "9223372036854775808" };
+    for value in bad {
+        let args = [4][]u8.{ "jsonlcheck", "--jobs", value, "x" };
+        if let .some(_) = options(&args[..]) {
+            @panic("invalid jobs");
+        }
+    }
+    for path in [5][]u8.{ "--", "--x", "", "x\ty", "x\n" } {
+        let args = [2][]u8.{ "jsonlcheck", path };
+        if let .some(_) = options(&args[..]) {
+            @panic("invalid arguments");
+        }
+    }
+}
+
+test "file diagnostics distinguish read, close, allocation and overflow" {
+    @assert(eq(message(.read), "failed to read"));
+    @assert(eq(message(.close), "failed to close"));
+    @assert(eq(message(.alloc), "allocation failed"));
+    @assert(eq(message(.overflow), "line count overflow"));
+}

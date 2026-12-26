@@ -26,8 +26,9 @@ The example below shows the language design. It still needs `std.simd` and
 [the hex dump CLI](examples/hexview/main.ingot),
 [the stream duplicator](examples/itee/main.ingot),
 [the line sorter](examples/isort/main.ingot),
-[the streaming join](examples/ijoin/main.ingot) and
-[the log follower](examples/ifollow/main.ingot).
+[the streaming join](examples/ijoin/main.ingot),
+[the log follower](examples/ifollow/main.ingot) and
+[the JSON Lines validator](examples/jsonlcheck/main.ingot).
 
 ```ingot
 import std.Env;
@@ -467,6 +468,23 @@ target/release/ingot test packages/ifollow
 target/release/ingot test --opt packages/ifollow
 target/release/ingot test examples/ifollow
 target/release/ingot test --opt examples/ifollow
+```
+
+The [`jsonlcheck` CLI](examples/jsonlcheck/main.ingot) validates one JSON
+value per line. It reports the path, record count and invalid count in
+argument order. See the [CLI contract](packages/jsonlcheck/README.md#command-line-use),
+[library](packages/jsonlcheck/README.md#using-the-library) and
+[benchmark](packages/jsonlcheck/README.md#benchmark).
+
+```sh
+target/release/ingot build examples/jsonlcheck -o target/jsonlcheck
+printf '{"id":1}\n{"id":2}\n' > target/events.jsonl
+printf 'true\nnull\n' > target/flags.jsonl
+target/jsonlcheck --jobs 2 target/events.jsonl target/flags.jsonl
+target/release/ingot test --seed 42 packages/jsonlcheck
+target/release/ingot test --opt --seed 42 packages/jsonlcheck
+target/release/ingot test examples/jsonlcheck
+target/release/ingot test --opt examples/jsonlcheck
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

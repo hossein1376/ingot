@@ -1,0 +1,4 @@
+name = "jsonlcheck_cli"
+
+[deps]
+jsonlcheck = { path = "../../packages/jsonlcheck" }

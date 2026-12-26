@@ -12,6 +12,62 @@ finite binary64 values for fractional or exponent forms. Each successful
 parse releases its tree before reading the next line. A syntax or range
 error counts once and validation continues with the next line.
 
+## Command-line use
+
+Build the [CLI](../../examples/jsonlcheck/main.ingot) from the repository root.
+
+```sh
+target/release/ingot build examples/jsonlcheck -o target/jsonlcheck
+printf '{"id":1}\n{"id":2}\n' > target/events.jsonl
+printf 'true\n\nnull' > target/flags.jsonl
+target/jsonlcheck --jobs 2 target/events.jsonl target/flags.jsonl
+```
+
+Each completed file prints a row to stdout with tab-separated path,
+total records and invalid records, in argument order.
+
+```text
+target/events.jsonl	2	0
+target/flags.jsonl	3	1
+```
+
+The blank line causes exit 2 and one diagnostic on stderr.
+
+```text
+jsonlcheck: target/flags.jsonl: line 2, byte 0: syntax error
+```
+
+```text
+jsonlcheck [--jobs N] [--] FILE...
+```
+
+* `--jobs` accepts a positive decimal `i64` and defaults to 4. The last
+  occurrence wins. The first operand or `--` ends option parsing.
+* `-` names a file. Empty paths and paths containing tab or LF are
+  invalid. The CLI checks repeated paths separately. It rejects
+  directories, special files and final symlinks.
+* A file error replaces that file's summary and first issue with one
+  diagnostic. Validation continues for the other files. A failed
+  stdout write stops delivery and can leave a prefix of the output.
+* When stdout is a regular file, the CLI checks every input for an
+  alias before printing any rows. This includes hard links in later
+  batches. It closes the probes, stores failed probes for ordered
+  reporting and reopens the remaining paths for validation. Keep paths
+  stable during the run. Shell redirection can truncate a file before
+  the program starts.
+
+| Exit | Meaning |
+| ---: | --- |
+| 0 | All inputs valid |
+| 2 | At least one invalid record |
+| 3 | Allocation failure |
+| 4 | Invalid arguments |
+| 5 | Output failure or an input aliases stdout |
+| 6 | File error, record count overflow or cancellation |
+
+Output failure takes precedence over allocation failure, then file
+errors, then invalid records.
+
 ## Using the library
 
 In a caller under `examples/`, add the package to `ingot.toml`.
@@ -83,3 +139,56 @@ repeat a run in either compiler mode.
 target/release/ingot test --seed 42 packages/jsonlcheck
 target/release/ingot test --opt --seed 42 packages/jsonlcheck
 ```
+
+## Benchmark
+
+```sh
+cargo build --locked --release --bin ingot
+scripts/bench_jsonlcheck.py --rounds 6
+```
+
+The [driver](../../scripts/bench_jsonlcheck.py) builds the optimized
+CLI, warms each configuration once and rotates the job counts between
+rounds. Wall time covers process startup through exit, including file
+identity checks, reads from cached files and writes to regular files.
+The driver checks exit status, summaries and diagnostics after timing.
+It also reports child CPU time and peak resident memory from `wait4`.
+
+These are local arm64 macOS medians over six rounds. Wall times are in
+milliseconds. The last two columns compare median peak RSS in MiB.
+
+| Input | Records | 1 job | 4 jobs | 16 jobs | MiB/s at 4 | RSS at 1 | RSS at 16 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| One record per file | 256 | 10.19 | 9.99 | 9.82 | 1.27 | 1.62 | 1.62 |
+| Events | 65,536 | 25.34 | 25.24 | 25.36 | 128.75 | 1.59 | 2.30 |
+| Objects at depth 64 | 2,048 | 15.93 | 16.09 | 16.07 | 47.70 | 1.64 | 2.83 |
+| Three invalid lines in four | 32,768 | 13.93 | 14.17 | 14.20 | 105.89 | 1.64 | 2.81 |
+| Uneven files | 1,924 | 22.41 | 22.47 | 22.51 | 537.46 | 1.73 | 2.41 |
+
+Each case after the first uses 16 files. Invalid records cover blank
+lines, overflowing exponents and collection depth 65. The uneven set
+mixes files containing 32 KiB strings with smaller event files.
+
+At four jobs the event case processed 2.60 million records per second.
+Going from one job to sixteen changed elapsed time by less than 4% on
+every input. The single worker interleaves tasks on one thread. More
+jobs can keep more stacks and buffers live. Peak RSS for deep objects
+rose by 1.19 MiB at sixteen jobs.
+
+Separate four-job builds fill each child stack with a known byte before
+each new task starts, including on reuse. At task exit, the dispatcher
+measures the distance from the stack top to the lowest changed byte.
+The maximum observed distance is a lower bound on actual stack use.
+Unwritten space and bytes matching the fill pattern can escape detection.
+The timed builds omit the probe because it touches every reserved page.
+
+| Input | Fast build, bytes | Optimized build, bytes |
+| --- | ---: | ---: |
+| One record, events or uneven files | 318,176 | 28,704 |
+| Objects at depth 64 | 707,792 | 60,448 |
+| Mixed invalid lines | 582,416 | 57,840 |
+
+Both modes completed these workloads with the default 1 MiB task stack.
+The depth-64 result leaves little room to reduce that budget in fast
+builds. See [task stacks](../../docs/std/sched.md#task-stacks) for the
+manifest setting and guard behavior.

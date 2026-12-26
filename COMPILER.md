@@ -593,6 +593,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R3 log follower | — | Scoped file tasks, bounded backpressure and idle shutdown | [`ifollow`](packages/ifollow/README.md) and [large channel payloads](conformance/concurrency/channel_large.ingot) |
 | R3 task stacks | — | Package stack budgets, guard-page T11 and allocation failure T12 | [Stacks](docs/std/sched.md#task-stacks) and [large frame](conformance/concurrency/stack_exhausted.ingot) |
 | R3 replay | — | Cooperative yield and seeded runnable task selection | [Handoff](conformance/concurrency/task_yield.ingot) and [queue ownership](proofs/core/scheduler.md) |
+| R3 JSON Lines | — | Bounded batches, scoped cancellation and ordered reports | [`jsonlcheck`](packages/jsonlcheck/README.md) and [stack measurements](packages/jsonlcheck/README.md#benchmark) |
 | R4 | — | Workers and `exec.par` | new concurrency run tests |
 | R5 standard output | — | Synchronous writers for stdout and stderr, scalar and structural formatting, integer radices and hex bytes | [JSON CLI](crates/driver/tests/cli.rs) and [formatting tests](crates/driver/tests/test_cmd.rs) |
 | R5 field widths | — | Shared format-string parser, integer and byte-slice alignment, sign-aware integer zero padding | [Parser](crates/sema/src/format.rs) and [native field examples](conformance/format/format_width.ingot) |

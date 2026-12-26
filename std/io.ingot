@@ -191,6 +191,18 @@ impl Writer {
         return os_truncate_regular(self.fd);
     }
 
+    /// Check the underlying stream without flushing any buffered bytes.
+    pub fn is_regular_file(self: &Writer) -> bool ! WriteErr {
+        if let .some(buf) = &self.buffer {
+            return try buf.out.is_regular_file();
+        }
+        let id = os_regular_file(self.fd) catch _ => { fail .failed; };
+        if let .some(_) = id {
+            return true;
+        }
+        return false;
+    }
+
     /// True when both streams refer to the same regular file. Look
     /// through buffered writers without flushing the pending bytes.
     pub fn same_file(self: &Writer, source: ?FileId) -> bool ! WriteErr {

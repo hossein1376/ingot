@@ -794,6 +794,16 @@ reports through a bounded channel. The caller delivers reports in input
 order, including partial counts on file errors. [Tests](packages/jsonlcheck/tests.ingot)
 exercise depth limits, scheduling, cancellation and early callback exit.
 
+## `jsonlcheck` phase 4. Standalone validator
+
+The [CLI](examples/jsonlcheck/main.ingot) reports counts in argument
+order and identifies the first invalid line and byte in each file.
+It checks regular stdout for aliases across all batches before writing.
+[Driver tests](crates/driver/tests/test_cmd.rs) inject read, close,
+line-buffer and tree allocation failures. The [benchmark](packages/jsonlcheck/README.md#benchmark)
+compares 1, 4 and 16 jobs on a single worker and measures child stack
+use separately in both native modes.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

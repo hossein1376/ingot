@@ -141,6 +141,10 @@ non-regular streams and reports inspection failures through `WriteErr`.
 On macOS it compares the device and inode of the open descriptors, so
 hard links and paths resolved through symlinks work too.
 
+`writer.is_regular_file()` returns `bool ! WriteErr` and looks through
+buffered writers without flushing. The [JSON Lines validator](../../examples/jsonlcheck/main.ingot)
+uses it to skip checking every input for aliases when stdout is a pipe.
+
 If the check succeeds and the files differ, `file.truncate_regular()`
 can clear a regular destination before the first write. This takes
 `&mut WriteFile`, preserves the current offset and leaves pipes and
