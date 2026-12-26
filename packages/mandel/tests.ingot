@@ -1,0 +1,94 @@
+import mandel.Image;
+import mandel.Mode;
+import mandel.View;
+
+test "small full frame has known row-major counts and grayscale" {
+    let image = try Image.init(4, 4, 40, .full);
+    let expected = [16]i32.{ 2, 3, 5, 2, 4, 7, 40, 4, 4, 7, 40, 4, 2, 3, 5, 2 };
+    @assert(image.len() == expected.len);
+    @assert(image.gray(1) == 255 && image.gray(7) == 216);
+    @assert(image.gray(39) == 7 && image.gray(40) == 0);
+    var out: [16]i32 = @zero;
+    for mode in [3]Mode.{ .scalar, .seq, .simd } {
+        try image.render(mode, &mut out[..]);
+        for i in 0..image.len() {
+            @assert(out[i] == expected[i]);
+            out[i] = -1;
+        }
+    }
+}
+
+test "uniform workloads and both iteration endpoints" {
+    let inside = try Image.init(1, 9, 513, .interior);
+    let outside = try Image.init(9, 1, 2147483647, .exterior);
+    let once = try Image.init(3, 3, 1, .boundary);
+    var out: [9]i32 = @zero;
+    for mode in [3]Mode.{ .scalar, .seq, .simd } {
+        try inside.render(mode, &mut out[..]);
+        for n in out {
+            @assert(n == 513 && inside.gray(n) == 0);
+        }
+        try outside.render(mode, &mut out[..]);
+        for n in out {
+            @assert(n == 1 && outside.gray(n) == 255);
+        }
+        try once.render(mode, &mut out[..]);
+        for n in out {
+            @assert(n == 1 && once.gray(n) == 0);
+        }
+    }
+    @assert(outside.gray(2147483646) == 1);
+}
+
+test "odd rows, all SIMD tails and divergent lanes agree with the scalar loop" {
+    var reference: [67 * 41]i32 = @zero;
+    var out: [67 * 41 + 1]i32 = @zero;
+    for view in [2]View.{ .full, .boundary } {
+        for width in 64..68 {
+            let image = try Image.init(width, 41, 257, view);
+            try image.render(.scalar, &mut reference[..]);
+            for mode in [2]Mode.{ .seq, .simd } {
+                out[image.len()] = -1;
+                try image.render(mode, &mut out[..]);
+                @assert(out[image.len()] == -1);
+                for i in 0..image.len() {
+                    @assert(reference[i] == out[i]);
+                    out[i] = 0;
+                }
+            }
+        }
+    }
+}
+
+test "check products and limits before narrowing or touching output" {
+    let max: i64 = 9223372036854775807;
+    let bad = [5](i64, i64).{
+        (0, 1),
+        (-2, 1),
+        (2, 0),
+        (65536, 65536),
+        (max, max),
+    };
+    for pair in bad {
+        match Image.init(pair.0, pair.1, 10, .full) {
+            .err(.dimensions) => {}
+            else => { @panic("invalid dimensions"); }
+        }
+    }
+    for n in [3]i64.{ -1, 0, 2147483648 } {
+        match Image.init(1, 1, n, .full) {
+            .err(.iterations) => {}
+            else => { @panic("invalid iteration limit"); }
+        }
+    }
+    let huge = try Image.init(2147483647, 1, 1, .full);
+    @assert(huge.len() == 2147483647);
+    var short = [2]i32.{ 17, 23 };
+    for mode in [3]Mode.{ .scalar, .seq, .simd } {
+        match huge.render(mode, &mut short[..]) {
+            .err(.output) => {}
+            else => { @panic("short output"); }
+        }
+        @assert(short[0] == 17 && short[1] == 23);
+    }
+}

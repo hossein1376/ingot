@@ -804,6 +804,19 @@ line-buffer and tree allocation failures. The [benchmark](packages/jsonlcheck/RE
 compares 1, 4 and 16 jobs on a single worker and measures child stack
 use separately in both native modes.
 
+## `mandel` phase 1. Escape counts and rendering baseline
+
+The [renderer](packages/mandel/README.md) computes raw iteration counts
+using an ordinary loop and a kernel on `exec.seq` and `exec.simd`. The
+caller owns the pixel buffer. [Tests](packages/mandel/tests.ingot)
+compare counts across modes before applying the grayscale conversion.
+
+An optimized 1024 × 1024 full view at 256 iterations took 91.53 ms
+scalar, 90.44 ms sequential and 114.50 ms SIMD on arm64 macOS. These
+are local medians of five warm renders into the same buffer, excluding
+allocation, shading and output. The masked loop can spend time on
+lanes whose pixels have already escaped.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

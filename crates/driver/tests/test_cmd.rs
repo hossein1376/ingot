@@ -1546,6 +1546,11 @@ fn check_package_tests(sources: &[(&str, i64)]) {
 }
 
 #[test]
+fn mandel_runs_its_render_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/mandel", 4)]);
+}
+
+#[test]
 fn pgmblur_runs_its_stream_and_cli_tests_in_both_pipelines() {
     check_package_tests(&[("packages/pgmblur", 7), ("examples/pgmblur", 2)]);
 }

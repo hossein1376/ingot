@@ -1,0 +1,162 @@
+import std.exec;
+
+/// A square region of the complex plane. Full frames the set. Interior
+/// and exterior give uniform work; boundary magnifies a detailed edge.
+pub copy enum View {
+    full,
+    interior,
+    exterior,
+    boundary,
+}
+
+pub copy enum Mode {
+    scalar,
+    seq,
+    simd,
+}
+
+pub copy enum RenderErr {
+    dimensions,
+    iterations,
+    output,
+}
+
+/// A validated row-major image. The top left pixel samples half a
+/// pixel step from the lower coordinate on each axis. Rows increase y.
+pub copy struct Image {
+    width: i32,
+    pixels: i64,
+    limit: i32,
+    left: f32,
+    top: f32,
+    dx: f32,
+    dy: f32,
+}
+
+impl Image {
+    /// Both the pixel count and iteration limit must fit a positive i32.
+    pub fn init(
+        width: i64,
+        height: i64,
+        iterations: i64,
+        view: View,
+    ) -> Image ! RenderErr {
+        if width <= 0 || height <= 0 || width > 2147483647 / height {
+            fail .dimensions;
+        }
+        if iterations <= 0 || iterations > 2147483647 {
+            fail .iterations;
+        }
+        let (left, top, span): (f32, f32, f32) = match view {
+            .full => (-2.0, -1.5, 3.0),
+            .interior => (-0.125, -0.125, 0.25),
+            .exterior => (2.0, 2.0, 1.0),
+            .boundary => (-0.8, 0.05, 0.1),
+        };
+        return Image.{
+            width: @narrow(i32, width),
+            pixels: width * height,
+            limit: @narrow(i32, iterations),
+            left: left,
+            top: top,
+            dx: span / @nearest(f32, width),
+            dy: span / @nearest(f32, height),
+        };
+    }
+
+    pub fn len(self: &Image) -> i64 {
+        return self.pixels;
+    }
+
+    /// Fill the first len() elements with raw iteration counts in
+    /// 1..=limit. Leave any extra space alone. No allocations.
+    pub fn render(
+        self: &Image,
+        mode: Mode,
+        output: []mut i32,
+    ) -> void ! RenderErr {
+        if output.len < self.pixels {
+            fail .output;
+        }
+        match mode {
+            .scalar => {
+                for i in 0..self.pixels {
+                    let pos = @narrow(i32, i);
+                    let x = self.left
+                        + (@nearest(f32, pos % self.width) + 0.5) * self.dx;
+                    let y = self.top
+                        + (@nearest(f32, pos / self.width) + 0.5) * self.dy;
+                    output[i] = scalar(x, y, self.limit);
+                }
+            }
+            .seq => { dispatch_escape(exec.seq, self, output); }
+            .simd => { dispatch_escape(exec.simd, self, output); }
+        }
+    }
+
+    /// White for immediate escape, darkening towards the limit. Black
+    /// at the limit (or for a count outside the renderer's range).
+    pub fn gray(self: &Image, count: i32) -> u8 {
+        if count <= 0 || count >= self.limit {
+            return 0;
+        }
+        let shade = 255 - ((count as i64 - 1) * 255) / (self.limit as i64 - 1);
+        return @narrow(u8, shade);
+    }
+}
+
+// Independent ordinary loop. Start at zero; reaching radius exactly
+// two is not an escape. Use separate f32 operations in both paths.
+fn scalar(x: f32, y: f32, limit: i32) -> i32 {
+    var a: f32 = 0.0;
+    var b: f32 = 0.0;
+    var n: i32 = 0;
+    while n < limit {
+        let aa = a * a;
+        let bb = b * b;
+        if aa + bb > 4.0 {
+            break;
+        }
+        let next = aa - bb + x;
+        b = 2.0 * a * b + y;
+        a = next;
+        n += 1;
+    }
+    return n;
+}
+
+fn dispatch_escape[E: Executor](e: E, image: &Image, output: []mut i32) {
+    dispatch escape(
+        image.width,
+        image.limit,
+        image.left,
+        image.top,
+        image.dx,
+        image.dy,
+        output,
+    ) over 0..image.pixels on e;
+}
+
+kernel fn escape(
+    i: Idx,
+    width: i32,
+    limit: i32,
+    left: f32,
+    top: f32,
+    dx: f32,
+    dy: f32,
+    output: []mut i32,
+) {
+    let x = left + (@nearest(f32, @rem_or(i.pos(), width, 0)) + 0.5) * dx;
+    let y = top + (@nearest(f32, @div_or(i.pos(), width, 0)) + 0.5) * dy;
+    var a: f32 = 0.0;
+    var b: f32 = 0.0;
+    var n: i32 = 0;
+    while n < limit && a * a + b * b <= 4.0 {
+        let next = a * a - b * b + x;
+        b = 2.0 * a * b + y;
+        a = next;
+        n = n +% 1;
+    }
+    output[i] = n;
+}
