@@ -1051,6 +1051,116 @@ fn isort_orders_bytes_across_files_and_stdin_in_both_pipelines() {
 }
 
 #[test]
+fn ijoin_matches_bytes_and_reports_both_streams_in_both_pipelines() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ijoin");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("ijoin");
+    let exe = dir.join("ijoin");
+    let lookup = b"a\t1\n\t\0\xff\na\t2";
+    let input = b"a\tL\nb\tX\n\t\r\na\tR\t!";
+    let inner = b"a\tL\t1\na\tL\t2\n\t\r\t\0\xff\na\tR\t!\t1\na\tR\t!\t2\n";
+    let left = b"a\tL\t1\na\tL\t2\nb\tX\t\n\t\r\t\0\xff\na\tR\t!\t1\na\tR\t!\t2\n";
+    fs::write(dir.join("look up"), lookup).unwrap();
+    fs::write(dir.join("-lookup"), lookup).unwrap();
+    fs::write(dir.join("-in"), input).unwrap();
+    fs::write(dir.join("bad"), b"a\tok\nno tab").unwrap();
+    fs::write(
+        dir.join("long"),
+        [b"a\t".as_slice(), &vec![b'x'; 65537]].concat(),
+    )
+    .unwrap();
+    fs::write(dir.join("miss"), b"z\ttest\n").unwrap();
+    fs::hard_link(dir.join("miss"), dir.join("alias")).unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(&exe);
+        cmd.current_dir(&dir)
+            .args(args)
+            .stdin(fs::File::open(dir.join("-in")).unwrap());
+        cmd
+    };
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        for args in [&["look up"][..], &["look up", "-"], &["look up", "-in"]] {
+            expect_filter(run(args).output().unwrap(), 0, inner, "");
+        }
+        expect_filter(
+            run(&["--left", "--", "-lookup", "-in"]).output().unwrap(),
+            0,
+            left,
+            "",
+        );
+        let out = run(&["-", "-in"])
+            .stdin(fs::File::open(dir.join("look up")).unwrap())
+            .output()
+            .unwrap();
+        expect_filter(out, 0, inner, "");
+        for args in [&[][..], &["-"], &["-", "-"], &["--bad"], &["a", "b", "c"]] {
+            expect_filter(
+                run(args).output().unwrap(),
+                4,
+                b"",
+                "usage: ijoin [--left] [--] LOOKUP [INPUT|-]\n",
+            );
+        }
+        // A failed lookup must take precedence over opening the input.
+        expect_filter(
+            run(&["bad", "absent"]).output().unwrap(),
+            2,
+            b"",
+            "ijoin: lookup bad: missing tab at line 2\n",
+        );
+        let out = run(&["look up"])
+            .stdin(fs::File::open(dir.join("bad")).unwrap())
+            .output()
+            .unwrap();
+        expect_filter(
+            out,
+            2,
+            b"a\tok\t1\na\tok\t2\n",
+            "ijoin: input (standard input): missing tab at line 2\n",
+        );
+        expect_filter(
+            run(&["absent"]).output().unwrap(),
+            6,
+            b"",
+            "ijoin: lookup absent: file not found\n",
+        );
+        expect_filter(
+            run(&["look up", "absent"]).output().unwrap(),
+            6,
+            b"",
+            "ijoin: input absent: file not found\n",
+        );
+        // Use an unmatched row so even a missing guard cannot grow the file.
+        let alias = fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("alias"))
+            .unwrap();
+        let out = run(&["look up", "miss"]).stdout(alias).output().unwrap();
+        expect_filter(out, 5, b"", "ijoin: input and stdout are the same file\n");
+        expect_filter(run(&["look up", "miss"]).output().unwrap(), 0, b"", "");
+        // Fail on final flush, during a record and after a malformed row.
+        for (path, code, first) in [
+            ("-in", 5, ""),
+            ("long", 5, ""),
+            ("bad", 2, "ijoin: input bad: missing tab at line 2\n"),
+        ] {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let out = run(&["look up", path]).stdout(writer).output().unwrap();
+            expect_filter(
+                out,
+                code,
+                b"",
+                &format!("{first}ijoin: failed to write stdout\n"),
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn igrep_cli_matches_literal_bytes_in_files_and_stdin_in_both_pipelines() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/igrep");
     let check = ingot(&["check", "--all-targets"], &source);

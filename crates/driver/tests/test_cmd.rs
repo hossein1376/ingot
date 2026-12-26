@@ -1315,8 +1315,8 @@ fn isort_runs_its_line_and_cli_tests_in_both_pipelines() {
 }
 
 #[test]
-fn ijoin_runs_its_index_and_stream_tests_in_both_pipelines() {
-    check_package_tests(&[("packages/ijoin", 9)]);
+fn ijoin_runs_its_index_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/ijoin", 9), ("examples/ijoin", 3)]);
 }
 
 #[test]
@@ -2386,6 +2386,123 @@ unsafe fn scripted_close(fd: i32) -> i32 {
                 .unwrap();
             assert_eq!(run.status.code(), Some(code), "{run:?}");
             assert!(run.stdout.is_empty(), "{run:?}");
+            assert_eq!(run.stderr, diagnostic.as_bytes(), "{run:?}");
+        }
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn ijoin_checks_read_allocation_and_close_failures_on_both_sides() {
+    let (std, dir) = scripted_io(
+        &[
+            ("let n = ", "read"),
+            ("p = ", "malloc"),
+            ("return ", "close"),
+        ],
+        r#"
+static fail_read: Atomic[i64] = Atomic[i64].init(0);
+static fail_alloc: Atomic[i64] = Atomic[i64].init(0);
+static fail_close: Atomic[i64] = Atomic[i64].init(0);
+
+fn scripted_read(fd: i32, buf: *mut u8, len: i64) -> i64 {
+    unsafe("the caller provides a writable buffer and errno belongs to this thread") {
+        if fail_read.swap(0, .relaxed) != 0 {
+            let errno = __error() as *mut i32;
+            errno.* = 5;
+            return -1;
+        }
+        let n = read(fd, buf, len);
+        // Only the first byte of the selected fixture arms a failure.
+        if n > 0 {
+            if buf.* == '@' {
+                fail_read.store(1, .relaxed);
+            }
+            if buf.* == '!' {
+                fail_alloc.store(1, .relaxed);
+            }
+            if buf.* == 'c' {
+                fail_close.store(1, .relaxed);
+            }
+        }
+        return n;
+    }
+}
+
+unsafe fn scripted_malloc(size: i64) -> *mut u8 {
+    if fail_alloc.swap(0, .relaxed) != 0 {
+        return @wrap(u64, 0) as *mut u8;
+    }
+    unsafe("os_malloc supplies a nonnegative size") {
+        return malloc(size);
+    }
+}
+
+unsafe fn scripted_close(fd: i32) -> i32 {
+    unsafe("close the file once before reporting failure") {
+        let status = close(fd);
+        if fail_close.swap(0, .relaxed) != 0 {
+            return -1;
+        }
+        return status;
+    }
+}
+"#,
+    );
+    write(&dir, "good", "a\t1\nc\t2\n@\t3\n!\t4\n");
+    write(&dir, "read", "@\tx\n");
+    write(&dir, "close", "c\tx\n");
+    write(&dir, "bad", "c\tx\n\n");
+    // Both a key copy and an unterminated final line need an allocation.
+    write(&dir, "oom", "!\tx\n!\ty");
+    for opt in BOTH {
+        let cmd = scripted_example("ijoin", &std, &dir, opt);
+        for (lookup, input, code, output, diagnostic) in [
+            (
+                "read",
+                "good",
+                6,
+                "",
+                "ijoin: lookup read: failed to read\n",
+            ),
+            (
+                "close",
+                "good",
+                6,
+                "",
+                "ijoin: lookup close: failed to close\n",
+            ),
+            ("oom", "good", 3, "", "ijoin: allocation failed\n"),
+            (
+                "good",
+                "read",
+                6,
+                "@\tx\t3\n",
+                "ijoin: input read: failed to read\n",
+            ),
+            (
+                "good",
+                "close",
+                6,
+                "c\tx\t2\n",
+                "ijoin: input close: failed to close\n",
+            ),
+            ("good", "oom", 3, "!\tx\t4\n", "ijoin: allocation failed\n"),
+            (
+                "good",
+                "bad",
+                2,
+                "c\tx\t2\n",
+                "ijoin: input bad: missing tab at line 2\nijoin: input bad: failed to close\n",
+            ),
+        ] {
+            let run = Command::new(cmd.get_program())
+                .current_dir(&dir)
+                .args([lookup, input])
+                .output()
+                .unwrap();
+            assert_eq!(run.status.code(), Some(code), "{run:?}");
+            assert_eq!(run.stdout, output.as_bytes(), "{run:?}");
             assert_eq!(run.stderr, diagnostic.as_bytes(), "{run:?}");
         }
     }

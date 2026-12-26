@@ -1,0 +1,239 @@
+import ijoin.Index;
+import ijoin.JoinErr;
+import ijoin.Side;
+import std.Env;
+import std.fs.OpenErr;
+import std.io.BufferedWriter;
+import std.io.Reader;
+import std.mem.Heap;
+import std.mem.eq;
+
+copy struct Options {
+    lookup: []u8,
+    input: []u8,
+    left: bool,
+}
+
+fn options(args: [][]u8) -> ?Options from args {
+    var i: i64 = 1;
+    var left = false;
+    while i < args.len {
+        let opt = args[i];
+        if eq(opt, "--") {
+            i += 1;
+            break;
+        }
+        if opt.len <= 1 || opt[0] != '-' {
+            break;
+        }
+        if !eq(opt, "--left") {
+            return .none;
+        }
+        left = true;
+        i += 1;
+    }
+    if i >= args.len || args.len - i > 2 {
+        return .none;
+    }
+    let lookup = args[i];
+    let input = if args.len - i == 2 { args[i + 1] } else { "-" };
+    if eq(lookup, "-") && eq(input, "-") {
+        return .none;
+    }
+    return .some(Options.{ lookup: lookup, input: input, left: left });
+}
+
+fn source(opts: Options, side: Side) -> ([]u8, []u8) from opts {
+    let (role, path) = match side {
+        .lookup => ("lookup", opts.lookup),
+        .input => ("input", opts.input),
+    };
+    return (role, if eq(path, "-") { "(standard input)" } else { path });
+}
+
+fn open_error(e: OpenErr) -> []u8 from static {
+    match e {
+        .not_found => { return "file not found"; }
+        .denied => { return "permission denied"; }
+        .invalid_path => { return "invalid path"; }
+        .too_long => { return "path too long"; }
+        .failed => { return "failed to open"; }
+    }
+}
+
+fn file_error(env: &Env, opts: Options, side: Side, message: []u8) -> u8 {
+    let (role, name) = source(opts, side);
+    @format(
+        env.stderr,
+        "ijoin: {} {}: {}\n",
+        role,
+        name,
+        message,
+    ) catch _ => {};
+    return 6;
+}
+
+fn report(env: &Env, opts: Options, e: JoinErr) -> u8 {
+    match e {
+        .malformed((side, line)) => {
+            let (role, name) = source(opts, side);
+            @format(
+                env.stderr,
+                "ijoin: {} {}: missing tab at line {}\n",
+                role,
+                name,
+                line,
+            ) catch _ => {};
+            return 2;
+        }
+        .overflow(side) => {
+            let (role, name) = source(opts, side);
+            @format(
+                env.stderr,
+                "ijoin: {} {}: line number overflow\n",
+                role,
+                name,
+            ) catch _ => {};
+            return 2;
+        }
+        .read(side) => { return file_error(env, opts, side, "failed to read"); }
+        .alloc(_) => {
+            env.stderr.write_all("ijoin: allocation failed\n") catch _ => {};
+            return 3;
+        }
+        .write(_) => {
+            env.stderr.write_all(
+                "ijoin: failed to write stdout\n",
+            ) catch _ => {};
+            return 5;
+        }
+        .same_file => {
+            env.stderr.write_all(
+                "ijoin: input and stdout are the same file\n",
+            ) catch _ => {};
+            return 5;
+        }
+    }
+}
+
+// Finish and close the entire lookup before opening the streaming input.
+fn load(env: &Env, opts: Options) -> Index[Heap] ! u8 {
+    if eq(opts.lookup, "-") {
+        return Index[Heap].build(env.stdin, env.heap) catch e => {
+            fail report(env, opts, e);
+        };
+    }
+    let file = env.fs.open(opts.lookup) catch e => {
+        fail file_error(env, opts, .lookup, open_error(e));
+    };
+    let index = Index[Heap].build(file.reader(), env.heap) catch e => {
+        let status = report(env, opts, e);
+        file.close() catch _ => {
+            _ = file_error(env, opts, .lookup, "failed to close");
+        };
+        fail status;
+    };
+    errdefer { index.deinit(); }
+    file.close() catch _ => {
+        fail file_error(env, opts, .lookup, "failed to close");
+    };
+    return index;
+}
+
+fn stream(env: &Env, opts: Options, index: &Index[Heap], input: &Reader) -> u8 {
+    var scratch: [65536]u8 = @zero;
+    let out = BufferedWriter.init(env.stdout, &mut scratch[..]);
+    var status: u8 = 0;
+    index.join(input, out.writer(), opts.left) catch e => {
+        status = report(env, opts, e);
+        match e {
+            .write(_) | .same_file => {
+                out.discard();
+                return status;
+            }
+            else => {}
+        }
+    };
+    // An input error leaves completed rows to flush. Report any second
+    // failure too, retaining the status of the first.
+    out.finish() catch e => {
+        let code = report(env, opts, .write(e));
+        if status == 0 {
+            return code;
+        }
+    };
+    return status;
+}
+
+pub fn main(env: &Env) -> u8 {
+    let opts = options(env.args) orelse {
+        env.stderr.write_all(
+            "usage: ijoin [--left] [--] LOOKUP [INPUT|-]\n",
+        ) catch _ => {};
+        return 4;
+    };
+    let index = load(env, opts) catch status => { return status; };
+    defer { index.deinit(); }
+    if eq(opts.input, "-") {
+        return stream(env, opts, &index, env.stdin);
+    }
+    let file = env.fs.open(opts.input) catch e => {
+        return file_error(env, opts, .input, open_error(e));
+    };
+    let status = stream(env, opts, &index, file.reader());
+    file.close() catch _ => {
+        let code = file_error(env, opts, .input, "failed to close");
+        if status == 0 {
+            return code;
+        }
+    };
+    return status;
+}
+
+test "lookup and input may each use stdin" {
+    let args = [3][]u8.{ "ijoin", "table", "-" };
+    let implicit = options(&args[..2]) orelse @panic("implicit stdin");
+    @assert(
+        !implicit.left && eq(implicit.lookup, "table") && eq(
+            implicit.input,
+            "-",
+        ),
+    );
+    let explicit = options(&args[..]) orelse @panic("explicit stdin");
+    @assert(eq(explicit.input, "-"));
+    let reversed = [3][]u8.{ "ijoin", "-", "file" };
+    let opts = options(&reversed[..]) orelse @panic("lookup from stdin");
+    let (role, name) = source(opts, .lookup);
+    @assert(
+        eq(role, "lookup") && eq(name, "(standard input)") && eq(
+            opts.input,
+            "file",
+        ),
+    );
+}
+
+test "left may repeat and options stop at the separator or first operand" {
+    let args = [5][]u8.{ "ijoin", "--left", "--left", "--", "-table" };
+    let opts = options(&args[..]) orelse @panic("separator");
+    @assert(opts.left && eq(opts.lookup, "-table"));
+    let literal = [3][]u8.{ "ijoin", "table", "--left" };
+    let plain = options(&literal[..]) orelse @panic("literal path");
+    @assert(!plain.left && eq(plain.input, "--left"));
+}
+
+test "reject double stdin, missing lookup, extra paths and unknown flags" {
+    let args = [3][]u8.{ "ijoin", "-", "-" };
+    for n in 1..4 {
+        if let .some(_) = options(&args[..n]) {
+            @panic("invalid stdin usage");
+        }
+    }
+    let extra = [4][]u8.{ "ijoin", "a", "b", "c" };
+    if let .some(_) = options(&extra[..]) {
+        @panic("extra path");
+    }
+    let bad = [3][]u8.{ "ijoin", "-x", "table" };
+    if let .some(_) = options(&bad[..]) {
+        @panic("unknown option");
+    }
+}

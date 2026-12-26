@@ -24,8 +24,9 @@ The example below shows the language design. It still needs `std.simd` and
 [the Base64 codec](examples/b64/main.ingot),
 [fixed-string search](examples/igrep/main.ingot),
 [the hex dump CLI](examples/hexview/main.ingot),
-[the stream duplicator](examples/itee/main.ingot) and
-[the line sorter](examples/isort/main.ingot).
+[the stream duplicator](examples/itee/main.ingot),
+[the line sorter](examples/isort/main.ingot) and
+[the streaming join](examples/ijoin/main.ingot).
 
 ```ingot
 import std.Env;
@@ -427,6 +428,26 @@ target/release/ingot test packages/isort
 target/release/ingot test --opt packages/isort
 target/release/ingot test examples/isort
 target/release/ingot test --opt examples/isort
+```
+
+The [`ijoin` CLI](examples/ijoin/main.ingot) indexes the first file
+and matches the second file or stdin by the bytes before the first tab.
+It preserves the input order and emits every lookup match. Use `--left`
+to keep unmatched input rows. See the [CLI contract](packages/ijoin/README.md#command-line-use),
+[library](packages/ijoin/README.md#using-the-library) and
+[benchmark](packages/ijoin/README.md#benchmark).
+
+```sh
+target/release/ingot build examples/ijoin -o target/ijoin
+printf '42\tAlice\n17\tBob\n' > target/users.tsv
+printf '17\tKeyboard\n42\tMonitor\n42\tMouse\n' | target/ijoin target/users.tsv
+# 17	Keyboard	Bob
+# 42	Monitor	Alice
+# 42	Mouse	Alice
+target/release/ingot test packages/ijoin
+target/release/ingot test --opt packages/ijoin
+target/release/ingot test examples/ijoin
+target/release/ingot test --opt examples/ijoin
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

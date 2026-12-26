@@ -720,6 +720,17 @@ their ordered lists of values. A single index can serve multiple
 streaming inner or left joins after the lookup file closes. Duplicate
 keys produce every matching pair in input order, then lookup order.
 
+## `ijoin` phase 4. Standalone byte-record join
+
+The [CLI](examples/ijoin/main.ingot) accepts files or stdin and writes
+through a 64 KiB buffer. It completes and closes the lookup before
+starting the streamed input. [Native tests](crates/driver/tests/cli.rs)
+cover both input positions, hard links and broken pipes. [Injected
+failures](crates/driver/tests/test_cmd.rs) check the output prefix and
+exit status after read, allocation and close errors. The
+[benchmark](packages/ijoin/README.md#benchmark) varies key length,
+match rate, duplicate counts, index size and probe clustering.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

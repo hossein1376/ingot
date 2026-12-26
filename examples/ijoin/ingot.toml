@@ -1,0 +1,4 @@
+name = "ijoin_cli"
+
+[deps]
+ijoin = { path = "../../packages/ijoin" }
