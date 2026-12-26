@@ -1,0 +1,40 @@
+//! expect: run
+//! section: 5.1, 5.7, 13
+
+import std.Env;
+
+fn pick[T: Discard](c: bool, a: T, b: T) -> T from a, b {
+    return @select(c, a, b);
+}
+
+fn tick(n: &mut i64) -> i64 {
+    n.* += 1;
+    return n.*;
+}
+
+fn order() -> bool {
+    var n: i64 = 0;
+    let a = @select(true, tick(&mut n), tick(&mut n));
+    let b = @select(false, tick(&mut n), tick(&mut n));
+    return a == 1 && b == 4 && n == 4;
+}
+
+pub fn main(env: &Env) {
+    @static_assert(order(), "both choices run, left to right");
+    @assert(order());
+    var n: i64 = 0;
+    let before = @select(true, n, tick(&mut n));
+    @assert(before == 0 && n == 1);
+    let first: []u8 = "l";
+    let second: []u8 = "right";
+    let chosen = pick(false, first, second);
+    @assert(chosen.len == 5 && chosen[0] == 'r');
+    var other: i64 = 10;
+    let view = @select(true, &mut n, &mut other);
+    view.* = 5;
+    @assert(n == 5 && other == 10);
+    let low = @iota(i32x4);
+    let high = @splat(i32x4, 4);
+    @assert(@all(@select(false, low, high) == high));
+    @assert(@all(@select(true, low < high, low == high)));
+}

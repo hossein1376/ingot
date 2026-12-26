@@ -16,3 +16,26 @@ fn bits(v: u8x16) -> u32x8 {
 fn wrap_shape(v: u8x16) -> u16x8 {
     return @wrap(u16x8, v); //~ E1503
 }
+
+fn shuffle_inputs(a: f32x4, b: f32x8) {
+    _ = @shuffle(a, b, [4]i32.{ 0, 1, 2, 3 }); //~ E1503
+}
+
+fn shuffle_lane_types(a: f32x4, b: i32x4) {
+    _ = @shuffle(a, b, [4]i32.{ 0, 1, 2, 3 }); //~ E0401
+}
+
+fn bad_mask(m: boolx4, v: i32x4) {
+    _ = m as i32x4; //~ E0402
+    _ = v as boolx4; //~ E0402
+    _ = @sat(i32x4, m); //~ E0401
+    _ = @nearest(f32x4, m); //~ E0401
+    _ = @bits(boolx16, v); //~ E0408
+}
+
+fn convert_scalar(v: i32x4) {
+    _ = @nearest(f32, v); //~ E0401
+    _ = @wrap(i32x4, 1); //~ E0401
+    _ = @sat(i32, v); //~ E0401
+    _ = @narrow(i32x4, v); //~ E0401
+}

@@ -861,6 +861,19 @@ impl<'a> Cx<'a> {
         dest_ty: Option<TypeId>,
     ) -> OriginSet {
         match name {
+            // Both operands are evaluated before selection (§5.7). The
+            // result can carry loans from either choice, never the condition.
+            "select" => {
+                let mut origins = OriginSet::new();
+                if dest_ty.is_some_and(|t| self.carries(t)) {
+                    for arg in args.iter().skip(1) {
+                        if let BuiltinArg::Value(op) = arg {
+                            origins.extend(self.eval_operand(flow, op));
+                        }
+                    }
+                }
+                origins
+            }
             "replace" => self.eval_replace(flow, args),
             "swap" => {
                 self.eval_swap(flow, args);

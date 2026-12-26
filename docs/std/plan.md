@@ -295,9 +295,10 @@ over `Chunks[T]` distribute subtrees among workers and keep the same grouping.
 Remaining work includes `chunks_mut`, `zip`, `enumerate`, `sum`, `try_each`,
 `sort` and `Arenas`. `try_each` and `first_of` share the cancellation rule in task.md D2.
 
-**`std.simd`.** `simd.F32`, `simd.U8` and the other native-width aliases, plus chunked
-iteration helpers. Needs `@target.simd_bits`, `@lanes`, `@load`/`@store` and the vector
-builtins. It has no runtime dependency. No language gap beyond the builtin reference.
+**`std.simd`.** The [native-width aliases](../../std/simd.ingot) cover all
+ten numeric lane types. The selected profile's `@target.simd_bits` sets
+the width at compile time. For example, `@lanes(simd.F32)` is 4 on M4
+and 16 on both Zen 4 profiles. Chunked iteration helpers remain open.
 
 **`std.sort`.** [Sequential unstable sorting](#sorting) is available.
 Stable sorting with scratch space and parallel sorting over `Split` remain open.

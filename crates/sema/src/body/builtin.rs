@@ -217,12 +217,8 @@ impl Checker<'_, '_, '_> {
                         }
                     }
                     _ => {
-                        if matches!(&tk, TyKind::Vector(..) | TyKind::Param(_))
-                            || matches!(&xk, TyKind::Vector(..) | TyKind::Param(_))
-                        {
-                            self.ni(
-                                "`@nearest` between a vector and a non-vector or a type parameter",
-                            );
+                        if matches!(&tk, TyKind::Param(_)) || matches!(&xk, TyKind::Param(_)) {
+                            self.ni("`@nearest` involving a type parameter");
                             (poison, Some(t))
                         } else if !matches!(tk, TyKind::Float(_)) {
                             self.builtin_type_error(e, name, "a float type", t);
@@ -616,13 +612,8 @@ impl Checker<'_, '_, '_> {
                 }
             }
             _ => {
-                if matches!(tk, TyKind::Vector(..) | TyKind::Mask(_) | TyKind::Param(_))
-                    || matches!(xk, TyKind::Vector(..) | TyKind::Mask(_) | TyKind::Param(_))
-                {
-                    self.ni(format!(
-                        "`@{name}` between a vector and a non-vector, a mask or a type \
-                                 parameter"
-                    ));
+                if matches!(tk, TyKind::Param(_)) || matches!(xk, TyKind::Param(_)) {
+                    self.ni(format!("`@{name}` involving a type parameter"));
                     (poison, Some(t))
                 } else if !matches!(tk, TyKind::Int(_)) {
                     self.builtin_type_error(e, name, "an integer type", t);
@@ -1528,7 +1519,23 @@ impl Checker<'_, '_, '_> {
                     return (poison, None);
                 }
                 match (self.kind(c), self.kind(a)) {
-                    (TyKind::Bool, _) => {}
+                    (TyKind::Bool, _) => {
+                        // Both choices are evaluated. Only one is returned (§5.7).
+                        match self.cx.d.props(a).discard() {
+                            Tri::No => {
+                                let ty = self.name(a);
+                                self.err(
+                                    "E0414",
+                                    format!("`@select` discards one choice of type `{ty}`, which must implement `Discard`"),
+                                    span,
+                                );
+                                return (poison, None);
+                            }
+                            Tri::Unknown => self
+                                .ni("whether the unselected value of `@select` may be discarded"),
+                            Tri::Yes => {}
+                        }
+                    }
                     (TyKind::Mask(n), TyKind::Vector(_, m)) if m == n => {}
                     (TyKind::Mask(n), ak) => {
                         let lanes = match ak {
@@ -1633,7 +1640,17 @@ impl Checker<'_, '_, '_> {
                 if let Some(b) = b
                     && b != a
                 {
-                    self.mismatch(args[1], b, a);
+                    if let TyKind::Vector(_, n) = self.kind(b)
+                        && n != lanes
+                    {
+                        self.err(
+                            "E1503",
+                            format!("`@shuffle` between vectors of {lanes} and {n} lanes"),
+                            self.span_of(e),
+                        );
+                    } else {
+                        self.mismatch(args[1], b, a);
+                    }
                     return (poison, None);
                 }
                 let idx = args[args.len() - 1];
@@ -1676,40 +1693,10 @@ impl Checker<'_, '_, '_> {
                 } else {
                     i128::from(lanes)
                 };
-                let mut bad = false;
-                for x in elems {
-                    if !crate::consteval::runtime_reads(self.hir, self.cx.sema, x).is_empty() {
-                        bad = true;
-                        break;
-                    }
-                    match self.cx.eval_expr(
-                        self.pkg,
-                        self.file,
-                        x,
-                        Some(crate::consteval::ValTy::Int(IntTy::I32)),
-                    ) {
-                        Ok(crate::ty::ConstValue::Int { value, .. })
-                            if value >= 0 && value < limit => {}
-                        Ok(_) | Err(crate::consteval::Fail::OutOfRange(_)) => {
-                            bad = true;
-                            break;
-                        }
-                        Err(crate::consteval::Fail::Reported) => {
-                            self.errors += 1;
-                            return (poison, None);
-                        }
-                        Err(crate::consteval::Fail::Generic) => {
-                            // An index over a constant generic parameter is checked per
-                            // instance in phase 11a.
-                        }
-                        Err(crate::consteval::Fail::NotImplemented(_))
-                        | Err(crate::consteval::Fail::Interpret(_)) => {
-                            bad = true;
-                            break;
-                        }
-                    }
-                }
-                if bad {
+                if !elems
+                    .into_iter()
+                    .all(|x| self.valid_lane(x, IntTy::I32, limit))
+                {
                     self.err(
                         "E1504",
                         format!("every index of `@shuffle` is a constant in `0..{limit}`"),
@@ -1718,7 +1705,7 @@ impl Checker<'_, '_, '_> {
                     return (poison, None);
                 }
                 let m = u32::try_from(m).unwrap_or(0);
-                let bits = lane.bits() * m;
+                let bits = lane.bits().saturating_mul(m);
                 if ![128, 256, 512].contains(&bits) {
                     self.err(
                         "E1501",
@@ -1983,11 +1970,16 @@ impl Checker<'_, '_, '_> {
         ))
     }
 
-    /// `@target.field` and `@target.has(.feature)`.
-    pub(crate) fn target_field(&mut self, name: &str) -> TypeId {
-        match name {
-            "simd_bits" | "cache_line" | "page_size" => self.i64_(),
-            "hybrid_cores" | "smt" | "gpu_unified" => self.bool_(),
+    /// Resolve the selected profile's scalar fields before CFG lowering.
+    pub(crate) fn target_field(&mut self, name: &str) -> (TypeId, ExprRes) {
+        let t = self.cx.target;
+        let ty = match name {
+            "simd_bits" => return (self.i64_(), ExprRes::TargetInt(t.simd_bits)),
+            "cache_line" => return (self.i64_(), ExprRes::TargetInt(t.cache_line)),
+            "page_size" => return (self.i64_(), ExprRes::TargetInt(t.page_size)),
+            "hybrid_cores" => return (self.bool_(), ExprRes::TargetBool(t.hybrid_cores)),
+            "smt" => return (self.bool_(), ExprRes::TargetBool(t.smt)),
+            "gpu_unified" => return (self.bool_(), ExprRes::TargetBool(t.gpu_unified)),
             "os" | "arch" | "cpu" => {
                 let ty = match name {
                     "os" => "TargetOs",
@@ -2006,7 +1998,8 @@ impl Checker<'_, '_, '_> {
             }
             // An unknown field is E1606, reported by name resolution.
             _ => self.poison(),
-        }
+        };
+        (ty, ExprRes::None)
     }
 
     pub(crate) fn is_target_builtin(&self, e: ExprId) -> bool {

@@ -213,6 +213,7 @@ impl<'a> Dumper<'a> {
             Const::Zero { name, .. } => format!("@zero {name}"),
             Const::Uninit { name, .. } => format!("@uninit {name}"),
             Const::Param { name, .. } => format!("const-param {name}"),
+            Const::Lane { index, .. } => format!("lane-expr {}", index.0),
             Const::Expr { name, .. } => format!("const-expr {name}"),
             Const::Named { name, .. } => format!("const {name}"),
             Const::Fn { name, .. } => format!("fn {name}"),

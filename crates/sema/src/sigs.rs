@@ -558,6 +558,9 @@ pub struct Declarations {
     /// Constant expressions of signatures (array lengths, tag values, alignments)
     /// typed on demand, keyed by the item and the expression.
     pub expr_bodies: BTreeMap<(DefId, ExprId), TypedBody>,
+    /// Checked SIMD lane and shuffle indices. Phase 7 stores concrete
+    /// indices with an empty substitution, phase 11a fills in generic ones.
+    pub lanes: BTreeMap<(DefId, ExprId, Subst), u32>,
     pub props: BTreeMap<TypeId, Props>,
     pub layouts: BTreeMap<TypeId, Layout>,
     pub obligations: Vec<Obligation>,
@@ -598,6 +601,7 @@ impl Declarations {
             values: BTreeMap::new(),
             bodies: BTreeMap::new(),
             expr_bodies: BTreeMap::new(),
+            lanes: BTreeMap::new(),
             props: BTreeMap::new(),
             layouts: BTreeMap::new(),
             obligations: Vec::new(),

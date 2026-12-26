@@ -801,8 +801,7 @@ impl Checker<'_, '_, '_> {
 
     fn field(&mut self, e: ExprId, base: ExprId, name: &str, name_span: Span) -> (TypeId, ExprRes) {
         if self.is_target_builtin(base) {
-            let ty = self.target_field(name);
-            return (ty, ExprRes::None);
+            return self.target_field(name);
         }
         // `Type.member`: a variant, an associated function or constant.
         if let Some(t) = self.type_of_path_expr(base) {
@@ -1003,41 +1002,56 @@ impl Checker<'_, '_, '_> {
         }
     }
 
-    /// E1502: a vector lane index or `@insert` lane must be a constant in `0..lanes`.
-    /// The index has already been typed (`index_operand`).
-    pub(crate) fn check_lane_index(&mut self, index: ExprId, lanes: u32) -> bool {
-        if !self.compatible(self.ty_of(index), self.i64_()) {
-            return false;
-        }
-        let span = self.span_of(index);
-        let out_of_range = || format!("the lane index must be a constant in `0..{lanes}`");
+    /// A lane number is constant even when written as a call. Fold it once
+    /// or leave it to phase 11a if it depends on a generic parameter.
+    pub(crate) fn valid_lane(&mut self, index: ExprId, ty: IntTy, limit: i128) -> bool {
+        use crate::consteval::{Fail, ValTy};
         if !crate::consteval::runtime_reads(self.hir, self.cx.sema, index).is_empty() {
-            self.err("E1502", out_of_range(), span);
             return false;
         }
-        match self.cx.eval_expr(self.pkg, self.file, index, None) {
-            Ok(ConstValue::Int { value, .. }) if value >= 0 && value < i128::from(lanes) => true,
-            Ok(_) => {
-                self.err("E1502", out_of_range(), span);
-                false
+        let result = match self
+            .cx
+            .eval_expr(self.pkg, self.file, index, Some(ValTy::Int(ty)))
+        {
+            Err(Fail::Interpret(_)) => {
+                let ty = self.cx.d.types.int(ty);
+                self.cx.eval_in_body(&self.out, index, ty).map(|v| match v {
+                    crate::value::Value::Int { value, .. } => value,
+                    _ => -1,
+                })
             }
-            Err(crate::consteval::Fail::Reported) => {
+            result => result.map(|v| match v {
+                ConstValue::Int { value, .. } => value,
+                _ => -1,
+            }),
+        };
+        match result {
+            Ok(value) if (0..limit).contains(&value) => {
+                self.cx
+                    .d
+                    .lanes
+                    .insert((self.out.owner, index, Subst::new()), value as u32);
+                true
+            }
+            Err(Fail::Reported) => {
                 self.errors += 1;
-                false
+                true
             }
-            Err(crate::consteval::Fail::OutOfRange(_)) => {
-                self.err("E1502", out_of_range(), span);
-                false
-            }
-            Err(crate::consteval::Fail::NotImplemented(reason))
-            | Err(crate::consteval::Fail::Interpret(reason)) => {
-                self.ni(format!("{reason} (lane index)"));
-                false
-            }
-            Err(crate::consteval::Fail::Generic) => {
-                // Checked for each instance in phase 11a.
-                false
-            }
+            Err(Fail::Generic) => true,
+            _ => false,
+        }
+    }
+
+    /// E1502: a vector lane index or `@insert` lane must be a constant in `0..lanes`.
+    pub(crate) fn check_lane_index(&mut self, index: ExprId, lanes: u32) {
+        if self.compatible(self.ty_of(index), self.i64_())
+            && !self.valid_lane(index, IntTy::I64, i128::from(lanes))
+        {
+            self.err(
+                "E1502",
+                format!("the lane index must be a constant in `0..{lanes}`"),
+                self.span_of(index),
+            );
         }
     }
 

@@ -1,0 +1,46 @@
+//! expect: run
+//! section: 26.2
+
+import std.Env;
+
+fn put[const n: i64](v: i16x8, x: i16) -> i16x8 {
+    return @insert(v, n, x);
+}
+
+fn read[const n: i64](v: &i16x8) -> i16 {
+    return v[n];
+}
+
+fn last(n: i64) -> i64 {
+    return n - 1;
+}
+
+fn pick(mask: boolx8, a: i16x8, b: i16x8) -> i16x8 {
+    return @select(mask, a, b);
+}
+
+fn mutate(v: &mut i16x8) -> i16 {
+    v.* = @splat(i16x8, 9);
+    return -1;
+}
+
+pub fn main(env: &Env) {
+    var v = @iota(i16x8);
+    let old = @insert(v, last(8), mutate(&mut v));
+    @assert(v[0] == 9 && old[0] == 0 && old[7] == -1);
+    let changed = put.[7](put.[0](old, 17), 19);
+    @assert(changed[0] == 17 && changed[1] == 1 && changed[7] == 19);
+    @assert(read.[7](&changed) == 19 && changed[last(8)] == 19);
+    let mixed = pick(old == changed, changed, v);
+    @assert(mixed[0] == 9 && mixed[1] == 1 && mixed[7] == 9);
+    let bytes = @bits(*u8, old == changed);
+    @assert(@bits(u64, bytes) == 0x0001_0101_0101_0100);
+    let wide = @iota(u8x64);
+    @assert(wide[0] == 0 && wide[15] == 15 && wide[63] == 63);
+    let half = wide < @splat(u8x64, 32);
+    @assert(@mask_bits(half) == 0xffff_ffff);
+    let chosen = @select(half, wide, @splat(u8x64, 255));
+    @assert(chosen[31] == 31 && chosen[32] == 255 && chosen[63] == 255);
+    let f = @iota(f64x2);
+    @assert(f[0] == 0.0 && f[1] == 1.0);
+}

@@ -88,6 +88,15 @@ of the source while evaluating the index of either kind of load.
 The [cost case](cost/load_has_no_check.ingot) checks that a loop guarded
 by `@lanes` removes the matching bounds check and keeps a wider one.
 
+[Lane operations](simd/lanes.ingot), [shuffles](simd/shuffle.ingot) and
+[byte lookup](simd/lookup.ingot) run with constant generic indices and
+mixed vector widths. The [conversion cases](simd/vector_conversions.ingot)
+check narrowing, signedness, NaNs, infinities and ties to even.
+[Native-width aliases](types/simd_aliases.ingot) are checked against the
+target profile. [Eager selection](types/eager_select.ingot) evaluates both
+choices, [preserves their possible origins](borrows/select_origins.ingot)
+and [rejects dropping a linear choice](ownership/select_linear.ingot).
+
 Both builds run the [dot product](simd/dot.ingot). The
 [arithmetic case](simd/arithmetic.ingot) checks integer wrapping and
 saturation, signed widening, floating-point reduction order, fused
@@ -182,8 +191,8 @@ subranges and reuses their parents after the last child access.
 overlapping swaps, a local escaping through one half and retained loans.
 
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **867 cases**.
-The determinism check runs `ingot check --json` three times on 824 entries,
+all **873 cases**.
+The determinism check runs `ingot check --json` three times on 830 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -270,7 +279,7 @@ expects `accept`.
 
 ## What is covered
 
-The 867 cases comprise 177 `accept`, 481 `reject`, 136 `run`, 11 `trap` and 62 `cost`.
+The 873 cases comprise 175 `accept`, 483 `reject`, 142 `run`, 11 `trap` and 62 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

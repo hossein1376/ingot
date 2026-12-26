@@ -1,0 +1,40 @@
+// Native-width vectors (§26.1). Use the target profile selected at compile time.
+
+when @target.simd_bits == 128 {
+    pub type I8 = i8x16;
+    pub type U8 = u8x16;
+    pub type I16 = i16x8;
+    pub type U16 = u16x8;
+    pub type I32 = i32x4;
+    pub type U32 = u32x4;
+    pub type I64 = i64x2;
+    pub type U64 = u64x2;
+    pub type F32 = f32x4;
+    pub type F64 = f64x2;
+}
+
+when @target.simd_bits == 256 {
+    pub type I8 = i8x32;
+    pub type U8 = u8x32;
+    pub type I16 = i16x16;
+    pub type U16 = u16x16;
+    pub type I32 = i32x8;
+    pub type U32 = u32x8;
+    pub type I64 = i64x4;
+    pub type U64 = u64x4;
+    pub type F32 = f32x8;
+    pub type F64 = f64x4;
+}
+
+when @target.simd_bits == 512 {
+    pub type I8 = i8x64;
+    pub type U8 = u8x64;
+    pub type I16 = i16x32;
+    pub type U16 = u16x32;
+    pub type I32 = i32x16;
+    pub type U32 = u32x16;
+    pub type I64 = i64x8;
+    pub type U64 = u64x8;
+    pub type F32 = f32x16;
+    pub type F64 = f64x8;
+}

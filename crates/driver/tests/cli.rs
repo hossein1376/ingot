@@ -227,6 +227,36 @@ fn the_target_selects_the_branch_of_a_when() {
 }
 
 #[test]
+fn simd_aliases_and_scalar_target_fields_follow_the_selected_profile() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/types/simd_aliases.ingot");
+    let dir = package(
+        "simd-width",
+        "name = \"app\"\n",
+        r#"
+import std.simd;
+
+fn widths() {
+    when @target.arch == .aarch64 {
+        @static_assert(@lanes(simd.F32) == 4 && @target.simd_bits == 128, "NEON");
+        @static_assert(@target.hybrid_cores && !@target.smt && @target.gpu_unified, "M4");
+        @static_assert(@target.cache_line == 128 && @target.page_size == 16384, "Darwin");
+    } else {
+        @static_assert(@lanes(simd.F32) == 16 && @target.simd_bits == 512, "AVX-512");
+        @static_assert(!@target.hybrid_cores && @target.smt && !@target.gpu_unified, "Zen 4");
+        @static_assert(@target.cache_line == 64 && @target.page_size == 4096, "x86-64");
+    }
+}
+"#,
+    );
+    let o = ingot(&["check", "--all-targets"], &dir);
+    assert!(o.status.success(), "{o:?}");
+    let o = ingot(&["check", "--all-targets"], &source);
+    assert!(o.status.success(), "{o:?}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn an_unknown_target_is_e1702() {
     let dir = package("target", "name = \"app\"\n", "// nothing\n");
     let o = ingot(&["check", "--json", "--target", "riscv64"], &dir);

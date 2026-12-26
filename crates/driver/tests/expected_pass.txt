@@ -62,6 +62,7 @@ borrows/reservation_loop_alias.ingot
 borrows/reservation_loop_growth.ingot
 borrows/reservation_move.ingot
 borrows/reservation_mutate.ingot
+borrows/select_origins.ingot
 borrows/shared_keeps_borrowed.ingot
 borrows/slice_borrow_outlives_temporary.ingot
 borrows/split_at_mut.ingot
@@ -642,6 +643,7 @@ ownership/partial_move_use_whole.ingot
 ownership/read_at_file.ingot
 ownership/reborrow_argument_twice.ingot
 ownership/reborrow_binding_moves.ingot
+ownership/select_linear.ingot
 ownership/static_move.ingot
 ownership/take_apart_all_visible/main.ingot
 ownership/tcp_handles.ingot
@@ -702,6 +704,7 @@ simd/gather_out_of_bounds.ingot
 simd/gather_scatter.ingot
 simd/instance_dispatch.ingot
 simd/instance_dispatch_i32.ingot
+simd/lanes.ingot
 simd/lanes_index.ingot
 simd/load_borrow.ingot
 simd/load_out_of_bounds.ingot
@@ -718,6 +721,7 @@ simd/shuffle_out_of_range.ingot
 simd/store.ingot
 simd/store_out_of_bounds.ingot
 simd/store_tail_out_of_bounds.ingot
+simd/vector_conversions.ingot
 simd/vector_shape_mismatch.ingot
 simd/vector_values.ingot
 syntax/align_is_contextual.ingot
@@ -773,6 +777,7 @@ types/dyn_interface.ingot
 types/dyn_missing_impl.ingot
 types/dyn_not_capable.ingot
 types/dyn_supertrait_method.ingot
+types/eager_select.ingot
 types/enum_explicit_tags.ingot
 types/float_constants.ingot
 types/float_remainder.ingot
@@ -812,6 +817,7 @@ types/optional_niche.ingot
 types/optional_niche_return.ingot
 types/raw_pointer_member.fixed.ingot
 types/raw_pointer_member.ingot
+types/simd_aliases.ingot
 types/static_and_constants.ingot
 types/static_assert_failed.ingot
 types/static_assert_not_constant.ingot

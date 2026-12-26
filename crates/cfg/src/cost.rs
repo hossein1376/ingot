@@ -426,6 +426,7 @@ fn const_type(decls: &Declarations, c: &Const) -> Option<TypeId> {
             Some(ItemSig::Const(c)) => Some(c.ty),
             _ => None,
         },
+        Const::Lane { ty, .. } => Some(*ty),
         Const::Expr { .. } => Some(decls.types.i64_),
         Const::Fn { .. } => None,
     }

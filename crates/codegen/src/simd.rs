@@ -208,6 +208,240 @@ impl FnGen<'_, '_> {
         }
     }
 
+    pub(super) fn vector_insert(
+        &mut self,
+        vector: &Operand,
+        index: &Operand,
+        lane: &Operand,
+    ) -> Result<(String, String), BuildError> {
+        let (v, ll) = self.value(vector)?;
+        let index = self.index_i64(index)?;
+        let (x, elem) = self.value(lane)?;
+        let out = self.fresh_tmp();
+        self.emit(format!(
+            "{out} = insertelement {ll} {v}, {elem} {x}, i64 {index}"
+        ));
+        Ok((out, ll))
+    }
+
+    pub(super) fn vector_iota(&mut self, ty: TypeId) -> Result<(String, String), BuildError> {
+        let ty = self.cg.resolve_ty(ty);
+        let TyKind::Vector(lane, n) = *self.cg.program.decls.types.kind(ty) else {
+            return Err(BuildError::Internal("expected vector for @iota".into()));
+        };
+        let lane_ty = self.cg.lane_ty(lane);
+        let elem = self.cg.llvm_ty(lane_ty)?;
+        // All fixed-width lane numbers are exactly representable even in f32.
+        let suffix = if matches!(lane, Lane::Float(_)) {
+            ".0"
+        } else {
+            ""
+        };
+        let values = (0..n)
+            .map(|k| format!("{elem} {k}{suffix}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Ok((format!("<{values}>"), self.cg.llvm_ty(ty)?))
+    }
+
+    pub(super) fn select_value(
+        &mut self,
+        cond: &Operand,
+        yes: &Operand,
+        no: &Operand,
+    ) -> Result<(String, String), BuildError> {
+        // CFG argument snapshots establish eager left-to-right evaluation.
+        let cond_ty = self.operand_ty(cond)?;
+        let (mut predicate, mut pred_ll) = self.value(cond)?;
+        if let TyKind::Mask(n) = *self.cg.program.decls.types.kind(cond_ty) {
+            predicate = self.predicate(&predicate, n);
+            pred_ll = format!("<{n} x i1>");
+        }
+        let (a, ll) = self.value(yes)?;
+        let (b, _) = self.value(no)?;
+        let out = self.fresh_tmp();
+        self.emit(format!(
+            "{out} = select {pred_ll} {predicate}, {ll} {a}, {ll} {b}"
+        ));
+        Ok((out, ll))
+    }
+
+    fn permute(
+        &mut self,
+        ll: &str,
+        a: &str,
+        b: &str,
+        indices: impl Iterator<Item = impl std::fmt::Display>,
+    ) -> String {
+        let mask = indices.map(|k| format!("i32 {k}")).collect::<Vec<_>>();
+        let n = mask.len();
+        let mask = mask.join(", ");
+        let out = self.fresh_tmp();
+        self.emit(format!(
+            "{out} = shufflevector {ll} {a}, {ll} {b}, <{n} x i32> <{mask}>"
+        ));
+        out
+    }
+
+    pub(super) fn vector_shuffle(
+        &mut self,
+        ty: TypeId,
+        args: &[ingot_cfg::BuiltinArg],
+    ) -> Result<(String, String), BuildError> {
+        use ingot_cfg::BuiltinArg::Value;
+        let ty = self.cg.resolve_ty(ty);
+        let TyKind::Vector(_, n) = *self.cg.program.decls.types.kind(ty) else {
+            return Err(BuildError::Internal("expected vector for @shuffle".into()));
+        };
+        let (inputs, indices) = args.split_at(args.len().saturating_sub(n as usize));
+        let (a, b) = match inputs {
+            [Value(a)] => (a, None),
+            [Value(a), Value(b)] => (a, Some(b)),
+            _ => return Err(BuildError::Internal("invalid @shuffle inputs".into())),
+        };
+        let (a, ll) = self.value(a)?;
+        let b = if let Some(b) = b {
+            self.value(b)?.0
+        } else {
+            "poison".into()
+        };
+        let mut lanes = Vec::new();
+        for index in indices {
+            let Value(Operand::Const(k)) = index else {
+                return Err(BuildError::Internal("nonconstant @shuffle index".into()));
+            };
+            lanes.push(self.constant(k)?.0);
+        }
+        Ok((
+            self.permute(&ll, &a, &b, lanes.into_iter()),
+            self.cg.llvm_ty(ty)?,
+        ))
+    }
+
+    /// Split a byte vector into NEON registers without assuming any alignment.
+    fn byte_parts(&mut self, op: &Operand) -> Result<Vec<String>, BuildError> {
+        let ty = self.operand_ty(op)?;
+        let TyKind::Vector(Lane::Int(IntTy::U8), n @ (16 | 32 | 64)) =
+            *self.cg.program.decls.types.kind(ty)
+        else {
+            return Err(BuildError::Internal(
+                "expected a byte vector for @lookup".into(),
+            ));
+        };
+        let (v, ll) = self.value(op)?;
+        if n == 16 {
+            return Ok(vec![v]);
+        }
+        Ok((0..n)
+            .step_by(16)
+            .map(|i| self.permute(&ll, &v, "poison", i..i + 16))
+            .collect())
+    }
+
+    pub(super) fn vector_lookup(
+        &mut self,
+        table: &Operand,
+        idx: &Operand,
+    ) -> Result<(String, String), BuildError> {
+        // Each TBL takes the entire table, selecting zero for byte
+        // indices outside it. Only the output is grouped by index chunks.
+        let table = self.byte_parts(table)?;
+        let mut groups = self.byte_parts(idx)?;
+        let op = format!("llvm.aarch64.neon.tbl{}.v16i8", table.len());
+        let mut ll = "<16 x i8>".to_string();
+        for indices in &mut groups {
+            let mut args = table.iter().map(String::as_str).collect::<Vec<_>>();
+            args.push(indices);
+            *indices = self.numeric_intrinsic(&op, &ll, &ll, &args);
+        }
+        let mut width = 16;
+        while groups.len() > 1 {
+            width *= 2;
+            groups = groups
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[a, b]| self.permute(&ll, a, b, 0..width))
+                .collect();
+            ll = format!("<{width} x i8>");
+        }
+        Ok((groups.remove(0), ll))
+    }
+
+    /// Shared between explicitly typed vectors and scalar lanes widened
+    /// for a kernel batch. The caller checks lane counts and legal types.
+    pub(super) fn convert_lanes(
+        &mut self,
+        name: &str,
+        from: TypeId,
+        to: TypeId,
+        n: u32,
+        v: &str,
+    ) -> Result<String, BuildError> {
+        let src = format!("<{n} x {}>", self.cg.llvm_ty(from)?);
+        let dst = format!("<{n} x {}>", self.cg.llvm_ty(to)?);
+        let mut value = v.to_string();
+        if name == "sat" {
+            let TyKind::Int(target) = *self.cg.program.decls.types.kind(to) else {
+                return self.cg.ni("@sat destination");
+            };
+            match *self.cg.program.decls.types.kind(from) {
+                TyKind::Float(f) => {
+                    // Unlike fptosi/fptoui, defined on NaN and infinities,
+                    // including in inactive lanes of a kernel batch.
+                    let op = if target.signed() { "fptosi" } else { "fptoui" };
+                    let intrinsic =
+                        format!("llvm.{op}.sat.v{n}i{}.v{n}{}", target.bits(), f.name());
+                    return Ok(self.numeric_intrinsic(&intrinsic, &dst, &src, &[v]));
+                }
+                TyKind::Int(i) => {
+                    // Clamp in the source width before extending/truncating.
+                    // A lower bound is needed only for signed inputs.
+                    let scalar = format!("i{}", i.bits());
+                    if target.min() > i.min() {
+                        let low = format!("splat ({scalar} {})", target.min());
+                        value = self.numeric_intrinsic(
+                            &format!("llvm.smax.v{n}{scalar}"),
+                            &src,
+                            &src,
+                            &[&value, &low],
+                        );
+                    }
+                    if target.max() < i.max() {
+                        let high = format!("splat ({scalar} {})", target.max());
+                        let op = if i.signed() { "smin" } else { "umin" };
+                        value = self.numeric_intrinsic(
+                            &format!("llvm.{op}.v{n}{scalar}"),
+                            &src,
+                            &src,
+                            &[&value, &high],
+                        );
+                    }
+                }
+                _ => return self.cg.ni("@sat source"),
+            }
+        }
+        if src == dst {
+            return Ok(value);
+        }
+        let types = &self.cg.program.decls.types;
+        let op = match (types.kind(from), types.kind(to)) {
+            (TyKind::Bool, TyKind::Int(_)) => "zext",
+            _ if name == "bits" => "bitcast",
+            (TyKind::Int(a), TyKind::Int(b)) if a.bits() > b.bits() => "trunc",
+            (TyKind::Int(a), TyKind::Int(_)) if a.signed() => "sext",
+            (TyKind::Int(_), TyKind::Int(_)) => "zext",
+            (TyKind::Int(a), TyKind::Float(_)) if a.signed() => "sitofp",
+            (TyKind::Int(_), TyKind::Float(_)) => "uitofp",
+            (TyKind::Float(FloatTy::F32), TyKind::Float(FloatTy::F64)) => "fpext",
+            (TyKind::Float(FloatTy::F64), TyKind::Float(FloatTy::F32)) => "fptrunc",
+            _ => return self.cg.ni("vector cast"),
+        };
+        let out = self.fresh_tmp();
+        self.emit(format!("{out} = {op} {src} {value} to {dst}"));
+        Ok(out)
+    }
+
     pub(super) fn vector_splat(
         &mut self,
         ty: TypeId,

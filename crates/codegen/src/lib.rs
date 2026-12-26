@@ -4207,6 +4207,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 .ok_or_else(|| {
                     BuildError::Internal("a constant parameter with no type".to_string())
                 })?,
+            Const::Lane { ty, .. } => *ty,
             Const::Expr { id, .. } => self.cg.const_expr_ty(*id)?,
             Const::Named { def, .. } => match self.cg.program.decls.item(*def) {
                 Some(ItemSig::Const(s)) => s.ty,
@@ -4419,6 +4420,18 @@ impl<'a, 'p> FnGen<'a, 'p> {
                         "the constant parameter `{name}` of an unsupported kind"
                     )),
                 }
+            }
+            Const::Lane { owner, index, ty } => {
+                let Some(lane) =
+                    self.cg
+                        .program
+                        .decls
+                        .lanes
+                        .get(&(*owner, *index, self.cg.subst.clone()))
+                else {
+                    return self.cg.ni("a SIMD lane without a checked instantiation");
+                };
+                Ok((lane.to_string(), self.cg.llvm_ty(*ty)?))
             }
             Const::Expr { id, name } => {
                 let value = self.cg.const_expr_value(*id)?;
@@ -5414,6 +5427,11 @@ impl<'a, 'p> FnGen<'a, 'p> {
             "reduce_add" | "reduce_min" | "reduce_max" | "reduce_and" | "reduce_or" => {
                 self.vector_reduce(name, operand(0)?)
             }
+            "insert" => self.vector_insert(operand(0)?, operand(1)?, operand(2)?),
+            "iota" => self.vector_iota(result_ty),
+            "select" => self.select_value(operand(0)?, operand(1)?, operand(2)?),
+            "shuffle" => self.vector_shuffle(result_ty, args),
+            "lookup" => self.vector_lookup(operand(0)?, operand(1)?),
             "splat" => self.vector_splat(result_ty, operand(0)?),
             "any" | "all" | "count" | "first" | "mask_bits" => self.mask_query(name, operand(0)?),
             "replace" => {
@@ -6065,11 +6083,21 @@ impl<'a, 'p> FnGen<'a, 'p> {
     ) -> Result<(String, String), BuildError> {
         let sty = self.operand_ty(operand)?;
         let target = self.cg.resolve_ty(target);
-        if name != "bits" && matches!(self.cg.program.decls.types.kind(sty), TyKind::Vector(..)) {
-            return self.cg.ni("vector conversions (B4)");
-        }
         let (v, sll) = self.value(operand)?;
         let tll = self.cg.llvm_ty(target)?;
+        if name != "bits"
+            && let TyKind::Vector(src, n) = *self.cg.program.decls.types.kind(sty)
+        {
+            let TyKind::Vector(dst, m) = *self.cg.program.decls.types.kind(target) else {
+                return self.cg.ni("vector to non-vector conversion");
+            };
+            if n != m || !matches!(name, "wrap" | "sat" | "nearest") {
+                return self.cg.ni(format!("unsupported vector @{name}"));
+            }
+            let from = self.cg.lane_ty(src);
+            let to = self.cg.lane_ty(dst);
+            return Ok((self.convert_lanes(name, from, to, n, &v)?, tll));
+        }
         match name {
             "wrap" => self.wrap_int(&v, &sll, &sty, target),
             // Only @narrow has a separate CheckKind::Narrow statement.
@@ -6079,10 +6107,13 @@ impl<'a, 'p> FnGen<'a, 'p> {
             "bits" => {
                 if sll == tll {
                     Ok((v, tll))
-                } else if self.cg.aggregate_size(sty)?.is_some()
+                } else if sll == "ptr"
+                    || tll == "ptr"
+                    || self.cg.aggregate_size(sty)?.is_some()
                     || self.cg.aggregate_size(target)?.is_some()
                 {
-                    // LLVM bitcast excludes arrays and structs. The checker
+                    // LLVM bitcast excludes aggregates and cannot convert
+                    // between pointers and other representations. The checker
                     // guarantees equal sizes and no padding. Reinterpret one
                     // entry-block slot aligned for both memory types.
                     let align = self

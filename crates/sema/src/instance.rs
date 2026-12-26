@@ -156,17 +156,33 @@ impl Cx<'_, '_> {
         let Some(base_ty) = body.expr(base).map(|i| i.ty) else {
             return;
         };
-        let TyKind::Vector(_, lanes) = self.d.types.kind(base_ty) else {
+        // Match the implicit dereferences of indexing in phase 7.
+        let mut ty = base_ty;
+        while let TyKind::Ref(_, inner) = self.d.types.kind(ty) {
+            ty = *inner;
+        }
+        let TyKind::Vector(_, lanes) = self.d.types.kind(ty) else {
             return;
         };
         let lanes = *lanes;
+        if self
+            .d
+            .lanes
+            .contains_key(&(body.owner, index, Subst::new()))
+        {
+            return;
+        }
         let span = self.pkgs[body.package].expr(index).span;
         let before = self.d.diagnostics.len();
         let result =
             self.eval_in_body_with_subst(body, index, self.d.types.i64_, instance.subst.clone());
         self.label_new(before, &instance.labels);
         match result {
-            Ok(Value::Int { value, .. }) if value >= 0 && value < i128::from(lanes) => {}
+            Ok(Value::Int { value, .. }) if value >= 0 && value < i128::from(lanes) => {
+                self.d
+                    .lanes
+                    .insert((body.owner, index, instance.subst.clone()), value as u32);
+            }
             Ok(_) => {
                 let file = self.file_of(body.owner);
                 self.note(
@@ -235,12 +251,23 @@ impl Cx<'_, '_> {
         let span = self.pkgs[body.package].expr(idx).span;
         let mut bad = false;
         for element in elems {
+            if self
+                .d
+                .lanes
+                .contains_key(&(body.owner, element, Subst::new()))
+            {
+                continue;
+            }
             let before = self.d.diagnostics.len();
             let i32_ = self.d.types.int(IntTy::I32);
             let result = self.eval_in_body_with_subst(body, element, i32_, instance.subst.clone());
             self.label_new(before, &instance.labels);
             match result {
-                Ok(Value::Int { value, .. }) if value >= 0 && value < limit => {}
+                Ok(Value::Int { value, .. }) if value >= 0 && value < limit => {
+                    self.d
+                        .lanes
+                        .insert((body.owner, element, instance.subst.clone()), value as u32);
+                }
                 Ok(_) | Err(crate::consteval::Fail::OutOfRange(_)) => bad = true,
                 Err(crate::consteval::Fail::Reported) => return,
                 Err(crate::consteval::Fail::Generic) => {

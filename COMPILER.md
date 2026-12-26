@@ -15,13 +15,13 @@ record the original implementation plan and completed work.
 
 The compiler currently checks `aarch64-macos-m4`, `x86_64-linux-znver4` and
 `x86_64-windows-znver4`. Native builds and tests work on the M4 profile. It also
-implements B4 vector arithmetic, masks and memory operations, B5 sequential and SIMD kernel
+implements B4 fixed-width vectors and masks, B5 sequential and SIMD kernel
 dispatch and reductions, [parallel SIMD kernels](docs/impl/kernels.md#parallel-dispatch),
 [worker-backed `par for`](docs/std/rt.md#indexed-worker-batches),
 `std.par.Split` and deterministic `map_reduce`. The M4
 [scheduler](docs/std/sched.md) parks tasks on one dispatcher and can run
 [eligible spawns](docs/std/sched.md#spawn-workers) on CPU helpers. The
-[conformance passing list](conformance/README.md) contains all 867 cases.
+[conformance passing list](conformance/README.md) contains all 873 cases.
 The M4 runtime supports [standard input](docs/std/plan.md#standard-input),
 [standard output and formatting](docs/std/plan.md#standard-output-and-formatting),
 [files and directories](docs/std/fs.md), [worker-backed positional reads](docs/std/sched.md#positional-file-reads),
@@ -368,8 +368,9 @@ the body, the body's deferred code and storage ends, `cancel(σ)` on an error ex
 ## The back end (phases 11–14): design
 
 B1–B3 implement the first native back end. R2 adds atomics and task lowering.
-This section also describes planned work, including SIMD, kernels, other targets
-and debug information. See [design decisions](docs/impl/decisions.md) for the
+B4 adds SIMD and B5 extends kernel dispatch. This section also describes
+planned work on other targets and debug information.
+See [design decisions](docs/impl/decisions.md) for the
 rationale and [pipeline](docs/impl/pipeline.md) §6a, §7 and §8 for the rules.
 
 **Instantiation.** 11a (discovery, depth, the per-instance codes) is pipeline §6a and
@@ -461,7 +462,23 @@ absent from a program that never reaches it, and the entry calls `rt.start` or
   explicit half-width shuffles and adds so lane `i` pairs with `i + N/2`
   at each step. Floating-point min and max use `llvm.minimumnum` and
   `llvm.maximumnum` for scalars, vectors and reductions (§26.2).
-- `@lookup` and the exact shuffles need per-target intrinsics.
+- [`std.simd`](std/simd.ingot) chooses aliases using `@target.simd_bits`.
+  The selected profile supplies constants for scalar target fields in
+  function bodies and static assertions.
+- `@iota` supplies a vector constant. `@insert` uses `insertelement`.
+  A mask for `@select` becomes an LLVM predicate. A scalar `bool` picks a
+  whole value. Both choices are evaluated before selection (§5.7).
+- The checker evaluates the constant indices of lane reads, `@insert` and
+  `@shuffle` once, or once per instantiation for generic expressions.
+  Code generation uses the checked indices directly, including when the
+  source calls a function to compute them.
+- `@shuffle` lowers to `shufflevector`. M4 `@lookup` uses
+  NEON `tbl` with one, two or four table registers. Each group of 16
+  indices sees the whole table, and out-of-range indices yield zero.
+- [Conversions](conformance/simd/vector_conversions.ingot) share lowering
+  with scalar values widened for a kernel batch. Integer saturation clamps
+  before changing width. LLVM's saturating float-to-integer intrinsics
+  handle NaNs and infinities. `@bits` preserves bytes across lane shapes.
 - SME is not in the first back end. The routines of `arch.aarch64.sme` are whole
   routines that enter and leave streaming mode themselves, written in assembly first.
   When they arrive, state the rule that a streaming routine calls nothing that can park.
@@ -598,7 +615,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R1a | Sonnet | What R1 needs from the compiler: a type parameter that reached the back end unsubstituted, `@offset` in the checker and the back end, no E1004 through a raw pointer, `align` as a contextual keyword | done (b471845) |
 | R1b | Sonnet | `std.mem` (`Heap` on the system allocator, `Vm`, `Arena`, `FixedBuf`, `Box`, `copy`, `fill`, `eq`) with `test` blocks; `ingot test std` in the gate | done (73bb77d) |
 | R1c | Sonnet | `std.list` and `std.str` (`docs/std/list.md`, `str.md`) with `test` blocks | done (b5a9da4) |
-| B4 | — | Vectors, masks, the §26 builtins and T14/T15 checks | Native calls, §26.3 memory operations, splats, lane reads, comparisons, masks, arithmetic, widening and reductions work. [Remaining work](ROADMAP.md#current-compiler-milestones) includes lane operations, shuffles, lookup and conversions. |
+| B4 | — | Vectors, masks, portable §26 builtins and T14/T15 checks | Implemented on M4 for [§26.1–3](docs/04-hardware.md#26-simd), including [lane operations](conformance/simd/lanes.ingot), [lookup](conformance/simd/lookup.ingot) and [conversions](conformance/simd/vector_conversions.ingot). |
 | B5 | — | Kernel IR, `exec.seq` and `exec.simd` | [Sequential and masked dispatch](docs/impl/kernels.md) for scalar kernels, including `kernels/saxpy` and both `pgmblur` passes. |
 | R2a | Sonnet | Atomics in the back end: every `@atomic_*` builtin and `@fence`, typed orders (a constant order is one instruction, a variable one a branch over its values); a `static` whose type contains a `Cell` as a writable global | done (2983f3e) |
 | R2b | Sonnet | The inline scheduler (`sched.md` stage 1) and its compiler side: `rt`'s `scope_enter`, `task_spawn`, `task_join`, `scope_wait`, cancellation, `par_for_range` and `start_tasks`; `std.task`'s `Scope` and `Task.join`; spawn thunks and the `par for` chunk function (a range or a slice) in the back end | done (f34564f) |

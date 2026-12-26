@@ -1,0 +1,20 @@
+//! expect: reject
+//! section: 5.7, 12, 13
+
+fn missing(c: bool, a: []u8, b: []u8) -> []u8 from a {
+    return @select(c, a, b); //~ E1202
+}
+
+fn escape(c: bool, a: []u8) -> []u8 from a {
+    let local = [1]u8.{ 9 };
+    return @select(c, &local[..], a); //~ E1203
+}
+
+fn hold_both(c: bool) -> i64 {
+    var a: i64 = 1;
+    var b: i64 = 2;
+    let chosen = @select(c, &a, &b);
+    a = 3; //~ E1101
+    b = 4; //~ E1101
+    return chosen.*;
+}

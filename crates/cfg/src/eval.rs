@@ -673,7 +673,7 @@ impl<'a> Evaluator<'a> {
                 ));
             }
         };
-        subst.extend(self.substitution(host, def, &fn_ref.args, &caller_subst));
+        subst.extend(self.substitution(host, fi, def, &fn_ref.args, &caller_subst)?);
         let ret = RetDest {
             caller: fi,
             dest: dest.cloned(),
@@ -844,10 +844,11 @@ impl<'a> Evaluator<'a> {
     fn substitution(
         &mut self,
         host: &mut dyn Host,
+        fi: usize,
         def: DefId,
         args: &[GenericArg],
         caller: &BTreeMap<DefId, GenericArg>,
-    ) -> BTreeMap<DefId, GenericArg> {
+    ) -> Result<BTreeMap<DefId, GenericArg>, Fail> {
         let params: Vec<DefId> = host
             .declarations()
             .generics_of(def)
@@ -858,11 +859,26 @@ impl<'a> Evaluator<'a> {
         for (p, a) in params.into_iter().zip(args.iter()) {
             let a = match a {
                 GenericArg::Ty(t) => GenericArg::Ty(self.subst_with(host, *t, caller)),
+                // A constant argument belongs to the caller. Resolve it before
+                // entering a callee with different (possibly recursive) bindings.
+                GenericArg::Const(ConstArg::Expr(id)) => {
+                    let value = match self.const_expr_value(host, fi, *id)? {
+                        Value::Int { ty, value } => {
+                            let TyKind::Int(i) = host.declarations().types.kind(ty) else {
+                                return Err(self.inconsistent(host, "a non-integer constant"));
+                            };
+                            ConstValue::Int { ty: *i, value }
+                        }
+                        Value::Bool(b) => ConstValue::Bool(b),
+                        _ => return Err(self.inconsistent(host, "a non-scalar constant")),
+                    };
+                    GenericArg::Const(ConstArg::Value(value))
+                }
                 GenericArg::Const(c) => GenericArg::Const(subst_const_arg(*c, caller)),
             };
             m.insert(p, a);
         }
-        m
+        Ok(m)
     }
 
     /// Pop `fi` and deliver its value to the caller (or to the root evaluation).
@@ -1500,6 +1516,7 @@ impl<'a> Evaluator<'a> {
                     Some(GenericArg::Const(ConstArg::Expr(id))) => {
                         self.const_expr_value(host, fi, id)
                     }
+                    None | Some(GenericArg::Const(ConstArg::Param(_))) => Err(Fail::Generic),
                     _ => Err(Fail::NotImplemented(
                         "constant evaluation of a constant generic parameter with no value"
                             .to_string(),
@@ -1655,12 +1672,14 @@ impl<'a> Evaluator<'a> {
                 let arg = self.frames.get(fi).and_then(|f| f.subst.get(def)).cloned();
                 match arg {
                     Some(GenericArg::Const(ConstArg::Value(v))) => Ok(value_of_const(host, v)),
+                    None | Some(GenericArg::Const(ConstArg::Param(_))) => Err(Fail::Generic),
                     _ => Err(Fail::NotImplemented(
                         "constant evaluation of a constant generic parameter with no value"
                             .to_string(),
                     )),
                 }
             }
+            Const::Lane { .. } => Err(Fail::Generic),
             Const::Expr { id, .. } => self.const_expr_value(host, fi, *id),
             Const::Named { def, .. } => self.named_const(host, *def),
             Const::Fn { fn_ref, name } => Ok(Value::Fn {
@@ -2430,6 +2449,18 @@ impl<'a> Evaluator<'a> {
                     ty: dest_ty.unwrap_or_else(|| self.i64_ty(host)),
                     value: i128::from(if name == "sizeof" { l.size } else { l.align }),
                 })
+            }
+            "select" => {
+                let cond = self.value_arg(host, fi, args.first())?;
+                let yes = self.value_arg(host, fi, args.get(1))?;
+                let no = self.value_arg(host, fi, args.get(2))?;
+                match cond {
+                    Value::Bool(true) => Ok(yes),
+                    Value::Bool(false) => Ok(no),
+                    _ => Err(Fail::NotImplemented(
+                        "constant evaluation of a vector mask selection".into(),
+                    )),
+                }
             }
             "lanes" => {
                 let Some(ty) = type_arg.map(|t| self.subst_ty(host, t)) else {

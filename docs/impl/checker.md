@@ -277,6 +277,9 @@ For `dest = f(a_1, ..., a_n)`, after the arguments are evaluated. `A_i = S(a_i)`
    read of `p` before the store, and the store of `v` is a widening store through the
    borrow (4.4). `@swap(&mut a, &mut b)` is two such stores. `@forget(x)` is a move of
    `x`. `@zero(T)` and `@bits(T, x)` give the empty set.
+   Both choices of `@select(c, a, b)` are evaluated. A view result carries
+   the union of the origin sets of `a` and `b`, so both sources remain
+   borrowed through the last use of the result.
 7. **Associated types.** In type-parameter flow (step 2 and §13.4), a type that mentions
    `T.Item` mentions `T`. A function whose result mentions `Self`, an associated type or
    a type parameter may carry a `from` clause (§13.1): `it.next()` under `I: Iter`

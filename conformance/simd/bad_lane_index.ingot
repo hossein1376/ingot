@@ -12,3 +12,26 @@ fn dynamic(v: f32x4, k: i64) -> f32 {
 fn insert(v: f32x4) -> f32x4 {
     return @insert(v, 4, 1.0); //~ E1502
 }
+
+fn borrowed[const n: i64](v: &f32x4) -> f32 {
+    return v[n]; //~ E1502
+}
+
+fn inserted[const n: i64](v: f32x4) -> f32x4 {
+    return @insert(v, n - 1, 1.0); //~ E1502
+}
+
+fn instantiate(v: f32x4) {
+    _ = borrowed.[4](&v); //~ related E1502 instantiation
+    _ = inserted.[0](v); //~ related E1502 instantiation
+}
+
+static fixed: i64 = 1;
+
+fn from_static() -> i64 {
+    return fixed; //~ E0807
+}
+
+fn impure(v: f32x4) -> f32 {
+    return v[from_static()]; //~ related E0807 call
+}

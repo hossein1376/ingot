@@ -1,0 +1,26 @@
+//! expect: run
+//! section: 24, 26.1
+
+import std.Env;
+import std.simd;
+
+fn sequence() -> simd.F32 {
+    return @iota(simd.F32);
+}
+
+pub fn main(env: &Env) {
+    @static_assert(@lanes(simd.U8) * 8 == @target.simd_bits, "U8");
+    @static_assert(@lanes(simd.I8) * 8 == @target.simd_bits, "I8");
+    @static_assert(@lanes(simd.U16) * 16 == @target.simd_bits, "U16");
+    @static_assert(@lanes(simd.I16) * 16 == @target.simd_bits, "I16");
+    @static_assert(@lanes(simd.U32) * 32 == @target.simd_bits, "U32");
+    @static_assert(@lanes(simd.I32) * 32 == @target.simd_bits, "I32");
+    @static_assert(@lanes(simd.U64) * 64 == @target.simd_bits, "U64");
+    @static_assert(@lanes(simd.I64) * 64 == @target.simd_bits, "I64");
+    @static_assert(@lanes(simd.F32) * 32 == @target.simd_bits, "F32");
+    @static_assert(@lanes(simd.F64) * 64 == @target.simd_bits, "F64");
+    let v = sequence();
+    @assert(v[@lanes(simd.F32) - 1] == @nearest(f32, @lanes(simd.F32) - 1));
+    let nl = @splat(simd.U8, '\n');
+    @assert(@count(@load_tail(simd.U8, "a\nb\n", 0) == nl) == 2);
+}

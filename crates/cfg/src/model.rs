@@ -327,6 +327,12 @@ pub enum Const {
         id: ConstExprId,
         name: String,
     },
+    /// An index into a SIMD vector that phase 11a evaluates for each instance.
+    Lane {
+        owner: DefId,
+        index: ExprId,
+        ty: TypeId,
+    },
     /// A `const` item: its value is evaluated from its typed body (S5b) or folded.
     Named {
         def: DefId,

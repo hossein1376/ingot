@@ -1,6 +1,56 @@
-//! expect: accept
+//! expect: run
 //! section: 26.2
+
+import std.Env;
 
 fn bytes(table: u8x16, idx: u8x16) -> u8x16 {
     return @lookup(table, idx);
+}
+
+fn longer(table: u8x16, idx: u8x64) -> u8x64 {
+    return @lookup(table, idx);
+}
+
+fn wider(table: u8x64, idx: u8x16) -> u8x16 {
+    return @lookup(table, idx);
+}
+
+fn paired(table: u8x32, idx: u8x32) -> u8x32 {
+    return @lookup(table, idx);
+}
+
+pub fn main(env: &Env) {
+    let table = @iota(u8x16) +% @splat(u8x16, 1);
+    let idx = [16]u8.{
+        0,
+        15,
+        16,
+        31,
+        32,
+        47,
+        48,
+        63,
+        64,
+        255,
+        128,
+        200,
+        1,
+        1,
+        9,
+        14,
+    };
+    let lanes = @load(u8x16, &idx[..], 0);
+    let a = @bits([16]u8, bytes(table, lanes));
+    let b = @bits([16]u8, wider(@iota(u8x64) +% @splat(u8x64, 1), lanes));
+    for i in 0..16 {
+        let k = idx[i];
+        @assert(a[i] == if k < 16 { k + 1 } else { 0 });
+        @assert(b[i] == if k < 64 { k + 1 } else { 0 });
+    }
+    let c = @bits([64]u8, longer(table, @iota(u8x64) & @splat(u8x64, 31)));
+    for i in 0..64 {
+        @assert(c[i] as i64 == if i % 32 < 16 { i % 32 + 1 } else { 0 });
+    }
+    let d = paired(@iota(u8x32), @splat(u8x32, 31) -% @iota(u8x32));
+    @assert(@all(d +% @iota(u8x32) == @splat(u8x32, 31)));
 }

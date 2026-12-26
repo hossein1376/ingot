@@ -168,6 +168,10 @@ pub enum ExprRes {
     Static(DefId),
     /// `Path`: a constant generic parameter used as a value.
     ConstParam(DefId),
+    /// Scalar fields of the compile-time `@target` record, also available
+    /// when the CFG is evaluated for a static assertion.
+    TargetInt(i128),
+    TargetBool(bool),
     /// `Field`: a struct field reached after looking through `derefs` borrows of the
     /// base. `index` is the position in the struct's declaration; `def` the field.
     Field {
@@ -177,17 +181,28 @@ pub enum ExprRes {
         def: DefId,
     },
     /// `Field` `.len` on a slice: the base is looked through `derefs` borrows first.
-    SliceLen { derefs: u32 },
+    SliceLen {
+        derefs: u32,
+    },
     /// `Field` `.ptr` on a slice: E1301 outside `unsafe`.
-    SlicePtr { derefs: u32 },
+    SlicePtr {
+        derefs: u32,
+    },
     /// `Field` `.len` on an array: the length is the array's constant `N`, which may be
     /// a constant generic parameter.
-    ArrayLen { derefs: u32, len: ConstArg },
+    ArrayLen {
+        derefs: u32,
+        len: ConstArg,
+    },
     /// `TupleField`: element `index` of the tuple reached after `derefs` borrows.
-    TupleField { derefs: u32 },
+    TupleField {
+        derefs: u32,
+    },
     /// `Index`: the base is looked through `derefs` borrows (an array or slice, or a
     /// vector with a constant lane).
-    Index { derefs: u32 },
+    Index {
+        derefs: u32,
+    },
     /// `Slice` (`s[lo..hi]`, `s[lo..]`, `s[..hi]`, `s[..]`). `of_array`: the base is an
     /// array place and the result is the borrow written around the expression
     /// (`&a[lo..hi]`). `implicit_lo`/`implicit_hi`: the bound was left out and phase 8
@@ -210,15 +225,21 @@ pub enum ExprRes {
     /// `Unary` with `Try`.
     Try(TryInfo),
     /// `Builtin`: the type argument, when the builtin takes one.
-    Builtin { type_arg: Option<TypeId> },
+    Builtin {
+        type_arg: Option<TypeId>,
+    },
     /// `Idx.pos()` or `Idx.offset(d)` (section 27.1).
     IdxMethod(IdxMethod),
     /// `in.at_clamped(j)` or `in.at_or(j, default)` on an input slice.
-    SliceAt { clamped: bool },
+    SliceAt {
+        clamped: bool,
+    },
     /// `Closure`: see `TypedBody::closures`.
     Closure,
     /// `Deref`: the base is a borrow (`Borrow`) or a raw pointer (`Raw`).
-    Deref { raw: bool },
+    Deref {
+        raw: bool,
+    },
     /// `Unary` with `Borrow` or `BorrowMut`.
     Borrow(Mutability),
     /// `Spawn`: the type of the task, `Task[R]`, is the expression's type.

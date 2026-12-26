@@ -1,0 +1,14 @@
+//! expect: reject
+//! section: 5.7, 8, 10
+
+linear struct Ticket {
+    number: i64,
+}
+
+fn leak(c: bool, a: Ticket, b: Ticket) -> Ticket {
+    return @select(c, a, b); //~ E0414
+}
+
+fn generic[T](c: bool, a: T, b: T) -> T from a, b {
+    return @select(c, a, b); //~ E0414
+}

@@ -862,7 +862,7 @@ impl Batch<'_, '_, '_> {
             Rvalue::Cast { operand, .. } => {
                 let v = self.operand(frame, operand, mask)?;
                 let from = self.operand_ty(frame, operand)?;
-                self.convert("as", from, ty, &v)
+                self.f.convert_lanes("as", from, ty, self.n, &v)
             }
             Rvalue::SliceLen(p) => {
                 let desc = self.f.cg.llvm_ty(self.place_type(frame.cfg, p)?)?;
@@ -883,7 +883,7 @@ impl Batch<'_, '_, '_> {
                 let ll = self.wide(ty)?;
                 match name.as_str() {
                     "sat" | "wrap" | "bits" | "nearest" => {
-                        self.convert(name, types[0], ty, args[0])
+                        self.f.convert_lanes(name, types[0], ty, self.n, args[0])
                     }
                     "idx.pos" => Ok(args[0].into()),
                     "idx.offset" => {
@@ -940,70 +940,6 @@ impl Batch<'_, '_, '_> {
             }
             _ => Err(unsupported(format!("expression in {}", frame.cfg.name))),
         }
-    }
-
-    fn convert(&mut self, name: &str, from: TypeId, to: TypeId, v: &str) -> Result<String> {
-        let n = self.n;
-        let src = self.wide(from)?;
-        let dst = self.wide(to)?;
-        let mut value = v.to_string();
-        if name == "sat" {
-            let TyKind::Int(target) = *self.kind(to) else {
-                return Err(unsupported("@sat destination"));
-            };
-            match *self.kind(from) {
-                TyKind::Float(f) => {
-                    // NaN maps to zero. Unlike ordinary fptosi/fptoui, this
-                    // form is defined even for out-of-range inactive lanes.
-                    let op = if target.signed() { "fptosi" } else { "fptoui" };
-                    let name = format!("llvm.{op}.sat.v{n}i{}.v{n}{}", target.bits(), f.name());
-                    return Ok(self.f.numeric_intrinsic(&name, &dst, &src, &[v]));
-                }
-                TyKind::Int(i) => {
-                    // Only compare against a bound representable in the
-                    // source type. Clamp there before changing bit widths.
-                    let scalar = format!("i{}", i.bits());
-                    if target.min() > i.min() {
-                        let low = format!("splat ({scalar} {})", target.min());
-                        let test = self.inst(format!("icmp slt {src} {value}, {low}"));
-                        value = self.select(&test, &src, &low, &value);
-                    }
-                    if target.max() < i.max() {
-                        let high = format!("splat ({scalar} {})", target.max());
-                        let cmp = if i.signed() { "sgt" } else { "ugt" };
-                        let test = self.inst(format!("icmp {cmp} {src} {value}, {high}"));
-                        value = self.select(&test, &src, &high, &value);
-                    }
-                }
-                _ => return Err(unsupported("@sat source")),
-            }
-        }
-        if src == dst {
-            return Ok(value);
-        }
-        let op = match (self.kind(from), self.kind(to)) {
-            (TyKind::Bool, TyKind::Int(_)) => "zext",
-            _ if name == "bits" => "bitcast",
-            (TyKind::Int(a), TyKind::Int(b)) if a.bits() > b.bits() => "trunc",
-            (TyKind::Int(a), TyKind::Int(_)) => {
-                if a.signed() {
-                    "sext"
-                } else {
-                    "zext"
-                }
-            }
-            (TyKind::Int(a), TyKind::Float(_)) => {
-                if a.signed() {
-                    "sitofp"
-                } else {
-                    "uitofp"
-                }
-            }
-            (TyKind::Float(FloatTy::F32), TyKind::Float(FloatTy::F64)) => "fpext",
-            (TyKind::Float(FloatTy::F64), TyKind::Float(FloatTy::F32)) => "fptrunc",
-            _ => return Err(unsupported("cast")),
-        };
-        Ok(self.inst(format!("{op} {src} {value} to {dst}")))
     }
 
     fn division(&mut self, ty: TypeId, name: &str, args: &[&str]) -> Result<String> {

@@ -13,8 +13,8 @@ errors and data races are compile errors, and bugs such as
 an out-of-range index or an integer overflow are deterministic traps. Parallelism is
 part of the language.
 
-The example below shows the language design. It still needs `std.simd` and
-`fs.read_all`. For runnable examples, see
+The example below shows the language design. It still needs `fs.read_all`.
+For runnable examples, see
 [the word counter](conformance/programs/arena_list.ingot),
 [the JSON formatter](examples/jsonfmt/main.ingot),
 [the line counter](examples/linefreq/main.ingot),
@@ -170,18 +170,21 @@ IPv4 TCP listener or an outgoing stream. On macOS the scheduler uses
 [kqueue](docs/std/sched.md#tcp-readiness) to park tasks waiting to
 connect, accept, read or write.
 
-The M4 back end supports [vector arithmetic and reductions](conformance/simd/arithmetic.ingot),
-[comparisons and masks](conformance/simd/vector_values.ingot), full and tail
-[loads](conformance/simd/load_tail.ingot) and [stores](conformance/simd/store.ingot),
+The M4 back end supports 128-, 256- and 512-bit vectors. Use
+[`std.simd`](std/simd.ingot) to select the target's native width.
+Operations include [arithmetic and reductions](conformance/simd/arithmetic.ingot),
+[masks and lane selection](conformance/simd/lanes.ingot), [shuffles](conformance/simd/shuffle.ingot),
+[table lookup](conformance/simd/lookup.ingot), [conversions](conformance/simd/vector_conversions.ingot),
+full and tail [loads](conformance/simd/load_tail.ingot) and [stores](conformance/simd/store.ingot),
 and [gather and scatter](conformance/simd/gather_scatter.ingot). Kernels
 can run on [`exec.seq`, `exec.simd` or `exec.par`](docs/impl/kernels.md),
 including masked dispatch and reductions. Eligible `par for` loops
 over ranges and slices share the [native worker pool](docs/std/rt.md#indexed-worker-batches).
 The [next compiler milestones](ROADMAP.md#current-compiler-milestones) include
-vector permutations, conversions, aggregate kernel values and the full C ABI.
+aggregate kernel values, the full C ABI and source line tables.
 Other work includes IPv6 and UDP, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **867 cases**.
+contains all **873 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.

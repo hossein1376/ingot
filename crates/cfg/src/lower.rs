@@ -2127,6 +2127,8 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         let ty = self.ty(e);
         let span = self.span(e);
         match self.res(e) {
+            ExprRes::TargetInt(value) => Some(Operand::Const(Const::Int { ty, value })),
+            ExprRes::TargetBool(value) => Some(Operand::Const(Const::Bool(value))),
             ExprRes::SliceLen { derefs } => {
                 let base = self.field_base(e)?;
                 let mut checks = Vec::new();
@@ -2199,6 +2201,21 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         }
     }
 
+    /// The checker owns evaluation, including calls inside generic indices.
+    /// Never evaluate a constant lane expression a second time at runtime.
+    fn lane_operand(&self, index: ExprId) -> Operand {
+        let ty = self.ty(index);
+        let owner = self.body.owner;
+        let lane = self.cx.decls.lanes.get(&(owner, index, Default::default()));
+        Operand::Const(match lane {
+            Some(&value) => Const::Int {
+                ty,
+                value: i128::from(value),
+            },
+            None => Const::Lane { owner, index, ty },
+        })
+    }
+
     fn field_base(&self, e: ExprId) -> Option<ExprId> {
         match &self.pkg.expr(self.unparen(e)).kind {
             ExprKind::Field { base, .. } => Some(*base),
@@ -2269,9 +2286,13 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     let mut place = self.place_base(base, checks)?;
                     place = Self::apply_derefs(place, derefs);
                     let index_ty = self.ty(index);
-                    let index_op = self.lower_expr(index)?;
-                    let index_op = self.snapshot(index_op, index_ty, self.span(index));
                     let base_ty = self.strip_derefs(self.ty(base), derefs);
+                    let index_op = if self.is_vector(base_ty) {
+                        self.lane_operand(index)
+                    } else {
+                        let index_op = self.lower_expr(index)?;
+                        self.snapshot(index_op, index_ty, self.span(index))
+                    };
                     // §27.1 admits only the unchanged kernel index on a
                     // kernel buffer. DispatchCover has checked every such
                     // buffer against the entire range before execution.
@@ -5291,6 +5312,38 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 ))
             }
             "static_assert" => Some(Operand::Const(Const::Unit)),
+            "shuffle" => {
+                let (&idx, inputs) = args.split_last()?;
+                let ExprKind::ArrayLit { elems, .. } = &self.pkg.expr(self.unparen(idx)).kind
+                else {
+                    self.fail("a shuffle without its constant indices");
+                    return None;
+                };
+                let mut values = Vec::new();
+                for &input in inputs {
+                    let v = self.lower_expr(input)?;
+                    values.push(BuiltinArg::Value(self.snapshot(
+                        v,
+                        self.ty(input),
+                        self.span(input),
+                    )));
+                }
+                // The vector type determines the exact number of trailing
+                // i32 constants. Keep them symbolic until instantiation.
+                for &index in elems {
+                    values.push(BuiltinArg::Value(self.lane_operand(index)));
+                }
+                Some(self.materialize(
+                    Rvalue::Builtin {
+                        name: name.to_string(),
+                        type_arg: None,
+                        type_arg_name: None,
+                        args: values,
+                    },
+                    ty,
+                    span,
+                ))
+            }
             "debug" | "format" => {
                 let mut operands = Vec::new();
                 let args = if name == "format" {
@@ -5453,7 +5506,11 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             }
             _ => {
                 let mut operands = Vec::new();
-                for a in args {
+                for (i, a) in args.iter().enumerate() {
+                    if name == "insert" && i == 1 {
+                        operands.push(BuiltinArg::Value(self.lane_operand(*a)));
+                        continue;
+                    }
                     let at = self.ty(*a);
                     let op = self.lower_expr(*a)?;
                     let op = if self.shared_read(*a) {

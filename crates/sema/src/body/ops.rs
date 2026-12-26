@@ -1067,14 +1067,8 @@ impl Checker<'_, '_, '_> {
                     )),
                 }
             }
-            (TyKind::Mask(_), _) | (_, TyKind::Mask(_)) => Err(CastError::Unspecified(
-                "`as` from or to a mask (section 26.2 gives the conversions between vectors \
-                 only)"
-                    .to_string(),
-            )),
-            // Section 5.4 lists no conversion between a vector and a scalar or another
-            // kind of type, so `as` does not compile (E0402).
-            (TyKind::Vector(..), _) | (_, TyKind::Vector(..)) => Err(CastError::Lossy),
+            // Masks are predicates, not numeric vectors. No mask or scalar
+            // conversions to or from vectors are defined by §26.2.
             _ => Err(CastError::Lossy),
         }
     }

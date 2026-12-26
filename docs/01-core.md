@@ -527,7 +527,11 @@ let area: f64 = match shape {
 let v = match x { .a(y) => y, .b => { return 0; } };
 ```
 
-`@select(c, a, b)` evaluates both `a` and `b` and picks without a branch.
+`@select(c, a, b)` evaluates `c`, `a` and `b` in order and picks without a
+branch. With a `bool` condition it returns `a` for true and `b` for false.
+Both choices must have the same type. That type must be `Discard` (E0414)
+because the unchosen value is discarded. A returned view may borrow from
+either choice. A mask selects individual vector lanes (§26.2).
 
 ## 6. Errors
 

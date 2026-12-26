@@ -534,6 +534,78 @@ fn simd_memory_checks_precede_unaligned_writes() {
 }
 
 #[test]
+fn simd_lane_operations_keep_vector_values_in_ir() {
+    let simd = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/simd");
+    let ir = ir_at(&simd.join("lanes.ingot"));
+    let pick = function_of(&ir, "pick");
+    assert!(pick.contains("select <8 x i1>"), "{pick}");
+    assert!(!pick.contains("br i1 "), "{pick}");
+    // Lane expressions call last(8) and next(2) at compile time.
+    assert!(
+        ir.lines()
+            .any(|line| line.contains("insertelement <8 x i16>") && line.ends_with("i64 7"))
+    );
+    assert!(!ir.contains(".last\"("));
+
+    let ir = ir_at(&simd.join("shuffle.ingot"));
+    let one = function_of(&ir, "one");
+    let two = function_of(&ir, "two");
+    assert!(!ir.contains(".next\"("));
+    assert!(
+        one.contains("shufflevector <4 x float>") && one.contains("ret <8 x float>"),
+        "{one}"
+    );
+    assert!(
+        two.contains("shufflevector <4 x float>") && two.contains("ret <4 x float>"),
+        "{two}"
+    );
+    assert!(!one.contains("std.sys.rt.trap") && !two.contains("std.sys.rt.trap"));
+}
+
+#[test]
+fn simd_lookup_handles_all_table_widths_without_memory_indexing() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/simd/lookup.ingot");
+    let ir = ir_at(&source);
+    for (name, registers, batches) in [
+        ("bytes", 1, 1),
+        ("longer", 1, 4),
+        ("paired", 2, 2),
+        ("wider", 4, 1),
+    ] {
+        let body = function_of(&ir, name);
+        let builtin = format!("@llvm.aarch64.neon.tbl{registers}.");
+        assert_eq!(body.matches(&builtin).count(), batches, "{body}");
+        assert!(
+            !body.contains("extractelement") && !body.contains("br i1 "),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn simd_conversions_saturate_before_out_of_range_values_can_escape() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/simd/vector_conversions.ingot");
+    let ir = ir_at(&source);
+    let floats = function_of(&ir, "floats");
+    for op in [
+        "llvm.fptosi.sat.v4i32.v4f64",
+        "llvm.fptoui.sat.v4i64.v4f64",
+        "llvm.fptosi.sat.v4i64.v4f64",
+    ] {
+        assert!(floats.contains(op), "missing {op} in {floats}");
+    }
+    let nearest = function_of(&ir, "nearest");
+    for op in [
+        "sitofp <4 x i64>",
+        "uitofp <4 x i64>",
+        "fptrunc <4 x double>",
+    ] {
+        assert!(nearest.contains(op), "missing {op} in {nearest}");
+    }
+}
+
+#[test]
 fn pcmstat_widens_before_vector_multiplication_and_accumulation() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pcmstat_stream");
     let ir = ir_at(&source);
