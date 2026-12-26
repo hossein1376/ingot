@@ -98,14 +98,27 @@ cursor stays task-local.
 - `file.read_at(offset, buf)` reads from the absolute byte offset without
   changing a cursor. The offset must be nonnegative and `offset + buf.len`
   must fit in `i64`, even if the file is shorter. Invalid ranges fail
-  before any OS read. An empty buffer at a valid offset returns zero.
+  before any OS read. An empty buffer at a valid offset returns zero
+  unless the task-aware call observes cancellation.
 - A positive result initializes the prefix `buf[..n]` and may be short.
   Advance the offset by `n`. With a nonempty buffer, zero signals EOF.
   If a caller promised a specific byte count, early EOF is truncation.
 
-The initial macOS implementation calls `pread` synchronously, retries
-interruptions and allocates no buffer. Open, size and close also run
-on the calling worker.
+`read_at` returns `i64 ! std.fs.ReadAtErr`. It can fail with `.failed`
+or `.canceled`. On macOS, [I/O workers](sched.md#positional-file-reads)
+run `pread` and retry interruptions. If the queue fills, the calling task
+parks until there is space or its scope is canceled.
+
+Once submitted, a read holds the file and buffer until the worker has
+finished with them. Cancellation can delay a join while the read drains.
+A canceled read can leave bytes in the buffer. Use the returned count
+only on success. To race a read against a deadline, put the call in a
+child task, select on `Task.wait` and a timer, then join the child.
+
+`read_at_sync(offset, buf)` uses the same range checks and returns
+`i64 ! std.io.ReadErr`. It ignores cancellation, runs the system call
+directly and can block the entire scheduler. Open, size and close also run on the calling
+worker. Neither positional method allocates a payload buffer.
 
 ## Writing
 

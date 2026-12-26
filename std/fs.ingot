@@ -13,6 +13,7 @@ import std.sys.macos.os_file_size;
 import std.sys.macos.os_open;
 import std.sys.macos.os_open_node;
 import std.sys.macos.os_pread;
+import std.sys.rt;
 
 pub copy enum OpenErr {
     invalid_path,
@@ -178,6 +179,11 @@ impl File {
     }
 }
 
+pub copy enum ReadAtErr {
+    failed,
+    canceled,
+}
+
 /// A regular file with no shared cursor. Multiple scoped tasks may borrow
 /// it concurrently. Its contents can still change through other handles.
 pub linear struct ReadAtFile {
@@ -190,9 +196,23 @@ impl ReadAtFile {
         return try os_file_size(self.fd);
     }
 
+    /// Park the current task for a positional read. Like read_at_sync,
+    /// this can return a short count. Cancellation after submission waits
+    /// for the worker to finish; the buffer may already have been written.
+    pub fn read_at(
+        self: &ReadAtFile,
+        offset: i64,
+        buf: []mut u8,
+    ) -> i64 ! ReadAtErr {
+        if offset < 0 || offset > 9223372036854775807 - buf.len {
+            fail .failed;
+        }
+        return try rt.park_read(self.fd, offset, buf);
+    }
+
     /// Synchronously read at offset, possibly short. Returns zero for
     /// EOF or an empty buffer. The requested range must fit in 0..i64::MAX.
-    pub fn read_at(
+    pub fn read_at_sync(
         self: &ReadAtFile,
         offset: i64,
         buf: []mut u8,
@@ -470,7 +490,7 @@ test "fs checks identity through buffered output before truncation" {
     expect_contents(fs, "other", "new");
 }
 
-fn read_pair(file: &ReadAtFile, offset: i64) -> [2]u8 ! ReadErr {
+fn read_pair(file: &ReadAtFile, offset: i64) -> [2]u8 ! ReadAtErr {
     var bytes: [2]u8 = @zero;
     @assert(try file.read_at(offset, &mut bytes[..]) == 2);
     return bytes;
@@ -535,4 +555,28 @@ test "positional reads require a regular file and a representable range" {
         }
     }
     @assert(bytes[0] == 1 && bytes[1] == 2);
+}
+
+fn canceled_read(file: &ReadAtFile) {
+    var buf = [1]u8.{ 42 };
+    match file.read_at(0, &mut buf[..]) {
+        .err(.canceled) => {}
+        else => { @panic("expected cancellation"); }
+    }
+    @assert(buf[0] == 42);
+    let n = file.read_at_sync(0, &mut buf[..]) catch _ => @panic("sync");
+    @assert(n == 1 && buf[0] == 'x');
+}
+
+test "positional reads observe cancellation before posting while sync reads do not" {
+    let fs = @test_env().env.fs;
+    let out = try fs.create("data");
+    out.writer().write_all("x") catch _ => @panic("seed");
+    try out.close();
+    let f = try fs.open_read_at("data");
+    scope s {
+        s.cancel();
+        spawn canceled_read(&f) in s;
+    }
+    try f.close();
 }

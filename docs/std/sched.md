@@ -33,8 +33,9 @@ workers](rt.md#indexed-worker-batches). Other `par for` loops and
   Joins, mutexes and scope waits ignore cancellation. A scope waits for
   its active count to reach zero before reclaiming unjoined results, since
   a sibling may hold the handle.
-* If no task can run and neither a real deadline nor socket readiness
-  can wake one, T13 reports the waiting tasks and their reasons.
+* If no task can run and no real deadline, socket readiness or
+  outstanding file read can wake one, T13 reports the waiting tasks
+  and their reasons.
   Standard streams still use synchronous
   I/O, which can block the entire worker.
 
@@ -185,6 +186,40 @@ before resuming the task. A wake retries the operation in task context.
 The [Rocq model](../../proofs/core/scheduler.md#one-shot-io-registrations)
 checks registration ownership and stale notifications after reuse.
 
+## Positional file reads
+
+[`ReadAtFile.read_at`](fs.md#positional-reads) parks only the caller.
+The scheduler starts a separate [file pool](../../std/sys/disk.ingot)
+on first use. Set `INGOT_IO_WORKERS` to a decimal integer from 1 through
+16. The default is 4. An invalid setting or failure to create the pool
+returns `.failed`. Computation workers have a separate configuration.
+
+At most 16 reads can be outstanding across the pending queue, running
+helpers and completion queue. A task waiting for capacity owns no
+slot and can stop immediately on cancellation. After submission, its
+stack ticket, borrowed file and exclusive destination stay live through
+collection. A helper takes a pending ticket under a mutex, runs the
+read outside the mutex and publishes completion under the mutex.
+Helpers never manipulate task queues.
+
+A notification only prompts the dispatcher to check the completion
+queue. The queue retains a result even if the worker finished before
+the caller parked. Only the dispatcher collects completions, releases
+capacity and makes the corresponding tasks runnable. A delayed or
+duplicate hint cannot identify a task or reawaken it. Shutdown joins
+the helpers before releasing their storage.
+
+On macOS the first completion in an empty queue triggers an
+`EVFILT_USER` event with token zero. Socket events use nonzero tokens.
+While reads are outstanding, the dispatcher checks the queue before
+sleeping and limits each sleep to 50 ms, or less for an earlier
+timer. This also covers lost hints. After a failed trigger or a broken
+queue, the next submission retries registration.
+The [Rocq model](../../proofs/core/scheduler.md#positional-file-reads)
+checks the permit bound, ticket and loan lifetimes and the single
+wake for each completed call. Progress depends on eventual completion
+of the OS read and scheduling of the caller.
+
 ## Kernel worker count
 
 The [M4 kernel pool](rt.md#41-parallel-kernel-workers) counts the
@@ -219,7 +254,8 @@ steps R2, R3 and R4).
    thread-local slot from the start, so stages 2 and 3 change no caller.
 2. **Parking** (R3). The single-worker implementation above covers stacks,
    the switch, blocking channels, wait queues, `select`, timers,
-   selectable receives, TCP readiness, the test clock, T11 and T13.
+   selectable receives, TCP readiness, positional file reads, the test
+   clock, T11 and T13.
    The [replay tests](../../crates/driver/tests/test_cmd.rs) check
    seeded task scheduling and `select` choices in both native modes.
 3. **Workers** (R4). A deque per worker with stealing; an unstolen spawn is run by its

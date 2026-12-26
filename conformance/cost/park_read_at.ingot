@@ -1,0 +1,16 @@
+//! expect: cost
+//! section: 23, 31, 35
+
+import std.fs.ReadAtErr;
+import std.fs.ReadAtFile;
+
+fn read(file: &ReadAtFile, offset: i64, buf: []mut u8) -> i64 ! ReadAtErr {
+    return try file.read_at(offset, buf); //~ park_point
+}
+
+fn compare(file: &ReadAtFile) {
+    var bytes: [8]u8 = @zero;
+    _ = file.size() catch _ => 0;
+    _ = file.read_at_sync(0, &mut bytes[..]) catch _ => 0;
+    _ = read(file, 0, &mut bytes[..]) catch _ => 0; //~ park_point
+}

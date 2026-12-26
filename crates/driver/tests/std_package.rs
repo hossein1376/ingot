@@ -52,7 +52,7 @@ fn std_resolves_without_a_diagnostic() {
         analysis.not_implemented
     );
     assert!(!analysis.not_implemented.contains(&UNCHECKED.to_string()));
-    assert_eq!(analysis.files, 24);
+    assert_eq!(analysis.files, 25);
 }
 
 #[test]
@@ -216,7 +216,7 @@ fn capability_constructors_are_package_private() {
                         | "create" | "append",
                     )
                     | (Some("File"), "read" | "reader" | "close")
-                    | (Some("ReadAtFile"), "size" | "read_at" | "close")
+                    | (Some("ReadAtFile"), "size" | "read_at" | "read_at_sync" | "close")
                     | (Some("WriteFile"), "writer" | "truncate_regular" | "close")
                     | (Some("Dir"), "next" | "open_node" | "close") => f.mods.public,
                     _ => !f.mods.pkg && !f.mods.public,

@@ -7,6 +7,7 @@
 import std.Env;
 import std.Vars;
 import std.fs.Fs;
+import std.fs.ReadAtErr;
 import std.hash.Hasher;
 import std.hash.write_word;
 import std.io.Reader;
@@ -23,6 +24,7 @@ import std.par.reduce_chunks;
 import std.rand.Rand;
 import std.str.Str;
 import std.sync.Atomic;
+import std.sys.disk;
 import std.sys.macos.os_close;
 import std.sys.macos.os_exit;
 import std.sys.macos.os_ignore_sigpipe;
@@ -500,10 +502,12 @@ struct Sched {
     skip_tail: bool,
     /// Minimum deadline among parked selects. Recomputed on removal.
     earliest: ?i64,
-    /// Lazily opened on the first blocking socket operation.
+    /// Lazily opened on the first blocking socket or pooled file read.
     poll_queue: ?i32,
     io_waiting: i64,
     last_token: u64,
+    files: ?disk.Service,
+    posted: i64,
 }
 
 /// The address of the `Sched` of this process, or 0 before `start_tasks` has made it.
@@ -585,7 +589,9 @@ fn deadlock(waiting: i64) -> never {
                         write_bytes(": select\n");
                     }
                 }
-                .io | .io_failed | .readable | .cancel => { @unreachable(); }
+                .read_done | .read_slot | .io | .io_failed | .readable | .cancel => {
+                    @unreachable();
+                }
             }
             at = at.*.queued;
         }
@@ -701,6 +707,9 @@ pub(pkg) fn start_tasks(
     };
     install(&mut state as *mut Sched, &mut root as *mut TaskRecord);
     let status = run_entry(argc, argv, entry);
+    if let .some(service) = state.files {
+        _ = service.handle(.shutdown);
+    }
     if let .some(q) = state.poll_queue {
         _ = os_close(q);
     }
@@ -1086,6 +1095,8 @@ copy enum Event {
     select_wait,
     io,
     io_failed,
+    read_slot,
+    read_done,
     cancel,
 }
 
@@ -1152,14 +1163,92 @@ pub(pkg) fn park_io(fd: i32, writing: bool) -> void ! NetErr {
     }
 }
 
+// Only tasks with a capacity permit can publish a borrowed stack
+// ticket. A posted ticket retires by completion only, never cancellation.
+pub(pkg) fn park_read(fd: i32, offset: i64, buf: []mut u8) -> i64 ! ReadAtErr {
+    let task = require_task();
+    if canceled(task) {
+        fail .canceled;
+    }
+    if buf.len == 0 {
+        return 0;
+    }
+    let s = sched();
+    unsafe("only this task can submit. Neither the ticket nor the destination is accessed by the task again until collection") {
+        if let .none = s.*.files {
+            s.*.files = disk.start();
+        }
+        let service = s.*.files orelse { fail .failed; };
+        while s.*.posted == disk.capacity {
+            park(.read_slot, null_bytes() as *u8);
+            if canceled(task) {
+                fail .canceled;
+            }
+        }
+        if let .none = s.*.poll_queue {
+            s.*.poll_queue = os_poll_open();
+        }
+        var ticket = disk.Ticket.{
+            fd: fd,
+            offset: offset,
+            dst: buf.ptr,
+            len: buf.len,
+            result: -1,
+        };
+        let ptr = &mut ticket as *mut disk.Ticket;
+        s.*.posted += 1;
+        service.post(ptr, s.*.poll_queue);
+        // Only this dispatcher can collect, after park has linked the ticket.
+        park(.read_done, ptr as *u8);
+        if canceled(task) {
+            fail .canceled;
+        }
+        let n = ptr.*.result;
+        if n < 0 {
+            fail .failed;
+        }
+        return n;
+    }
+}
+
+fn collect_reads(s: *mut Sched) {
+    unsafe("the dispatcher retires each completed ticket before moving its owner back to ready") {
+        let service = s.*.files orelse @unreachable();
+        let full = s.*.posted == disk.capacity;
+        while s.*.posted != 0 {
+            let key = service.handle(.collect);
+            if key as u64 == 0 {
+                break;
+            }
+            s.*.posted -= 1;
+            wake(.read_done, key);
+        }
+        if full && s.*.posted < disk.capacity {
+            wake(.read_slot, null_bytes() as *u8);
+        }
+    }
+}
+
 // A broken queue cannot leave tasks asleep. Closing drops every
 // registration, then wake retires the tickets before another dispatch.
 fn fail_io(s: *mut Sched) {
     unsafe("only the dispatcher or canceling task accesses this worker's queue") {
         let queue = s.*.poll_queue orelse @unreachable();
+        if let .some(service) = s.*.files {
+            _ = service.handle(.detach);
+        }
         s.*.poll_queue = .none;
         _ = os_close(queue);
         wake(.io_failed, null_bytes() as *u8);
+    }
+}
+
+fn has_queue(s: *mut Sched) -> bool {
+    unsafe("the dispatcher owns the poll queue") {
+        if let .some(_) = s.*.poll_queue {
+            return true;
+        }
+        return false;
     }
 }
 
@@ -1210,6 +1299,9 @@ fn schedule(task: *mut TaskRecord) {
             // Yield already expired timers immediately before appending
             // itself, and must let a peer run before resuming.
             if !yielded {
+                if s.*.posted != 0 {
+                    collect_reads(s);
+                }
                 var delay: i64 = -1;
                 if let .some(deadline) = s.*.earliest {
                     let now = monotonic_ns();
@@ -1221,14 +1313,20 @@ fn schedule(task: *mut TaskRecord) {
                         delay = deadline - now;
                     }
                 }
-                if s.*.io_waiting != 0 {
+                // User events are hints. Even with a lost notification or
+                // broken kqueue, rescan durable completions within 50 ms.
+                let reading = s.*.posted != 0;
+                if reading && (delay < 0 || delay > 50000000) {
+                    delay = 50000000;
+                }
+                if s.*.io_waiting != 0 || (reading && has_queue(s)) {
                     // Poll once even with runnable peers. A timeout, signal
                     // or stale token sends an idle worker back to its clocks.
                     poll_io(s, if s.*.ready.len == 0 { delay } else { 0 });
                     if s.*.ready.len == 0 {
                         continue;
                     }
-                } else if delay > 0 {
+                } else if delay > 0 && s.*.ready.len == 0 {
                     os_sleep_ns(delay);
                     continue;
                 }
@@ -1273,6 +1371,9 @@ pub(pkg) fn task_yield() {
                 wake(.select_wait, null_bytes() as *u8);
             }
         }
+        if s.*.posted != 0 {
+            collect_reads(s);
+        }
         // Poll before requeueing: a yield excludes the tail (itself)
         // from the next choice, so no wake may append after that tail.
         if s.*.io_waiting != 0 {
@@ -1312,7 +1413,9 @@ fn wake(event: Event, key: *u8) {
             let ready = if event == .cancel {
                 (on == .writable
                     || on == .select_wait
-                    || on == .io) && canceled(task)
+                    || on == .io
+                    || on == .read_slot)
+                    && canceled(task)
             } else if on == .io {
                 // Never interpret the OS token as an address. A stale
                 // notification cannot match a later use of the fd.

@@ -116,8 +116,9 @@ LLVM 22 back end builds native M4 programs with closures, `&dyn`, error returns,
 atomics and scoped tasks. The [roadmap](ROADMAP.md) tracks outstanding work.
 
 The [task scheduler](docs/std/sched.md) runs on one thread. Tasks can park on
-channels, contended mutexes, joins, timers and scope exit. `select` can
-wait for channel receives and timers. `par for` supports ranges, slices
+channels, contended mutexes, joins, timers, scope exit, TCP operations and
+[positional file reads](docs/std/sched.md#positional-file-reads). `select` can
+wait for channel receives, task completion and timers. `par for` supports ranges, slices
 and [`std.par.Split`](docs/03-concurrency.md#19-par-for) iterators.
 [`std.par.map_reduce`](docs/03-concurrency.md#191-deterministic-reductions)
 combines results in a fixed binary tree. [`std.sync.Chan`](docs/std/sync.md#6-chant-a)
@@ -137,7 +138,7 @@ diagnostics with fixes, cost and API reports, queries and an LSP adapter. See
 [COMPILER.md](COMPILER.md#steps) for the milestones and [LSP.md](LSP.md) for
 editor coverage.
 
-The M4 runtime supports synchronous standard input, output, error and
+The M4 runtime supports synchronous standard streams and access to
 [files and directories](docs/std/fs.md). `env.fs.open(path)` takes a byte slice
 and returns a linear `File`. Its borrowed reader shares the file position
 and uses the same interface as standard input.
@@ -175,7 +176,7 @@ over ranges and slices share the [native worker pool](docs/std/rt.md#indexed-wor
 Remaining work includes explicit vector stores
 and indexed memory builtins, the full C ABI, IPv6 and UDP, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **859 cases**.
+contains all **860 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.

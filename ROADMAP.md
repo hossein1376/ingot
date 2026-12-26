@@ -1015,6 +1015,16 @@ has no cursor. The checker [rejects closing it](conformance/ownership/read_at_fi
 while a task still holds a borrow. The synchronous implementation
 provides a baseline for measuring the cost of handing reads to workers.
 
+## `iserve` phase 2. Task-aware positional reads
+
+[`read_at`](docs/std/fs.md#positional-reads) posts a borrowed buffer to
+a bounded [pool](docs/std/sched.md#positional-file-reads). The scheduler
+continues serving sockets and timers. Cancellation stops a caller waiting
+for capacity. An already submitted read keeps its loans until the worker
+finishes. [Rocq](proofs/core/scheduler.md#positional-file-reads) checks
+the handoff even when a completion precedes the caller parking.
+`read_at_sync` retains the direct system call for comparison.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
@@ -1070,7 +1080,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
 | Runtime (R4) | Worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
-| Library (R5) | Finish §35 formatting, add task-aware file operations and extend [networking](docs/std/net.md) to IPv6 and UDP. |
+| Library (R5) | Finish §35 formatting, extend task-aware file operations beyond positional reads and extend [networking](docs/std/net.md) to IPv6 and UDP. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 
 ## 0. Design questions to revisit

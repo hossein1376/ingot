@@ -112,3 +112,40 @@ unlink and enqueue or during this cleanup. Ordinary notifications
 leave I/O waiters parked. These are assumptions about the runtime
 and OS. The proof does not check the FFI layout, syscall results,
 cancellation policy, delivery or progress.
+
+## Positional file reads
+
+[Pread.v](Pread.v) follows nonempty reads through the
+[file pool](../../std/sys/disk.ingot) and
+[dispatcher](../../std/sys/rt.ingot). Each invocation has a distinct
+logical identity even if task, ticket and buffer addresses recur.
+Workers never see this identity. A slot is one of 16 permits shared
+by pending tickets, running reads and completed tickets. The model
+allows any claim and collection order, including FIFO.
+
+`exclusive` and `capacity` check unique ownership of tasks, destination
+regions, tickets, permits and running helpers. Different tasks can
+borrow the same file for reading. A capacity waiter holds no permit or
+posted ticket and can stop on cancellation. `reserved` and `pinned`
+keep the permit until collection and the caller's loans through
+resumption. A canceled caller may discard a published byte count even
+though the helper has written into the buffer.
+
+The helper writes the ticket before publishing it under the mutex.
+`early` covers completion before the submitter parks. `durable` keeps
+that result available until collection, independent of any kqueue
+hint. `wake_current` requires a parked owner and a completed ticket.
+`dispatch` applies the scheduler's single-wake proof to its matching
+wait record. `milestones` and `terminal` project any finite interleaving
+onto one call. A submitted call that returns has one claim, publication,
+wake and return in order. `retired` excludes later activity on the same
+invocation, including after address reuse.
+
+The proof assumes valid file and buffer loans, disjoint task stacks,
+faithful ring and counter operations, mutex visibility and no task
+switch between posting and parking. Only the dispatcher collects, and
+it matches the ticket to its parked task before resuming anyone.
+The model checks safety. Progress also needs helpers and system calls
+to finish, dispatcher scans before sleep, bounded retry when hints are
+lost and eventual scheduling of ready tasks. It does not verify system
+calls, actual memory accesses, polling latency or pool shutdown.

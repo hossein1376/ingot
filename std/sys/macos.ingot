@@ -619,15 +619,29 @@ pub(pkg) fn os_read_bytes(fd: i32, buf: []mut u8) -> i64 {
 }
 
 pub(pkg) fn os_pread(fd: i32, offset: i64, buf: []mut u8) -> i64 ! ReadErr {
-    let count = io_count(buf.len);
-    unsafe("the file stays open, buf exclusively lends count writable bytes, and Darwin off_t is i64") {
+    let n = unsafe("the file stays open and buf exclusively lends its bytes for this call") {
+        os_pread_raw(fd, offset, buf.ptr, buf.len)
+    };
+    if n < 0 {
+        fail .failed;
+    }
+    return n;
+}
+
+// The submitter must retain the file and exclusively lend the destination
+// until the operation has finished. No task-local state on pool threads.
+pub(pkg) unsafe fn os_pread_raw(
+    fd: i32,
+    offset: i64,
+    buf: *mut u8,
+    len: i64,
+) -> i64 {
+    let count = io_count(len);
+    unsafe("buf has count writable bytes, off_t is i64, and errno belongs to this thread") {
         loop {
-            let n = pread(fd, buf.ptr, count, offset);
-            if n >= 0 {
+            let n = pread(fd, buf, count, offset);
+            if n >= 0 || __error().* != eintr {
                 return n;
-            }
-            if __error().* != eintr {
-                fail .failed;
             }
         }
     }
@@ -837,30 +851,39 @@ pub(pkg) fn os_worker_sync() -> WorkerSync {
 }
 
 pub(pkg) fn os_worker_count() -> i64 {
-    let name = "INGOT_KERNEL_WORKERS\0";
+    if let .some(n) = configured_workers("INGOT_KERNEL_WORKERS\0", 64) {
+        return n;
+    }
+    // unistd.h: _SC_NPROCESSORS_ONLN
+    let online = unsafe("sysconf takes a constant selector") { sysconf(58) };
+    return if online <= 0 { 1 } else if online > 64 { 64 } else { online };
+}
+
+pub(pkg) fn os_io_workers() -> i64 {
+    return configured_workers("INGOT_IO_WORKERS\0", 16) orelse 4;
+}
+
+// Missing selects the default. Zero denotes invalid configuration.
+fn configured_workers(name: []u8, limit: i64) -> ?i64 {
     unsafe("getenv borrows a NUL-terminated name. Read its result before starting helpers; the runtime never modifies the environment") {
         let value = getenv(name.ptr);
         if value as u64 == 0 {
-            // unistd.h: _SC_NPROCESSORS_ONLN
-            let online = sysconf(58);
-            return if online <= 0 {
-                1
-            } else if online > 64 { 64 } else { online };
+            return .none;
         }
         var n: i64 = 0;
         var at = value;
         while at.* != 0 {
             let b = at.*;
             if b < '0' || b > '9' {
-                return 0;
+                return .some(0);
             }
             n = n * 10 + (b - '0') as i64;
-            if n > 64 {
-                return 0;
+            if n > limit {
+                return .some(0);
             }
             at = @offset(at, 1);
         }
-        return n;
+        return .some(n);
     }
 }
 
@@ -922,6 +945,12 @@ pub(pkg) unsafe fn os_workers_wait(p: &WorkerSync, done: bool) {
     unsafe("the caller holds the mutex associated with both conditions") {
         let cond = if done { p.done.get() } else { p.work.get() };
         must_succeed(pthread_cond_wait(cond, p.lock.get()));
+    }
+}
+
+pub(pkg) unsafe fn os_signal_worker(p: &WorkerSync) {
+    unsafe("the caller holds the mutex and one new job is available") {
+        must_succeed(pthread_cond_signal(p.work.get()));
     }
 }
 
@@ -1273,6 +1302,23 @@ pub(pkg) fn os_poll_change(
     change.filter = if writing { -2 } else { -1 };
     change.flags = if add { ev_add_oneshot } else { ev_delete };
     change.udata = token;
+    return submit_event(queue, change);
+}
+
+// EVFILT_USER with udata zero is a coalescing hint, never a pointer or
+// socket token. EV_CLEAR retains the registration across notifications.
+pub(pkg) fn os_poll_files(queue: i32, trigger: bool) -> bool {
+    var change: Event64 = @zero;
+    change.filter = -10; // EVFILT_USER
+    if trigger {
+        change.fflags = 0x01000000; // NOTE_TRIGGER
+    } else {
+        change.flags = 0x0021; // EV_ADD | EV_CLEAR
+    }
+    return submit_event(queue, change);
+}
+
+fn submit_event(queue: i32, change: Event64) -> bool {
     unsafe("kevent64 reads one change, with no output buffer or timeout") {
         loop {
             let n = kevent64(
@@ -1290,7 +1336,7 @@ pub(pkg) fn os_poll_change(
             let err = __error().*;
             if err != eintr {
                 // ENOENT on delete: the one-shot was already retired.
-                return !add && err == 2;
+                return change.flags == ev_delete && err == 2;
             }
         }
     }

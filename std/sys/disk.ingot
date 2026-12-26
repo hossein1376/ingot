@@ -1,0 +1,195 @@
+// Bounded positional reads. Only the dispatcher touches task records.
+// A posted ticket is owned by exactly one of pending, a running worker,
+// completed or the dispatcher retiring the ticket, in that order.
+import std.sys.macos;
+
+pub(pkg) const capacity: i64 = 16;
+
+pub(pkg) struct Ticket {
+    pub fd: i32,
+    pub offset: i64,
+    pub dst: *mut u8,
+    pub len: i64,
+    pub result: i64,
+}
+
+// Both rings live behind the same mutex. The submitter limits outstanding
+// work, including completions, so either ring can always accept a transfer.
+struct Ring {
+    items: [capacity]*mut Ticket,
+    head: i64,
+    count: i64,
+}
+
+impl Ring {
+    fn put(self: &mut Ring, ticket: *mut Ticket) {
+        self.items[(self.head + self.count) % capacity] = ticket;
+        self.count += 1;
+    }
+
+    fn take(self: &mut Ring) -> *mut Ticket {
+        let index = self.head;
+        self.head = (index + 1) % capacity;
+        self.count -= 1;
+        let ticket = self.items[index];
+        self.items[index] = @wrap(u64, 0) as *mut Ticket;
+        return ticket;
+    }
+}
+
+struct Pool {
+    sync: macos.WorkerSync,
+    handles: [16]*mut u8,
+    workers: i64,
+    // Protected by sync's mutex from here down.
+    queue: ?i32,
+    stopping: bool,
+    pending: Ring,
+    completed: Ring,
+}
+
+// The scheduler stores only this optional service. Keep the thread,
+// notification and shutdown machinery out of unrelated task programs.
+pub(pkg) copy struct Service {
+    pool: *mut Pool,
+    drive: fn(*mut Pool, Action) -> *u8,
+}
+
+pub(pkg) copy enum Action {
+    collect,
+    detach,
+    shutdown,
+}
+
+impl Service {
+    // A successful post lends the live ticket and destination until collection.
+    pub(pkg) unsafe fn post(self: Service, ticket: *mut Ticket, queue: ?i32) {
+        let p = self.pool;
+        unsafe("the dispatcher reserved capacity and will not reuse the ticket before collecting it") {
+            macos.os_workers_lock(&p.*.sync);
+            // Try again after failed registration, a dropped trigger or
+            // detachment from a broken queue. Never keep a closed fd.
+            if let .none = p.*.queue {
+                if let .some(q) = queue {
+                    if macos.os_poll_files(q, false) {
+                        p.*.queue = .some(q);
+                    }
+                }
+            }
+            p.*.pending.put(ticket);
+            macos.os_signal_worker(&p.*.sync);
+            macos.os_workers_unlock(&p.*.sync);
+        }
+    }
+
+    pub(pkg) fn handle(self: Service, action: Action) -> *u8 {
+        return (self.drive)(self.pool, action);
+    }
+}
+
+export fn ingot_rt_pread_thread(data: *mut u8) -> *mut u8 {
+    let p = data as *mut Pool;
+    unsafe("pool storage lives through join. Claim and publish under the lock; only this thread accesses the ticket and the borrowed buffer between them") {
+        let sync = &p.*.sync;
+        macos.os_workers_lock(sync);
+        loop {
+            while p.*.pending.count == 0 && !p.*.stopping {
+                macos.os_workers_wait(sync, false);
+            }
+            if p.*.stopping {
+                macos.os_workers_unlock(sync);
+                return @wrap(u64, 0) as *mut u8;
+            }
+            let t = p.*.pending.take();
+            macos.os_workers_unlock(sync);
+            let result = macos.os_pread_raw(
+                t.*.fd,
+                t.*.offset,
+                t.*.dst,
+                t.*.len,
+            );
+            macos.os_workers_lock(sync);
+            t.*.result = result;
+            let signal = p.*.completed.count == 0;
+            p.*.completed.put(t);
+            // Never read t again after publication. A lost hint only
+            // delays discovery until the dispatcher's next bounded poll.
+            if signal {
+                if let .some(q) = p.*.queue {
+                    if !macos.os_poll_files(q, true) {
+                        p.*.queue = .none;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn stop(p: *mut Pool) {
+    unsafe("initialization rolled back or every posted ticket retired before shutdown. Join the started prefix before freeing the pool") {
+        macos.os_workers_lock(&p.*.sync);
+        p.*.stopping = true;
+        macos.os_workers_notify(&p.*.sync, false);
+        macos.os_workers_unlock(&p.*.sync);
+        for i in 0..p.*.workers {
+            macos.os_join_worker(p.*.handles[i]);
+        }
+        macos.os_workers_destroy(&p.*.sync);
+        macos.os_free(p as *mut u8);
+    }
+}
+
+fn drive(p: *mut Pool, action: Action) -> *u8 {
+    let none = @wrap(u64, 0) as *u8;
+    if action == .shutdown {
+        stop(p);
+        return none;
+    }
+    unsafe("only the dispatcher invokes this hook and the pool stays live until shutdown") {
+        macos.os_workers_lock(&p.*.sync);
+        defer { macos.os_workers_unlock(&p.*.sync); }
+        if action == .detach {
+            // Exclude in-flight notifications before closing a broken queue.
+            p.*.queue = .none;
+        } else if p.*.completed.count != 0 {
+            return p.*.completed.take() as *u8;
+        }
+        return none;
+    }
+}
+
+pub(pkg) fn start() -> ?Service {
+    let count = macos.os_io_workers();
+    if count == 0 {
+        return .none;
+    }
+    let data = macos.os_malloc(@sizeof(Pool)) orelse { return .none; };
+    let p = data as *mut Pool;
+    unsafe("malloc provides stable, suitably aligned storage. Only the dispatcher uses the handles and worker count") {
+        p.* = Pool.{
+            sync: macos.os_worker_sync(),
+            handles: @zero,
+            workers: 0,
+            queue: .none,
+            stopping: false,
+            pending: @zero,
+            completed: @zero,
+        };
+        if !macos.os_workers_init(&p.*.sync) {
+            macos.os_free(data);
+            return .none;
+        }
+        for i in 0..count {
+            let handle = macos.os_start_worker(
+                ingot_rt_pread_thread,
+                data,
+            ) orelse {
+                stop(p);
+                return .none;
+            };
+            p.*.handles[i] = handle;
+            p.*.workers += 1;
+        }
+        return .some(Service.{ pool: p, drive: drive });
+    }
+}

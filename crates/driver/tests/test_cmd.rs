@@ -2102,6 +2102,130 @@ fn check_concurrent_traps(operation: &str, location: &str, source: &str) {
 }
 
 #[test]
+fn positional_read_pool_is_lazy_bounded_and_recovers_notification_failures() {
+    // There is no scope, spawn or other scheduler entry here. Stall pread
+    // until the scheduler tries to poll, break the queue once, then lose
+    // one trigger on the replacement. Completion must survive both faults.
+    let (std, dir) = scripted_io(
+        &[
+            ("let n = ", "kevent64"),
+            ("let n = ", "pread"),
+            ("let result = ", "pthread_create"),
+            ("must_succeed(", "pthread_join"),
+        ],
+        r#"
+static polling: Atomic[bool] = Atomic[bool].init(false);
+static registered: Atomic[i64] = Atomic[i64].init(0);
+static helpers: Atomic[i64] = Atomic[i64].init(0);
+
+unsafe fn scripted_kevent64(
+    q: i32, changes: *Event64, nchanges: i32, events: *mut Event64,
+    nevents: i32, flags: u32, timeout: *i64,
+) -> i32 {
+    unsafe("one user registration or trigger, or one timed poll") {
+        let errno = __error() as *mut i32;
+        if nchanges == 0 {
+            if !polling.swap(true, .release) {
+                errno.* = 5;
+                return -1;
+            }
+        } else {
+            @assert(changes.*.filter == -10 && changes.*.udata == 0);
+            if changes.*.flags == 0x21 {
+                _ = registered.add(1, .relaxed);
+                _ = write(2, "r".ptr, 1);
+            } else if registered.load(.relaxed) == 2 {
+                @assert(changes.*.fflags == 0x01000000);
+                errno.* = 5;
+                return -1;
+            }
+        }
+        return kevent64(q, changes, nchanges, events, nevents, flags, timeout);
+    }
+}
+
+unsafe fn scripted_pread(fd: i32, buf: *mut u8, len: i64, offset: i64) -> i64 {
+    while !polling.load(.acquire) { os_sleep_ns(100000); }
+    return unsafe("forward the live submitted request") { pread(fd, buf, len, offset) };
+}
+
+unsafe fn scripted_pthread_create(
+    out: *mut *mut u8, attr: *u8,
+    start: extern fn(*mut u8) -> *mut u8, data: *mut u8,
+) -> i32 {
+    if os_io_workers() == 3 && helpers.add(1, .relaxed) == 2 { return 11; }
+    return unsafe("forward the thread start") { pthread_create(out, attr, start, data) };
+}
+
+unsafe fn scripted_pthread_join(handle: *mut u8, result: *mut *mut u8) -> i32 {
+    unsafe("consume each thread once before marking it joined") {
+        let rc = pthread_join(handle, result);
+        if rc == 0 { _ = write(2, "j".ptr, 1); }
+        return rc;
+    }
+}
+"#,
+    );
+    write(&dir, "input", "abcd");
+    write(
+        &dir,
+        "main.ingot",
+        r#"import std.Env;
+
+pub fn main(env: &Env) -> u8 {
+    let f = env.fs.open_read_at("input") catch _ => @panic("open");
+    defer { f.close() catch _ => @panic("close"); }
+    var b: [1]u8 = @zero;
+    @assert((f.read_at(0, &mut b[..0]) catch _ => -1) == 0);
+    for i in 0..4 {
+        let n = f.read_at(i, &mut b[..]) catch _ => { return 1; };
+        @assert(n == 1 && b[0] as i64 == 97 + i);
+    }
+    return 0;
+}
+"#,
+    );
+    let exe = dir.join("read");
+    for opt in BOTH {
+        let mut build = command(&["build"], &dir);
+        if !opt {
+            build.arg("--fast");
+        }
+        let out = build
+            .arg("-o")
+            .arg(&exe)
+            .env("INGOT_STD", &std)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        for (workers, expected, joins) in [
+            (None, 0, 4),
+            (Some("1"), 0, 1),
+            (Some("16"), 0, 16),
+            (Some("3"), 1, 2),
+            (Some("0"), 1, 0),
+            (Some("17"), 1, 0),
+            (Some("x"), 1, 0),
+        ] {
+            let mut cmd = Command::new(&exe);
+            cmd.current_dir(&dir).env_remove("INGOT_IO_WORKERS");
+            if let Some(count) = workers {
+                cmd.env("INGOT_IO_WORKERS", count);
+            }
+            let out = run_workers(&mut cmd, "bad");
+            assert_eq!(out.status.code(), Some(expected), "{workers:?} {out:?}");
+            let posts = if expected == 0 { "rrr" } else { "" };
+            assert_eq!(
+                out.stderr,
+                format!("{posts}{}", "j".repeat(joins)).as_bytes(),
+                "{workers:?}"
+            );
+        }
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn positional_read_retries_only_interrupted_syscalls_and_consumes_a_failed_close() {
     let (std, dir) = scripted_io(
         &[("let n = ", "pread"), ("return ", "close")],
@@ -2168,6 +2292,126 @@ test "scripted positional read" {
         let run = Run::of(&output, true);
         assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
         assert_eq!(int(run.summary(), "passed"), 1, "{}", run.stdout);
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn positional_read_retains_a_canceled_buffer_and_keeps_timers_live() {
+    // A real helper blocks until a timer and a second scheduling turn on
+    // the caller's worker have both completed. The test has a watchdog.
+    let (std, dir) = scripted_io(
+        &[("let n = ", "pread")],
+        r#"
+static started: Atomic[bool] = Atomic[bool].init(false);
+static release: Atomic[bool] = Atomic[bool].init(false);
+static retired: Atomic[bool] = Atomic[bool].init(false);
+
+unsafe fn scripted_pread(fd: i32, buf: *mut u8, len: i64, offset: i64) -> i64 {
+    if offset == 0 {
+        started.store(true, .release);
+        while !release.load(.acquire) {
+            os_sleep_ns(100000);
+        }
+        let n = unsafe("the live job lends the descriptor and destination") {
+            pread(fd, buf, len, offset)
+        };
+        retired.store(true, .release);
+        return n;
+    }
+    return unsafe("forward the unchanged request") { pread(fd, buf, len, offset) };
+}
+pub(pkg) fn was_started() -> bool { return started.load(.acquire); }
+pub(pkg) fn release_job() { release.store(true, .release); }
+pub(pkg) fn has_retired() -> bool { return retired.load(.acquire); }
+"#,
+    );
+    let fs_src = std.join("fs.ingot");
+    let source = fs::read_to_string(&fs_src).unwrap();
+    fs::write(
+        &fs_src,
+        format!(
+            r#"import std.sys.macos;
+{source}
+pub fn entered() -> bool {{ return macos.was_started(); }}
+pub fn resume_read() {{ macos.release_job(); }}
+pub fn returned() -> bool {{ return macos.has_retired(); }}
+"#
+        ),
+    )
+    .unwrap();
+    write(
+        &dir,
+        "main.ingot",
+        r#"
+import std.Env;
+import std.fs;
+import std.fs.ReadAtFile;
+import std.task;
+import std.sync.Atomic;
+
+fn queued(f: &ReadAtFile, finished: &Atomic[i64]) {
+    var b: [1]u8 = @zero;
+    match f.read_at(1, &mut b[..]) {
+        .err(.canceled) => { _ = finished.add(1, .relaxed); }
+        else => { @panic("expected queued cancellation"); }
+    }
+}
+
+fn load(f: &ReadAtFile) {
+    var b: [1]u8 = @zero;
+    match f.read_at(0, &mut b[..]) {
+        .err(.canceled) => { @assert(fs.returned() && b[0] == 'a'); }
+        else => { @panic("expected cancellation"); }
+    }
+}
+
+pub fn main(env: &Env) {
+    let f = env.fs.open_read_at("input") catch _ => @panic("open");
+    let finished = Atomic[i64].init(0);
+    scope s {
+        let child = spawn load(&f) in s;
+        while !fs.entered() { task.yield(); }
+        // Fill all 15 remaining slots, then block 17 more callers on capacity.
+        for _ in 0..32 { spawn queued(&f, &finished) in s; }
+        task.yield();
+        env.clock.after_ms(2) catch _ => @panic("timer");
+        s.cancel();
+        task.yield();
+        // The 16 submitted buffers must remain lent until the worker returns.
+        @assert(!fs.returned() && finished.load(.relaxed) == 17);
+        fs.resume_read();
+        child.join();
+    }
+    @assert(finished.load(.relaxed) == 32);
+    var b: [1]u8 = @zero;
+    @assert((f.read_at(1, &mut b[..]) catch _ => -1) == 1 && b[0] == 'b');
+    f.close() catch _ => @panic("close");
+}
+"#,
+    );
+    write(&dir, "input", "ab");
+    let exe = dir.join("read");
+    for opt in BOTH {
+        let mut build = command(&["build"], &dir);
+        if !opt {
+            build.arg("--fast");
+        }
+        let out = build
+            .arg(".")
+            .arg("-o")
+            .arg(&exe)
+            .env("INGOT_STD", &std)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let out = run_workers(
+            Command::new(&exe)
+                .current_dir(&dir)
+                .env("INGOT_IO_WORKERS", "1"),
+            "1",
+        );
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
     }
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }

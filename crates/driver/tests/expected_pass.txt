@@ -280,6 +280,7 @@ cost/park_dispatch_par.ingot
 cost/park_dispatch_seq.ingot
 cost/park_join.ingot
 cost/park_par_for.ingot
+cost/park_read_at.ingot
 cost/park_tcp.ingot
 cost/park_transitive.ingot
 cost/raw_pointer_does_not_keep_check.ingot

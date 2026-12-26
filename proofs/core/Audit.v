@@ -1111,6 +1111,31 @@ Print Assumptions Kqueue.retry.
 Check Kqueue.closed.
 Print Assumptions Kqueue.closed.
 
+(* Bounded positional reads and durable helper completions. *)
+Require Pread.
+Check Pread.exclusive.
+Print Assumptions Pread.exclusive.
+Check Pread.capacity.
+Print Assumptions Pread.capacity.
+Check Pread.reserved.
+Print Assumptions Pread.reserved.
+Check Pread.pinned.
+Print Assumptions Pread.pinned.
+Check Pread.early.
+Print Assumptions Pread.early.
+Check Pread.durable.
+Print Assumptions Pread.durable.
+Check Pread.wake_current.
+Print Assumptions Pread.wake_current.
+Check Pread.dispatch.
+Print Assumptions Pread.dispatch.
+Check Pread.milestones.
+Print Assumptions Pread.milestones.
+Check Pread.terminal.
+Print Assumptions Pread.terminal.
+Check Pread.retired.
+Print Assumptions Pread.retired.
+
 (* Serialized parallel kernel jobs. *)
 Require KernelPool.
 Check KernelPool.participants.

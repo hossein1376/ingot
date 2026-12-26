@@ -12,7 +12,7 @@ bodies, the foreign-thread rule, thread-local state and the stack switch.
 `std.sys.rt` is the only part of `std` the compiler calls by path. It is written in
 Ingot like the rest of the library; the entries below are its ABI, not a public API.
 Everything outside this module reaches the runtime through `std.task`, `std.sync`,
-`std.io`, `std.net` and `std.time`. The module is split into link groups so that a program
+`std.io`, `std.fs`, `std.net` and `std.time`. The module is split into link groups so that a program
 that never blocks or spawns does not link the scheduler:
 
 | Group | Contains | Linked when |
@@ -20,6 +20,7 @@ that never blocks or spawns does not link the scheduler:
 | core | entry, `trap`, stack probe | every executable |
 | sched | scope, task, park/wake, select, `par for` | a `scope`, `spawn`, `par for`, `select`, or a blocking std call is reachable |
 | compute workers | [synchronous batches](#41-parallel-kernel-workers) | a call to `kernel_chunks` or `par_for_pool` is reachable |
+| I/O workers | [positional reads](sched.md#positional-file-reads) | a task-aware `ReadAtFile.read_at` is reachable |
 | test | `test_start`, the manual clock | `ingot test` |
 | os | the `extern` declarations of the three systems | the group that uses it |
 
@@ -271,7 +272,7 @@ must not call the general heap. A `scope` whose state is left without `scope_wai
 compiler bug, not a user-visible condition.
 
 On M4 the compiler selects `start_tasks` for a reachable `park_channel`,
-`park_io`, `task_yield` or `run_select`
+`park_io`, `park_read`, `task_yield` or `run_select`
 even in a program without a `scope`. Lowering a runtime function value
 also queues its body. This covers both the assembly switch's `run_task`
 entry and the OS stack-fault callback. A mutex-only program can reach the switch through its contention
@@ -529,6 +530,7 @@ The following are the OS layer, declared in `std.sys.rt.os` under `when`:
 | `fstatat`, `fstat` (macOS) | checking the kind of a path and the resulting descriptor during traversal |
 | `fdopendir`, `readdir`, `closedir` (macOS) | enumerating directory names and releasing the stream and its descriptor |
 | `read(fd: i32, buf: *mut u8, len: i64) -> i64` | standard input and files |
+| `pread(fd: i32, buf: *mut u8, len: i64, offset: i64) -> i64` | absolute byte offsets in regular files |
 | `write(fd: i32, buf: *u8, len: i64) -> i64` | `trap`, `entry` error line, standard output and error |
 | `__error`, `signal` (macOS) | retry interrupted reads and writes and ignore `SIGPIPE` at startup |
 | `exit(status: i32) -> never` | `start`, `start_tasks` |

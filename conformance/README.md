@@ -137,6 +137,8 @@ passes mixed integers, a pointer and a double to `snprintf`.
 [Positional reads](concurrency/read_at_file.ingot) let two scoped tasks
 share a file. [Ownership checks](ownership/read_at_file.ingot) reject
 premature close, an escaping borrow and retrying a failed close.
+The [cost case](cost/park_read_at.ingot) distinguishes a task-aware
+read and its callers from a synchronous read or size query.
 
 The [line reader loop](borrows/line_reader_loop.ingot) releases each
 borrow before advancing. [Live aliases](borrows/line_reader_advance.ingot)
@@ -174,8 +176,8 @@ subranges and reuses their parents after the last child access.
 overlapping swaps, a local escaping through one half and retained loans.
 
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **859 cases**.
-The determinism check runs `ingot check --json` three times on 816 entries,
+all **860 cases**.
+The determinism check runs `ingot check --json` three times on 817 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -262,7 +264,7 @@ expects `accept`.
 
 ## What is covered
 
-The 859 cases comprise 178 `accept`, 480 `reject`, 134 `run`, 6 `trap` and 61 `cost`.
+The 860 cases comprise 178 `accept`, 480 `reject`, 134 `run`, 6 `trap` and 62 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 
