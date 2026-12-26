@@ -1,0 +1,118 @@
+// No assumptions about dispatch order. The root cancels only after every
+// grandchild can observe the request, either before or after it parks.
+import std.Env;
+import std.mem.Box;
+import std.mem.Heap;
+import std.sync.Chan;
+import std.sync.ChanErr;
+import std.sync.Mutex;
+import std.task;
+
+type Item = Box[i64, Heap];
+type Queue = Chan[Item, Heap];
+type Signal = Chan[i64, Heap];
+
+fn announce(ready: &Signal, id: i64) {
+    ready.send(id) catch _ => { @panic("announce"); };
+}
+
+fn sender(full: &Queue, ready: &Signal, item: Item, id: i64) -> Item {
+    announce(ready, id);
+    match full.send(item) {
+        .err(.canceled(original)) => { return original; }
+        else => { @panic("expected canceled send"); }
+    }
+}
+
+fn receiver(empty: &Signal, ready: &Signal, id: i64) {
+    announce(ready, id);
+    select {
+        a = empty.recv() => {
+            match a {
+                .err(.canceled) => {}
+                else => { @panic("unexpected first receive"); }
+            }
+        }
+        b = empty.recv() => {
+            match b {
+                .err(.canceled) => {}
+                else => { @panic("unexpected second receive"); }
+            }
+        }
+    }
+}
+
+fn pair(
+    full: &Queue,
+    empty: &Signal,
+    ready: &Signal,
+    total: &Mutex[i64],
+    item: Item,
+    id: i64,
+) {
+    let address = item.get() as *i64;
+    scope children {
+        let a = spawn sender(full, ready, item, id * 2) in children;
+        let b = spawn receiver(empty, ready, id * 2 + 1) in children;
+        // Cancellation wakes the channel operations. Completion is still
+        // required before either handle can be collected.
+        select {
+            _ = a.wait() => {}
+            _ = b.wait() => {}
+        }
+        a.wait();
+        b.join();
+        let original = a.join();
+        @assert(original.get() as *i64 == address);
+        @assert(original.into_inner() == id);
+    }
+    @assert(task.canceled());
+    var guard = total.lock();
+    task.yield();
+    guard.get().* += 1;
+    guard.unlock();
+}
+
+fn release(item: Item) {
+    item.deinit();
+}
+
+const pairs: i64 = 16;
+const rounds: i64 = 8;
+
+pub fn main(env: &Env) -> void ! ChanErr {
+    let full = try Queue.init(env.heap, 1);
+    defer { full.deinit_with(release); }
+    let empty = try Signal.init(env.heap, 1);
+    defer { empty.deinit(); }
+    let ready = try Signal.init(env.heap, 1);
+    defer { ready.deinit(); }
+    let total = Mutex[i64].init(0);
+    let first = Item.init(env.heap, -1) catch _ => { @panic("allocation"); };
+    match full.send(first) {
+        .ok(_) => {}
+        else => { @panic("fill"); }
+    }
+    for _ in 0..rounds {
+        scope wave {
+            for id in 0..pairs {
+                let item = Item.init(env.heap, id) catch _ => {
+                    @panic("allocation");
+                };
+                spawn pair(&full, &empty, &ready, &total, item, id) in wave;
+            }
+            var seen: [pairs * 2]bool = @zero;
+            for _ in 0..seen.len {
+                let id = ready.recv() catch _ => { @panic("missing signal"); };
+                @assert(!seen[id]);
+                seen[id] = true;
+            }
+            wave.cancel();
+            wave.cancel();
+        }
+        @assert(full.len() == 1 && empty.len() == 0 && ready.len() == 0);
+    }
+    let last = full.recv() catch _ => { @panic("lost item"); };
+    @assert(last.into_inner() == -1);
+    @assert(total.into_inner() == pairs * rounds);
+}

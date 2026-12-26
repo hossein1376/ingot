@@ -1,4 +1,6 @@
-# Task record ownership on one worker
+# Task record ownership
+
+## Single-worker dispatch
 
 [Scheduler.v](Scheduler.v) models the [dispatcher](../../std/sys/rt.ingot)
 at queue operation boundaries. A record ID denotes a storage location.
@@ -35,6 +37,59 @@ that pointer operations implement these list changes, fresh blocks are
 disjoint and release follows the scope and handle rules. It omits raw
 links in unqueued records, stack switching, code generation, scheduling
 probabilities, progress and multiple workers.
+
+## Pinned tasks
+
+[Pinned.v](Pinned.v) models concurrent dispatchers at scheduler mutex
+boundaries. The mutex covers a child's switch back to its dispatcher
+on the same OS thread. Thus no peer sees a runnable, waiting or finished
+task before its stack is safe. User code and polls run outside the lock.
+The seeded single-worker policy above is unchanged.
+
+`project` erases switches and wakeups to recover a
+[spawn history](#spawn-workers). Unstarted cooperative tasks are
+`Queued Local`. First dispatch chooses an owner and adds a running
+entry. Each pinned task stays `Executing Local` until it returns to
+its dispatcher. `accounting` proves exact membership across running,
+ready and waiting entries, with at most one running task per worker.
+`address_unique` rules out duplicate physical records across those
+entries and fresh tasks. `owner_fixed` preserves the first owner
+through parking, wakeups and yield. `quiescent` checks the task side of
+T13. With no running workers, fresh tasks or ready entries, all remaining
+cooperative tasks are waiting. The runtime separately checks timers,
+I/O and other external wake sources.
+
+`protected` keeps every pinned task's scope active and excludes reuse
+of its record. `retirement` requires a durable result and no pinned
+entry, decrements the scope count once and retains the result for
+an attached handle. `terminal` identifies the exact history through
+detach, join or scope cleanup. The projected `SpawnPool.drained`
+and `SpawnPool.released` lemmas cover cleanup at zero active tasks
+and exclude further activity on a released invocation.
+
+The registration check considers one missed send or polling round.
+The caller snapshots a nonwrapping generation before the attempt.
+Every channel, completion or cancellation notification advances it
+under the mutex, even with no waiters. `invalidate` rejects a stale
+snapshot. `no_miss` checks both sides of the locked validation and
+registration. A prior change causes a retry. A later matching event
+makes the pinned waiter ready. `registered` and `wake_once` cover
+repeated notifications before the next dispatch. Mutex contention
+uses a separate locked recheck. `file_pinned` requires collection
+of the matching [file ticket](#file-reads-and-writes) before wakeup.
+
+`lease` and `deferred` cover one OS event queue lifetime. A blocking
+poller releases the scheduler mutex while retaining exclusive polling
+rights. Queue failure disables new registrations. Close must wait for
+the poller to return and discard its result.
+
+The model assumes correct mutex and stack-switch primitives, faithful
+queues, stable keys, valid scopes and linear handle use. The root can
+be represented by a permanently retained invocation on worker zero.
+Notification predicates, generation updates, locked condition checks,
+and detachment of queue users must be implemented as specified.
+The proof abstracts from queue ordering, assembly, raw memory accesses,
+OS delivery, progress, deadlock detection and shutdown timing.
 
 ## Waiting for task completion
 

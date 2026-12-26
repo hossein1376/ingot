@@ -182,7 +182,7 @@ impl[T: Owned] Mutex[T] {
     /// Park on contention. Like a join, lock ignores cancellation.
     pub fn lock(self: &Mutex[T]) -> Guard[T] from self {
         while !self.try_take() {
-            rt.park_mutex(self as *Mutex[T] as *u8);
+            rt.park_mutex(self as *Mutex[T] as *u8, &self.state);
         }
         return self.guard();
     }
@@ -211,6 +211,13 @@ impl[T: Owned] Mutex[T] {
             .ok(_) => { return true; }
             .err(_) => { return false; }
         }
+    }
+
+    // Ring critical sections are short, call no user code and cannot
+    // park. Do not suspend a Wait.poll or try_recv on another dispatcher.
+    fn ring_guard(self: &Mutex[T]) -> Guard[T] from self {
+        while !self.try_take() {}
+        return self.guard();
     }
 
     /// The guard of a lock this task has just taken.
@@ -245,9 +252,16 @@ impl[T: Owned] Guard[T] {
     /// Releases the lock. The store is a release, so the next holder's acquire sees every
     /// write made through this guard.
     pub fn unlock(self: Guard[T]) -> void {
+        let key = self.mutex as *Mutex[T] as *u8;
+        self.release();
+        rt.wake_mutex(key);
+    }
+
+    // The private channel ring has no parked mutex waiters. Release it
+    // before notifying channel waiters, including on the success path.
+    fn release(self: Guard[T]) -> void {
         let Guard[T].{ mutex, value: _, not_send: _ } = self;
         mutex.state.store(0, .release);
-        rt.wake_mutex(mutex as *Mutex[T] as *u8);
     }
 }
 
@@ -331,10 +345,12 @@ impl[T: Owned, A: Allocator] Wait for Receive[T, A] {
     type Output = Result[T, RecvErr];
 
     fn poll(self: &mut Receive[T, A], cx: &mut WaitCx) -> ?Result[T, RecvErr] {
+        let guard = self.queue.ring.ring_guard();
         if cx.canceled() {
+            guard.release();
             return .some(.err(.canceled));
         }
-        match self.queue.try_recv() {
+        match self.queue.dequeue(guard) {
             .ok(.some(value)) => { return .some(.ok(value)); }
             .err(.closed) => { return .some(.err(.closed)); }
             .ok(.none) => {
@@ -369,15 +385,18 @@ impl[T: Owned, A: Allocator] Chan[T, A] {
     pub fn send(self: &Chan[T, A], value: T) -> void ! SendErr[T] {
         var pending = value;
         loop {
+            let generation = rt.poll_generation();
+            let guard = self.ring.ring_guard();
             if rt.task_canceled() {
+                guard.release();
                 fail .canceled(pending);
             }
-            match self.try_send(pending) {
+            match self.enqueue(pending, guard) {
                 .ok(_) => { return; }
                 .err(.closed(v)) => { fail .closed(v); }
                 .err(.full(v)) => {
                     pending = v;
-                    rt.park_channel(self as *Chan[T, A] as *u8);
+                    rt.park_channel(self as *Chan[T, A] as *u8, generation);
                 }
             }
         }
@@ -392,13 +411,22 @@ impl[T: Owned, A: Allocator] Chan[T, A] {
     /// Enqueue immediately or return the original value. Closed takes
     /// priority over full.
     pub fn try_send(self: &Chan[T, A], value: T) -> void ! TrySendErr[T] {
-        var guard = self.ring.lock();
-        defer { guard.unlock(); }
+        try self.enqueue(value, self.ring.ring_guard());
+    }
+
+    fn enqueue(
+        self: &Chan[T, A],
+        value: T,
+        held: Guard[Ring],
+    ) -> void ! TrySendErr[T] {
+        var guard = held;
         let r = guard.get();
         if r.closed {
+            guard.release();
             fail .closed(value);
         }
         if r.len == self.cap {
+            guard.release();
             fail .full(value);
         }
         unsafe("tail is an empty, aligned slot in the allocation and the guard excludes other accesses") {
@@ -406,17 +434,23 @@ impl[T: Owned, A: Allocator] Chan[T, A] {
         }
         r.tail = advance(r.tail, self.cap);
         r.len += 1;
+        guard.release();
         rt.wake_channel(self as *Chan[T, A] as *u8, false);
     }
 
     /// An open, empty channel returns .none. A closed channel returns
     /// queued values in order and fails with .closed once drained.
     pub fn try_recv(self: &Chan[T, A]) -> ?T ! TryRecvErr {
-        var guard = self.ring.lock();
-        defer { guard.unlock(); }
+        return try self.dequeue(self.ring.ring_guard());
+    }
+
+    fn dequeue(self: &Chan[T, A], held: Guard[Ring]) -> ?T ! TryRecvErr {
+        var guard = held;
         let r = guard.get();
         if r.len == 0 {
-            if r.closed {
+            let closed = r.closed;
+            guard.release();
+            if closed {
                 fail .closed;
             }
             return .none;
@@ -426,28 +460,29 @@ impl[T: Owned, A: Allocator] Chan[T, A] {
         };
         r.head = advance(r.head, self.cap);
         r.len -= 1;
+        guard.release();
         rt.wake_channel(self as *Chan[T, A] as *u8, true);
         return .some(value);
     }
 
     /// Stop accepting sends. Closing again has no effect.
     pub fn close(self: &Chan[T, A]) -> void {
-        var guard = self.ring.lock();
+        var guard = self.ring.ring_guard();
         guard.get().closed = true;
-        guard.unlock();
+        guard.release();
         rt.wake_channel(self as *Chan[T, A] as *u8, true);
         rt.wake_channel(self as *Chan[T, A] as *u8, false);
     }
 
     pub fn is_closed(self: &Chan[T, A]) -> bool {
-        var guard = self.ring.lock();
-        defer { guard.unlock(); }
+        var guard = self.ring.ring_guard();
+        defer { guard.release(); }
         return guard.get().closed;
     }
 
     pub fn len(self: &Chan[T, A]) -> i64 {
-        var guard = self.ring.lock();
-        defer { guard.unlock(); }
+        var guard = self.ring.ring_guard();
+        defer { guard.release(); }
         return guard.get().len;
     }
 

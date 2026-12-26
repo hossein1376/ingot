@@ -150,9 +150,8 @@ impl[T: Owned] Guard[T] {
 `lock` does not observe cancellation (section 22). `try_lock` returns `.none` when the
 lock is held. A guard is a view of its mutex; moving or dropping the mutex while a
 guard is live is already an exclusivity error. Guards are **not `Send`**: a guard cannot
-be a `spawn` argument or a `par for` item. A task that holds a guard across a park and
-resumes on another worker is not sending it anywhere, so no task identity is needed for
-this. The language has no way to say "not `Send`": `&Mutex[T]` and `&mut T` are both
+be a `spawn` argument or a `par for` item. The same task can keep a guard
+across a park. The language has no negative `Send` bound. `&Mutex[T]` and `&mut T` are both
 `Send` when `T: Send`, so the guard holds a zero-sized `[0]*u8` field to lose the
 property, and `unsafe impl[T: Owned + Send + Sync] Sync for Guard[T]` adds back what the
 table says.
@@ -244,7 +243,7 @@ borrow data that is not live there. This is why the bound is `FnOnce`, not `Send
 ## 6. `Chan[T, A]`
 
 The [bootstrap library](../../std/sync.ingot) implements direct calls to
-`send` and `recv` on the [single worker](sched.md#single-worker-parking),
+`send` and `recv` across [dispatchers](sched.md#multiple-dispatchers),
 along with both nonblocking operations, queries, close and cleanup.
 `recv` also works in [`select`](sched.md#selecting-on-channels).
 Only the winning poll can remove an item. Sending a linear value remains
@@ -414,8 +413,8 @@ that reads the contents synchronizes or is a read-only `&T`.
 - **D3. `compare_exchange` result.** **Decided: accepted.** `T ! T`: the previous value
   on success, the observed value on failure.
 - **D4. Guard crossing tasks.** **Decided: changed.** Guards are not `Send`; they
-  cannot be `spawn` arguments or `par for` items. A task that parks and resumes on
-  another worker is not sending its guard. `Sync` follows the table.
+  cannot be `spawn` arguments or `par for` items. Parking preserves task
+  ownership of the guard. `Sync` follows the table.
 - **D5. `Chan` errors.** **Decided: accepted.** Four error enums, split by operation and
   cancellation behavior.
 - **D6. `Once` spelling.** **Decided: accepted.** `Once[T].uninit()` and `get_or_init`.

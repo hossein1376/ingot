@@ -14,6 +14,18 @@ mod iserve;
 
 const LIMIT: Duration = Duration::from_secs(10);
 
+// A signal can interrupt a timed socket read, including while the server
+// process is exiting. Retry that case only. Preserve EOF and timeouts.
+fn read_probe(socket: &mut TcpStream) -> std::io::Result<usize> {
+    let start = Instant::now();
+    loop {
+        match socket.read(&mut [0]) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted && start.elapsed() < LIMIT => {}
+            result => return result,
+        }
+    }
+}
+
 struct Binary(PathBuf);
 
 impl Binary {
@@ -136,7 +148,7 @@ fn echo(socket: &mut TcpStream, bytes: &[u8]) {
 
 fn finish_echo(mut socket: TcpStream) {
     socket.shutdown(Shutdown::Write).unwrap();
-    assert_eq!(socket.read(&mut [0]).unwrap(), 0, "expected EOF");
+    assert_eq!(read_probe(&mut socket).unwrap(), 0, "expected EOF");
 }
 
 #[test]
@@ -211,7 +223,7 @@ fn tcp_service_limits_admission_reuses_slots_and_cancels() {
         queued
             .set_read_timeout(Some(Duration::from_millis(100)))
             .unwrap();
-        let err = queued.read(&mut [0]).unwrap_err();
+        let err = read_probe(&mut queued).unwrap_err();
         assert!(matches!(
             err.kind(),
             std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
@@ -249,7 +261,7 @@ fn tcp_service_limits_admission_reuses_slots_and_cancels() {
             let _control =
                 TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), LIMIT).unwrap();
             for mut peer in peers {
-                assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+                assert_eq!(read_probe(&mut peer).unwrap(), 0);
             }
             server.finish();
         }
@@ -344,7 +356,7 @@ fn iechod_cli_drains_finite_sessions_and_cancels_on_deadline() {
             ]);
             let mut peer = server.connect();
             echo(&mut peer, b"now idle");
-            assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+            assert_eq!(read_probe(&mut peer).unwrap(), 0);
             server.finish();
         }
     }

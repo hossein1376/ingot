@@ -30,7 +30,7 @@ unsafe fn scripted_read(fd: i32, buf: *mut u8, len: i64) -> i64 {
     @assert(fd == 0 && len == 2);
     let n = reads.add(1, .relaxed);
     unsafe("inject EINTR, then write a single byte only after a peer runs") {
-        if n == 0 { let errno = __error() as *mut i32; errno.* = 4; return -1; }
+        if n == 0 { let errno = errno_ptr() as *mut i32; errno.* = 4; return -1; }
         await_peer(n);
         buf.* = @narrow(u8, n + 100);
         finished_io.store(n, .release);
@@ -42,7 +42,7 @@ unsafe fn scripted_write(fd: i32, buf: *u8, len: i64) -> i64 {
     unsafe("check the submitted suffix after any cancellation") {
         if fd != 1 { return write(fd, buf, len); }
         let n = writes.add(1, .relaxed);
-        if n == 0 { let errno = __error() as *mut i32; errno.* = 4; return -1; }
+        if n == 0 { let errno = errno_ptr() as *mut i32; errno.* = 4; return -1; }
         if n == 2 {
             @assert(len == 2 && buf.* == 'c' && @offset(buf, 1).* == 'd');
             return 2;
@@ -147,8 +147,15 @@ pub fn main(env: &Env) {
             .output()
             .unwrap();
         assert!(built.status.success(), "{built:?}");
-        let out = run_workers(Command::new(&exe).env("INGOT_IO_WORKERS", "1"), "1");
-        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        for count in ["1", "4"] {
+            let out = run_workers(
+                Command::new(&exe)
+                    .env("INGOT_IO_WORKERS", "1")
+                    .env("INGOT_SCHED_WORKERS", count),
+                "1",
+            );
+            assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        }
     }
     fs::remove_dir_all(app.parent().unwrap()).unwrap();
 }
@@ -334,7 +341,7 @@ pub fn main(env: &Env) -> void ! WriteErr {
         assert!(built.status.success(), "{built:?}");
         let ir = fs::read_to_string(exe.with_extension("ll")).unwrap();
         assert_eq!(
-            ir.contains("@pthread_create("),
+            ir.contains(".task_stream\"("),
             case != "diagnostic",
             "{case}"
         );

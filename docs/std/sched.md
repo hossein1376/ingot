@@ -1,10 +1,12 @@
 # The native scheduler
 
-The [runtime](../../std/sys/rt.ingot) supports cooperative parking
-on one dispatcher and optional [CPU helpers](#spawn-workers) for
-nonparking tasks. [The language rules](../03-concurrency.md)
-describe the full design. [The runtime boundary](rt.md) describes the
-entries the compiler calls.
+The [runtime](../../std/sys/rt.ingot) runs cooperative tasks on one
+dispatcher by default. On macOS and Linux, set `INGOT_SCHED_WORKERS` to
+a decimal count from 1 through 16, **including the root dispatcher**.
+For example, `INGOT_SCHED_WORKERS=4 ./server` requests three additional
+threads. A missing or invalid count selects one. Seeded tests always use
+one dispatcher. The [CPU helpers](#spawn-workers), [file pool](#file-and-stream-io)
+and [kernel workers](#kernel-worker-count) have separate settings.
 
 ## Single-worker parking
 
@@ -24,9 +26,8 @@ workers](rt.md#indexed-worker-batches). Other `par for` loops and
   [Linux x86-64](../../std/sys/switch_linux.s) switches save callee-saved
   registers, stack pointer and floating-point control state.
 * A parked task records the object address and wait reason. Its suspended
-  call keeps the object alive. Neither preemption nor a switch can occur
-  between testing a condition and joining the wait queue. The queues
-  reuse links in task records. The scope's list has separate links.
+  call keeps the registration alive. The queues reuse links in task
+  records. The scope's list has separate links.
 * A wake scans the wait queue and moves matching children to the ready
   queue in arrival order. Ordinary programs put a woken root first.
   Each waiter rechecks its condition. A channel slot
@@ -39,11 +40,43 @@ workers](rt.md#indexed-worker-batches). Other `par for` loops and
   outstanding file or CPU job can wake one, T13 reports the waiting tasks
   and their reasons.
 
+## Multiple dispatchers
+
+The first spawn starts additional dispatchers. If thread creation fails,
+the scheduler uses the dispatchers it started. New cooperative tasks enter
+a shared FIFO. The first dispatcher to claim a task owns its stack through
+completion. It alternates between new work and its own queue of resumed
+tasks when both are available. A yield offers the worker to a runnable
+peer. The root stays on the process stack.
+
+A scheduler mutex protects queue changes, scope lists and completion.
+The worker holds it through the switch between a child and its dispatcher.
+It releases the mutex before running user code or blocking on external
+events. A wake removes the complete wait registration and queues the task
+on its owner. Other workers can wake it but cannot resume its stack.
+The dispatcher publishes completion and decrements the scope's active
+count after the child switches out. On exit the root joins the dispatchers
+before shutting down the helper pools.
+
+Join, scope and I/O waits check their predicates and register under the
+same mutex. A contended mutex checks the lock state again before parking.
+Channel sends and `select` need a different protocol because a round can
+call user code. They record a generation before trying the operation.
+Channel notifications, task completions and cancellation advance it even
+when nobody is asleep. After a miss the caller locks the scheduler and
+either retries if the generation changed or registers the wait. Unrelated
+notifications may cause another poll. Counter exhaustion traps T12.
+
+T13 requires every dispatcher to be out of user code, all runnable queues
+to be empty and no pending external wake source. The [pinned task
+model](../../proofs/core/scheduler.md#pinned-tasks) covers ownership,
+registration and retirement under these synchronization assumptions.
+
 ## Task stacks
 
 The root package's [`task_stack` setting](../05-tooling.md#33-packages-and-builds)
 controls the reservation for every cooperative child, including those in
-dependencies. A cached stack stays with the scheduler that allocated it.
+dependencies. A cached stack stays with the dispatcher that allocated it.
 The default is 1 MiB of usable space plus one guard page
 (16 KiB on M4, 4 KiB on Linux).
 The root itself runs on the process stack. CPU helpers run on native
@@ -51,8 +84,9 @@ thread stacks with a separate [eligibility budget](../impl/pipeline.md#worker-el
 
 LLVM probes large frames at each page. A [frame larger than the
 reservation](../../conformance/concurrency/stack_exhausted.ingot)
-must therefore hit the guard. Both runtimes handle that fault
-on an alternate signal stack, writes T11 and exits with status 101.
+must therefore hit the guard. Each dispatcher has an alternate signal
+stack. The process-wide handler checks the fault address and interrupted
+stack pointer against the active guards, writes T11 and exits with status 101.
 Failure to obtain task memory is T12. The [driver tests](../../crates/driver/tests/test_cmd.rs)
 exercise both traps and recursion on a reused stack. Optimized and fast
 builds can require different amounts of stack space for the same call.
@@ -66,7 +100,7 @@ the caller goes to the tail and the dispatcher picks a peer. The
 both directions across the root and a child. Yield never clears or
 reports cancellation.
 
-Ordinary programs take the first runnable task. In `ingot test`, a
+With one dispatcher, ordinary programs take the first runnable task. In `ingot test`, a
 spawn also queues its parent after the child and gives the dispatcher
 a choice. A woken root joins the tail like a child. Dispatch draws an
 index among the first 16 eligible records, or all eligible records if
@@ -182,9 +216,12 @@ The kernel gets no pointer to a task or stack frame. The dispatcher
 matches notifications against live tickets and ignores retired tokens,
 including after a descriptor or task record has been reused.
 
-The dispatcher checks for readiness even while other tasks are runnable.
-When none can run it can sleep in the kernel until a socket event or
-the earliest real timer. An outstanding registration is a potential wake
+The scheduler checks for readiness even while other tasks are runnable.
+One idle dispatcher at a time can block in the kernel. Others wait on
+a condition variable. A notification interrupts the poll and a bounded
+timeout provides a fallback when several dispatchers or helpers are active.
+If the queue breaks during a poll, the scheduler defers closing it until
+the poller returns and drops the result. An outstanding registration is a potential wake
 source for deadlock detection. Cancellation removes the registration
 before resuming the task. A wake retries the operation in task context.
 The [Rocq model](../../proofs/core/scheduler.md#one-shot-io-registrations)
@@ -194,7 +231,7 @@ checks registration ownership and stale notifications after reuse.
 
 [`Reader.read`](plan.md#standard-input) and [`Writer.write_all`](plan.md#standard-output-and-formatting)
 use the [file pool](../../std/sys/jobs.ingot) when another task is ready,
-parked or running on a CPU helper. This covers standard streams, sequential
+parked or running on a dispatcher or CPU helper. This covers standard streams, sequential
 files, buffered refills and drains, and `@format` output. With no current
 task or no peers, the caller performs the transfer directly.
 [`ReadAtFile.read_at`](fs.md#positional-reads) always uses the pool for
@@ -247,7 +284,7 @@ depends on eventual completion of the call and scheduling of the caller.
 The dispatcher can post [eligible direct calls](../impl/pipeline.md#worker-eligibility-for-spawn)
 to a separate CPU pool. The default count of 1 keeps cooperative
 execution. Set `INGOT_TASK_WORKERS` to 2 through 16 for that many helper
-threads **in addition to** the dispatcher. Missing or invalid settings
+threads **in addition to** the dispatchers. Missing or invalid settings
 select 1. A successful [`std.task.set_workers`](task.md#3-functions-in-the-module)
 overrides the environment. Seeded test scheduling and programs reserving
 less than 256 KiB per child stay cooperative. Otherwise the first eligible
@@ -309,7 +346,7 @@ scheduling and its test seed unchanged.
 
 ## Runtime invariants
 
-- The dispatcher owns task and scope records. Retirement releases
+- The scheduler owns task and scope records. Retirement releases
   statement-form tasks. A handle retains its result until joining or
   scope cleanup. Posting a task transfers execution to one worker.
 - A parked operation keeps the storage behind its wait registration alive.

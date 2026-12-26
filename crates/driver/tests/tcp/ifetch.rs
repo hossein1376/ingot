@@ -1,5 +1,5 @@
 //! Serve a controlled response to each native Ingot client on loopback.
-use super::{Binary, LIMIT, wait_for_exit};
+use super::{Binary, LIMIT, read_probe, wait_for_exit};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::process::{Child, Command, Output, Stdio};
@@ -112,7 +112,7 @@ fn library_reads_fragmented_http_and_obeys_framing() {
             // For a self-delimited response the peer deliberately stays
             // open until after the client has returned the complete body.
             expect(client.finish(), 0, body);
-            assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+            assert_eq!(read_probe(&mut socket).unwrap(), 0);
         }
 
         for (response, code) in [
@@ -190,7 +190,7 @@ fn race(bin: &Binary, timeout: &str) -> (Client, TcpStream, TcpStream) {
 }
 
 fn closed(mut peer: TcpStream) {
-    match peer.read(&mut [0]) {
+    match read_probe(&mut peer) {
         Ok(0) => {}
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
         other => panic!("expected closed peer, got {other:?}"),

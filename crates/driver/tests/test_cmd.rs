@@ -19,6 +19,8 @@ mod ipack;
 mod isudoku;
 #[path = "test_cmd/performance.rs"]
 mod performance;
+#[path = "test_cmd/scheduler_workers.rs"]
+mod scheduler_workers;
 #[path = "test_cmd/stream_io.rs"]
 mod stream_io;
 #[path = "test_cmd/task_workers.rs"]
@@ -2237,7 +2239,7 @@ unsafe fn scripted_pread(fd: i32, buf: *mut u8, len: i64, offset: i64) -> i64 {
     @assert(len == 3 && offset == 12);
     let step = attempts.add(1, .relaxed);
     unsafe("the caller lends three writable bytes and errno is thread local") {
-        let errno = __error() as *mut i32;
+        let errno = errno_ptr() as *mut i32;
         if step == 1 {
             errno.* = 4; // stale EINTR with positive progress
             buf.* = 99;

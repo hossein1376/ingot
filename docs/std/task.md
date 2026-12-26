@@ -97,10 +97,11 @@ when the task finishes (03-concurrency §23), so a long-lived scope does not gro
 
 ## 3. Functions in the module
 
-On the M4 runtime, call `set_workers` before the first eligible
+Call `set_workers` before the first eligible
 `spawn`. A count of 1 selects cooperative execution. Counts from 2
 through 16 request that many [CPU helpers](sched.md#spawn-workers)
-for eligible computations. Other calls still run cooperatively.
+for eligible computations. [`INGOT_SCHED_WORKERS`](sched.md#multiple-dispatchers)
+independently selects how many dispatchers run cooperative tasks.
 An accepted setting does not guarantee a helper will be available.
 Wait, join and cancellation have the same semantics on either route.
 
@@ -108,7 +109,7 @@ Wait, join and cancellation have the same semantics on either route.
 [eligible for CPU workers](../impl/pipeline.md#worker-eligibility-for-spawn)
 and never offers the processor to another task. On a single dispatcher
 a long-running task may finish before the canceling task gets to run.
-On a helper it can see cancellation during computation. In either case
+On a helper or another dispatcher it can see cancellation during computation. In either case
 the task chooses how to finish and returns a normal result. The caller
 must still drain any outstanding work before reclaiming lent storage.
 

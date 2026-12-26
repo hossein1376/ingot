@@ -89,8 +89,8 @@ impl[R] Wait for Completion[R] {
     }
 }
 
-// The runtime makes the result visible to the joiner (it ran on this thread, or, later,
-// synchronizes completion), and the result is `Send`.
+// The runtime publishes completion under the scheduler lock before a
+// joiner can read the result. Only the handle owner can move that result.
 unsafe impl[R: Send] Send for Task[R] {}
 
 /// Whether the current task's scope is canceled. For CPU-bound code that cannot block.

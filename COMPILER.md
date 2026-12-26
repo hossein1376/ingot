@@ -243,10 +243,12 @@ The build summary lists manifest link inputs. User libraries and frameworks
 still need forwarding to the native linker.
 
 The [runtime](std/sys/rt.ingot) supplies program, test and benchmark entry points,
-trap reporting and scheduler services. [Scheduler ownership](docs/std/sched.md)
-stays with the dispatcher. CPU helpers execute eligible nonparking tasks.
-Keep compiler-emitted stack probes in sync with the 16 KiB guard pages
-on M4. Test stack exhaustion, reuse and allocation failure separately.
+trap reporting and scheduler services. [Dispatchers](docs/std/sched.md#multiple-dispatchers)
+share the scheduler lock. Each child resumes only on the dispatcher that
+started it. CPU helpers execute eligible nonparking tasks. Keep stack probes
+in sync with the 16 KiB guard pages on M4 and 4 KiB on Linux. Check
+[cross-worker wakes and guard faults](crates/driver/tests/test_cmd/scheduler_workers.rs)
+alongside stack reuse and allocation failure.
 
 ### Reproducible output
 

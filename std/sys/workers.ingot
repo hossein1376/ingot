@@ -181,18 +181,20 @@ fn obtain(helpers: i64) -> *mut Pool ! Failure {
 
 /// The caller lends the context until return. The callback must be
 /// nonblocking, nonreentrant and safe to invoke concurrently for distinct
-/// chunk indices 0..chunks. Only the task worker submits batches.
+/// chunk indices 0..chunks. Only one task can borrow the pool at a time.
 pub(pkg) unsafe fn dispatch_chunks(
     ctx: *mut u8,
     chunks: i64,
     run: Run,
 ) -> void ! Failure {
     @assert(chunks > 0 && chunks <= 1024);
+    // Even a concurrent caller that runs its own chunks must observe
+    // a frozen worker count before it can finish its submission.
+    let count = try workers();
     if busy.swap(true, .acquire) {
         fail .busy;
     }
     defer { busy.store(false, .release); }
-    let count = try workers();
     if chunks == 1 || count == 1 {
         for id in 0..chunks {
             run(ctx, id);

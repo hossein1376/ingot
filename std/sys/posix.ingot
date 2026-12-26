@@ -205,13 +205,38 @@ pub(pkg) fn os_ignore_sigpipe() {
     }
 }
 
-// The single worker publishes the low writable address only around a
-// switch into a child. Aligned atomic u64 loads are lock-free on both targets.
-static active_stack: sync.Atomic[u64] = sync.Atomic[u64].init(0);
+// Each dispatcher installs its own alternate stack. The process-wide
+// handler cannot call pthread_getspecific: scan the bounded set of
+// lock-free published stack bases, matching both fault address and SP.
+// The mapping also contains the two saved process dispositions.
+pub(pkg) const scheduler_limit: i64 = 16;
 static old_actions: sync.Atomic[u64] = sync.Atomic[u64].init(0);
 
-pub(pkg) fn os_set_active_stack(low: *mut u8) {
-    active_stack.store(low as u64, .release);
+fn active_slots(old: *mut u8) -> *mut sync.Atomic[u64] {
+    return @offset(old, 2 * @sizeof(SignalAction)) as *mut sync.Atomic[u64];
+}
+
+pub(pkg) fn os_set_active_stack(id: i64, low: *mut u8) {
+    unsafe("the dispatcher index uniquely owns this slot in the process-lifetime guard mapping") {
+        let slots = active_slots(old_actions.load(.acquire) as *mut u8);
+        @offset(slots, id).*.store(low as u64, .release);
+    }
+}
+
+pub(pkg) fn os_bind_signal_stack(id: i64) -> bool {
+    let old = old_actions.load(.acquire) as *mut u8;
+    let stack = SignalStack.{
+        base: @offset(old, -(id + 1) * sigstksz),
+        size: sigstksz,
+        flags: 0,
+    };
+    unsafe("the OS copies this descriptor; this thread's disjoint stack remains mapped until process exit") {
+        return sigaltstack(
+            &stack as *SignalStack,
+            @wrap(u64, 0) as *mut SignalStack,
+        )
+            == 0;
+    }
 }
 
 fn signal_action() -> SignalAction {
@@ -243,21 +268,28 @@ pub(pkg) fn os_install_stack_guard() -> bool {
         @static_assert(@offsetof(SignalStack, size) == 8, "stack_t.ss_size");
         @static_assert(@sizeof(SignalAction) == 16, "Darwin sigaction size");
     }
-    let base = os_map(sigstksz + 2 * @sizeof(SignalAction));
+    // Reserve the extra alternate stacks up front. Untouched pages do
+    // not need physical backing, including in single-worker programs.
+    let space = scheduler_limit * sigstksz;
+    let base = os_map(
+        space + 2 * @sizeof(SignalAction) + scheduler_limit
+            * @sizeof(sync.Atomic[u64]),
+    );
     if base as u64 == @wrap(u64, -1) {
         return false;
     }
-    let stack = SignalStack.{ base: base, size: sigstksz, flags: 0 };
     let action = signal_action();
-    let old = @offset(base, sigstksz);
+    let old = @offset(base, space);
+    unsafe("the page-aligned mapping has room for both dispositions and the aligned stack slots before publication") {
+        let slots = active_slots(old);
+        for i in 0..scheduler_limit {
+            @offset(slots, i).* = sync.Atomic[u64].init(0);
+        }
+    }
     old_actions.store(old as u64, .release);
     unsafe("the alternate stack and saved sigaction records outlive every task; the kernel copies each descriptor before returning") {
         let act = &action as *SignalAction as *u8;
-        return sigaltstack(
-            &stack as *SignalStack,
-            @wrap(u64, 0) as *mut SignalStack,
-        )
-            == 0
+        return os_bind_signal_stack(0)
             && sigaction(sigbus, act, old) == 0
             && sigaction(sigsegv, act, @offset(old, @sizeof(SignalAction)))
                 == 0;
@@ -269,7 +301,6 @@ pub(pkg) fn os_install_stack_guard() -> bool {
 // needs BOTH an address in the active guard and the interrupted sp at
 // that guard. Allow a pre-indexed save before sp has been decremented.
 fn stack_fault(sig: i32, info: *u8, context: *u8) {
-    let low = active_stack.load(.acquire);
     unsafe("the SA_SIGINFO callback receives siginfo_t and ucontext_t for this target; read the fault address and interrupted stack pointer only") {
         var addr: u64 = 0;
         var sp: u64 = 0;
@@ -285,17 +316,23 @@ fn stack_fault(sig: i32, info: *u8, context: *u8) {
             let machine = (@offset(context, 48) as **u8).*;
             sp = (@offset(machine, 264) as *u64).*;
         }
-        let floor = low -% @wrap(u64, @target.page_size);
-        if low != 0 && addr < low && addr >= floor {
-            if sp >= floor && sp <= low +% 512 {
-                let line = "<runtime>:0:0: trap T11: stack exhausted\n";
-                _ = write(2, line.ptr, line.len);
-                _exit(101);
+        let old = old_actions.load(.acquire) as *mut u8;
+        let slots = active_slots(old);
+        var i: i64 = 0;
+        while i < scheduler_limit {
+            let low = @offset(slots, i).*.load(.acquire);
+            i +%= 1;
+            let floor = low -% @wrap(u64, @target.page_size);
+            if low != 0 && addr < low && addr >= floor {
+                if sp >= floor && sp <= low +% 512 {
+                    let line = "<runtime>:0:0: trap T11: stack exhausted\n";
+                    _ = write(2, line.ptr, line.len);
+                    _exit(101);
+                }
             }
         }
         // Deliver unrelated signals under the disposition they had on
         // entry. The current signal remains blocked until this returns.
-        let old = old_actions.load(.acquire) as *u8;
         let prior = if sig == sigbus {
             old
         } else {
@@ -306,7 +343,7 @@ fn stack_fault(sig: i32, info: *u8, context: *u8) {
         if (prior as *u64).* == 1 {
             return;
         }
-        if sigaction(sig, prior, @wrap(u64, 0) as *mut u8) != 0
+        if sigaction(sig, prior as *u8, @wrap(u64, 0) as *mut u8) != 0
             || raise(sig) != 0 {
             _exit(128 +% sig);
         }
@@ -559,6 +596,14 @@ pub(pkg) fn os_worker_count() -> i64 {
 
 pub(pkg) fn os_io_workers() -> i64 {
     return configured_workers("INGOT_IO_WORKERS\0", 16) orelse 4;
+}
+
+pub(pkg) fn os_scheduler_workers() -> i64 {
+    let n = configured_workers(
+        "INGOT_SCHED_WORKERS\0",
+        scheduler_limit,
+    ) orelse 1;
+    return if n == 0 { 1 } else { n };
 }
 
 pub(pkg) fn os_task_workers() -> i64 {

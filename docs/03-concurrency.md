@@ -195,8 +195,9 @@ traps T09.
 | `Send` | a value of this type may be moved to another task |
 | `Sync` | a `&T` may be used from several tasks at once |
 
-Both are about tasks, not OS threads. A task may resume on another worker thread after
-it parks, and safe code cannot observe that.
+Both properties govern transfers between tasks. The native scheduler
+pins a started task to its first dispatcher. This is an implementation
+choice. Safe code must not rely on an OS thread identity.
 
 Both are computed structurally: a struct, enum, tuple or array has the property if all
 its parts do, and a container's allocator counts as a part. The base cases:
@@ -263,7 +264,7 @@ the oldest value or, when empty, returns `.none` if open and fails with
 parks while empty and fails with `.closed` once a closed channel has drained.
 Both check cancellation before each attempt, including after a wake.
 Cancellation returns `.canceled(v)` or `.canceled` without changing the
-queue. The [single-worker scheduler](std/sched.md#selecting-on-channels)
+queue. The [native scheduler](std/sched.md#selecting-on-channels)
 supports direct calls and `select` over receives, timers and task
 completion. `Scope.canceled` below remains planned.
 
@@ -355,17 +356,14 @@ operation that is not chosen is simply dropped (E1410 otherwise).
 
 This section is normative only where it says "must".
 
-* **Workers.** One worker thread per logical core, created on first use. On heterogeneous-core macOS systems, workers are grouped by quality-of-service
-  class. `task.set_qos(class)` moves the current task and its subsequent spawns to
-  the matching group where supported. On homogeneous-core Linux and Windows systems,
-  workers are pinned one per logical core where affinity is available, and `set_qos`
-  adjusts thread priority. Other platforms use their available topology and scheduling
-  facilities.
-* **Spawn** must not allocate from the general heap. A new task is first a small
-  record, in memory the runtime manages per worker, pushed on the spawning worker's
-  deque. If nobody steals it before the parent reaches `join()`, the parent runs it
-  directly on its own stack, so an unstolen spawn costs about as much as a function
-  call plus two deque operations.
+* **Workers.** The [native scheduler](std/sched.md#multiple-dispatchers)
+  starts additional dispatchers on demand. Independent tasks can run
+  simultaneously. Correctness must not depend on a particular thread count,
+  task order or scheduling delay. Seeded tests use one dispatcher.
+* **Spawn** must not allocate from the general heap. The runtime creates
+  a record in reserved storage. A cooperative task can start on any
+  dispatcher. Once started, the task resumes on that dispatcher after
+  every yield and park.
 * **Task memory.** `spawn` is not a fallible operation. If the runtime cannot get
   memory for a task record or a stack, the program traps (section 16.1), in the same
   class as stack exhaustion. A program that must bound its memory bounds the number of
@@ -373,7 +371,7 @@ This section is normative only where it says "must".
   and nothing can join it (a statement-form `spawn`), or at its `join`, not at the end
   of the scope, so a long-lived scope that keeps spawning (a server's accept loop) does
   not grow.
-* **Stacks.** A stolen or parked task runs on a stack taken from a per-worker cache.
+* **Stacks.** A cooperative child runs on a stack taken from a per-worker cache.
   Stacks are fixed-size regions of reserved address space with a guard page, committed
   on demand: by first touch on macOS and Linux, and on Windows by a guard page that the
   runtime's fault handler moves down as the stack grows. On Windows the runtime also
@@ -384,7 +382,7 @@ This section is normative only where it says "must".
   [scheduler](std/sched.md#task-stacks) uses this budget for every
   cooperative child. With [spawn workers](std/sched.md#spawn-workers)
   enabled, eligible numeric computations may run to completion on a
-  helper's native stack. Only the dispatcher schedules parking tasks.
+  helper's native stack. Only dispatchers schedule parking tasks.
   A future whole-program analysis could infer a smaller bound when the
   call graph has no recursion or indirect calls.
 * **Blocking.** Parking a task switches stacks in user space and saves callee-saved
@@ -404,15 +402,15 @@ This section is normative only where it says "must".
 * **Assembly in std.** The stack switch is a short assembly file per target in
   `std.sys`, named by `std`'s manifest (`[link.<target>] asm`, section 33). No other
   package may list assembly sources.
-* **No preemption.** A task on the cooperative worker runs until it blocks,
-  returns or calls `task.yield()`. A yield lets another runnable task go
+* **No preemption.** A cooperative task runs until it blocks,
+  returns or calls `task.yield()`. A yield lets another eligible task go
   next and returns immediately if there is none. In [seeded tests](std/sched.md#scheduling-and-replay)
   a spawn can also hand control to another task. The OS still preempts
   worker threads.
 * **Deadlock.** If every task is parked and no timer, I/O or blocking foreign call is
   pending, the runtime
   traps with the list of parked tasks and what each waits for.
-* **Thread-bound foreign state.** A task may resume on a different worker after it
-  parks. Foreign libraries that require one OS thread are used from a dedicated OS
-  thread: `thread.spawn(s, f)` runs `f` on its own thread as a child of scope `s`, with
-  the borrowing rules of `spawn` (`f` is stored `into s`) and the scope's wait.
+* **Thread-bound foreign state.** Dispatcher pinning does not give a task
+  exclusive use of a thread. The planned `thread.spawn(s, f)` runs `f` on
+  its own thread as a child of scope `s`, with the borrowing rules of
+  `spawn` (`f` is stored `into s`) and the scope's wait.

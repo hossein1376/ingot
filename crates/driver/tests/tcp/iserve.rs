@@ -1,5 +1,5 @@
 //! Request raw HTTP messages and verify the standalone Ingot client too.
-use super::{Binary, Server, wait_for_exit};
+use super::{Binary, Server, read_probe, wait_for_exit};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -124,7 +124,7 @@ fn library_bounds_the_response_and_reclaims_slots_after_timeout() {
         // After headers, early EOF must close the peer without adding an error body.
         response(send(&server, GET), 200, 5, b"12");
         let mut idle = send(&server, b"GET /file HT");
-        assert_eq!(idle.read(&mut [0]).unwrap(), 0);
+        assert_eq!(read_probe(&mut idle).unwrap(), 0);
         response(send(&server, HEAD), 200, 5, &[]);
         server.finish();
     }
@@ -196,8 +196,8 @@ fn cli_cancels_partial_requests_at_shutdown_and_reports_startup_errors() {
         let mut slow = send(&server, b"GE");
         response(send(&server, GET), 200, 2, b"hi");
         let mut next = send(&server, b"HEAD /");
-        assert_eq!(slow.read(&mut [0]).unwrap(), 0);
-        assert_eq!(next.read(&mut [0]).unwrap(), 0);
+        assert_eq!(read_probe(&mut slow).unwrap(), 0);
+        assert_eq!(read_probe(&mut next).unwrap(), 0);
         server.finish();
 
         for args in [

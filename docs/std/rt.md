@@ -269,12 +269,13 @@ pub fn scope_canceled(state: *ScopeState) -> bool
 
 pub fn task_canceled() -> bool
 
-/// Single-worker waits used by std.sync. The suspended call keeps the
-/// keyed object live. A wake lets each matching task retry.
+/// Waits used by std.sync. Each send takes a snapshot before the
+/// operation. A wake lets each matching task retry.
 /// Only senders use park_channel. Receivers use run_select.
-pub(pkg) fn park_channel(key: *u8)
+pub(pkg) fn poll_generation() -> u64
+pub(pkg) fn park_channel(key: *u8, generation: u64)
 pub(pkg) fn wake_channel(key: *u8, sending: bool)
-pub(pkg) fn park_mutex(key: *u8)
+pub(pkg) fn park_mutex(key: *u8, state: &Atomic[u8])
 pub(pkg) fn wake_mutex(key: *u8)
 
 pub(pkg) fn task_yield() -> void
@@ -289,6 +290,7 @@ pub(pkg) fn start_tasks(
     envp: *mut *mut u8,
     entry: fn(&Env) -> i32,
     stack_size: i64,
+    stream: ?StreamRoute,
 ) -> never
 ```
 
@@ -316,21 +318,20 @@ Posting reuses the fixed queue and the task's existing record.
 A task record is recycled at `task_join`, or when the task finishes if it came from a
 statement-form `spawn`, so a scope that keeps spawning (an accept loop) does not grow
 (03-concurrency §23). A handle given to `@forget` is never joined; its record is
-recycled by the scope's wait. A scope child may also be an OS thread, started by
-`thread_spawn(state, start, args, ...)` with the same record layout; the scope's wait
-joins it.
+recycled by the scope's wait. Dedicated OS threads as scope children
+remain planned.
 
-**Thread-local state.** The current worker and task are found through one OS
-thread-local slot: `pthread_getspecific`/`pthread_setspecific`, `TlsGetValue`/
-`TlsSetValue`. It is a call, so no address computed before a park is reused after the
-task resumes on another worker. **The stack switch** is a short assembly file per
-target in `std.sys` (`[link.<target>] asm` in std's manifest, 05-tooling §33.2):
-save the callee-saved registers and swap the stack pointer, and on Windows also the
-stack bounds in the thread block.
+**Thread-local state.** Each dispatcher uses a pthread key for its current
+task and a private slot for the dispatcher stack pointer. The task's owner
+is fixed at first dispatch. The [stack switch](sched.md#task-stacks) saves
+the callee-saved registers and floating-point control state, then swaps
+stack pointers. The scheduler lock stays with that thread until the switch
+completes. A returning child's stack and record can be recycled only
+after the switch back to the dispatcher.
 
-The scheduler owns per-worker caches for task records and stacks. `task_spawn` and parking
-must not call the general heap. A `scope` whose state is left without `scope_wait` is a
-compiler bug, not a user-visible condition.
+The scheduler shares record storage and caches stacks per dispatcher.
+`task_spawn` and parking must not call the general heap. Leaving a
+`scope` without `scope_wait` is a compiler bug.
 
 The compiler selects `start_tasks` for a reachable `park_channel`,
 `park_io`, `park_read`, `task_yield` or `run_select`
@@ -345,7 +346,7 @@ directory and passes them to Clang when the module references `ingot_switch`.
 
 ## 3. Park, wake and select
 
-The [single-worker implementation](sched.md#native-selection) uses
+The [native implementation](sched.md#native-selection) uses
 the package-private operations in §2 and a mutable array of arm descriptors
 for `run_select`. A parked task lends the dispatcher a stack wait set with
 optional channel and task-completion keys per arm and the earliest
@@ -354,10 +355,9 @@ Its optional deadline reserves no sentinel, so both zero and the largest
 `i64` are valid ticks. The dispatcher sleeps only when no task can run and
 rechecks the absolute deadline after waking or receiving an interrupt.
 
-The interfaces below describe the longer-term design including tickets.
-A second worker or a foreign callback
-could signal during registration, so the current check followed by
-enqueueing on the same worker would then need synchronization.
+The [scheduler lock and notification generation](sched.md#multiple-dispatchers)
+protect registration against a concurrent wake. The interfaces below
+describe the longer-term design including tickets.
 
 ```ingot
 /// A waiter is allocated by the caller and stays valid until `wake` or the return of
@@ -467,7 +467,7 @@ shared borrows. The compiler checks that `S.Item` is `Send` at the loop.
 The callback takes the same three arguments even when the loop omits
 the index or discards the item.
 
-The single-worker runtime starts at index zero with `n = it.len()`. It uses
+The inline implementation starts at index zero with `n = it.len()`. It uses
 the requested positive grain or one item by default. If `mid = n / 2`
 is at least the grain, it splits at `mid`. The left part keeps the
 starting index and the right part starts `mid` items later. It runs the
@@ -560,7 +560,9 @@ The caller owns the captures until this call returns. Each call to
 `run(ctx, id)` must finish all access before returning and may only
 write storage disjoint from concurrent calls. It cannot park, retain
 `ctx` or start another dispatch. The caller submits 1 to 1024 chunks.
-A single chunk or one worker runs directly on the caller.
+A single chunk or one worker runs directly on the caller. If another
+task already owns the pool, a concurrent submission runs the same chunks
+in index order on its calling task.
 
 On the first batch that needs helpers, the runtime initializes a mutex,
 two condition variables and joinable pthreads. It registers an exit

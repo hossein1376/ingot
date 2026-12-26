@@ -45,7 +45,7 @@ def stack_std(directory):
                 @offset(stack, i).* = 165;
             }
 """),
-        ("if s.*.cached < cache_limit {", r"""
+        ("if worker.*.cached < cache_limit {", r"""
         var i: i64 = 0;
         while i < s.*.stack_size && @offset(stack, i).* == 165 {
             i += 1;

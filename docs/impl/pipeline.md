@@ -855,10 +855,11 @@ The entries that **may park** the current task, for the `park_point` cost item (
 (`Reader.read`, `LineReader.next`, `File.read`, `ReadAtFile.read_at`, `io.copy`,
 `Writer.write_all`, `BufferedWriter.flush` and `finish`), `Formatter.write`, `@format`,
 [TCP connect, accept, read and write](../std/net.md#task-aware-operations),
-scope wait, handle join, select (and so a direct call of a `waitable fn`), park, and
+scope wait, handle join, `Chan.send`, select (including a direct call
+of a `waitable fn` such as `Chan.recv`), park, and
 split-and-run (`par for` and a `dispatch` on `exec.par`, whose task waits for chunks
-another worker took). A contended `Mutex.lock`, `RwLock.read` or `RwLock.write` parks
-through park; their `try_` forms never do. Scope enter, spawn, cancel, trap and wake
+another worker took). A contended `Mutex.lock` can park. The channel
+and mutex `try_` operations, scope enter, spawn, cancel, trap and wake
 never park.
 
 For `spawn` of a generic call or one that takes a closure, the compiler makes one thunk
@@ -939,8 +940,8 @@ so that earlier work does not rule it out.
 ## 11. Known gaps in this document
 
 * The [runtime boundary](../std/rt.md) and [scheduler](../std/sched.md)
-  cover parking, timers, task-aware I/O and nonparking CPU helpers.
-  Scheduling parking tasks across workers and work stealing remain open.
+  cover cross-worker parking, timers, task-aware I/O and nonparking CPU helpers.
+  Work stealing remains open.
 * [Sequential and masked SIMD dispatch](kernels.md) use the checked kernel
   CFG. The structured representation for Metal Shading Language and SPIR-V
   remains open. See the [cross-executor requirements](../../COMPILER.md#simd-and-kernels).

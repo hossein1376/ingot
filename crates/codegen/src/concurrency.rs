@@ -22,12 +22,11 @@ pub(super) mod worker;
 
 /// Scheduler entry points. Function-valued callbacks are discovered
 /// when emitting the body that takes their address.
-const SCHEDULER_ROOTS: [&str; 6] = [
+const SCHEDULER_ROOTS: [&str; 5] = [
     "start_tasks",
     "scope_enter",
     "scope_cancel",
     "scope_wait",
-    "task_spawn",
     "par_for_range",
 ];
 
@@ -599,11 +598,11 @@ impl<'a, 'p> FnGen<'a, 'p> {
             ));
         }
         let launch = if decision.is_some_and(|d| d.pool_eligible()) {
-            self.cg.runtime_helper("task_spawn_pool")?;
             "task_spawn_pool"
         } else {
             "task_spawn"
         };
+        self.cg.runtime_helper(launch)?;
         let task_ref = self
             .rt_call(
                 launch,

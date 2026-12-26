@@ -316,6 +316,9 @@ fn park_path(q: &str) -> bool {
     matches!(
         q,
         "std.sys.rt.park"
+            | "std.sys.rt.park_channel"
+            | "std.sys.rt.park_mutex"
+            | "std.sync.Chan.send"
             | "std.sys.rt.park_io"
             | "std.sys.rt.park_read"
             | "std.sys.rt.park_transfer"
@@ -610,6 +613,11 @@ mod tests {
     #[test]
     fn park_entries_are_recognized_by_path() {
         assert!(park_path("std.sys.rt.park"));
+        assert!(park_path("std.sys.rt.park_channel"));
+        assert!(park_path("std.sys.rt.park_mutex"));
+        assert!(park_path("std.sync.Chan.send"));
+        assert!(!park_path("std.sync.Chan.try_send"));
+        assert!(!park_path("std.sync.Chan.try_recv"));
         assert!(park_path("std.task.Task.join"));
         assert!(park_path("std.sys.rt.park_io"));
         assert!(park_path("std.sys.rt.park_read"));

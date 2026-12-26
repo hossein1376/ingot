@@ -40,6 +40,8 @@ The [selection proof](channel.md#selecting-receives-and-timers) checks
 the first completing arm and retirement of the whole wait set.
 The [scheduler proof](scheduler.md) checks task record ownership across
 dispatch, yield, park, wake and recycling on one worker.
+The [cross-worker proof](scheduler.md#pinned-tasks) checks owner pinning,
+poll validation, retirement and the event queue lifetime.
 The [task wait proof](scheduler.md#waiting-for-task-completion) checks
 completion notifications, losing arms and result ownership through join.
 The [kqueue proof](scheduler.md#one-shot-io-registrations) checks

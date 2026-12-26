@@ -5,12 +5,10 @@
 Work through these in order. Use [existing applications](README.md#examples)
 for regression tests and measurements.
 
-1. **Multi-worker scheduling (R4f).** Support cross-worker wakeup,
-   cancellation, join and shutdown. Extend the [scheduler proofs](proofs/core/scheduler.md)
-   for task ownership and retirement. Preserve seeded single-worker replay.
-2. **Work stealing (R4g).** Balance unstarted tasks across dispatchers.
-   Check that each task has one owner and resumes on the same worker.
-   Measure scheduling overhead and scaling on small and large jobs.
+1. **Work stealing (R4g).** Balance unstarted tasks across dispatchers.
+   Extend the [scheduler proofs](proofs/core/scheduler.md#pinned-tasks)
+   to cover competing claims. Preserve seeded replay and measure scheduling
+   overhead and scaling on small and large jobs.
 
 ## Further work
 

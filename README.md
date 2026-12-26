@@ -135,9 +135,10 @@ features under development.
   fixed-width SIMD, [CPU kernels](docs/impl/kernels.md) and the
   [C ABI](docs/impl/pipeline.md#m4-c-abi), including aggregate arguments,
   returns and callbacks.
-- **Runtime.** One [dispatcher](docs/std/sched.md) handles parking, timers,
-  cancellation and I/O readiness. Eligible data-parallel work runs on
-  native workers. Direct compute tasks can use a separate, opt-in pool.
+- **Runtime.** Set [`INGOT_SCHED_WORKERS`](docs/std/sched.md#multiple-dispatchers)
+  to run parking tasks on up to 16 dispatchers. The default is one.
+  Native workers handle data-parallel work. Direct compute tasks can
+  use a separate, opt-in pool.
 - **Library.** The [module guide](docs/std/plan.md) covers allocators,
   collections, streams, files, IPv4 TCP and the supported format strings.
 - **Tools.** Use `check --json` for diagnostics with source edits and

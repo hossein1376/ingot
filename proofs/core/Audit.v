@@ -1214,6 +1214,41 @@ Print Assumptions SpawnCancel.cancellation_preserves_result.
 Check SpawnCancel.lifetime.
 Print Assumptions SpawnCancel.lifetime.
 
+(* Cross-worker ownership, registration and poll queue lifetime. *)
+Require Pinned.
+Check Pinned.wake_once.
+Print Assumptions Pinned.wake_once.
+Check Pinned.file_pinned.
+Print Assumptions Pinned.file_pinned.
+Check Pinned.project.
+Print Assumptions Pinned.project.
+Check Pinned.preserves.
+Print Assumptions Pinned.preserves.
+Check Pinned.accounting.
+Print Assumptions Pinned.accounting.
+Check Pinned.address_unique.
+Print Assumptions Pinned.address_unique.
+Check Pinned.quiescent.
+Print Assumptions Pinned.quiescent.
+Check Pinned.owner_fixed.
+Print Assumptions Pinned.owner_fixed.
+Check Pinned.protected.
+Print Assumptions Pinned.protected.
+Check Pinned.retirement.
+Print Assumptions Pinned.retirement.
+Check Pinned.terminal.
+Print Assumptions Pinned.terminal.
+Check Pinned.invalidate.
+Print Assumptions Pinned.invalidate.
+Check Pinned.registered.
+Print Assumptions Pinned.registered.
+Check Pinned.no_miss.
+Print Assumptions Pinned.no_miss.
+Check Pinned.deferred.
+Print Assumptions Pinned.deferred.
+Check Pinned.lease.
+Print Assumptions Pinned.lease.
+
 (* Serialized parallel kernel jobs. *)
 Require KernelPool.
 Check KernelPool.participants.

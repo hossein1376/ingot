@@ -24,6 +24,7 @@ import std.rand.Rand;
 import std.str.Str;
 import std.sync.Atomic;
 import std.sys.jobs;
+import std.sys.posix;
 import std.sys.posix.PollQueue;
 import std.sys.posix.os_bench_counts;
 import std.sys.posix.os_close;
@@ -511,7 +512,7 @@ pub struct ScopeState {
     first: *mut TaskRecord,
     last: *mut TaskRecord,
     active: i64,
-    canceled: bool,
+    canceled: Atomic[bool],
 }
 
 /// One task record. The task's argument and result record follow it in the same block
@@ -526,6 +527,8 @@ pub struct TaskRecord {
     open: *mut ScopeState,
     /// Scheduler queue link, independent of the scope list.
     queued: *mut TaskRecord,
+    /// Fixed at first dispatch. Fresh and CPU tasks have no owner.
+    owner: *mut Dispatcher,
     stack: *mut u8,
     sp: *mut u8,
     event: Event,
@@ -552,6 +555,17 @@ const task_ready: i64 = 0;
 const task_running: i64 = 1;
 const task_finished: i64 = 2;
 const task_parked: i64 = 3;
+const task_returning: i64 = 4;
+
+struct Dispatcher {
+    id: i64,
+    handle: *mut u8,
+    ready: Queue,
+    sp: *mut u8,
+    stacks: *mut u8,
+    cached: i64,
+    prefer_fresh: bool,
+}
 
 /// Records are cut from one region reserved from the operating system, never from the
 /// general heap (03-concurrency §23). The reservation is address space only; pages are
@@ -574,12 +588,19 @@ struct Sched {
     limit: i64,
     /// Recycled blocks by size class, linked through `TaskRecord.next`.
     free: [record_classes]*mut TaskRecord,
-    ready: Queue,
+    // One mutex protects every shared queue, scope list, stack handoff
+    // and service admission. No user code or external wait holds it.
+    mutex: *posix.WorkerSync,
+    dispatchers: [posix.scheduler_limit]Dispatcher,
+    count: i64,
+    started: bool,
+    stopping: bool,
+    running: i64,
+    idle: i64,
+    fresh: Queue,
     waiting: Queue,
-    worker_sp: *mut u8,
+    generation: u64,
     stack_size: i64,
-    stacks: *mut u8,
-    cached: i64,
     random: u64,
     seeded: bool,
     task_random: u64,
@@ -587,8 +608,12 @@ struct Sched {
     skip_tail: bool,
     /// Minimum deadline among parked selects. Recomputed on removal.
     earliest: ?i64,
-    /// Lazily opened on the first blocking socket or worker submission.
+    /// Lazily opened for sockets, service completions or interruptible timers.
     poll_queue: ?PollQueue,
+    // Exactly one dispatcher can drop the lock with a poll queue
+    // leased. Close is deferred until it has reacquired the mutex.
+    polling: bool,
+    poll_failed: bool,
     io_waiting: i64,
     last_token: u64,
     stream: ?StreamRoute,
@@ -703,11 +728,37 @@ fn not_on_a_task() -> never {
 }
 
 fn sched() -> *mut Sched {
-    return @wrap(u64, sched_at.load(.relaxed)) as *mut Sched;
+    return @wrap(u64, sched_at.load(.acquire)) as *mut Sched;
 }
 
-/// The task running on this thread: null when the scheduler is not started, or on a
-/// thread that runs no task.
+fn lock(s: *mut Sched) {
+    unsafe("the published scheduler owns a stable process-lifetime mutex") {
+        posix.os_workers_lock(&s.*.mutex.*);
+    }
+}
+
+fn unlock(s: *mut Sched) {
+    unsafe("the dispatcher or its current task holds this worker thread's lock") {
+        posix.os_workers_unlock(&s.*.mutex.*);
+    }
+}
+
+// A condition variable wakes pinned owners. A dispatcher waiting for
+// external work needs a separate hint; a bounded timeout backs it up.
+fn notify(s: *mut Sched) {
+    unsafe("the caller holds the scheduler lock and any leased queue is open") {
+        if s.*.idle != 0 {
+            posix.os_workers_notify(&s.*.mutex.*, false);
+        }
+        if s.*.polling {
+            if let .some(q) = s.*.poll_queue {
+                _ = posix.os_poll_jobs(q, true);
+            }
+        }
+    }
+}
+
+/// The task running on this thread, or null on a foreign or idle thread.
 fn current() -> *mut TaskRecord {
     let s = sched();
     if is_null(s) {
@@ -754,8 +805,9 @@ fn install(s: *mut Sched, root: *mut TaskRecord) -> void {
         s.*.next = start;
         s.*.committed = start;
         s.*.limit = start + region_size;
+        root.*.owner = &mut s.*.dispatchers[0] as *mut Dispatcher;
     }
-    sched_at.store(address(s), .relaxed);
+    sched_at.store(address(s), .release);
     set_current(root);
 }
 
@@ -780,6 +832,15 @@ pub(pkg) fn start_tasks(
         no_task_memory();
     }
     var state: Sched = @zero;
+    let mutex = posix.os_worker_sync();
+    unsafe("the root stack keeps this mutex live through service and dispatcher shutdown") {
+        if !posix.os_workers_init(&mutex) {
+            no_task_memory();
+        }
+    }
+    state.mutex = &mutex as *posix.WorkerSync;
+    state.count = 1;
+    state.running = 1;
     state.stack_size = stack_size;
     state.stream = stream;
     var root = TaskRecord.{
@@ -788,6 +849,7 @@ pub(pkg) fn start_tasks(
         home: null_scope(),
         open: null_scope(),
         queued: null_task(),
+        owner: @wrap(u64, 0) as *mut Dispatcher,
         stack: null_bytes(),
         sp: null_bytes(),
         event: .joined,
@@ -801,6 +863,16 @@ pub(pkg) fn start_tasks(
     };
     install(&mut state as *mut Sched, &mut root as *mut TaskRecord);
     let status = run_entry(argc, argv, entry);
+    let s = sched();
+    lock(s);
+    unsafe("scope exit waited for every user task; wake idle dispatchers before joining them") {
+        s.*.stopping = true;
+        notify(s);
+        unlock(s);
+        for i in 1..s.*.count {
+            posix.os_join_worker(s.*.dispatchers[i].handle);
+        }
+    }
     if let .some(service) = state.files {
         _ = service.handle(.shutdown);
     }
@@ -810,7 +882,53 @@ pub(pkg) fn start_tasks(
     if let .some(q) = state.poll_queue {
         _ = os_poll_close(q);
     }
+    sched_at.store(0, .release);
+    unsafe("all dispatcher and service threads have returned") {
+        posix.os_workers_destroy(&mutex);
+    }
     os_exit(status);
+}
+
+// Started only by an actual spawn. Seeded tests keep every dispatcher
+// choice and every poll on the root thread. A short pthread allocation
+// leaves the successfully started prefix; there is always worker zero.
+fn start_dispatchers(s: *mut Sched) {
+    unsafe("the first spawner holds the lock; initialized worker records live through join") {
+        if s.*.started || s.*.schedule {
+            return;
+        }
+        s.*.started = true;
+        let count = posix.os_scheduler_workers();
+        if count > 1 {
+            if let .some(q) = s.*.poll_queue {
+                _ = posix.os_poll_jobs(q, false);
+            }
+        }
+        for i in 1..count {
+            let w = &mut s.*.dispatchers[i] as *mut Dispatcher;
+            w.*.id = i;
+            let handle = posix.os_start_worker(
+                ingot_rt_dispatch_thread,
+                w as *mut u8,
+            ) orelse { return; };
+            w.*.handle = handle;
+            s.*.count += 1;
+        }
+    }
+}
+
+export fn ingot_rt_dispatch_thread(data: *mut u8) -> *mut u8 {
+    let s = sched();
+    let w = data as *mut Dispatcher;
+    unsafe("the thread argument is its stable dispatcher slot in the root frame") {
+        if !posix.os_bind_signal_stack(w.*.id) {
+            no_task_memory();
+        }
+    }
+    lock(s);
+    dispatch_ready(s, w, null_task());
+    unlock(s);
+    return null_bytes();
 }
 
 /// The smallest class whose block holds `total` bytes. `total` is at most `region_size`.
@@ -919,7 +1037,7 @@ pub fn scope_enter(state: *mut ScopeState) -> void {
         state.*.first = null_task();
         state.*.last = null_task();
         state.*.active = 0;
-        state.*.canceled = false;
+        state.*.canceled = Atomic[bool].init(false);
         task.*.open = state;
     }
 }
@@ -976,7 +1094,7 @@ fn offer_cpu(s: *mut Sched, task: *mut TaskRecord) -> bool {
         }
         let service = s.*.cpu orelse { return false; };
         if let .none = s.*.poll_queue {
-            s.*.poll_queue = os_poll_open();
+            s.*.poll_queue = open_queue(s);
         }
         task.*.cpu_cancel.store(canceled(task), .release);
         s.*.cpu_tasks[s.*.computing] = task;
@@ -1076,7 +1194,9 @@ fn spawn_inner(
         no_task_memory();
     }
     let class = size_class(total);
+    lock(s);
     let task = take_block(s, class);
+    unlock(s);
     let args_start = round_up(address(task) + header_size(), align);
     let copy_to = @wrap(u64, args_start) as *mut u8;
     var i: i64 = 0;
@@ -1091,6 +1211,7 @@ fn spawn_inner(
             home: state,
             open: null_scope(),
             queued: null_task(),
+            owner: @wrap(u64, 0) as *mut Dispatcher,
             stack: null_bytes(),
             sp: null_bytes(),
             event: .joined,
@@ -1103,6 +1224,8 @@ fn spawn_inner(
             class: class,
         };
     }
+    lock(s);
+    start_dispatchers(s);
     link(state, task);
     unsafe("the scope is open and the fresh task has not yet been scheduled") {
         state.*.active += 1;
@@ -1111,12 +1234,22 @@ fn spawn_inner(
             .none => false,
         };
         if !posted {
-            s.*.ready.push(task);
+            if s.*.count == 1 {
+                s.*.dispatchers[0].ready.push(task);
+            } else {
+                s.*.fresh.push(task);
+                if s.*.idle > 0 {
+                    posix.os_signal_worker(&s.*.mutex.*);
+                } else {
+                    notify(s);
+                }
+            }
             if s.*.schedule {
                 requeue(parent, false);
             }
         }
     }
+    unlock(s);
     // A statement-form spawn may have finished and recycled its
     // record before the parent resumes. No handle is materialized.
     if detached {
@@ -1128,8 +1261,8 @@ fn spawn_inner(
     };
 }
 
-// The process stack doubles as the dispatcher stack while the root is
-// parked. A child always switches back here, never directly to a sibling.
+// The process stack doubles as dispatcher zero's stack while the root is
+// parked. Each child always switches back to its own dispatcher's stack.
 // Only the dispatcher may free a finished task's stack.
 extern "c" {
     fn ingot_switch(save: *mut *mut u8, stack: *mut u8, entry: *u8) -> void;
@@ -1137,12 +1270,12 @@ extern "c" {
 
 const cache_limit: i64 = 32;
 
-fn take_stack(s: *mut Sched) -> *mut u8 {
+fn take_stack(s: *mut Sched, worker: *mut Dispatcher) -> *mut u8 {
     unsafe("only the dispatcher accesses the stack cache, linked through the first writable word of each idle stack") {
-        let cached = s.*.stacks;
+        let cached = worker.*.stacks;
         if !is_null(cached) {
-            s.*.stacks = (cached as *mut *mut u8).*;
-            s.*.cached -= 1;
+            worker.*.stacks = (cached as *mut *mut u8).*;
+            worker.*.cached -= 1;
             return cached;
         }
     }
@@ -1161,12 +1294,12 @@ fn take_stack(s: *mut Sched) -> *mut u8 {
     return stack;
 }
 
-fn recycle_stack(s: *mut Sched, stack: *mut u8) {
+fn recycle_stack(s: *mut Sched, worker: *mut Dispatcher, stack: *mut u8) {
     unsafe("the task has returned to the dispatcher permanently; its stack is the block from take_stack and has no remaining users") {
-        if s.*.cached < cache_limit {
-            (stack as *mut *mut u8).* = s.*.stacks;
-            s.*.stacks = stack;
-            s.*.cached += 1;
+        if worker.*.cached < cache_limit {
+            (stack as *mut *mut u8).* = worker.*.stacks;
+            worker.*.stacks = stack;
+            worker.*.cached += 1;
         } else {
             let vm = Vm.init();
             let page = vm.page_size();
@@ -1183,43 +1316,51 @@ fn run_task() -> void {
     let task = require_task();
     unsafe("the dispatcher installed this task with its own argument record and matching thunk") {
         let thunk = task.*.start;
+        unlock(sched());
         thunk(task.*.args);
-        task.*.state = task_finished;
+        lock(sched());
+        task.*.state = task_returning;
     }
     suspend(task);
     @panic("finished task resumed");
 }
 
 fn suspend(task: *mut TaskRecord) {
-    let s = sched();
     unsafe("the worker saved its stack before entering this child; save the child's stack until it is resumed or finished") {
         ingot_switch(
             &mut task.*.sp as *mut *mut u8,
-            s.*.worker_sp,
+            task.*.owner.*.sp,
             null_bytes() as *u8,
         );
     }
 }
 
-fn resume_task(root: *mut TaskRecord, task: *mut TaskRecord) {
+fn resume_task(
+    root: *mut TaskRecord,
+    worker: *mut Dispatcher,
+    task: *mut TaskRecord,
+) {
     let s = sched();
     let entry: Entry = run_task;
     var start = null_bytes() as *u8;
     unsafe("the popped task is either new or suspended on a reserved stack; the dispatcher frame stays live until it switches back") {
         if is_null(task.*.stack) {
-            let stack = take_stack(s);
+            task.*.owner = worker;
+            let stack = take_stack(s, worker);
             task.*.stack = stack;
             task.*.sp = @offset(stack, s.*.stack_size);
             start = &entry as *Entry as *u8;
         }
         task.*.state = task_running;
         set_current(task);
-        os_set_active_stack(task.*.stack);
-        ingot_switch(&mut s.*.worker_sp as *mut *mut u8, task.*.sp, start);
-        os_set_active_stack(null_bytes());
+        os_set_active_stack(worker.*.id, task.*.stack);
+        ingot_switch(&mut task.*.owner.*.sp as *mut *mut u8, task.*.sp, start);
+        os_set_active_stack(worker.*.id, null_bytes());
         set_current(root);
-        if task.*.state == task_finished {
-            recycle_stack(s, task.*.stack);
+        if task.*.state == task_returning {
+            s.*.running -= 1;
+            recycle_stack(s, worker, task.*.stack);
+            task.*.state = task_finished;
             task.*.stack = null_bytes();
             task.*.sp = null_bytes();
             retire(task);
@@ -1367,16 +1508,18 @@ pub(pkg) fn step_time(ns: i64) {
     }
 }
 
-fn include_deadline(s: *mut Sched, key: *u8) {
+fn include_deadline(s: *mut Sched, key: *u8) -> bool {
     unsafe("s is the dispatcher, key is the parked select's live WaitSet, frozen until that task resumes") {
         if let .some(deadline) = (key as *WaitSet).*.deadline {
             if let .some(previous) = s.*.earliest {
                 if previous <= deadline {
-                    return;
+                    return false;
                 }
             }
             s.*.earliest = .some(deadline);
+            return true;
         }
+        return false;
     }
 }
 
@@ -1392,9 +1535,17 @@ struct IoWait {
 pub(pkg) fn park_io(fd: i32, writing: bool) -> void ! NetErr {
     let task = require_task();
     let s = sched();
-    unsafe("only this task is running, and no switch occurs before park links its stack ticket") {
+    lock(s);
+    defer { unlock(s); }
+    unsafe("the lock covers registration through publication of this stack ticket") {
+        if canceled(task) {
+            fail .canceled;
+        }
+        if s.*.poll_failed {
+            fail .failed;
+        }
         if let .none = s.*.poll_queue {
-            s.*.poll_queue = os_poll_open();
+            s.*.poll_queue = open_queue(s);
         }
         let queue = s.*.poll_queue orelse { fail .failed; };
         if s.*.last_token == 0xffff_ffff_ffff_ffff {
@@ -1442,8 +1593,14 @@ fn task_stream() -> ?StreamSubmit ! ReadAtErr {
     // A lone root has nothing to overlap. Check all queues, including
     // parked peers that a deadline or notification could make runnable.
     let s = sched();
-    unsafe("the current task owns the scheduler until its next park") {
-        if s.*.ready.len == 0 && s.*.waiting.len == 0 && s.*.computing == 0 {
+    lock(s);
+    defer { unlock(s); }
+    unsafe("only a lone root may transfer directly") {
+        if is_null(task.*.home)
+            && s.*.running == 1
+            && !any_ready(s)
+            && s.*.waiting.len == 0
+            && s.*.computing == 0 {
             return .none;
         }
         return .some(park_transfer);
@@ -1469,7 +1626,12 @@ fn park_transfer(
         return 0;
     }
     let s = sched();
-    unsafe("only this task can submit. Retain the ticket, descriptor and exclusive destination or shared source until dispatcher collection") {
+    lock(s);
+    defer { unlock(s); }
+    if canceled(task) {
+        fail .canceled;
+    }
+    unsafe("the lock serializes submission. Retain the ticket, descriptor and exclusive destination or shared source until dispatcher collection") {
         if let .none = s.*.files {
             s.*.files = jobs.start(os_io_workers());
         }
@@ -1481,7 +1643,7 @@ fn park_transfer(
             }
         }
         if let .none = s.*.poll_queue {
-            s.*.poll_queue = os_poll_open();
+            s.*.poll_queue = open_queue(s);
         }
         var ticket = jobs.Ticket.{
             fd: fd,
@@ -1500,7 +1662,7 @@ fn park_transfer(
             },
             s.*.poll_queue,
         );
-        // Only this dispatcher can collect, after park has linked the ticket.
+        // No dispatcher can collect until park has linked the ticket.
         park(.file_done, ptr as *u8);
         if canceled(task) {
             fail .canceled;
@@ -1531,10 +1693,25 @@ fn collect_transfers(s: *mut Sched) {
     }
 }
 
+fn open_queue(s: *mut Sched) -> ?PollQueue {
+    let q = os_poll_open() orelse { return .none; };
+    unsafe("multi-worker poll leases need a wakeup even before service startup") {
+        if s.*.count > 1 {
+            _ = posix.os_poll_jobs(q, false);
+        }
+    }
+    return .some(q);
+}
+
 // A broken queue cannot leave tasks asleep. Closing drops every
 // registration, then wake retires the tickets before another dispatch.
 fn fail_io(s: *mut Sched) {
-    unsafe("only the dispatcher or canceling task accesses this worker's queue") {
+    unsafe("the scheduler mutex protects the queue and the blocking poller's lease") {
+        if s.*.polling {
+            s.*.poll_failed = true;
+            notify(s);
+            return;
+        }
         let queue = s.*.poll_queue orelse @unreachable();
         if let .some(service) = s.*.files {
             _ = service.handle(.detach);
@@ -1557,10 +1734,37 @@ fn has_queue(s: *mut Sched) -> bool {
     }
 }
 
+fn finish_poll(s: *mut Sched) -> bool {
+    lock(s);
+    unsafe("only the dispatcher holding the lease can end it. A queue can have opened and failed even during a timer sleep") {
+        s.*.polling = false;
+        if s.*.poll_failed {
+            s.*.poll_failed = false;
+            fail_io(s);
+            return false;
+        }
+        return true;
+    }
+}
+
+// Poll leases permit only one outstanding OS wait. A broken queue
+// cannot be detached or closed underneath its borrower. A zero timeout
+// is a nonblocking check under the lock, also used at yield points.
 fn poll_io(s: *mut Sched, delay: i64) {
-    unsafe("a positive waiter count implies a live queue on this worker") {
+    unsafe("a positive waiter count implies a live queue; the lock protects lease transitions") {
+        if s.*.polling {
+            return;
+        }
         let queue = s.*.poll_queue orelse @unreachable();
-        let token = os_poll_wait(queue, delay) orelse {
+        if delay != 0 {
+            s.*.polling = true;
+            unlock(s);
+        }
+        let result = os_poll_wait(queue, delay);
+        if delay != 0 && !finish_poll(s) {
+            return;
+        }
+        let token = result orelse {
             fail_io(s);
             return;
         };
@@ -1570,101 +1774,166 @@ fn poll_io(s: *mut Sched, delay: i64) {
     }
 }
 
-// There is one worker and no preemption. No switch is possible between
-// checking a condition and recording the wait. In particular no channel
-// or scheduler lock is held over a switch.
+// Enter and return with the scheduler mutex held. The handoff is
+// between stacks on the same pthread: no other worker can observe a
+// parked or returning task before the dispatcher regains control.
 fn park(event: Event, key: *u8) {
     let task = require_task();
     let s = sched();
-    unsafe("the current task is live and on neither queue; the waiting call keeps the event's object live") {
+    unsafe("the task is live and on neither queue. Its stack keeps the key live until removal") {
         task.*.event = event;
         task.*.key = key;
         task.*.state = task_parked;
         s.*.waiting.push(task);
-        if event == .select_wait {
-            include_deadline(s, key);
+        // A new earliest timer can shorten an existing poll.
+        if event == .select_wait && include_deadline(s, key) && s.*.polling {
+            if let .some(q) = s.*.poll_queue {
+                _ = posix.os_poll_jobs(q, true);
+            }
         }
     }
     schedule(task);
 }
 
-// The current task must already be on the waiting or ready queue. A
-// child switches to the dispatcher. The root runs that dispatcher on its
-// own stack and returns as soon as it is the selected task.
 fn schedule(task: *mut TaskRecord) {
     let s = sched();
-    unsafe("task is current and live. Only the root touches the ready list here, between child executions") {
+    unsafe("the running task is now waiting or queued; the root drives worker zero on its own stack") {
+        s.*.running -= 1;
         if !is_null(task.*.home) {
             suspend(task);
             return;
         }
-        loop {
+        dispatch_ready(s, task.*.owner, task);
+    }
+}
+
+fn any_ready(s: *mut Sched) -> bool {
+    unsafe("the scheduler mutex protects all queue lengths") {
+        if s.*.fresh.len != 0 {
+            return true;
+        }
+        for i in 0..s.*.count {
+            if s.*.dispatchers[i].ready.len != 0 {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn update(s: *mut Sched) {
+    unsafe("the scheduler mutex serializes durable completion collection and timer expiration") {
+        if s.*.posted != 0 {
+            collect_transfers(s);
+        }
+        if s.*.computing != 0 {
+            collect_cpu(s);
+        }
+        if let .some(deadline) = s.*.earliest {
+            if monotonic_ns() >= deadline {
+                wake(.select_wait, null_bytes() as *u8);
+            }
+        }
+        if s.*.io_waiting != 0 {
+            poll_io(s, 0);
+        }
+    }
+}
+
+// Nothing runnable for this dispatcher. Keep the poller responsive to
+// new timers and jobs even if the queue drops a hint, or failed to open.
+fn idle(s: *mut Sched) {
+    unsafe("all predicate checks and the transition to waiting happen under the mutex") {
+        var delay: i64 = -1;
+        if let .some(deadline) = s.*.earliest {
+            if manual_ns.load(.relaxed) < 0 {
+                let now = monotonic_ns();
+                if now >= deadline {
+                    return;
+                }
+                delay = deadline - now;
+            }
+        }
+        let pending = s.*.posted != 0 || s.*.computing != 0;
+        let external = pending || s.*.io_waiting != 0 || delay >= 0;
+        if external && !s.*.polling {
+            if (pending || s.*.count > 1) && (delay < 0 || delay > 50000000) {
+                delay = 50000000;
+            }
+            if s.*.count > 1 && !has_queue(s) {
+                s.*.poll_queue = open_queue(s);
+            }
+            if has_queue(s) {
+                poll_io(s, delay);
+            } else {
+                s.*.polling = true;
+                unlock(s);
+                os_sleep_ns(delay);
+                _ = finish_poll(s);
+            }
+            return;
+        }
+        if !external && s.*.running == 0 && !any_ready(s) {
+            deadlock(s.*.waiting.len);
+        }
+        s.*.idle += 1;
+        posix.os_workers_wait(&s.*.mutex.*, false);
+        s.*.idle -= 1;
+    }
+}
+
+fn dispatch_ready(
+    s: *mut Sched,
+    worker: *mut Dispatcher,
+    root: *mut TaskRecord,
+) {
+    unsafe("the dispatcher owns its native stack. Only fresh tasks can run anywhere; resumed tasks remain pinned") {
+        while !s.*.stopping {
             let yielded = s.*.skip_tail;
             s.*.skip_tail = false;
-            // Yield already expired timers immediately before appending
-            // itself, and must let a peer run before resuming.
             if !yielded {
-                if s.*.posted != 0 {
-                    collect_transfers(s);
-                }
-                if s.*.computing != 0 {
-                    collect_cpu(s);
-                }
-                var delay: i64 = -1;
-                if let .some(deadline) = s.*.earliest {
-                    let now = monotonic_ns();
-                    if now >= deadline {
-                        wake(.select_wait, null_bytes() as *u8);
-                        continue;
-                    }
-                    if s.*.ready.len == 0 && manual_ns.load(.relaxed) < 0 {
-                        delay = deadline - now;
-                    }
-                }
-                // User events are hints. Even with a lost notification or
-                // broken event queue, rescan durable completions within 50 ms.
-                let pending = s.*.posted != 0 || s.*.computing != 0;
-                if pending && (delay < 0 || delay > 50000000) {
-                    delay = 50000000;
-                }
-                if s.*.io_waiting != 0 || (pending && has_queue(s)) {
-                    // Poll once even with runnable peers. A timeout, signal
-                    // or stale token sends an idle worker back to its clocks.
-                    poll_io(s, if s.*.ready.len == 0 { delay } else { 0 });
-                    if s.*.ready.len == 0 {
-                        continue;
-                    }
-                } else if delay > 0 && s.*.ready.len == 0 {
-                    os_sleep_ns(delay);
-                    continue;
-                }
+                update(s);
             }
-            let n = s.*.ready.len - if yielded { 1 } else { 0 };
-            if n == 0 {
-                deadlock(s.*.waiting.len);
+            // Yield enqueues itself last, having already collected
+            // notifications. Choose a different task before resuming it.
+            let n = worker.*.ready.len - if yielded { 1 } else { 0 };
+            if n == 0 && s.*.fresh.len == 0 {
+                idle(s);
+                continue;
             }
-            // Bound intrusive-list traversal independently of the total
-            // number of tasks. Use a separate stream from select polls.
-            let index = if s.*.schedule {
-                draw_index(&mut s.*.task_random, if n < 16 { n } else { 16 })
+            // Alternate fresh and pinned work when both are available.
+            // The single-worker path uses the original single FIFO.
+            var next = null_task();
+            if n == 0 || (worker.*.prefer_fresh && s.*.fresh.len > 0) {
+                next = s.*.fresh.pop();
+                worker.*.prefer_fresh = false;
             } else {
-                0
-            };
-            let next = s.*.ready.take(index);
-            if next == task {
-                task.*.state = task_running;
+                let index = if s.*.schedule {
+                    draw_index(
+                        &mut s.*.task_random,
+                        if n < 16 { n } else { 16 },
+                    )
+                } else {
+                    0
+                };
+                next = worker.*.ready.take(index);
+                worker.*.prefer_fresh = true;
+            }
+            s.*.running += 1;
+            if next == root {
+                next.*.state = task_running;
                 return;
             }
-            resume_task(task, next);
+            resume_task(root, worker, next);
         }
     }
 }
 
 fn requeue(task: *mut TaskRecord, yielding: bool) {
     let s = sched();
-    unsafe("the caller is running and on neither queue. No intervening queue changes before the dispatcher takes the next task") {
+    unsafe("the lock passes directly to this thread's dispatcher, which consumes skip_tail before releasing it") {
         task.*.state = task_ready;
-        s.*.ready.push(task);
+        task.*.owner.*.ready.push(task);
         s.*.skip_tail = yielding;
     }
     schedule(task);
@@ -1673,27 +1942,14 @@ fn requeue(task: *mut TaskRecord, yielding: bool) {
 pub(pkg) fn task_yield() {
     let task = require_task();
     let s = sched();
-    unsafe("the current task owns the worker; make due timers runnable even if there are no other ready peers") {
-        if let .some(deadline) = s.*.earliest {
-            if monotonic_ns() >= deadline {
-                wake(.select_wait, null_bytes() as *u8);
-            }
-        }
-        if s.*.posted != 0 {
-            collect_transfers(s);
-        }
-        if s.*.computing != 0 {
-            collect_cpu(s);
-        }
-        // Poll before requeueing: a yield excludes the tail (itself)
-        // from the next choice, so no wake may append after that tail.
-        if s.*.io_waiting != 0 {
-            poll_io(s, 0);
-        }
-        if s.*.ready.len != 0 {
+    lock(s);
+    update(s);
+    unsafe("the caller may run fresh tasks and peers pinned to its own dispatcher") {
+        if task.*.owner.*.ready.len != 0 || s.*.fresh.len != 0 {
             requeue(task, true);
         }
     }
+    unlock(s);
 }
 
 fn canceled(task: *mut TaskRecord) -> bool {
@@ -1713,7 +1969,19 @@ fn wake(event: Event, key: *u8) {
     if is_null(s) {
         return;
     }
-    unsafe("on this worker, the waiting list holds only live parked tasks and cannot change except through this loop") {
+    unsafe("the mutex protects this scan and every matching wait set") {
+        // Only these events can invalidate a send or select poll. Ring
+        // mutex releases on empty receives must not invalidate that poll.
+        if event == .readable
+            || event == .writable
+            || event == .joined
+            || event == .cancel {
+            if s.*.generation == 0xffff_ffff_ffff_ffff {
+                no_task_memory();
+            }
+            s.*.generation += 1;
+        }
+        var woke = false;
         let now = if event == .select_wait { monotonic_ns() } else { 0 };
         s.*.earliest = .none;
         var delete_failed = false;
@@ -1741,7 +2009,7 @@ fn wake(event: Event, key: *u8) {
             if !ready {
                 s.*.waiting.push(task);
                 if on == .select_wait {
-                    include_deadline(s, task.*.key);
+                    _ = include_deadline(s, task.*.key);
                 }
                 continue;
             }
@@ -1766,13 +2034,17 @@ fn wake(event: Event, key: *u8) {
             // together, including repeated arms on the same channel.
             task.*.key = null_bytes() as *u8;
             task.*.state = task_ready;
+            woke = true;
             if is_null(task.*.home) && !s.*.schedule {
                 // Preserve the default policy of resuming a woken root
                 // on the very next dispatch.
-                s.*.ready.push_front(task);
+                task.*.owner.*.ready.push_front(task);
             } else {
-                s.*.ready.push(task);
+                task.*.owner.*.ready.push(task);
             }
+        }
+        if woke {
+            notify(s);
         }
         if delete_failed {
             fail_io(s);
@@ -1780,50 +2052,104 @@ fn wake(event: Event, key: *u8) {
     }
 }
 
-pub(pkg) fn park_channel(key: *u8) {
-    park(.writable, key);
+// A failed round may park only if no relevant notification raced it.
+// Wrap is forbidden so even a long-running user poll cannot see ABA.
+pub(pkg) fn poll_generation() -> u64 {
+    let s = sched();
+    // An export can complete a send without a running scheduler. It
+    // cannot park if a retry would need to wait for capacity.
+    if is_null(s) {
+        return 0;
+    }
+    lock(s);
+    defer { unlock(s); }
+    unsafe("the mutex serializes generation snapshots and notifications") {
+        return s.*.generation;
+    }
+}
+
+fn park_observed(event: Event, key: *u8, generation: u64) {
+    let s = sched();
+    if is_null(s) {
+        not_on_a_task();
+    }
+    lock(s);
+    unsafe("validation and wait registration are atomic with respect to wake") {
+        if s.*.generation == generation {
+            park(event, key);
+        }
+    }
+    unlock(s);
+}
+
+pub(pkg) fn park_channel(key: *u8, generation: u64) {
+    park_observed(.writable, key, generation);
+}
+
+fn signal(event: Event, key: *u8) {
+    let s = sched();
+    if !is_null(s) {
+        lock(s);
+        wake(event, key);
+        unlock(s);
+    }
 }
 
 pub(pkg) fn wake_channel(key: *u8, sending: bool) {
-    wake(if sending { .writable } else { .readable }, key);
+    signal(if sending { .writable } else { .readable }, key);
 }
 
-pub(pkg) fn park_mutex(key: *u8) {
-    if is_null(sched()) {
-        // With no scheduler this process can only contend with itself.
+pub(pkg) fn park_mutex(key: *u8, state: &Atomic[u8]) {
+    let s = sched();
+    if is_null(s) {
         deadlock(1);
     }
-    park(.unlocked, key);
+    lock(s);
+    if state.load(.acquire) != 0 {
+        park(.unlocked, key);
+    }
+    unlock(s);
 }
 
 pub(pkg) fn wake_mutex(key: *u8) {
-    wake(.unlocked, key);
+    signal(.unlocked, key);
 }
 
 pub(pkg) fn task_complete(task: TaskRef) -> bool {
-    unsafe("the borrowed or joining Task keeps its task record live until task_join") {
+    let s = sched();
+    lock(s);
+    defer { unlock(s); }
+    unsafe("the borrowed handle keeps the task record live through completion") {
         return task.record.*.state == task_finished;
     }
 }
 
-/// Wait without consuming the handle or observing cancellation.
 pub fn task_wait(task: TaskRef) -> void {
-    while !task_complete(task) {
-        park(.joined, task.record as *u8);
+    let s = sched();
+    lock(s);
+    unsafe("a linear handle keeps its record alive; completion publishes the result under this lock") {
+        while task.record.*.state != task_finished {
+            park(.joined, task.record as *u8);
+        }
     }
+    unlock(s);
 }
 
 /// The joiner has moved out the result. Only now can the record be reused.
 pub fn task_join(task: TaskRef) -> void {
-    task_wait(task);
+    let s = sched();
+    lock(s);
     unlink(task.record);
     release(task.record);
+    unlock(s);
 }
 
 /// Wait for all tasks including additional spawns by the scope's children.
 /// A handle can be held by another child, so reclaim forgotten records
 /// only after every child has returned.
 pub fn scope_wait(state: *mut ScopeState) -> void {
+    let s = sched();
+    lock(s);
     unsafe("state is the open scope of the current task; when its active count reaches zero all remaining records are finished") {
         while state.*.active != 0 {
             park(.scope_done, state as *u8);
@@ -1838,17 +2164,16 @@ pub fn scope_wait(state: *mut ScopeState) -> void {
         state.*.last = null_task();
         current().*.open = state.*.outer;
     }
+    unlock(s);
 }
 
 /// Sets the scope's cancel flag. A scope opened inside it sees the flag through its
 /// `parent` chain (`scope_canceled`).
 pub fn scope_cancel(state: *mut ScopeState) -> void {
-    unsafe("state is the live state of a scope block") {
-        state.*.canceled = true;
-        // Posted jobs may still be queued, executing, or awaiting
-        // collection. Only the dispatcher follows scope links. Keep all
-        // tasks and loans live until normal completion, even on cancel.
-        let s = sched();
+    let s = sched();
+    lock(s);
+    unsafe("state is live and each CPU job retains its record until collection") {
+        state.*.canceled.store(true, .release);
         for i in 0..s.*.computing {
             let task = s.*.cpu_tasks[i];
             if canceled(task) {
@@ -1857,6 +2182,7 @@ pub fn scope_cancel(state: *mut ScopeState) -> void {
         }
     }
     wake(.cancel, null_bytes() as *u8);
+    unlock(s);
 }
 
 /// Whether the scope, or a scope it is nested in, was canceled.
@@ -1864,7 +2190,7 @@ pub fn scope_canceled(state: *ScopeState) -> bool {
     var at = state as *mut ScopeState;
     unsafe("state is the live state of a scope block, and so is each scope it is nested in") {
         while !is_null(at) {
-            if at.*.canceled {
+            if at.*.canceled.load(.acquire) {
                 return true;
             }
             at = at.*.parent;
@@ -2394,7 +2720,9 @@ fn random_index(n: i64) -> i64 {
         return 0;
     }
     let s = sched();
-    unsafe("run_select checked we are on the worker; no task switch here") {
+    lock(s);
+    defer { unlock(s); }
+    unsafe("the scheduler lock protects select random draws") {
         if !s.*.seeded {
             s.*.random = os_select_seed();
             s.*.seeded = true;
@@ -2461,6 +2789,7 @@ fn poll_arm[W: Wait](
 fn run_select(arms: []mut SelectArm, has_else: bool) -> i64 {
     _ = require_task();
     loop {
+        let generation = poll_generation();
         var cx = WaitCx.init();
         // Draw a random permutation lazily. Move the chosen descriptor
         // out of the unpolled prefix before invoking its concrete poll.
@@ -2480,11 +2809,10 @@ fn run_select(arms: []mut SelectArm, has_else: bool) -> i64 {
         if has_else {
             return -1;
         }
-        // No peer can run between a nonblocking poll and park on this
-        // worker. All arm keys have been refreshed this round. The
-        // stack and its operation borrows stay live until removal.
+        // Refresh all arm keys before validation. Keys remain identities,
+        // never pointers into objects that must be read after a user poll.
         let set = WaitSet.{ arms: arms.shared(), deadline: cx.deadline_ns() };
-        park(.select_wait, &set as *WaitSet as *u8);
+        park_observed(.select_wait, &set as *WaitSet as *u8, generation);
     }
 }
 
@@ -2499,7 +2827,17 @@ pub(pkg) unsafe fn kernel_chunks(
     unsafe("compiler-generated captures, disjoint chunk indices and a synchronous barrier give the required lifetime and access") {
         workers.dispatch_chunks(ctx, chunks, run) catch e => {
             match e {
-                .busy => { not_on_a_task(); }
+                .busy => {
+                    if is_null(current()) {
+                        not_on_a_task();
+                    }
+                    // Another task owns the synchronous kernel pool.
+                    // Preserve the exact chunk boundaries and partials
+                    // without waiting for the other submission.
+                    for i in 0..chunks {
+                        run(ctx, i);
+                    }
+                }
                 .init => { no_task_memory(); }
                 .config => {
                     let site = TrapSite.{
