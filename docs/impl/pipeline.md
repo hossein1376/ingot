@@ -606,6 +606,12 @@ These hold for any back end. With LLVM they translate as noted.
   a local array and a reset through a mutable borrow.
 * **Layout** follows §25 exactly. The compiler's own calling convention is free, except
   that `extern` and `export` use the platform C ABI of §24.2.
+* **Large results.** Internal Ingot calls return plain aggregates of 256 bytes
+  or more into an aligned slot supplied by the caller. The callee writes
+  the result before the caller assigns it to the final destination. This
+  preserves the input in `x = f(&x)` and avoids expanding buffers such
+  as the one in `LineReader` into thousands of scalar operations.
+  Optionals and fallible calls keep their own tag and payload conventions.
 * **Stack frames** larger than one page are probed, so that the guard page is always
   hit before memory beyond it (T11). On Windows this is `__chkstk` or its equivalent.
 * **Inlining.** `inline fn` is expanded at every direct call. `noinline` never is.

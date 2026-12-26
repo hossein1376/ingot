@@ -8,9 +8,10 @@ clang=/usr/lib/llvm-22/bin/clang
 if [[ ! -x $clang ]]; then clang=/usr/bin/clang-22; fi
 "$clang" --version
 cargo_args=(--locked --offline --release -p ingot-driver)
-cargo test "${cargo_args[@]}" --test runner_self_test --test test_cmd --test cli \
+cargo test "${cargo_args[@]}" --test runner_self_test --test test_cmd --test cli --test codegen_ir \
     --test reports --test packages -- missing_linux_linker selecting_one_case linux_elf targets_reports \
     linux_target_selection execution_commands_reject performance:: optimized_cost_matches \
+    c_abi_links_independent bulk_returns_stay_in_memory metadata_classifies \
     fs_uses_the_test_directory fs_reads_byte_paths itee_duplicates scheduler_workers:: \
     streams_lend_live_buffers positional_read_retains --test-threads=3
 cargo test "${cargo_args[@]}" --test reproducible

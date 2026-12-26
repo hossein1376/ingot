@@ -574,10 +574,8 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let record_ptr = if record.is_empty() {
             "null".to_string()
         } else {
-            let (v, ll) = self.aggregate(&AggregateKind::Tuple, rec_ty, &record)?;
-            let slot = self.alloca(&ll, args_align);
-            self.emit(format!("store {ll} {v}, ptr {slot}"));
-            slot
+            self.aggregate_slot(&AggregateKind::Tuple, rec_ty, &record)?
+                .0
         };
         let (scope_v, _) = self.value(scope)?;
         let scope_ty = self.scope_pointee(scope)?;
@@ -673,9 +671,15 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 }
                 let ll = self.cg.llvm_ty(*ty)?;
                 let at = self.ptr_at(&rec, layout.fields[i].offset);
-                let v = self.fresh_tmp();
-                self.emit(format!("{v} = load {ll}, ptr {at}"));
-                self.emit(format!("store {ll} {v}, ptr %l{}", i + 1));
+                if let Some((size, _)) = self.cg.aggregate_size(resolved)?
+                    && size >= BULK_BYTES
+                {
+                    self.move_bytes(&at, &format!("%l{}", i + 1), size);
+                } else {
+                    let v = self.fresh_tmp();
+                    self.emit(format!("{v} = load {ll}, ptr {at}"));
+                    self.emit(format!("store {ll} {v}, ptr %l{}", i + 1));
+                }
             }
         }
         let local = |i: usize| Operand::Place(Place::local(i as Local), PlaceUse::Copy);
@@ -693,17 +697,9 @@ impl<'a, 'p> FnGen<'a, 'p> {
             (plan.result.is_some()).then(|| Place::local((plan.field_tys.len() + 1) as Local));
         self.call(&target, &args, result_local.as_ref(), 1, false)?;
         self.cur = 1;
-        if let Some(r) = plan.result {
-            let ll = self.cg.llvm_ty(r)?;
-            let v = self.fresh_tmp();
-            self.emit(format!(
-                "{v} = load {ll}, ptr %l{}",
-                plan.field_tys.len() + 1
-            ));
-            let rec = self.fresh_tmp();
-            self.emit(format!("{rec} = load ptr, ptr %l0"));
+        if plan.result.is_some() {
             let at = self.ptr_at(&rec, plan.result_offset);
-            self.emit(format!("store {ll} {v}, ptr {at}"));
+            self.aggregate_field(&at, 0, &local(plan.field_tys.len() + 1))?;
         }
         self.emit("ret void");
         Ok(())

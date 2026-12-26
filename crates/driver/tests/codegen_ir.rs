@@ -101,7 +101,12 @@ fn ir_of(name: &str) -> String {
 }
 
 fn ir_at(path: &Path) -> String {
+    ir_for(path, pipeline::Options::default().target)
+}
+
+fn ir_for(path: &Path, target: String) -> String {
     let options = pipeline::Options {
+        target,
         roots: ingot_cfg::instances::Roots::Build,
         ..pipeline::Options::default()
     };
@@ -731,6 +736,70 @@ fn large_indirect_arguments_stay_in_memory_through_generic_calls() {
 }
 
 #[test]
+fn bulk_returns_stay_in_memory_across_calls_and_spawn() {
+    use std::{fs, process::Command};
+
+    let source = dir().join("bulk_return.ingot");
+    let check = |ir: &str| {
+        let make = function_of(ir, "make");
+        assert!(make.starts_with("define internal void "), "{make}");
+        assert!(
+            make.contains("ptr sret(") && make.contains("align 64 %res"),
+            "{make}"
+        );
+        assert!(make.contains("@llvm.memmove.p0.p0.i64(ptr %res,"), "{make}");
+        assert!(function_of(ir, "empty").contains("@llvm.memset.p0.i64(ptr %res,"));
+        assert!(function_of(ir, "named").contains("@llvm.memmove.p0.p0.i64(ptr %res, ptr @const."));
+        assert!(!function_of(ir, "small").contains("sret("));
+        let reader = ir
+            .lines()
+            .find(|line| {
+                line.starts_with("define ")
+                    && line.contains("std.io.LineReader")
+                    && line.contains("]].init")
+            })
+            .expect("LineReader.init");
+        for line in [reader, make.lines().next().unwrap()] {
+            // Large aggregate SSA transfers caused enormous register spills
+            // at -O0 and explosive SROA and debug tracking after inlining at -O2.
+            let ty = line
+                .split_once("sret(")
+                .unwrap()
+                .1
+                .split_once(')')
+                .unwrap()
+                .0;
+            for op in ["load", "store", "call", "ret"] {
+                assert!(
+                    !ir.contains(&format!("{op} {ty},")) && !ir.contains(&format!("{op} {ty} ")),
+                    "{op} {ty}"
+                );
+            }
+        }
+        assert!(ir.contains("call void %fp(ptr sret("));
+    };
+    check(&ir_at(&source));
+    if cfg!(target_os = "macos") {
+        check(&ir_for(&source, "x86_64-linux-baseline".into()));
+    }
+    let tmp = std::env::temp_dir().join(format!("ingot-bulk-return-{}", std::process::id()));
+    fs::create_dir_all(&tmp).unwrap();
+    let exe = tmp.join("probe");
+    for fast in [true, false] {
+        let mut build = Command::new(env!("CARGO_BIN_EXE_ingot"));
+        build.arg("build");
+        if fast {
+            build.arg("--fast");
+        }
+        let out = build.arg(&source).arg("-o").arg(&exe).output().unwrap();
+        assert!(out.status.success(), "fast={fast}: {out:?}");
+        let run = Command::new(&exe).output().unwrap();
+        assert!(run.status.success(), "fast={fast}: {run:?}");
+    }
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
 fn generic_returns_use_the_instantiated_optional_abi() {
     let ir = ir_of("generic_optional.ingot");
     let defs: Vec<_> = ir
@@ -928,37 +997,40 @@ fn byte_slice_comparisons_leave_program_c_symbols_alone() {
 #[test]
 fn c_abi_links_independent_callers_and_callees_in_both_directions() {
     use ingot_codegen::llvm;
+    use ingot_sema::target::{Abi, HOST};
     use std::{fs, process::Command};
 
     // Keep the C compiler's view of these declarations independent of Ingot's.
     // In particular no inlining or LTO may hide a calling convention mismatch.
-    let ir = ir_of("c_abi.ingot");
+    let host = HOST.expect("supported native host");
+    let ir = ir_for(&dir().join("c_abi.ingot"), host.name.into());
+    let (tiny, mixed, switch) = match host.platform.abi {
+        Abi::AppleArm64 => ("i64", "[2 x i64]", "sys/switch.s"),
+        Abi::SystemVAMD64 => ("i24", "i64, i32", "sys/switch_linux.s"),
+        Abi::MicrosoftX64 => panic!("no Windows C oracle yet"),
+    };
     // The machine may happen to preserve high bits even if a required
     // extension is missing. Check the IR contract as well as the results.
-    assert!(ir.contains("declare i24 @c_tiny(i64, i8 signext, i16 zeroext, i1 zeroext)"));
-    assert!(ir.contains("define signext i8 @ig_code(i64 "));
+    assert!(ir.contains(&format!(
+        "declare i24 @c_tiny({tiny}, i8 signext, i16 zeroext, i1 zeroext)"
+    )));
+    assert!(ir.contains(&format!("define signext i8 @ig_code({tiny} ")));
     assert!(ir.contains("call signext i8 @c_check()"));
     assert!(ir.contains("declare void @c_empty(i32, i32)"));
-    assert!(ir.contains("call void (ptr, [2 x i64], ...) @c_var(ptr sret("));
+    assert!(ir.contains(&format!("call void (ptr, {mixed}, ...) @c_var(ptr sret(")));
     let tmp = std::env::temp_dir().join(format!("ingot-c-abi-{}", std::process::id()));
     fs::create_dir_all(&tmp).unwrap();
     let ll = tmp.join("test.ll");
     fs::write(&ll, &ir).unwrap();
-    let asm = ingot_driver::loader::std_root()
-        .unwrap()
-        .join("sys/switch.s");
+    let asm = ingot_driver::loader::std_root().unwrap().join(switch);
     let obj = tmp.join("oracle.o");
     let exe = tmp.join("test");
     let clang = llvm::find().expect("pinned clang");
     for fast in [true, false] {
         let compiled = Command::new(&clang)
-            .args([
-                "--target=arm64-apple-macosx14.0.0",
-                "-mcpu=apple-m4",
-                "-std=gnu11",
-                "-Wall",
-                "-Werror",
-            ])
+            .arg(format!("--target={}", host.platform.triple))
+            .arg(host.cpu_flag.clang_arg())
+            .args(["-std=gnu11", "-Wall", "-Werror"])
             .arg(if fast { "-O0" } else { "-O2" })
             .arg("-c")
             .arg(dir().join("c_abi.c"))
@@ -967,14 +1039,8 @@ fn c_abi_links_independent_callers_and_callees_in_both_directions() {
             .output()
             .unwrap();
         assert!(compiled.status.success(), "{compiled:?}");
-        llvm::link(
-            &ll,
-            &exe,
-            fast,
-            "aarch64-macos-m4",
-            &[asm.clone(), obj.clone()],
-        )
-        .expect("link C and Ingot");
+        llvm::link(&ll, &exe, fast, host.name, &[asm.clone(), obj.clone()])
+            .expect("link C and Ingot");
         let run = Command::new(&exe).output().unwrap();
         assert!(run.status.success(), "fast={fast}: {run:?}");
     }

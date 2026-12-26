@@ -1,0 +1,73 @@
+import std.Env;
+import std.io.LineReader;
+import std.mem.Heap;
+
+copy struct Block align(64) {
+    bytes: [8193]u8,
+}
+
+noinline fn make(tag: u8) -> Block {
+    var b: Block = @zero;
+    b.bytes[0] = tag;
+    b.bytes[8192] = tag + 1;
+    return b;
+}
+
+noinline fn reverse(old: &Block) -> Block {
+    var b: Block = @zero;
+    b.bytes[0] = old.bytes[8192];
+    b.bytes[8192] = old.bytes[0];
+    return b;
+}
+
+fn pass[T](x: T) -> T from x {
+    return x;
+}
+
+fn apply(f: &dyn Fn(u8) -> Block, tag: u8) -> Block {
+    return f(tag);
+}
+
+fn empty() -> [256]u8 {
+    return @zero;
+}
+
+fn bytes() -> [256]u8 {
+    var data: [256]u8 = @zero;
+    data[255] = 71;
+    return data;
+}
+
+const last: [256]u8 = bytes();
+
+fn named() -> [256]u8 {
+    return last;
+}
+
+fn small() -> [255]u8 {
+    return @zero;
+}
+
+pub fn main(env: &Env) {
+    let lines = LineReader[Heap].init(env.stdin, env.heap);
+    lines.deinit();
+    let pointer: fn(u8) -> Block = make;
+    var b = pass(pointer(10));
+    b = reverse(&b);
+    @assert(b.bytes[0] == 11 && b.bytes[8192] == 10);
+    let x = apply(&pointer, 20);
+    @assert(x.bytes[8192] == 21);
+    let k: u8 = 1;
+    let closure = fn [k](tag: u8) -> Block { return make(tag + k); };
+    @assert(closure(30).bytes[8192] == 32);
+    @assert(apply(&closure, 40).bytes[0] == 41);
+    @assert(empty()[255] == 0 && small()[254] == 0);
+    @assert(named()[255] == 71);
+    scope s {
+        let task = spawn make(50) in s;
+        let second = spawn pass(b) in s;
+        let result = task.join();
+        @assert(result.bytes[8192] == 51);
+        @assert(second.join().bytes[0] == 11);
+    }
+}

@@ -255,13 +255,13 @@ struct Body {
     cfg: Cfg,
 }
 
-/// How a function returns a `T ! E` or a non-niche `?T`. `Reg` carries the tag and
-/// up to one payload register in an LLVM struct; `Ptr` takes a hidden result pointer
-/// and returns only the tag. A niche `?T` is `Plain`: its null-pointer form is the
-/// whole value.
+/// Large plain aggregates return through an initial sret pointer. A tagged
+/// result instead returns its tag and one payload register or takes a trailing
+/// payload pointer. Niche optionals keep their plain pointer representation.
 #[derive(Clone, Debug)]
 enum RetAbi {
     Plain { ll: String },
+    Indirect { ll: String, size: u64, align: u64 },
     Result(ResultAbi),
     C(c_abi::Signature),
 }
@@ -282,6 +282,7 @@ impl RetAbi {
     fn ret_ll(&self) -> String {
         match self {
             RetAbi::Plain { ll } => ll.clone(),
+            RetAbi::Indirect { .. } => "void".into(),
             RetAbi::C(c) => c.result_ll(),
             RetAbi::Result(r) if r.ptr => r.tag_ll.clone(),
             RetAbi::Result(r) => format!("{{ {}, i64 }}", r.tag_ll),
@@ -291,7 +292,19 @@ impl RetAbi {
     fn result(&self) -> Option<&ResultAbi> {
         match self {
             RetAbi::Result(r) => Some(r),
-            RetAbi::Plain { .. } | RetAbi::C(_) => None,
+            RetAbi::Plain { .. } | RetAbi::Indirect { .. } | RetAbi::C(_) => None,
+        }
+    }
+
+    /// The hidden ABI parameters of a definition, also forwarded unchanged
+    /// by the function-pointer shim for a dynamic callable.
+    fn add_result_param(&self, params: &mut Vec<String>) {
+        match self {
+            Self::Indirect { ll, align, .. } => {
+                params.insert(0, format!("ptr sret({ll}) align {align} %res"))
+            }
+            Self::Result(r) if r.ptr => params.push("ptr %res".into()),
+            _ => {}
         }
     }
 }
@@ -1824,7 +1837,7 @@ struct FnGen<'a, 'p> {
     next_tmp: usize,
     next_label: usize,
     ret_ll: String,
-    /// The B2 return convention; `Plain` for every other result.
+    /// Definition ABI, including any hidden result pointer.
     ret_abi: RetAbi,
     /// The LLVM parameter types of the definition (slices are two parameters).
     abi_params: Vec<String>,
@@ -1945,9 +1958,14 @@ impl<'p> Codegen<'p> {
             }
             return Ok(RetAbi::Result(self.result_abi(&layout, inner, None, true)?));
         }
-        Ok(RetAbi::Plain {
-            ll: self.plain_ret_ll_for(ret)?,
-        })
+        let ll = self.plain_ret_ll_for(ret)?;
+        if let Some((size, align)) = self.aggregate_size(ret)?
+            && size >= BULK_BYTES
+            && self.tag_only_enum(ret).is_none()
+        {
+            return Ok(RetAbi::Indirect { ll, size, align });
+        }
+        Ok(RetAbi::Plain { ll })
     }
 
     fn result_abi(
@@ -2283,9 +2301,9 @@ impl<'p> Codegen<'p> {
     }
 }
 
-// Large aggregate loads and stores expand into one operation per field or
-// element in LLVM's unoptimized pipeline, exhausting the stack on byte buffers.
-// Keep these transfers in memory without changing the ABI.
+// A single large aggregate SSA transfer can exhaust the stack in LLVM's
+// fast pipeline or explode into thousands of operations in optimized SROA.
+// Keep transfers in memory, including across internal calls and returns.
 const BULK_BYTES: u64 = 256;
 
 impl<'a, 'p> FnGen<'a, 'p> {
@@ -2521,6 +2539,13 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let abi = self.ret_abi.clone();
         match abi {
             RetAbi::C(sig) => self.c_return(&sig, value),
+            RetAbi::Indirect { size, .. } => {
+                let op =
+                    value.ok_or_else(|| BuildError::Internal("a return without a value".into()))?;
+                self.store_bulk(op, "%res", size)?;
+                self.emit("ret void");
+                Ok(())
+            }
             RetAbi::Plain { ll } => {
                 if ll == "void" {
                     if self.body.sig.ret == self.cg.program.decls.types.never {
@@ -2891,18 +2916,21 @@ impl<'a, 'p> FnGen<'a, 'p> {
         Ok(())
     }
 
-    /// Direct moves and typed zero initializers can use the layout byte
+    /// Direct moves, named constants and typed zero initializers can use the layout byte
     /// size when source and destination have exactly the same representation.
     /// Keep the smaller threshold for direct byte array clears.
     fn bulk_layout(&mut self, op: &Operand, ty: TypeId) -> Result<Option<(u64, u64)>, BuildError> {
-        if !matches!(op, Operand::Place(..) | Operand::Const(Const::Zero { .. })) {
+        if !matches!(
+            op,
+            Operand::Place(..) | Operand::Const(Const::Zero { .. } | Const::Named { .. })
+        ) {
             return Ok(None);
         }
         let ty = self.cg.resolve_ty(ty);
         let Some((size, align)) = self.cg.aggregate_size(ty)? else {
             return Ok(None);
         };
-        let clear_bytes = matches!(op, Operand::Const(_))
+        let clear_bytes = matches!(op, Operand::Const(Const::Zero { .. }))
             && matches!(self.cg.types[&ty].shape, Shape::Array { elem, len }
                 if len > 16 && matches!(self.cg.program.decls.types.kind(elem), TyKind::Int(IntTy::U8)));
         Ok(
@@ -2918,7 +2946,17 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 self.move_bytes(&src, dst, size);
             }
             Operand::Const(Const::Zero { .. }) => self.clear_bytes(dst, size),
-            _ => unreachable!("bulk_layout accepts only places and typed zero"),
+            Operand::Const(Const::Named { def, .. }) => {
+                let ty = self.operand_ty(op)?;
+                let sym = self.cg.item_global(*def, ty, "const", None, false)?;
+                self.move_bytes(&global_ref(&sym), dst, size);
+            }
+            Operand::Const(Const::Uninit { .. }) => {}
+            _ => {
+                return Err(BuildError::Internal(
+                    "expected a bulk aggregate operand".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -4633,7 +4671,10 @@ impl<'a, 'p> FnGen<'a, 'p> {
     }
 
     fn aggregate_field(&mut self, tmp: &str, offset: u64, op: &Operand) -> Result<(), BuildError> {
-        if matches!(op, Operand::Place(..) | Operand::Const(Const::Zero { .. })) {
+        if matches!(
+            op,
+            Operand::Place(..) | Operand::Const(Const::Zero { .. } | Const::Named { .. })
+        ) {
             let ty = self.operand_ty(op)?;
             if let Some((size, _)) = self.bulk_layout(op, ty)? {
                 let addr = self.ptr_at(tmp, offset);
@@ -7088,7 +7129,7 @@ fn int_min_i128(ll: &str) -> i128 {
 impl<'a, 'p> FnGen<'a, 'p> {
     // ----------------------------------------------------------------- calls
 
-    /// Store a call's result into `dest`. A plain result is one aggregate store; a
+    /// Store an SSA call result into `dest`. A plain result is one store; a
     /// tag-and-payload result stores the tag and copies the payload bytes from the
     /// register spill slot or the caller's result slot.
     fn store_call_result(
@@ -7273,11 +7314,33 @@ impl<'a, 'p> FnGen<'a, 'p> {
             }
             _ => None,
         };
-        let tys: Vec<String> = values
+        let mut tys: Vec<String> = values
             .iter()
             .enumerate()
             .map(|(i, v)| format!("{} {}", abi_types[i], v))
             .collect();
+        if let RetAbi::Indirect { ll, size, align } = ret_abi {
+            // Lowering materializes the call into a fresh aligned temporary,
+            // before any assignment such as x = f(&x). Never pass an arbitrary
+            // destination, which could overlap an argument or be underaligned.
+            let temp = dest
+                .filter(|p| p.proj.is_empty())
+                .and_then(Place::root)
+                .filter(|&l| self.body.cfg.local(l).kind == LocalKind::Temp);
+            let slot = match temp {
+                Some(l) => format!("%l{l}"),
+                None => self.alloca(ll, *align),
+            };
+            tys.insert(0, format!("ptr sret({ll}) align {align} {slot}"));
+            self.emit(format!("call void {callee}({})", tys.join(", ")));
+            if temp.is_none()
+                && let Some(place) = dest
+            {
+                let addr = self.place_addr(place)?;
+                self.move_bytes(&slot, &addr, *size);
+            }
+            return Ok(());
+        }
         let call = if ret_ll == "void" {
             self.emit(format!("call void {callee}({})", tys.join(", ")));
             String::new()
@@ -8731,18 +8794,13 @@ impl<'p> Codegen<'p> {
         for (i, ll) in abi_params.iter().enumerate() {
             params.push(format!("{ll} %arg{}", i + 1));
         }
-        let has_res = ret_abi.result().is_some_and(|r| r.ptr);
-        if has_res {
-            params.push("ptr %res".to_string());
-        }
+        ret_abi.add_result_param(&mut params);
         let mut args: Vec<String> = abi_params
             .iter()
             .enumerate()
             .map(|(i, ll)| format!("{ll} %arg{}", i + 1))
             .collect();
-        if has_res {
-            args.push("ptr %res".to_string());
-        }
+        ret_abi.add_result_param(&mut args);
         let mut out = String::new();
         out.push_str(&format!(
             "define internal {ret_ll} {} ({}) nounwind #0 {{\nentry:\n",
@@ -9090,9 +9148,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
             .map(|(i, ll)| format!("{ll} %arg{i}"))
             .collect();
         let mut params = params;
-        if self.ret_abi.result().is_some_and(|r| r.ptr) {
-            params.push("ptr %res".to_string());
-        }
+        self.ret_abi.add_result_param(&mut params);
         let linkage = if self.body.sig.mods.export {
             ""
         } else if self.cg.output == OutputKind::Object
