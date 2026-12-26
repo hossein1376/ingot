@@ -108,11 +108,11 @@ with interior mutability.
   temporary directory's path. Stepping is test-only because a `ManualClock` can only
   come from `@test_env`. A later test-only need (an address, a fault to inject) is a
   field or a method of `TestEnv`, not a new builtin.
-* `ingot test --seed N` runs the scheduler on one worker thread and takes every
-  scheduling decision from the seed: which task runs at each spawn and park point, and
-  each `select` choice. An interleaving that fails this way replays exactly. Without
-  `--seed`, tests run on all workers, and a failure that depends on real parallel
-  timing is not reproducible by seed.
+* `ingot test --seed N` runs the [cooperative scheduler](std/sched.md#scheduling-and-replay)
+  on one worker with deterministic choices at spawn, park, yield and
+  `select`. Without `--seed` the driver generates and reports a seed.
+  Replaying requires the same inputs and external readiness events.
+  Multi-worker testing remains planned.
 * Tests in a dependency are not run.
 * `bench "name" { ... }` blocks are measured by `ingot bench`, which reports time per
   iteration and, where the OS exposes them, cycles and instructions.

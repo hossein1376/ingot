@@ -1,8 +1,10 @@
 // std.time: monotonic time and waitable timers (section 35).
 
 import std.sys.rt;
+import std.task;
 import std.task.Wait;
 import std.task.WaitCx;
+import std.testing.ManualClock;
 
 const min_i64: i64 = -9223372036854775808;
 const nanos_per_ms: i64 = 1000000;
@@ -300,6 +302,11 @@ test "instant differences and signed offsets are bounded" {
     @assert(d.eq(&one));
 }
 
+fn step_after_registration(clock: &ManualClock) {
+    task.yield();
+    clock.step(Duration.from_nanos(5));
+}
+
 test "manual clock advances only on positive steps and wakes the earliest timer" {
     let t = @test_env();
     let clock = t.env.clock;
@@ -312,7 +319,7 @@ test "manual clock advances only on positive steps and wakes the earliest timer"
         else => {}
     }
     scope s {
-        spawn t.clock.step(Duration.from_nanos(5)) in s;
+        spawn step_after_registration(t.clock) in s;
         select {
             _ = try clock.after_ms(10) => { @panic("late"); }
             _ = try clock.after(Duration.from_nanos(5)) => {}
@@ -337,4 +344,21 @@ test "canceling an outer scope wakes a timer and beats immediate readiness" {
         }
     }
     @assert(clock.monotonic().ticks == 0);
+}
+
+fn advance_and_offer_worker(clock: &ManualClock) {
+    step_after_registration(clock);
+    // The parent is waiting on the new deadline, with no ready peer
+    // until yield notices the expired timer.
+    task.yield();
+    @assert(task.canceled());
+}
+
+test "yield offers the worker to a task whose deadline has arrived" {
+    let t = @test_env();
+    scope s {
+        spawn advance_and_offer_worker(t.clock) in s;
+        try t.env.clock.after(Duration.from_nanos(5));
+        s.cancel();
+    }
 }

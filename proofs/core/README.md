@@ -36,6 +36,8 @@ The [channel proof](channel.md) checks ownership and FIFO order across
 sends, retries, cancellation, receives, close and final cleanup.
 The [selection proof](channel.md#selecting-receives-and-timers) checks
 the first completing arm and retirement of the whole wait set.
+The [scheduler proof](scheduler.md) checks task record ownership across
+dispatch, yield, park, wake and recycling on one worker.
 The [list borrowing proof](list-borrowing.md) shows how `get`, `get_mut`,
 `items` and `items_mut` exclude conflicting access and keep their
 projections valid until release.

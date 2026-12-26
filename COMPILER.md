@@ -18,7 +18,7 @@ The compiler currently checks `aarch64-macos-m4`, `x86_64-linux-znver4` and
 implements B4 vector arithmetic, masks and loads, B5 sequential and SIMD kernel
 dispatch and reductions, `std.par.Split` and deterministic `map_reduce`. The M4
 [scheduler](docs/std/sched.md) parks tasks on one worker. The
-[conformance passing list](conformance/README.md) contains all 844 cases.
+[conformance passing list](conformance/README.md) contains all 845 cases.
 The M4 runtime supports [standard input](docs/std/plan.md#standard-input),
 [standard output and formatting](docs/std/plan.md#standard-output-and-formatting),
 [files and directories](docs/std/fs.md), text conversions and hashing.
@@ -592,7 +592,8 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R3 selectable receives | — | Channel and timer registration, cancellation and retry | [Linear values](conformance/concurrency/select_channel.ingot) and [Rocq model](proofs/core/channel.md) |
 | R3 log follower | — | Scoped file tasks, bounded backpressure and idle shutdown | [`ifollow`](packages/ifollow/README.md) and [large channel payloads](conformance/concurrency/channel_large.ingot) |
 | R3 task stacks | — | Package stack budgets, guard-page T11 and allocation failure T12 | [Stacks](docs/std/sched.md#task-stacks) and [large frame](conformance/concurrency/stack_exhausted.ingot) |
-| Remaining R3, R4 | — | Seeded task scheduling, workers and `exec.par` | new concurrency run tests |
+| R3 replay | — | Cooperative yield and seeded runnable task selection | [Handoff](conformance/concurrency/task_yield.ingot) and [queue ownership](proofs/core/scheduler.md) |
+| R4 | — | Workers and `exec.par` | new concurrency run tests |
 | R5 standard output | — | Synchronous writers for stdout and stderr, scalar and structural formatting, integer radices and hex bytes | [JSON CLI](crates/driver/tests/cli.rs) and [formatting tests](crates/driver/tests/test_cmd.rs) |
 | R5 field widths | — | Shared format-string parser, integer and byte-slice alignment, sign-aware integer zero padding | [Parser](crates/sema/src/format.rs) and [native field examples](conformance/format/format_width.ingot) |
 | R5 buffered output | — | Linear `BufferedWriter`, native formatting through `&Writer`, explicit flush and terminal write errors | [Output semantics](docs/std/plan.md#buffered-output) and [`hexview`](packages/hexview/README.md#buffered-output) |

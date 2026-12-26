@@ -1037,3 +1037,20 @@ Check ChannelSelect.wake_once.
 Print Assumptions ChannelSelect.wake_once.
 Check ChannelSelect.retry_clean.
 Print Assumptions ChannelSelect.retry_clean.
+
+(* Single-worker task record ownership. *)
+Require Scheduler.
+Check Scheduler.pick_exact.
+Print Assumptions Scheduler.pick_exact.
+Check Scheduler.partition_waiters.
+Print Assumptions Scheduler.partition_waiters.
+Check Scheduler.accounting.
+Print Assumptions Scheduler.accounting.
+Check Scheduler.unique.
+Print Assumptions Scheduler.unique.
+Check Scheduler.exclusive.
+Print Assumptions Scheduler.exclusive.
+Check Scheduler.yield_peer.
+Print Assumptions Scheduler.yield_peer.
+Check Scheduler.reuse_once.
+Print Assumptions Scheduler.reuse_once.

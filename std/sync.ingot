@@ -6,8 +6,10 @@ import std.mem.Allocator;
 import std.mem.FixedBuf;
 import std.mem.Heap;
 import std.sys.rt;
+import std.task;
 import std.task.Wait;
 import std.task.WaitCx;
+import std.testing.ManualClock;
 import std.time.Duration;
 
 /// The cell of section 13.6: the one language item whose contents may be written
@@ -951,7 +953,11 @@ test "parking on a mutex lets the holder run after a channel wake" {
     let m = Mutex[i64].init(0);
     scope s {
         spawn hold_while_waiting(&m, &q) in s;
+        // With just these two tasks, the holder now runs if spawn
+        // selected the parent. Wait for the contender to park as well.
+        task.yield();
         spawn bump(&m) in s;
+        task.yield();
         spawn signal(&q) in s;
     }
     @assert(m.into_inner() == 42);
@@ -984,6 +990,11 @@ test "Chan select on a borrowed allocator moves one linear item per round" {
     }
 }
 
+fn step_timer(clock: &ManualClock) {
+    task.yield();
+    clock.step(Duration.from_nanos(1000000));
+}
+
 test "Chan select retires the losing channels or manual deadline each round" {
     let t = @test_env();
     let a = try Inbox.init(t.env.heap, 1);
@@ -993,7 +1004,7 @@ test "Chan select retires the losing channels or manual deadline each round" {
     let start = t.env.clock.monotonic();
     for _ in 0..8 {
         scope s {
-            spawn t.clock.step(Duration.from_nanos(1000000)) in s;
+            spawn step_timer(t.clock) in s;
             select {
                 _ = try a.recv() => { @panic("unexpected item"); }
                 _ = try b.recv() => { @panic("unexpected item"); }

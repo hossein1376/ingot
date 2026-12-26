@@ -65,6 +65,12 @@ pub fn canceled() -> bool {
     return rt.task_canceled();
 }
 
+/// Offer the worker to another runnable task. Does not wait for one
+/// to become runnable, and does not observe cancellation.
+pub fn yield() {
+    rt.task_yield();
+}
+
 /// What a `std.task.Wait` operation's `poll` is given (spec sections 21 and 22).
 /// The runtime fills it; safe code cannot make one.
 pub struct WaitCx {
@@ -125,7 +131,9 @@ fn add_to(x: &mut i64, by: i64) -> void {
 }
 
 fn watch(seen: &Atomic[i64]) -> void {
-    while !canceled() {}
+    while !canceled() {
+        yield();
+    }
     seen.store(1, .release);
 }
 
@@ -233,4 +241,45 @@ test "parking in an inner scope observes ancestor cancellation while join still 
         }
     }
     @assert(try q.recv() == 1);
+}
+
+fn exchange(turn: &Atomic[i64]) -> i64 {
+    turn.store(1, .release);
+    yield();
+    // The root either yielded to this child or resumed here after
+    // spawn selected the child first.
+    while turn.load(.acquire) != 2 {
+        yield();
+    }
+    return 3;
+}
+
+test "yield gives a runnable peer a turn even when the root is that peer" {
+    yield();
+    let turn = Atomic[i64].init(0);
+    scope s {
+        let h = spawn exchange(&turn) in s;
+        yield();
+        @assert(turn.load(.acquire) == 1);
+        turn.store(2, .release);
+        @assert(h.join() == 3);
+    }
+    yield();
+}
+
+fn add_after_yield(count: &Atomic[i64]) {
+    yield();
+    _ = count.add(1, .relaxed);
+}
+
+test "yielding children finish exactly once across stack and record reuse" {
+    let count = Atomic[i64].init(0);
+    for i in 1..33 {
+        scope s {
+            for _ in 0..64 {
+                spawn add_after_yield(&count) in s;
+            }
+        }
+        @assert(count.load(.relaxed) == i * 64);
+    }
 }

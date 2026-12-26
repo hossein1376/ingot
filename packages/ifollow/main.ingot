@@ -11,6 +11,8 @@ import std.mem.Heap;
 import std.str.Str;
 import std.sync.Atomic;
 import std.sync.Chan;
+import std.task;
+import std.testing.ManualClock;
 import std.time.Clock;
 import std.time.Duration;
 
@@ -304,6 +306,13 @@ pub fn follow(
     }
 }
 
+fn advance(control: &ManualClock, tick: Duration) {
+    // With two tasks the parent has registered its timeout by the
+    // time we resume, even when spawn selects the child first.
+    task.yield();
+    control.step(tick);
+}
+
 test "queued data beats an idle deadline and manual time wakes an empty queue" {
     let t = @test_env();
     let events = try Events.init(t.env.heap, 1);
@@ -322,7 +331,7 @@ test "queued data beats an idle deadline and manual time wakes an empty queue" {
         }
     }
     scope s {
-        spawn t.clock.step(tick) in s;
+        spawn advance(t.clock, tick) in s;
         if let .some(_) = try receive(&events, t.env.clock, .some(tick)) {
             @panic("idle timeout expected");
         }
@@ -362,7 +371,7 @@ test "a burst after EOF completes a binary fragment and idle flushes the last on
     let out = BufferedWriter.init(output.writer(), &mut scratch[..]);
     let tick = Duration.from_nanos(10);
     scope s {
-        spawn t.clock.step(tick) in s;
+        spawn advance(t.clock, tick) in s;
         coordinate(
             &names[..],
             &out,

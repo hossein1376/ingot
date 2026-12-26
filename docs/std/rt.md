@@ -167,6 +167,8 @@ pub struct ScopeState { ... }
 pub struct TaskRecord { ... }
 
 /// One live task. `result` points into the scope-owned argument record.
+/// A detached spawn returns null pointers because it can complete
+/// and release its record before the parent resumes.
 pub copy struct TaskRef {
     pub record: *mut TaskRecord,
     pub result: *mut u8,
@@ -218,7 +220,7 @@ pub(pkg) fn wake_channel(key: *u8, sending: bool)
 pub(pkg) fn park_mutex(key: *u8)
 pub(pkg) fn wake_mutex(key: *u8)
 
-pub fn yield_now() -> void
+pub(pkg) fn task_yield() -> void
 
 pub copy enum QosClass: u8 { performance, efficiency }
 pub fn set_qos(class: QosClass) -> void
@@ -267,7 +269,7 @@ The scheduler owns per-worker caches for task records and stacks. `task_spawn` a
 must not call the general heap. A `scope` whose state is left without `scope_wait` is a
 compiler bug, not a user-visible condition.
 
-On M4 the compiler selects `start_tasks` for a reachable `park_channel` or `run_select`
+On M4 the compiler selects `start_tasks` for a reachable `park_channel`, `task_yield` or `run_select`
 even in a program without a `scope`. Lowering a runtime function value
 also queues its body. This covers both the assembly switch's `run_task`
 entry and the OS stack-fault callback. A mutex-only program can reach the switch through its contention

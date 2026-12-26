@@ -389,9 +389,11 @@ This section is normative only where it says "must".
 * **Assembly in std.** The stack switch is a short assembly file per target in
   `std.sys`, named by `std`'s manifest (`[link.<target>] asm`, section 33). No other
   package may list assembly sources.
-* **No preemption.** A task runs until it blocks or returns. The OS still preempts
-  worker threads, but a task that spins never yields to its siblings. `task.yield()`
-  exists for the rare loop that needs it.
+* **No preemption.** A task on the cooperative worker runs until it blocks,
+  returns or calls `task.yield()`. A yield lets another runnable task go
+  next and returns immediately if there is none. In [seeded tests](std/sched.md#scheduling-and-replay)
+  a spawn can also hand control to another task. The OS still preempts
+  worker threads.
 * **Deadlock.** If every task is parked and no timer, I/O or blocking foreign call is
   pending, the runtime
   traps with the list of parked tasks and what each waits for.

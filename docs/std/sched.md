@@ -1,14 +1,15 @@
 # The scheduler: how it is built
 
-**Stage 2 is in progress.** The M4 [runtime](../../std/sys/rt.ingot)
+**Stage 2.** The M4 [runtime](../../std/sys/rt.ingot)
 supports cooperative parking on one worker. [The language rules](../03-concurrency.md)
 describe the full design. [The runtime boundary](rt.md) describes the
 entries the compiler calls.
 
 ## Single-worker parking
 
-`spawn` puts a record on the ready queue. A task runs until it returns or
-parks. When the root parks, it dispatches ready tasks from the process
+`spawn` puts a record on the ready queue. A task runs until it returns,
+parks, [yields or reaches a test scheduling point](#scheduling-and-replay).
+When the root parks, it dispatches ready tasks from the process
 stack until the root's condition changes. Children switch back to this
 dispatcher on suspension and completion. Only the dispatcher recycles
 a finished stack. `par for` and `map_reduce` still run inline.
@@ -22,8 +23,8 @@ a finished stack. `par for` and `map_reduce` still run inline.
   between testing a condition and joining the wait queue. The queues
   reuse links in task records. The scope's list has separate links.
 * A wake scans the wait queue and moves matching children to the ready
-  queue in arrival order. A woken root resumes when the current child
-  yields the worker. Each waiter rechecks its condition. A channel slot
+  queue in arrival order. Ordinary programs put a woken root first.
+  Each waiter rechecks its condition. A channel slot
   can be claimed by another task before the waiter runs.
 * Scope cancellation wakes channel and `select` waiters in that scope and its descendants.
   Joins, mutexes and scope waits ignore cancellation. A scope waits for
@@ -48,6 +49,36 @@ on an alternate signal stack, writes T11 and exits with status 101.
 Failure to obtain task memory is T12. The [driver tests](../../crates/driver/tests/test_cmd.rs)
 exercise both traps and recursion on a reused stack. Optimized and fast
 builds can require different amounts of stack space for the same call.
+
+## Scheduling and replay
+
+[`std.task.yield()`](../../std/task.ingot) checks for expired timers.
+If no other task can run, the caller continues immediately. Otherwise
+the caller goes to the tail and the dispatcher picks a peer. The
+[handoff test](../../conformance/concurrency/task_yield.ingot) exercises
+both directions across the root and a child. Yield never clears or
+reports cancellation.
+
+Ordinary programs take the first runnable task. In `ingot test`, a
+spawn also queues its parent after the child and gives the dispatcher
+a choice. A woken root joins the tail like a child. Dispatch draws an
+index among the first 16 eligible records, or all eligible records if
+fewer. Removing one preserves the order of the others. This bounds the
+walk through the intrusive list. A yield excludes the caller from that
+immediate choice.
+
+Each test starts from its reported seed. The dispatcher uses SplitMix64
+initialized with `seed ^ 0xd1b54a32d192ed03`. It uses the same rejection
+sampling as [arm selection](#native-selection), with a separate stream.
+A single candidate uses no random draw. With deterministic inputs and
+the same scheduling points, `ingot test --seed N` reproduces those
+choices in both native modes. External events can change which tasks
+are runnable. The seed provides no fairness guarantee.
+
+The [Rocq model](../../proofs/core/scheduler.md) proves that these
+transitions preserve unique task record membership. It covers arbitrary
+valid choices and assumes that the pointer operations implement the
+modeled queue changes.
 
 ## Native selection
 
@@ -74,7 +105,7 @@ Each test process initializes a SplitMix64 stream from the full `u64`
 test seed. A normal executable draws its initial seed from the OS at the
 first choice. Rejection sampling avoids modulo bias. A single remaining
 arm needs no random draw. The test seed reproduces poll order for the
-same sequence of readiness events. Task dispatch is still FIFO.
+same sequence of readiness events.
 
 ## Timers
 
@@ -129,11 +160,8 @@ steps R2, R3 and R4).
 2. **Parking** (R3). The single-worker implementation above covers stacks,
    the switch, blocking channels, wait queues, `select`, timers,
    selectable receives, the test clock, T11 and T13.
-   The full **`--seed N`** design runs this stage with
-   every choice taken from a documented generator: which record runs at a spawn and at
-   a park, and the order `select` polls its arms. New tests: a channel between two
-   tasks, a `select` with a timer on the test clock, a deadlock trap, a
-   stack-exhaustion trap.
+   The [replay tests](../../crates/driver/tests/test_cmd.rs) check
+   seeded task scheduling and `select` choices in both native modes.
 3. **Workers** (R4). A deque per worker with stealing; an unstolen spawn is run by its
    parent at `join` (§23); the two groups on macOS (performance and efficiency cores,
    by quality-of-service class); per-worker caches for task records, stacks and the

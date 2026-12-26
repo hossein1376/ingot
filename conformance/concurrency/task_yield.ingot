@@ -1,0 +1,36 @@
+//! expect: run
+//! section: 18, 21, 23
+
+import std.Env;
+import std.sync.Atomic;
+import std.task;
+
+fn relay(mine: &Atomic[i64], peer: &Atomic[i64]) -> i64 {
+    // A yield always offers a runnable peer the next turn. Keep a
+    // local across switches to exercise stack restoration as well.
+    var sum: i64 = 0;
+    for i in 1..129 {
+        mine.store(i, .release);
+        sum += i;
+        task.yield();
+        @assert(peer.load(.acquire) >= i);
+    }
+    return sum;
+}
+
+pub fn main(env: &Env) {
+    _ = env;
+    task.yield();
+    let left = Atomic[i64].init(0);
+    let right = Atomic[i64].init(0);
+    for _ in 0..16 {
+        left.store(0, .relaxed);
+        right.store(0, .relaxed);
+        scope s {
+            let child = spawn relay(&left, &right) in s;
+            @assert(relay(&right, &left) == 8256);
+            @assert(child.join() == 8256);
+        }
+    }
+    task.yield();
+}

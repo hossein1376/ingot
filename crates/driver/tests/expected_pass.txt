@@ -160,6 +160,7 @@ concurrency/stack_exhausted.ingot
 concurrency/task_borrows_outer_array.ingot
 concurrency/task_borrows_scope_array.ingot
 concurrency/task_borrows_scope_local.ingot
+concurrency/task_yield.ingot
 concurrency/timer.ingot
 concurrency/two_shared_tasks.ingot
 concurrency/two_tasks_one_exclusive.ingot

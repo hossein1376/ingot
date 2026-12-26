@@ -32,7 +32,7 @@ set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     PhaseSyntax PhaseData PhaseFlow PhaseCheck PhaseTypes PhaseExec PhaseContracts PhaseShared \
     PhaseLive PhaseAfter PhaseResults PhaseControls \
     PushTypes PushReplay PushExec PushRuns PushResults PushControls \
-    CurrentPhaseData CurrentReplay Channel ChannelSelect Audit
+    CurrentPhaseData CurrentReplay Channel ChannelSelect Scheduler Audit
 for module do
     case "$module" in Imported|PhaseData|CurrentPhaseData) continue ;; esac
     cp "$module.v" "$work/"

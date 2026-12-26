@@ -568,6 +568,7 @@ impl<'p> Codegen<'p> {
         // has no scope or spawn. Match the runtime definition, not its spelling
         // in user code.
         let park_channel = find_module_item(self.program.sema, "std.sys.rt", "park_channel");
+        let task_yield = find_module_item(self.program.sema, "std.sys.rt", "task_yield");
         let mut bodies = Vec::new();
         let mut at = 0;
         while at < queue.len() {
@@ -592,7 +593,10 @@ impl<'p> Codegen<'p> {
             let waitable = key.body == InstanceBody::Item
                 && self.program.decls.wait_types.contains_key(&key.owner);
             if !self.uses_scheduler
-                && (Some(key.owner) == park_channel || waitable || Self::cfg_uses_scheduler(&cfg))
+                && (Some(key.owner) == park_channel
+                    || Some(key.owner) == task_yield
+                    || waitable
+                    || Self::cfg_uses_scheduler(&cfg))
             {
                 self.uses_scheduler = true;
                 for root in self.scheduler_roots()? {

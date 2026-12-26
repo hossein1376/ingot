@@ -835,6 +835,82 @@ test "trace" { try trace(); }
 }
 
 #[test]
+fn scheduler_seed_replays_spawn_yield_and_join_in_both_pipelines() {
+    let dir = scratch("schedule");
+    write(&dir, "ingot.toml", "name = \"schedule\"\n");
+    write(
+        &dir,
+        "main.ingot",
+        r#"
+import std.sync.Atomic;
+import std.task;
+
+static digits: Atomic[i64] = Atomic[i64].init(0);
+
+// Only the cooperative worker writes this trace. No switch between
+// computing and recording a digit.
+fn mark(id: i64) {
+    digits.store(digits.load(.relaxed) * 10 + id, .relaxed);
+}
+
+fn child(id: i64) -> i64 {
+    for _ in 0..3 {
+        mark(id);
+        task.yield();
+    }
+    return id;
+}
+
+fn trace() -> void ! i64 {
+    scope s {
+        let a = spawn child(1) in s;
+        mark(5);
+        let b = spawn child(2) in s;
+        let c = spawn child(3) in s;
+        let d = spawn child(4) in s;
+        task.yield();
+        @assert(a.join() == 1);
+        mark(6);
+        @assert(b.join() == 2);
+        @assert(c.join() == 3);
+        @assert(d.join() == 4);
+    }
+    fail digits.load(.relaxed);
+}
+
+test "schedule trace" { try trace(); }
+"#,
+    );
+    let trace = |args: &[&str], opt| {
+        let run = ingot_test(&dir, args, opt);
+        assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+        let cases = run.tests();
+        assert_eq!(cases.len(), 1, "{}", run.stdout);
+        assert_eq!(text(cases[0], "status"), "failed", "{}", run.stdout);
+        let order = text(cases[0], "error");
+        let mut digits = order.as_bytes().to_vec();
+        digits.sort_unstable();
+        assert_eq!(digits, b"11122233344456");
+        assert!(order.rfind('1') < order.find('6'), "{order}");
+        (int(cases[0], "seed").to_string(), order)
+    };
+    let (drawn, original) = trace(&[], false);
+    assert_eq!(original, trace(&["--seed", &drawn], true).1);
+    let mut traces = std::collections::BTreeSet::new();
+    for seed in ["0", "4294967296", "17", "42"] {
+        let args = ["--seed", seed];
+        let order = trace(&args, false).1;
+        assert_eq!(order, trace(&args, true).1, "seed {seed}");
+        traces.insert(order);
+    }
+    assert!(traces.len() > 1, "{traces:?}");
+    // The child and the parent must each be able to win the first spawn.
+    assert!(traces.iter().any(|t| t.starts_with('1')), "{traces:?}");
+    assert!(traces.iter().any(|t| t.starts_with('5')), "{traces:?}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn task_stack_budget_applies_to_cached_stacks_recursion_and_large_frames() {
     let dir = scratch("task-stack");
     write(
@@ -911,10 +987,13 @@ fn manual_timer_deadlock_and_stepped_select_in_both_pipelines() {
         &dir,
         "main.ingot",
         r#"
+import std.task;
 import std.testing.ManualClock;
 import std.time.Duration;
 
 fn step(control: &ManualClock) {
+    // Spawn can pick the child first. Give the parent its turn to register.
+    task.yield();
     control.step(Duration.from_nanos(7000000));
 }
 

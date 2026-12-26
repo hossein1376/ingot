@@ -778,6 +778,14 @@ reports T11 on a child guard fault and T12 on task allocation failure.
 Tests cover recursive calls on recycled stacks and a [single frame
 larger than the default reservation](conformance/concurrency/stack_exhausted.ingot).
 
+## `jsonlcheck` phase 2. Scheduling and replay
+
+The [single worker](docs/std/sched.md#scheduling-and-replay) offers an
+explicit yield. Tests use their seed for task dispatch and a separate
+stream for `select`. [Replay checks](crates/driver/tests/test_cmd.rs)
+cover both native modes. The [Rocq model](proofs/core/scheduler.md)
+accounts for records through wake, requeue, completion and reuse.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
@@ -832,7 +840,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 | Area | What remains |
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
-| Runtime (R3–R4) | Add seeded task scheduling before worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
+| Runtime (R4) | Worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
 | Library (R5) | Finish §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 
