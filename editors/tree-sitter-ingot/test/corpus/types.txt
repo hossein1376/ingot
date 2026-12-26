@@ -292,3 +292,104 @@ fn trailing[T,](x: (i64, bool,)) -> Ring[u8, 4,] {
         (field_expression
           (identifier)
           (integer))))))
+
+==================
+associated type bounds
+==================
+
+fn visit[S.Item: Send + Discard, S: Split, F: Sync + Fn(S.Item)](s: S, f: F) {}
+impl[S: Source, S.Value: Parent[i32]] Holder[S] {}
+struct Entry[T: Iter, T.Item: Copy, T.Item: Send] { x: T.Item }
+
+---
+
+(module
+  (function_item
+    (identifier)
+    (generic_parameters
+      (associated_bound
+        (type_identifier)
+        (type_identifier)
+        (path_type
+          (path_base
+            (type_identifier)))
+        (path_type
+          (path_base
+            (type_identifier))))
+      (type_parameter
+        (type_identifier)
+        (path_type
+          (path_base
+            (type_identifier))))
+      (type_parameter
+        (type_identifier)
+        (path_type
+          (path_base
+            (type_identifier)))
+        (function_bound
+          (path_type
+            (path_base
+              (type_identifier)
+              (type_identifier))))))
+    (parameters
+      (parameter
+        (identifier)
+        (path_type
+          (path_base
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (path_type
+          (path_base
+            (type_identifier)))))
+    (block))
+  (impl_item
+    (generic_parameters
+      (type_parameter
+        (type_identifier)
+        (path_type
+          (path_base
+            (type_identifier))))
+      (associated_bound
+        (type_identifier)
+        (type_identifier)
+        (generic_type
+          (path_base
+            (type_identifier))
+          (type_arguments
+            (generic_argument
+              (scalar_type))))))
+    (generic_type
+      (path_base
+        (type_identifier))
+      (type_arguments
+        (generic_argument
+          (path_type
+            (path_base
+              (type_identifier)))))))
+  (struct_item
+    (type_identifier)
+    (generic_parameters
+      (type_parameter
+        (type_identifier)
+        (path_type
+          (path_base
+            (type_identifier))))
+      (associated_bound
+        (type_identifier)
+        (type_identifier)
+        (path_type
+          (path_base
+            (type_identifier))))
+      (associated_bound
+        (type_identifier)
+        (type_identifier)
+        (path_type
+          (path_base
+            (type_identifier)))))
+    (field_declaration
+      (identifier)
+      (path_type
+        (path_base
+          (type_identifier)
+          (type_identifier))))))

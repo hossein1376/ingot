@@ -488,3 +488,9 @@ fn documented() { }
 //                ^ @punctuation.bracket
 // plain comment
 // <- @comment
+
+fn visit[S: Iter, S.Item: Send]() {}
+//                ^ @type
+//                 ^ @punctuation.delimiter
+//                  ^ @type
+//                        ^ @type

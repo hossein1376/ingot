@@ -5,6 +5,8 @@
 
 const commaSep = (rule) => seq(rule, repeat(seq(",", rule)), optional(","));
 const commaSep1 = (rule) => seq(rule, repeat(seq(",", rule)), optional(","));
+const bounds = ($) =>
+  seq(":", field("bound", $._bound), repeat(seq("+", field("bound", $._bound))));
 
 // Named operator nodes, so a query can colour every operator with one capture.
 const op = ($, ...tokens) =>
@@ -40,6 +42,8 @@ module.exports = grammar({
     [$.function_type],
     [$.if_expression],
     [$.type_parameter, $.path_base],
+    [$.associated_bound, $.path_base],
+    [$.associated_bound, $.path_base, $._expression],
     [$._type, $._expression],
     [$._statement, $._expression],
     [$._expression, $.spawn_expression],
@@ -187,12 +191,19 @@ module.exports = grammar({
 
     generic_parameters: ($) => seq("[", commaSep1($._generic_parameter), "]"),
 
-    _generic_parameter: ($) => choice($.type_parameter, $.const_parameter),
+    _generic_parameter: ($) =>
+      choice($.type_parameter, $.const_parameter, $.associated_bound),
 
-    type_parameter: ($) =>
+    type_parameter: ($) => seq(field("name", $.type_identifier), optional(bounds($))),
+
+    // A constraint refers to an existing parameter. Leave a constant
+    // used as the root to the compiler's E0519 diagnostic.
+    associated_bound: ($) =>
       seq(
-        field("name", $.type_identifier),
-        optional(seq(":", field("bound", $._bound), repeat(seq("+", field("bound", $._bound)))))
+        field("base", choice($.type_identifier, $.identifier)),
+        ".",
+        field("associated", $.type_identifier),
+        bounds($)
       ),
 
     const_parameter: ($) =>
@@ -263,9 +274,7 @@ module.exports = grammar({
         "interface",
         field("name", $.type_identifier),
         optional(field("generics", $.generic_parameters)),
-        optional(
-          seq(":", field("bound", $._bound), repeat(seq("+", field("bound", $._bound))))
-        ),
+        optional(bounds($)),
         "{",
         repeat($.interface_member),
         "}"
