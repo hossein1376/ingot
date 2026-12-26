@@ -1,0 +1,108 @@
+/// Positions, velocities and mass in simulation units.
+pub copy struct Body {
+    pub x: f64,
+    pub y: f64,
+    pub vx: f64,
+    pub vy: f64,
+    pub mass: f64,
+}
+
+pub copy enum Mode {
+    scalar,
+    par,
+}
+
+pub copy enum SimErr {
+    steps,
+    scratch,
+}
+
+// Use the high 32 bits of a fixed full-period LCG. Conversion to f64 and
+// scaling by 2^-32 are exact, producing values in [0,1).
+fn sample(state: &mut u64) -> f64 {
+    state.* = state.* *% 6364136223846793005 +% 1442695040888963407;
+    return @nearest(f64, state.* >> 32) / 4294967296.0;
+}
+
+/// A deterministic rotating cloud in [-1,1)² with total mass near one.
+pub fn initialize(bodies: []mut Body) {
+    var seed: u64 = 1;
+    let n = @nearest(f64, bodies.len);
+    for body in bodies {
+        let x = 2.0 * sample(&mut seed) - 1.0;
+        let y = 2.0 * sample(&mut seed) - 1.0;
+        body.* = Body.{
+            x: x,
+            y: y,
+            vx: -0.5 * y,
+            vy: 0.5 * x,
+            mass: (0.5 + sample(&mut seed)) / n,
+        };
+    }
+}
+
+const dt: f64 = 0.001;
+
+// Semi-implicit Euler, G = 1. Sum velocity increments in source order
+// using positions at the start of the step. Softening keeps the denominator
+// positive for coincident bodies, including the zero self contribution.
+fn update(src: []Body, i: i64) -> Body {
+    var b = src[i];
+    for p in src {
+        let dx = p.x - b.x;
+        let dy = p.y - b.y;
+        let d2 = dx * dx + dy * dy + 0.01;
+        let k = (dt * p.mass) / (d2 * @sqrt(d2));
+        b.vx += k * dx;
+        b.vy += k * dy;
+    }
+    b.x += dt * b.vx;
+    b.y += dt * b.vy;
+    return b;
+}
+
+fn step(src: []Body, dst: []mut Body, mode: Mode) {
+    match mode {
+        .scalar => {
+            for i, out in dst {
+                out.* = update(src, i);
+            }
+        }
+        .par => {
+            par (grain: 32) for i, out in dst {
+                out.* = update(src, i);
+            }
+        }
+    }
+}
+
+/// Advance bodies by steps of 0.001, using the first bodies.len scratch
+/// slots as the second frame. Neither buffer changes on argument errors.
+/// Zero steps need no scratch. The final frame is always in bodies.
+pub fn simulate(
+    bodies: []mut Body,
+    scratch: []mut Body,
+    steps: i64,
+    mode: Mode,
+) -> void ! SimErr {
+    if steps < 0 {
+        fail .steps;
+    }
+    if steps == 0 || bodies.len == 0 {
+        return;
+    }
+    if scratch.len < bodies.len {
+        fail .scratch;
+    }
+    let next = scratch[..bodies.len];
+    for _ in 0..steps / 2 {
+        step(bodies.shared(), next, mode);
+        step(next.shared(), bodies, mode);
+    }
+    if steps % 2 != 0 {
+        step(bodies.shared(), next, mode);
+        for i in 0..bodies.len {
+            bodies[i] = next[i];
+        }
+    }
+}

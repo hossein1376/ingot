@@ -1,0 +1,104 @@
+import nbody.Body;
+import nbody.Mode;
+import nbody.initialize;
+import nbody.simulate;
+
+fn identical(a: Body, b: Body) -> bool {
+    return @bits(u64, a.x) == @bits(u64, b.x)
+        && @bits(u64, a.y) == @bits(u64, b.y)
+        && @bits(u64, a.vx) == @bits(u64, b.vx)
+        && @bits(u64, a.vy) == @bits(u64, b.vy)
+        && @bits(u64, a.mass) == @bits(u64, b.mass);
+}
+
+test "unequal masses evolve from the same positions on each step" {
+    // Independently computed at 64 decimal digits using acceleration =
+    // sum(mass * displacement / sqrt(distance² + 0.01)³) before each kick.
+    let start = [2]Body.{
+        Body.{ x: 0.0, y: 0.0, vx: 0.125, vy: -0.25, mass: 2.0 },
+        Body.{ x: 0.8, y: 0.6, vx: -0.5, vy: 0.375, mass: 3.0 },
+    };
+    for mode in [2]Mode.{ .scalar, .par } {
+        var bodies = start;
+        var scratch: [2]Body = @zero;
+        try simulate(&mut bodies[..], &mut scratch[..], 3, mode);
+        let a = bodies[0];
+        let b = bodies[1];
+        let tol: f64 = 1e-15;
+        @assert(@abs(a.x - 0.0003891828872110271) < tol);
+        @assert(@abs(a.y + 0.0007393498965037908) < tol);
+        @assert(@abs(a.vx - 0.13209050234361455) < tol);
+        @assert(@abs(a.vy + 0.24467241903791453) < tol);
+        @assert(@abs(b.x - 0.7984905447418593) < tol);
+        @assert(@abs(b.y - 0.6011178999310025) < tol);
+        @assert(@abs(b.vx + 0.5047270015624097) < tol);
+        @assert(@abs(b.vy - 0.3714482793586097) < tol);
+        @assert(a.mass == 2.0 && b.mass == 3.0);
+    }
+}
+
+test "empty, isolated and coincident bodies" {
+    let start = Body.{ x: 2.0, y: -3.0, vx: 250.0, vy: -500.0, mass: 4.0 };
+    let moved = Body.{ x: 2.25, y: -3.5, vx: 250.0, vy: -500.0, mass: 4.0 };
+    for mode in [2]Mode.{ .scalar, .par } {
+        var bodies = [2]Body.{ start, start };
+        var scratch: [2]Body = @zero;
+        initialize(&mut bodies[..0]);
+        try simulate(&mut bodies[..0], &mut scratch[..0], 1, mode);
+        try simulate(&mut bodies[..1], &mut scratch[..], 1, mode);
+        @assert(identical(bodies[0], moved));
+        @assert(identical(bodies[1], start));
+        bodies[0] = start;
+        try simulate(&mut bodies[..], &mut scratch[..], 1, mode);
+        @assert(identical(bodies[0], moved) && identical(bodies[1], moved));
+    }
+}
+
+test "no writes on zero steps, negative steps or short scratch" {
+    var bodies: [3]Body = @zero;
+    initialize(&mut bodies[..]);
+    let start = bodies;
+    var scratch: [2]Body = @zero;
+    let zero: Body = @zero;
+    for mode in [2]Mode.{ .scalar, .par } {
+        try simulate(&mut bodies[..], &mut scratch[..0], 0, mode);
+        match simulate(&mut bodies[..], &mut scratch[..], -1, mode) {
+            .err(.steps) => {}
+            else => { @panic("accepted negative steps"); }
+        }
+        match simulate(&mut bodies[..], &mut scratch[..], 1, mode) {
+            .err(.scratch) => {}
+            else => { @panic("accepted short scratch"); }
+        }
+        for i in 0..bodies.len {
+            @assert(identical(bodies[i], start[i]));
+        }
+        for body in scratch {
+            @assert(identical(body, zero));
+        }
+    }
+}
+
+test "both modes match repeated scalar steps bit for bit across grain boundaries" {
+    var start: [97]Body = @zero;
+    initialize(&mut start[..]);
+    var next: [97]Body = @zero;
+    var scratch: [98]Body = @zero;
+    scratch[97] = start[0];
+    var expected = start;
+    for steps in 1..6 {
+        try simulate(&mut expected[..], &mut next[..], 1, .scalar);
+        for mode in [2]Mode.{ .scalar, .par } {
+            var actual: [97]Body = @zero;
+            initialize(&mut actual[..]);
+            try simulate(&mut actual[..], &mut scratch[..], steps, mode);
+            @assert(identical(scratch[97], start[0]));
+            for i in 0..actual.len {
+                @assert(identical(actual[i], expected[i]));
+                @assert(
+                    actual[i].mass == start[i].mass && actual[i].mass > 0.0,
+                );
+            }
+        }
+    }
+}

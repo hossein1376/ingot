@@ -858,6 +858,15 @@ measured a 2.35–2.91× SIMD speedup over the initial compiler. SIMD now
 beats scalar on five of six inputs. The one-iteration exterior remains
 faster on scalar.
 
+## `nbody` phase 1. Double-buffered simulation
+
+The [library](packages/nbody/README.md) computes two-dimensional
+gravitational interactions in `f64`. Each step reads a shared frame
+and writes a disjoint output frame. Both the scalar loop and `par for`
+call the same ordinary function in a fixed source order. The [tests](packages/nbody/tests.ingot)
+check the physical update, buffer boundaries and bitwise agreement
+over multiple steps. At this stage both loops still run on the caller.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
