@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "tcp/ifetch.rs"]
+mod ifetch;
+
 const LIMIT: Duration = Duration::from_secs(10);
 
 struct Binary(PathBuf);

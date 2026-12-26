@@ -1,0 +1,296 @@
+import ifetch.FetchErr;
+import ifetch.Limits;
+import ifetch.fetch;
+import ifetch.request;
+import ifetch.response;
+import ifetch.valid_path;
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.Allocator;
+import std.mem.Heap;
+import std.mem.copy;
+import std.mem.eq;
+import std.net.Ipv4Addr;
+import std.net.NetErr;
+import std.sync.Atomic;
+
+fn limits(header: i64, body: i64) -> Limits {
+    return Limits.{ max_header_bytes: header, max_body_bytes: body };
+}
+
+test "request preserves the target and handles short writes" {
+    let addr = Ipv4Addr.parse("255.0.0.12:65535") orelse @panic("ip");
+    let path = "/file?query=foo%20bar&n=1";
+    @assert(valid_path(path));
+    let want = "GET /file?query=foo%20bar&n=1 HTTP/1.1\r\nHost: 255.0.0.12:65535\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
+    var at: i64 = 0;
+    let write = fn [want, &mut at](src: []u8) -> i64 ! NetErr {
+        @assert(src[0] == want[at.*]);
+        at.* += 1;
+        return 1;
+    };
+    try request(write, addr, path);
+    @assert(at == want.len);
+    let reset = fn [](src: []u8) -> i64 ! NetErr { fail .reset; };
+    match request(reset, addr, path) {
+        .err(.net(.reset)) => {}
+        else => { @panic("write error"); }
+    }
+}
+
+test "invalid paths and budgets fail before dialing" {
+    let env = @test_env().env;
+    let addr = Ipv4Addr.loopback(0);
+    for bad in [9][]u8.{
+        "",
+        "abc",
+        "/#frag",
+        "/ x",
+        "/x\0",
+        "/x\r\ny",
+        "/\t",
+        "/\x7f",
+        "/\xff",
+    } {
+        match fetch(env.net, env.heap, addr, bad, limits(128, 0)) {
+            .err(.invalid_path) => {}
+            else => { @panic("invalid path"); }
+        }
+    }
+    for bad in [3]Limits.{ limits(0, 0), limits(-1, 0), limits(128, -1) } {
+        match fetch(env.net, env.heap, addr, "/", bad) {
+            .err(.invalid_limits) => {}
+            else => { @panic("invalid limits"); }
+        }
+    }
+}
+
+fn read[A: Allocator](
+    alloc: A,
+    input: []u8,
+    step: i64,
+    eof: bool,
+    bounds: Limits,
+) -> List[u8, A] ! FetchErr from alloc {
+    var at: i64 = 0;
+    let next = fn [input, step, eof, &mut at](dst: []mut u8) -> i64 ! NetErr {
+        if at.* == input.len && !eof {
+            fail .canceled;
+        }
+        let rest = input.len - at.*;
+        var n = if step < rest { step } else { rest };
+        if n > dst.len {
+            n = dst.len;
+        }
+        copy(dst[..n], input[at.*..at.* + n]);
+        at.* += n;
+        return n;
+    };
+    return try response(next, alloc, bounds);
+}
+
+// In framed cases we fail rather than signal EOF, so any extra read fails.
+fn check(heap: Heap, input: []u8, eof: bool, want: []u8) -> void ! FetchErr {
+    for step in 1..input.len + 1 {
+        let body = try read(
+            heap,
+            input,
+            step,
+            eof,
+            limits(input.len - want.len, want.len),
+        );
+        @assert(eq(body.items(), want));
+        body.deinit();
+    }
+}
+
+test "all read sizes preserve binary bodies and respect message boundaries" {
+    let heap = @test_env().env.heap;
+    try check(heap, "HTTP/1.0 200 OK\r\n\r\na\0\xff\r\n", true, "a\0\xff\r\n");
+    try check(heap, "HTTP/1.1 204 No Content\r\n\r\n", false, "");
+    try check(heap, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", false, "");
+    try check(
+        heap,
+        "HTTP/1.1 201 OK\r\ncoNTent-LENGTH:\t 005 \t\r\nCONTENT-encoding: IdEntity\r\n\r\na\0\xff\r\n",
+        false,
+        "a\0\xff\r\n",
+    );
+    try check(
+        heap,
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: ChUnKeD\r\n\r\nA;key=token;attr=\"a;\\\"b\"\r\n0123456789\r\n3\r\n\0\n\xff\r\n0;x\r\nTag: yes\r\n\r\n",
+        false,
+        "0123456789\0\n\xff",
+    );
+}
+
+fn failure(heap: Heap, input: []u8, bounds: Limits) -> FetchErr {
+    let body = read(heap, input, 1, true, bounds) catch e => { return e; };
+    body.deinit();
+    @panic("accepted bad response");
+}
+
+test "ambiguous or malformed framing and invalid chunk syntax" {
+    let heap = @test_env().env.heap;
+    for bad in [16][]u8.{
+        "HTTP/1.1 200 OK\n\n",
+        "HTTP/1.1 200 OK\rX",
+        "HTTP/1.1 2O0 OK\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n Fold: yes\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nBad : X\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nNul: \0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: +0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 1\r\ncontent-length: 1\r\n\r\na",
+        "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 204 OK\r\nContent-Length: 1\r\n\r\na",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0xA\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;name=\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;x=\"a\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\naX\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nContent-Length: 5\r\n\r\n",
+    } {
+        match failure(heap, bad, limits(1024, 128)) {
+            .malformed => {}
+            else => { @panic("bad framing"); }
+        }
+    }
+}
+
+test "distinct status, unsupported, truncated and canceled errors" {
+    let heap = @test_env().env.heap;
+    let bounds = limits(512, 512);
+    match failure(heap, "HTTP/1.1 404 Not Found\r\n\r\n", bounds) {
+        .status(404) => {}
+        else => { @panic("status"); }
+    }
+    for bad in [4][]u8.{
+        "HTTP/1.1 206 Partial Content\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
+        "HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Encoding: br\r\n\r\n",
+    } {
+        match failure(heap, bad, bounds) {
+            .unsupported => {}
+            else => { @panic("coding"); }
+        }
+    }
+    for bad in [5][]u8.{
+        "",
+        "HTTP/1.1 200 OK\r\n\r",
+        "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nshort",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX: y\r\n",
+    } {
+        match failure(heap, bad, bounds) {
+            .truncated => {}
+            else => { @panic("truncation"); }
+        }
+        match read(heap, bad, 3, false, bounds) {
+            .err(.net(.canceled)) => {}
+            else => { @panic("canceled"); }
+        }
+    }
+}
+
+test "limits count decoded bytes and cumulative metadata without integer wrap" {
+    let heap = @test_env().env.heap;
+    let chunks = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n1\r\nb\r\n0\r\n\r\n";
+    match failure(heap, chunks, limits(chunks.len - 3, 2)) {
+        .header_too_large => {}
+        else => { @panic("metadata limit"); }
+    }
+    for bad in [3][]u8.{
+        chunks,
+        "HTTP/1.0 200 OK\r\n\r\nab",
+        "HTTP/1.1 200 OK\r\nContent-Length: 9223372036854775807\r\n\r\n",
+    } {
+        match failure(heap, bad, limits(512, 1)) {
+            .body_too_large => {}
+            else => { @panic("body limit"); }
+        }
+    }
+    for bad in [2][]u8.{
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8000000000000000\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 9223372036854775808\r\n\r\n",
+    } {
+        match failure(heap, bad, limits(512, 1)) {
+            .overflow => {}
+            else => { @panic("size overflow"); }
+        }
+    }
+}
+// Refuse allocation number budget + 1 and account for every live block.
+struct Tracked {
+    heap: Heap,
+    budget: i64,
+    allocations: Atomic[i64],
+    frees: Atomic[i64],
+}
+
+impl Allocator for &Tracked {
+    fn alloc(self: &Tracked, size: i64, align: i64) -> *mut u8 ! AllocErr {
+        if self.allocations.load(.relaxed) >= self.budget {
+            fail .out_of_memory;
+        }
+        let ptr = try self.heap.alloc(size, align);
+        _ = self.allocations.add(1, .relaxed);
+        return ptr;
+    }
+
+    unsafe fn resize(
+        self: &Tracked,
+        ptr: *mut u8,
+        old: i64,
+        new: i64,
+        align: i64,
+    ) -> bool {
+        return false;
+    }
+
+    unsafe fn free(self: &Tracked, ptr: *mut u8, size: i64, align: i64) {
+        unsafe("alloc forwarded this block to heap with the same size and alignment") {
+            self.heap.free(ptr, size, align);
+        }
+        _ = self.frees.add(1, .relaxed);
+    }
+}
+
+test "every allocation failure and late protocol failure release header and body" {
+    let good = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n20\r\n0123456789abcdef0123456789abcdef\r\n0\r\nLong: forces another line allocation after data arrives\r\n\r\n";
+    var budget: i64 = 0;
+    loop {
+        let a = Tracked.{
+            heap: @test_env().env.heap,
+            budget: budget,
+            allocations: Atomic[i64].init(0),
+            frees: Atomic[i64].init(0),
+        };
+        var success = false;
+        match read(&a, good, 1, true, limits(512, 32)) {
+            .ok(body) => {
+                @assert(body.len() == 32);
+                body.deinit();
+                success = true;
+            }
+            .err(.alloc(.out_of_memory)) => {}
+            else => { @panic("allocation"); }
+        }
+        @assert(a.allocations.load(.relaxed) == a.frees.load(.relaxed));
+        if success {
+            @assert(budget > 2);
+            break;
+        }
+        budget += 1;
+    }
+    let a = Tracked.{
+        heap: @test_env().env.heap,
+        budget: budget,
+        allocations: Atomic[i64].init(0),
+        frees: Atomic[i64].init(0),
+    };
+    match read(&a, good[..good.len - 1], 1, true, limits(512, 32)) {
+        .err(.truncated) => {}
+        else => { @panic("missing final LF"); }
+    }
+    @assert(a.allocations.load(.relaxed) == a.frees.load(.relaxed));
+}

@@ -1,0 +1,28 @@
+import ifetch.Limits;
+import ifetch.fetch;
+import std.Env;
+import std.net.Ipv4Addr;
+
+// Test the library without a timer, mirror or task in the application.
+pub fn main(env: &Env) -> u8 {
+    let addr = Ipv4Addr.parse(env.args[1]) orelse @panic("endpoint");
+    let limits = Limits.{ max_header_bytes: 256, max_body_bytes: 8192 };
+    let body = fetch(env.net, env.heap, addr, env.args[2], limits) catch e => {
+        match e {
+            .invalid_path => { return 2; }
+            .malformed => { return 3; }
+            .truncated => { return 4; }
+            .header_too_large => { return 5; }
+            .body_too_large => { return 6; }
+            .status(code) => {
+                @assert(code == 503);
+                return 7;
+            }
+            .unsupported => { return 8; }
+            else => { @panic("unexpected fetch failure"); }
+        }
+    };
+    defer { body.deinit(); }
+    env.stdout.write_all(body.items()) catch _ => { return 9; };
+    return 0;
+}

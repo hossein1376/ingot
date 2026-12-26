@@ -1,0 +1,4 @@
+name = "http_fetch"
+
+[deps]
+ifetch = { path = "../../../../../packages/ifetch" }

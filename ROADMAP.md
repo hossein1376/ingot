@@ -986,6 +986,15 @@ force immediate and delayed outcomes and cancel a parked connect. The
 [Ingot client](crates/driver/tests/data/tcp_connect.ingot) exchanges
 binary data with `iechod` and checks refusal after shutdown.
 
+## `ifetch` phase 3. Incremental HTTP downloads
+
+The [GET library](packages/ifetch/README.md#library) decodes length-delimited,
+chunked and EOF-delimited responses. It bounds metadata and payload
+separately and transfers a linear byte list only on success. The
+[loopback tests](crates/driver/tests/tcp/ifetch.rs) hold framed
+connections open to check that the client finishes at the message
+boundary.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

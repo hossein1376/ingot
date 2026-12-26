@@ -1,0 +1,464 @@
+// One plaintext HTTP/1.x exchange per connection.
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.Allocator;
+import std.mem.FixedBuf;
+import std.mem.Heap;
+import std.mem.eq;
+import std.net.Ipv4Addr;
+import std.net.Net;
+import std.net.NetErr;
+import std.net.TcpStream;
+import std.str.Str;
+import std.task;
+import std.text.append_i64;
+
+pub copy struct Limits {
+    /// Total bytes for status, fields, chunk framing and trailers, including CRLF.
+    pub max_header_bytes: i64,
+    /// Maximum decoded body length.
+    pub max_body_bytes: i64,
+}
+
+pub copy enum FetchErr {
+    invalid_path,
+    invalid_limits,
+    net: from NetErr,
+    alloc: from AllocErr,
+    status: i64,
+    malformed,
+    truncated,
+    unsupported,
+    overflow,
+    header_too_large,
+    body_too_large,
+}
+
+/// An origin-form path with optional query. Pass percent escapes literally.
+pub fn valid_path(path: []u8) -> bool {
+    if path.len == 0 || path[0] != '/' {
+        return false;
+    }
+    for c in path {
+        if c < 33 || c > 126 || c == '#' {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Fetch one complete 2xx response without following redirects. On success the caller
+/// owns the body and must deinit it. The socket is always closed here.
+pub fn fetch(
+    net: &Net,
+    heap: Heap,
+    addr: Ipv4Addr,
+    path: []u8,
+    limits: Limits,
+) -> List[u8, Heap] ! FetchErr {
+    if !valid_path(path) {
+        fail .invalid_path;
+    }
+    if limits.max_header_bytes <= 0 || limits.max_body_bytes < 0 {
+        fail .invalid_limits;
+    }
+    let stream = try net.connect(addr);
+    let body = exchange(&stream, heap, addr, path, limits) catch e => {
+        stream.close() catch _ => {};
+        fail e;
+    };
+    errdefer { body.deinit(); }
+    try stream.close();
+    return body;
+}
+
+fn exchange(
+    stream: &TcpStream,
+    heap: Heap,
+    addr: Ipv4Addr,
+    path: []u8,
+    limits: Limits,
+) -> List[u8, Heap] ! FetchErr {
+    let write = fn [stream](bytes: []u8) -> i64 ! NetErr {
+        return try stream.write(bytes);
+    };
+    try request(write, addr, path);
+    let read = fn [stream](bytes: []mut u8) -> i64 ! NetErr {
+        return try stream.read(bytes);
+    };
+    return try response(read, heap, limits);
+}
+
+// Only the fixed suffix (including at most 21 address bytes) needs storage.
+pub(pkg) fn request[W: FnMut([]u8) -> i64 ! NetErr](
+    write: W,
+    addr: Ipv4Addr,
+    path: []u8,
+) -> void ! FetchErr {
+    var buf: [128]u8 = @zero;
+    let arena = FixedBuf.init(&mut buf[..]);
+    var text = Str[&FixedBuf].init(&arena);
+    defer { text.deinit(); }
+    try text.reserve(128);
+    try text.append(" HTTP/1.1\r\nHost: ");
+    for i in 0..4 {
+        try append_i64(&mut text, addr.ip[i] as i64);
+        try text.push(if i == 3 { ':' } else { '.' });
+    }
+    try append_i64(&mut text, addr.port as i64);
+    try text.append(
+        "\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+    );
+    for part in [3][]u8.{ "GET ", path, text.bytes() } {
+        var at: i64 = 0;
+        while at < part.len {
+            let n = try write(part[at..]);
+            if n == 0 {
+                fail .net(.failed);
+            }
+            at += n;
+        }
+    }
+}
+
+// The input buffer spans all parsing phases. Exact-length reads consume
+// only the requested bytes, even with another chunk in the same buffer.
+struct Input[R: FnMut([]mut u8) -> i64 ! NetErr] {
+    read: R,
+    buf: [8192]u8,
+    at: i64,
+    end: i64,
+    metadata: i64,
+    budget: i64,
+}
+
+impl[R: FnMut([]mut u8) -> i64 ! NetErr] Input[R] {
+    fn available(self: &mut Input[R]) -> bool ! NetErr {
+        if self.at == self.end {
+            if self.budget <= 0 {
+                task.yield();
+                self.budget = 65536;
+            }
+            self.end = try (self.read)(&mut self.buf[..]);
+            self.budget -= self.end;
+            self.at = 0;
+        }
+        return self.at < self.end;
+    }
+
+    fn framing_byte(self: &mut Input[R]) -> u8 ! FetchErr {
+        if self.metadata == 0 {
+            fail .header_too_large;
+        }
+        if !(try self.available()) {
+            fail .truncated;
+        }
+        self.metadata -= 1;
+        let c = self.buf[self.at];
+        self.at += 1;
+        return c;
+    }
+
+    fn line[A: Allocator](
+        self: &mut Input[R],
+        dst: &mut List[u8, A],
+    ) -> void ! FetchErr {
+        dst.clear();
+        loop {
+            let c = try self.framing_byte();
+            if c == 13 {
+                if try self.framing_byte() != 10 {
+                    fail .malformed;
+                }
+                return;
+            }
+            if (c < 32 && c != 9) || c == 127 {
+                fail .malformed;
+            }
+            try dst.push(c);
+        }
+    }
+
+    fn data[A: Allocator](
+        self: &mut Input[R],
+        dst: &mut List[u8, A],
+        limit: i64,
+        size: ?i64,
+    ) -> void ! FetchErr {
+        let room = limit - dst.len();
+        var left = size orelse room;
+        if left > room {
+            fail .body_too_large;
+        }
+        while left > 0 {
+            if !(try self.available()) {
+                if let .some(_) = size {
+                    fail .truncated;
+                }
+                return;
+            }
+            let avail = self.end - self.at;
+            let n = if avail < left { avail } else { left };
+            try dst.extend(&self.buf[self.at..self.at + n]);
+            self.at += n;
+            left -= n;
+        }
+        if let .none = size {
+            if try self.available() {
+                fail .body_too_large;
+            }
+        }
+    }
+}
+
+pub(pkg) fn response[R: FnMut([]mut u8) -> i64 ! NetErr, A: Allocator](
+    read: R,
+    alloc: A,
+    limits: Limits,
+) -> List[u8, A] ! FetchErr from alloc {
+    var input = Input[R].{
+        read: read,
+        buf: @zero,
+        at: 0,
+        end: 0,
+        metadata: limits.max_header_bytes,
+        budget: 65536,
+    };
+    var line = List[u8, A].init(alloc);
+    defer { line.deinit(); }
+    try input.line(&mut line);
+    let (code, http11) = try status(line.items());
+    var head = Head.{ length: .none, chunked: false, identity: false };
+    loop {
+        try input.line(&mut line);
+        if line.is_empty() {
+            break;
+        }
+        try head.field(line.items(), false);
+    }
+    var body = List[u8, A].init(alloc);
+    errdefer { body.deinit(); }
+    if code == 204 {
+        if head.chunked || (head.length orelse 0) != 0 {
+            fail .malformed;
+        }
+    } else if head.chunked {
+        if !http11 {
+            fail .unsupported;
+        }
+        loop {
+            try input.line(&mut line);
+            let size = try chunk_size(line.items());
+            if size == 0 {
+                break;
+            }
+            try input.data(&mut body, limits.max_body_bytes, .some(size));
+            if try input.framing_byte() != 13
+                || try input.framing_byte() != 10 {
+                fail .malformed;
+            }
+        }
+        loop {
+            try input.line(&mut line);
+            if line.is_empty() {
+                break;
+            }
+            try head.field(line.items(), true);
+        }
+    } else {
+        try input.data(&mut body, limits.max_body_bytes, head.length);
+    }
+    return body;
+}
+
+// Lines have already been checked for control bytes. Require both
+// separators in the status line, even with an empty reason phrase.
+fn status(s: []u8) -> (i64, bool) ! FetchErr {
+    if s.len < 13 || !eq(s[..7], "HTTP/1.") || s[8] != ' ' || s[12] != ' ' {
+        fail .malformed;
+    }
+    if s[7] != '0' && s[7] != '1' {
+        fail .unsupported;
+    }
+    let code = try number(s[9..12], 10);
+    if code < 100 || code > 599 {
+        fail .malformed;
+    }
+    if code < 200 || code >= 300 {
+        fail .status(code);
+    }
+    // No Range header was sent, so partial content is never a complete result.
+    if code == 206 {
+        fail .unsupported;
+    }
+    return (code, s[7] == '1');
+}
+
+fn lower(c: u8) -> u8 {
+    return if c >= 'A' && c <= 'Z' { c + 32 } else { c };
+}
+
+fn matches(s: []u8, lowercase: []u8) -> bool {
+    if s.len != lowercase.len {
+        return false;
+    }
+    for i, c in s {
+        if lower(c) != lowercase[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn number(s: []u8, radix: i64) -> i64 ! FetchErr {
+    if s.len == 0 {
+        fail .malformed;
+    }
+    var n: i64 = 0;
+    for raw in s {
+        let c = lower(raw);
+        let digit: i64 = if c >= '0' && c <= '9' {
+            (c - '0') as i64
+        } else if radix == 16 && c >= 'a' && c <= 'f' {
+            (c - 'a') as i64 + 10
+        } else {
+            fail .malformed;
+        };
+        if n > (9223372036854775807 - digit) / radix {
+            fail .overflow;
+        }
+        n = n * radix + digit;
+    }
+    return n;
+}
+
+fn token(c: u8) -> bool {
+    match c {
+        '0'..='9' | 'A'..='Z' | 'a'..='z' => { return true; }
+        '!' | '#' | '$' | '%' | '&' | 39 | '*' | '+' | '-' | '.' | '^' | '_' | 96 | '|' | '~' => {
+            return true;
+        }
+        else => { return false; }
+    }
+}
+
+fn space(c: u8) -> bool {
+    return c == 32 || c == 9;
+}
+
+fn skip(s: []u8, start: i64) -> i64 {
+    var i = start;
+    while i < s.len && space(s[i]) {
+        i += 1;
+    }
+    return i;
+}
+
+fn token_end(s: []u8, start: i64) -> i64 {
+    var i = start;
+    while i < s.len && token(s[i]) {
+        i += 1;
+    }
+    return i;
+}
+
+struct Head {
+    length: ?i64,
+    chunked: bool,
+    identity: bool,
+}
+
+impl Head {
+    fn field(self: &mut Head, s: []u8, trailer: bool) -> void ! FetchErr {
+        let colon = token_end(s, 0);
+        if colon == 0 || colon == s.len || s[colon] != ':' {
+            fail .malformed;
+        }
+        let name = s[..colon];
+        let start = skip(s, colon + 1);
+        var end = s.len;
+        while end > start && space(s[end - 1]) {
+            end -= 1;
+        }
+        let value = s[start..end];
+        if matches(name, "content-length") {
+            if trailer || self.chunked {
+                fail .malformed;
+            }
+            if let .some(_) = self.length {
+                fail .malformed;
+            }
+            self.length = .some(try number(value, 10));
+        } else if matches(name, "transfer-encoding") {
+            if trailer || self.chunked {
+                fail .malformed;
+            }
+            if let .some(_) = self.length {
+                fail .malformed;
+            }
+            if !matches(value, "chunked") {
+                fail .unsupported;
+            }
+            self.chunked = true;
+        } else if matches(name, "content-encoding") {
+            if trailer || self.identity {
+                fail .malformed;
+            }
+            if !matches(value, "identity") {
+                fail .unsupported;
+            }
+            self.identity = true;
+        }
+    }
+}
+
+// Chunk extensions are ignored after validating each name and its
+// optional token or quoted-string value, including quoted-pairs.
+fn extension_value(s: []u8, start: i64) -> i64 ! FetchErr {
+    if start == s.len {
+        fail .malformed;
+    }
+    if s[start] != '"' {
+        let end = token_end(s, start);
+        if end == start {
+            fail .malformed;
+        }
+        return end;
+    }
+    var i = start + 1;
+    while i < s.len {
+        let c = s[i];
+        i += 1;
+        if c == '"' {
+            return i;
+        }
+        if c == 92 {
+            i += 1;
+        }
+    }
+    fail .malformed;
+}
+
+fn chunk_size(s: []u8) -> i64 ! FetchErr {
+    var i: i64 = 0;
+    while i < s.len && !space(s[i]) && s[i] != ';' {
+        i += 1;
+    }
+    let n = try number(s[..i], 16);
+    while i < s.len {
+        let sep = skip(s, i);
+        if sep == s.len || s[sep] != ';' {
+            fail .malformed;
+        }
+        let name = skip(s, sep + 1);
+        i = token_end(s, name);
+        if i == name {
+            fail .malformed;
+        }
+        let equals = skip(s, i);
+        if equals < s.len && s[equals] == '=' {
+            i = try extension_value(s, skip(s, equals + 1));
+        }
+    }
+    return n;
+}
