@@ -413,7 +413,7 @@ fn cost_prints_surviving_checks_and_exits_clean() {
         "name = \"app\"\n",
         "fn first(xs: []i64, i: i64) -> i64 {\n    return xs[i];\n}\n\nfn second() -> i64 {\n    return 2 + 3;\n}\n",
     );
-    let o = ingot(&["cost", "--json"], &dir);
+    let o = ingot(&["cost", "--fast", "--json"], &dir);
     assert_eq!(o.status.code(), Some(0), "{}{}", stdout(&o), stderr(&o));
     let out = stdout(&o);
     assert!(
@@ -426,7 +426,7 @@ fn cost_prints_surviving_checks_and_exits_clean() {
     assert!(summary.contains("\"not_implemented\":[]"), "{summary}");
     assert!(!stderr(&o).contains("not implemented"), "{}", stderr(&o));
 
-    let o = ingot(&["cost", "--json", "--fn", "app.second"], &dir);
+    let o = ingot(&["cost", "--fast", "--json", "--fn", "app.second"], &dir);
     let out = stdout(&o);
     assert!(!out.contains("\"type\":\"cost\""), "{out}");
     assert!(
@@ -451,9 +451,13 @@ fn cost_prints_diagnostics_and_filters_to_one_file() {
     let o = ingot(&["cost", "--json", &main], &dir);
     let out = stdout(&o);
     assert!(out.contains("app.main_pick"), "{out}");
-    assert!(!out.contains("app.lib_pick"), "{out}");
     assert!(
-        out.lines().last().unwrap().contains("\"checks\":1"),
+        out.contains("\"kind\":\"frame\",\"fn\":\"app.main_pick\""),
+        "{out}"
+    );
+    assert!(!out.contains("lib_pick"), "{out}");
+    assert!(
+        out.lines().last().unwrap().contains("\"checks\":2"),
         "{out}"
     );
 
@@ -468,6 +472,207 @@ fn cost_prints_diagnostics_and_filters_to_one_file() {
         out.lines().last().unwrap().contains("\"errors\":1"),
         "{out}"
     );
+}
+
+#[test]
+fn optimized_cost_matches_the_built_program_and_preserves_semantic_rows() {
+    use ingot_diag::json::{self, Json};
+    let source = include_str!("ir/optimization.ingot");
+    let dir = package("optimized-cost", "name = \"demo\"\n", source);
+    let report = |args: &[&str]| {
+        let run = ingot(args, &dir);
+        assert!(run.status.success(), "{run:?}");
+        let mut rows: Vec<_> = stdout(&run)
+            .lines()
+            .map(|line| json::parse(line).unwrap())
+            .collect();
+        let summary = rows.pop().unwrap();
+        assert_eq!(
+            summary.get("checks").and_then(Json::as_i64),
+            Some(rows.len() as i64)
+        );
+        rows
+    };
+    let rows = report(&["cost", "--json"]);
+    let fast = report(&["cost", "--fast", "--json"]);
+    assert!(
+        !dir.join("target").exists(),
+        "cost published build artifacts"
+    );
+    let kind = |r: &Json, k| r.get("kind").and_then(Json::as_str) == Some(k);
+    let name = |r: &Json, f| r.get("fn").and_then(Json::as_str) == Some(f);
+    let original: Vec<_> = rows
+        .iter()
+        .filter(|r| !kind(r, "frame") && !kind(r, "not_inlined") && !kind(r, "loop"))
+        .cloned()
+        .collect();
+    assert_eq!(original, fast);
+    assert_eq!(fast.len(), 2);
+    assert!(fast.iter().all(|r| kind(r, "bounds_check")));
+    let at = |r: &Json, key| {
+        r.get("span")
+            .unwrap()
+            .get(key)
+            .unwrap()
+            .get("offset")
+            .and_then(Json::as_i64)
+            .unwrap() as usize
+    };
+    let text = |r: &Json| &source[at(r, "start")..at(r, "end")];
+    let loops: Vec<_> = rows.iter().filter(|r| kind(r, "loop")).collect();
+    assert_eq!(loops.len(), 2, "{loops:?}");
+    for row in loops {
+        assert!(text(row).starts_with("for i in 0..xs.len"), "{row:?}");
+        let vectorized = name(row, "demo.sum");
+        assert_eq!(
+            row.get("vectorized").and_then(Json::as_bool),
+            Some(vectorized)
+        );
+        assert_eq!(
+            row.get("bits").and_then(Json::as_i64),
+            vectorized.then_some(128)
+        );
+        if vectorized {
+            assert!(row.get("reason").is_none());
+        } else {
+            assert!(
+                name(row, "demo.fold")
+                    && row
+                        .get("reason")
+                        .and_then(Json::as_str)
+                        .is_some_and(|s| !s.is_empty())
+            );
+        }
+    }
+    let calls: Vec<_> = rows.iter().filter(|r| kind(r, "not_inlined")).collect();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    for row in calls {
+        let callee = row.get("callee").and_then(Json::as_str).unwrap();
+        let reason = row.get("reason").and_then(Json::as_str).unwrap();
+        assert!(reason.contains("noinline"), "{row:?}");
+        let call = text(row);
+        assert_eq!(
+            Some(callee),
+            match call {
+                "adjust(total +% xs[i])" => Some("demo.adjust"),
+                "sum(xs)" => Some("demo.sum"),
+                "fold(xs)" => Some("demo.fold"),
+                _ => None,
+            },
+            "{row:?}"
+        );
+    }
+    let measured = rows
+        .iter()
+        .find(|r| kind(r, "frame") && name(r, "demo.measure"))
+        .unwrap();
+    assert_eq!(text(measured), "measure");
+    assert_eq!(
+        measured.get("symbol").and_then(Json::as_str),
+        Some("measure")
+    );
+    let frame = measured.get("bytes").and_then(Json::as_i64).unwrap();
+    assert!(frame >= 1024);
+
+    // Compare against a separate compile of the *build* IR. In particular,
+    // frame size includes target spills and the ABI's saved registers.
+    build_native(&dir, &dir.join("prog"), false);
+    let output = Command::new(ingot_codegen::llvm::find().unwrap())
+        .current_dir(&dir)
+        .args([
+            "--target=arm64-apple-macosx14.0.0",
+            "-mcpu=apple-m4",
+            "-fPIC",
+            "-O2",
+            "-S",
+            "-fstack-usage",
+            "prog.ll",
+            "-o",
+            "check.s",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let usage = fs::read_to_string(dir.join("check.su")).unwrap();
+    assert!(
+        usage.contains(&format!(":measure\t{frame}\tstatic")),
+        "{usage}"
+    );
+    let asm = fs::read_to_string(dir.join("check.s")).unwrap();
+    assert!(asm.contains("add.4s"));
+    assert!(
+        asm.lines()
+            .any(|l| l.trim().starts_with("bl\t") && l.contains("demo.adjust"))
+    );
+    let human = ingot(&["cost", "--fn", "demo.fold"], &dir);
+    let out = stdout(&human);
+    assert!(
+        human.status.success()
+            && out.contains("vectorized=false reason=")
+            && out.contains("callee=demo.adjust reason=")
+            && out.contains("bytes=")
+            && !out.contains("bounds_check"),
+        "{human:?}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn optimized_cost_distinguishes_generic_stack_frames() {
+    use ingot_diag::json::{self, Json};
+    let dir = package(
+        "generic-frames",
+        "name = \"demo\"\n",
+        r#"noinline fn pick[T: Copy](xs: []T, i: i64) -> T { return xs[i]; }
+fn byte(xs: []u8, i: i64) -> u8 { return pick(xs, i); }
+fn word(xs: []u32, i: i64) -> u32 { return pick(xs, i); }
+"#,
+    );
+    let run = ingot(&["cost", "--json", "--fn", "demo.pick"], &dir);
+    assert!(run.status.success(), "{run:?}");
+    let rows: Vec<_> = stdout(&run)
+        .lines()
+        .map(|line| json::parse(line).unwrap())
+        .collect();
+    let symbols: Vec<_> = rows
+        .iter()
+        .filter(|row| row.get("kind").and_then(Json::as_str) == Some("frame"))
+        .map(|row| row.get("symbol").and_then(Json::as_str).unwrap())
+        .collect();
+    assert_eq!(symbols.len(), 2, "{rows:?}");
+    assert!(symbols.iter().any(|s| s.ends_with(":u8")));
+    assert!(symbols.iter().any(|s| s.ends_with(":u32")));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn optimized_cost_covers_an_eliminated_loop_in_a_library() {
+    let dir = package(
+        "eliminated-loop",
+        "name = \"demo\"\n",
+        r#"fn closed() -> i64 {
+    var s: i64 = 0;
+    for i in 0..3 {
+        s +%= i;
+    }
+    return s;
+}
+
+fn untouched() -> i64 { return 1; }
+"#,
+    );
+    let run = ingot(&["cost", "--json", "--fn", "demo.closed"], &dir);
+    let out = stdout(&run);
+    assert!(
+        run.status.success() && !out.contains("untouched"),
+        "{run:?}"
+    );
+    assert_eq!(out.matches("\"kind\":\"loop\"").count(), 1, "{out}");
+    assert!(
+        out.contains("\"vectorized\":false,\"reason\":") && out.contains("\"bytes\":0"),
+        "{out}"
+    );
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

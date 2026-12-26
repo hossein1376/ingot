@@ -36,7 +36,7 @@ fn main() -> ExitCode {
 fn run(args: &[String]) -> Result<u8, String> {
     let Some(command) = args.first().map(String::as_str) else {
         return Err(
-            "usage: ingot <check|fix|fmt|query|api|audit|explain|layout|targets|deps|build|run|serve|conformance> [options] [path]".to_string(),
+            "usage: ingot <check|fix|fmt|query|api|cost|audit|explain|layout|targets|deps|build|run|serve|conformance> [options] [path]".to_string(),
         );
     };
     let json = has_flag(args, "--json");
@@ -273,7 +273,12 @@ fn run(args: &[String]) -> Result<u8, String> {
         "cost" => {
             let path = path_arg(args, &["--fn"])?;
             let function = flag_value(args, "--fn")?;
-            let output = commands::cost(&path, function.as_deref(), &Overlays::default());
+            let output = commands::cost(
+                &path,
+                function.as_deref(),
+                has_flag(args, "--fast"),
+                &Overlays::default(),
+            );
             if json {
                 for line in &output.lines {
                     println!("{line}");

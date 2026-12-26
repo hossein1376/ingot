@@ -60,6 +60,9 @@ pub struct Cfg {
     /// activates the loan at the builtin and tracks the original place.
     /// A newly constructed slice maps to itself.
     pub builtin_slots: std::collections::BTreeMap<Local, Place>,
+    /// Source loops, including ones that will be completely unrolled or
+    /// eliminated before the vectorizer gets a chance to report on them.
+    pub loop_spans: Vec<Span>,
     pub blocks: Vec<BlockData>,
     pub entry: Block,
     /// Set on a closure body: the capture record `C`. `None` on every other CFG.
@@ -770,6 +773,7 @@ impl Cfgs {
             params: Vec::new(),
             locals: Vec::new(),
             builtin_slots: Default::default(),
+            loop_spans: Vec::new(),
             blocks: Vec::new(),
             entry: 0,
             closure_ty: None,

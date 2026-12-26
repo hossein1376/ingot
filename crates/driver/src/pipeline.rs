@@ -16,6 +16,7 @@
 
 use crate::files::{self, Files};
 use crate::loader::{self, LoadOptions, LoadedGraph, LoadedPackage};
+use ingot_cfg::instances::Roots;
 use ingot_diag::diagnostic::{DEFAULT_TARGET, Diagnostic, sort_diagnostics};
 use ingot_diag::source::{Source, Sources};
 use ingot_sema::{ModuleInput, PackageInput, Target};
@@ -35,7 +36,7 @@ pub struct Options {
     pub target: String,
     pub load: LoadOptions,
     /// The roots phase 11a uses (pipeline §6a).
-    pub roots: ingot_cfg::instances::Roots,
+    pub roots: Roots,
     /// With `Roots::Test`: the display path of the one file whose tests are the roots
     /// (`ingot test FILE`, tools.md §3). `analyze_path_with` fills it when `PATH` is a
     /// file of a package; `None` selects every test of the root package.
@@ -47,7 +48,7 @@ impl Default for Options {
         Options {
             target: DEFAULT_TARGET.to_string(),
             load: LoadOptions::default(),
-            roots: ingot_cfg::instances::Roots::Check,
+            roots: Roots::Check,
             test_file: None,
         }
     }
@@ -354,7 +355,7 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
         // checked package's. Type them here and lower every body phase 7 accepted
         // for the back end; reachability picks what is emitted. `ingot check`
         // types just the library bodies reached by instance discovery below.
-        if options.roots != ingot_cfg::instances::Roots::Check
+        if options.roots != Roots::Check
             && let Some(std_feed) = std_feed
         {
             let std_checked = ingot_sema::check_bodies(
@@ -468,7 +469,7 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
             use ingot_sema::interp::Host;
             let std = std_feed?;
             let def = output.sema.def(owner);
-            if options.roots != ingot_cfg::instances::Roots::Check
+            if options.roots != Roots::Check
                 || def.kind != ingot_sema::DefKind::Fn
                 || output.sema.module(def.module).package.0 as usize != std
             {
@@ -493,19 +494,43 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
         };
         // Phase 11a: instance discovery, depth (E0809) and mangled names. Later
         // per-instance checks run on this set (part 2).
-        let discovered = ingot_cfg::instances::discover(
-            &all,
-            &output.sema,
-            &mut bodies.declarations,
-            &bodies.bodies,
-            &output.packages,
-            &cfgs,
-            &extra_cfgs,
-            &mut load_body,
-            options.roots,
-            graph.root.map(|index| feed_of[&index]),
-            test_module,
-        );
+        let root = graph.root.map(|index| feed_of[&index]);
+        let mut discover = |roots| {
+            ingot_cfg::instances::discover(
+                &all,
+                &output.sema,
+                &mut bodies.declarations,
+                &bodies.bodies,
+                &output.packages,
+                &cfgs,
+                &extra_cfgs,
+                &mut load_body,
+                roots,
+                root,
+                test_module,
+            )
+        };
+        // Both cost pipelines must analyze the same source call graph (in
+        // particular for park_point). For native measurements use only the
+        // program a build would emit, or retain concrete library functions
+        // when there is no main. Tests and initializers are not functions.
+        let (discovered, native) = if options.roots == Roots::Cost {
+            let executable = output
+                .sema
+                .packages
+                .get(root_feed)
+                .and_then(|pkg| pkg.root)
+                .is_some_and(|m| output.sema.module(m).values.contains_key("main"));
+            let checked = discover(Roots::Check);
+            let native = discover(if executable {
+                Roots::Build
+            } else {
+                Roots::Cost
+            });
+            (checked, Some(native.instances))
+        } else {
+            (discover(options.roots), None)
+        };
         for d in &discovered.diagnostics {
             let duplicate = diagnostics.iter().any(|e| {
                 e.code == d.code && e.file == d.file && e.span == d.span && e.message == d.message
@@ -560,7 +585,7 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
                 b.kind,
             ))
         });
-        instances = discovered.instances;
+        instances = native.unwrap_or(discovered.instances);
         front_end = Some(FrontEnd {
             resolved: output,
             declarations: bodies.declarations,
@@ -629,7 +654,7 @@ pub fn analyze_path_with(path: &Path, options: &Options) -> io::Result<Analysis>
         None
     };
     let mut scoped;
-    let options = if only.is_some() && options.roots == ingot_cfg::instances::Roots::Test {
+    let options = if only.is_some() && options.roots == Roots::Test {
         scoped = options.clone();
         scoped.test_file = only.clone();
         &scoped
@@ -642,7 +667,7 @@ pub fn analyze_path_with(path: &Path, options: &Options) -> io::Result<Analysis>
     // about the whole package and is always printed. `build` and `test` keep every
     // diagnostic: an error anywhere in the package stops them (tools.md section 1).
     if let Some(file) = only
-        && options.roots == ingot_cfg::instances::Roots::Check
+        && options.roots == Roots::Check
     {
         analysis
             .diagnostics

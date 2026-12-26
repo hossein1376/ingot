@@ -38,7 +38,7 @@ intended author cannot work without them.
 
 ## 31. Cost reports and guaranteed check removal
 
-`ingot cost FILE [--fn NAME] --json` reports what a function costs beyond the arithmetic
+`ingot cost FILE [--fn NAME] [--fast] --json` reports what a function costs beyond the arithmetic
 that is visible in its source. One object per item:
 
 | `kind` | Meaning |
@@ -59,7 +59,10 @@ that is visible in its source. One object per item:
 
 The check, `alloc`, `indirect_call`, `copy` and concurrency rows are the same for both
 build pipelines, because they are properties of the checked semantics. `not_inlined`,
-`loop` and `frame` describe the optimizing pipeline only. The removals below are
+`loop` and `frame` describe the optimizing pipeline only. See
+[optimized costs](impl/tools.md#optimized-costs) for the size threshold and
+measurement rules. Use `--fast` to skip native compilation and omit these three
+kinds. The removals below are
 **required**: a conforming compiler performs them in every build, so an agent can rely
 on them when writing a hot loop.
 

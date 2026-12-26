@@ -35,6 +35,9 @@ use std::path::PathBuf;
 
 mod c_abi;
 mod concurrency;
+mod cost;
+pub use cost::{OptimizedCost, OptimizedKind, optimized_costs};
+mod debug;
 mod format;
 mod hash;
 mod kernel;
@@ -74,6 +77,15 @@ impl fmt::Display for BuildError {
 }
 
 impl std::error::Error for BuildError {}
+
+impl From<llvm::LinkError> for BuildError {
+    fn from(error: llvm::LinkError) -> Self {
+        match error {
+            llvm::LinkError::Toolchain(message) => Self::Toolchain(message),
+            llvm::LinkError::Link(message) => Self::Link(message),
+        }
+    }
+}
 
 /// The pieces of an analysis the back end reads.
 pub struct Program<'a> {
@@ -119,10 +131,14 @@ pub struct Artifact {
 
 /// Emit the program's IR text. Deterministic: the same `Program` gives the same bytes.
 pub fn emit(program: Program<'_>) -> Result<String, BuildError> {
-    lower(program, None)?.finish()
+    lower(program, None, false)?.finish()
 }
 
-fn lower(program: Program<'_>, task_stack: Option<u64>) -> Result<Codegen<'_>, BuildError> {
+fn lower(
+    program: Program<'_>,
+    task_stack: Option<u64>,
+    report: bool,
+) -> Result<Codegen<'_>, BuildError> {
     if program.target != "aarch64-macos-m4" {
         return Err(BuildError::NotImplemented(format!(
             "building for {} (T-steps)",
@@ -141,13 +157,13 @@ fn lower(program: Program<'_>, task_stack: Option<u64>) -> Result<Codegen<'_>, B
         ));
     }
     let mut cg = Codegen::new(program, task_stack.unwrap_or(1 << 20));
-    cg.run()?;
+    cg.run(report)?;
     Ok(cg)
 }
 
 /// Emit, write the IR next to the artifact, and link it with the pinned `clang`.
 pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, BuildError> {
-    let cg = lower(program, options.task_stack)?;
+    let cg = lower(program, options.task_stack, false)?;
     // Programs without a reachable stack switch need only their IR. Use
     // the actual extern declarations, including those from runtime helpers.
     let asm = if cg.externs.contains_key("ingot_switch") {
@@ -160,20 +176,14 @@ pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, B
         std::fs::create_dir_all(parent)
             .map_err(|e| BuildError::Io(format!("could not create {}: {e}", parent.display())))?;
     }
-    let ir_path = options.output.with_extension("ll");
-    std::fs::write(&ir_path, &ir)
-        .map_err(|e| BuildError::Io(format!("could not write {}: {e}", ir_path.display())))?;
-    llvm::link(
-        &ir_path,
+    llvm::link_module(
+        ir.as_bytes(),
         &options.output,
         options.fast,
         &options.target,
         asm,
-    )
-    .map_err(|e| match e {
-        llvm::LinkError::Toolchain(message) => BuildError::Toolchain(message),
-        llvm::LinkError::Link(message) => BuildError::Link(message),
-    })?;
+        true,
+    )?;
     Ok(Artifact {
         ir,
         path: options.output.clone(),
@@ -316,8 +326,10 @@ struct Codegen<'p> {
     item_globals: BTreeMap<DefId, String>,
     sites: Vec<String>,
     next_site: usize,
-    /// The `!prof` branch-weight nodes for cold error arms.
-    profile_meta: Vec<String>,
+    /// Debug scopes, locations and profile weights share LLVM's metadata IDs.
+    metadata: Vec<String>,
+    debug_unit: Option<(usize, usize)>,
+    debug_files: BTreeMap<usize, usize>,
     next_global: usize,
     externs: BTreeMap<String, String>,
     use_memcmp: bool,
@@ -374,7 +386,9 @@ impl<'p> Codegen<'p> {
             item_globals: BTreeMap::new(),
             sites: Vec::new(),
             next_site: 0,
-            profile_meta: Vec::new(),
+            metadata: Vec::new(),
+            debug_unit: None,
+            debug_files: BTreeMap::new(),
             next_global: 0,
             externs: BTreeMap::new(),
             use_memcmp,
@@ -402,7 +416,8 @@ impl<'p> Codegen<'p> {
         matches!(self.program.decls.types.kind(ty), TyKind::Int(IntTy::U8))
     }
 
-    fn run(&mut self) -> Result<(), BuildError> {
+    fn run(&mut self, report: bool) -> Result<(), BuildError> {
+        let library = report && !self.program.test_build && self.main_def().is_err();
         // The compiler's runtime entry points are roots of an executable even
         // though phase 11a's source roots cannot name them.
         self.rt_start = find_module_item(self.program.sema, "std.sys.rt", "start")
@@ -419,13 +434,13 @@ impl<'p> Codegen<'p> {
         }
         let bodies = self.collect_instances()?;
         self.pool = concurrency::worker::classify(self, &bodies);
-        if !self.program.test_build {
+        if !self.program.test_build && !library {
             self.find_main()?;
         }
         self.emit_bodies(bodies)?;
         if self.program.test_build {
             self.emit_test_entry()?;
-        } else {
+        } else if !library {
             self.emit_entry()?;
         }
         // Printers, hash methods and runtime callbacks discover dependencies
@@ -443,7 +458,10 @@ impl<'p> Codegen<'p> {
             self.emit_bodies(helpers)?;
         }
         self.emit_tables()?;
-        self.emit_process_main()
+        if !library {
+            self.emit_process_main()?;
+        }
+        Ok(())
     }
 
     fn runtime_helper(&mut self, name: &str) -> Result<String, BuildError> {
@@ -1017,9 +1035,9 @@ impl<'p> Codegen<'p> {
         out.push_str(
             "attributes #0 = { \"probe-stack\"=\"inline-asm\" \"stack-probe-size\"=\"16384\" }\n",
         );
-        if !self.profile_meta.is_empty() {
+        if !self.metadata.is_empty() {
             out.push('\n');
-            for meta in &self.profile_meta {
+            for meta in &self.metadata {
                 out.push_str(meta);
                 out.push('\n');
             }
@@ -1698,6 +1716,7 @@ struct OutBlock {
 struct FnGen<'a, 'p> {
     cg: &'a mut Codegen<'p>,
     body: &'a Body,
+    debug: debug::Scope,
     blocks: Vec<OutBlock>,
     cur: usize,
     cold: Vec<OutBlock>,
@@ -1741,6 +1760,7 @@ impl<'p> Codegen<'p> {
         };
         let ret_ll = ret_abi.ret_ll();
         let mut generator = FnGen {
+            debug: self.debug_scope(body),
             cg: self,
             body,
             blocks: Vec::new(),
@@ -2172,7 +2192,11 @@ const BULK_BYTES: u64 = 256;
 
 impl<'a, 'p> FnGen<'a, 'p> {
     fn emit(&mut self, line: impl Into<String>) {
-        self.blocks[self.cur].lines.push(line.into());
+        let mut line = line.into();
+        if !line.starts_with(';') {
+            line.push_str(&format!(", !dbg !{}", self.debug.current));
+        }
+        self.blocks[self.cur].lines.push(line);
     }
 
     fn new_block(&mut self, label: String) -> usize {
@@ -2573,6 +2597,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
     fn emit_block(&mut self, block: &BlockData) -> Result<(), BuildError> {
         self.known_variants.clear();
         for stmt in &block.stmts {
+            self.at(stmt.span);
             match &stmt.kind {
                 StmtKind::StorageStart(local) => {
                     if self.body.cfg.local(*local).kind == LocalKind::Scope {
@@ -2590,6 +2615,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 StmtKind::Check(check) => self.check(check, stmt.span)?,
             }
         }
+        self.at(debug::term_span(&self.body.cfg, block));
         self.terminator(&block.term, block.term_span)
     }
 
@@ -6698,6 +6724,9 @@ impl<'a, 'p> FnGen<'a, 'p> {
             "call void {trap_symbol}(ptr @{site}, i64 {a}, i64 {b}, i64 {c})"
         ));
         lines.push("unreachable".to_string());
+        for line in &mut lines {
+            line.push_str(&format!(", !dbg !{}", self.debug.current));
+        }
         self.cold.push(OutBlock {
             label: trap_label,
             lines,
@@ -8743,13 +8772,8 @@ impl<'p> Codegen<'p> {
     }
 
     fn add_branch_weights(&mut self, weights: &[u32]) -> usize {
-        let id = self.profile_meta.len();
         let body: Vec<String> = weights.iter().map(|w| format!("i32 {w}")).collect();
-        self.profile_meta.push(format!(
-            "!{id} = !{{!\"branch_weights\", {}}}",
-            body.join(", ")
-        ));
-        id
+        self.metadata(format!("!{{!\"branch_weights\", {}}}", body.join(", ")))
     }
 
     fn add_site(
@@ -8827,9 +8851,10 @@ impl<'a, 'p> FnGen<'a, 'p> {
             "internal "
         };
         out.push_str(&format!(
-            "define {linkage}{} {symbol}({}){attrs} #0 {{\n",
+            "define {linkage}{} {symbol}({}){attrs} #0 !dbg !{} {{\n",
             self.ret_ll,
-            params.join(", ")
+            params.join(", "),
+            self.debug.subprogram
         ));
         for (index, block) in self.blocks.iter().chain(self.cold.iter()).enumerate() {
             out.push_str(&format!("{}:\n", block.label));

@@ -42,7 +42,7 @@ pub fn build_analysis_as(
     fast: bool,
     tests: bool,
 ) -> Result<Built, BuildError> {
-    let Some(front) = analysis.front_end.as_mut() else {
+    let Some(front) = analysis.front_end.as_ref() else {
         return Err(BuildError::Internal(
             "the front end produced no result to build".to_string(),
         ));
@@ -78,24 +78,36 @@ pub fn build_analysis_as(
         std_asm,
         task_stack: analysis.task_stack,
     };
-    let result = {
-        let program = ingot_codegen::Program {
-            sources: &analysis.sources,
-            sema: &front.resolved.sema,
-            decls: &mut front.declarations,
-            cfgs: &analysis.removed_cfgs,
-            extra_cfgs: &analysis.extra_cfgs,
-            instances: &analysis.instances,
-            checked: front.checked,
-            checked_packages: &front.checked_packages,
-            target: &analysis.target,
-            test_build: tests,
-        };
-        ingot_codegen::build(program, &options)?
-    };
+    let result = ingot_codegen::build(program(analysis, tests)?, &options)?;
     Ok(Built {
         artifact: result.path,
         ir: result.ir,
+    })
+}
+
+/// The optimizer runs the same backend as a native build, without linking.
+pub(crate) fn optimized_costs(
+    analysis: &mut Analysis,
+) -> Result<Vec<ingot_codegen::OptimizedCost>, BuildError> {
+    let stack = analysis.task_stack;
+    ingot_codegen::optimized_costs(program(analysis, false)?, stack)
+}
+
+fn program(analysis: &mut Analysis, tests: bool) -> Result<ingot_codegen::Program<'_>, BuildError> {
+    let front = analysis.front_end.as_mut().ok_or_else(|| {
+        BuildError::Internal("the front end produced no result to build".to_string())
+    })?;
+    Ok(ingot_codegen::Program {
+        sources: &analysis.sources,
+        sema: &front.resolved.sema,
+        decls: &mut front.declarations,
+        cfgs: &analysis.removed_cfgs,
+        extra_cfgs: &analysis.extra_cfgs,
+        instances: &analysis.instances,
+        checked: front.checked,
+        checked_packages: &front.checked_packages,
+        target: &analysis.target,
+        test_build: tests,
     })
 }
 

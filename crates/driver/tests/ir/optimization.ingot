@@ -1,0 +1,32 @@
+import std.Env;
+
+noinline fn adjust(x: i32) -> i32 {
+    return x *% 3 +% 1;
+}
+
+noinline fn sum(xs: []i32) -> i32 {
+    var total: i32 = 0;
+    for i in 0..xs.len {
+        total +%= xs[i];
+    }
+    return total;
+}
+
+noinline fn fold(xs: []i32) -> i32 {
+    var total: i32 = 0;
+    for i in 0..xs.len {
+        total = adjust(total +% xs[i]);
+    }
+    return total;
+}
+
+export fn measure(size: i64, index: i64) -> i32 {
+    var data: [256]i32 = @zero;
+    data[index] = 1;
+    let xs = &data[..size];
+    return sum(xs) +% fold(xs);
+}
+
+pub fn main(env: &Env) {
+    @assert(measure(2, 0) == 14);
+}

@@ -83,11 +83,12 @@ and the manifest.
   It must not be observable.
 * Paths in debug information and trap messages are relative to the package root.
 * The output files are reproducible too: no timestamps (`/Brepro` for PE), a build
-  identifier computed from content (ELF build-id, Mach-O UUID), no path of an input
-  or a temporary file in the output (on macOS the debug map of object files is the
-  known leak, once there is debug information: COMPILER.md, "Reproducible output"),
-  and a fixed order of inputs. The output file's own name may be part of it: `ld`
-  signs an arm64 executable with that name.
+  identifier computed from content (ELF build-id, Mach-O UUID), no absolute
+  input or temporary paths, and a fixed order of inputs. The output file's
+  own name may be part of it because `ld` signs an arm64 executable with that
+  name. On M4 the debug map uses a fixed relative object name with timestamp
+  zero. The [reproducibility tests](../../crates/driver/tests/reproducible.rs)
+  compare the executable, LLVM input and complete dSYM bundle.
 
 ## 3. Error recovery and poisoning
 
@@ -740,7 +741,9 @@ The compiler is a library with a query interface ("the diagnostics of this packa
   must be idempotent, and must refuse a file with E01xx or E02xx errors.
 * `ingot api` prints from phase 6 results: signatures exactly as written, doc comments,
   type properties, sizes and alignments.
-* `ingot cost` prints from phase 10. `ingot layout` prints from phase 6.
+* `ingot cost` combines phase 10 costs and phase 11a call-graph information.
+  Unless `--fast` is set, it also measures [optimized costs](tools.md#optimized-costs)
+  during native compilation. `ingot layout` prints from phase 6.
 * `ingot explain CODE` prints the catalog entry, a minimal failing example and its
   corrected form. The examples are conformance tests, read from the same files.
 * `ingot audit` prints from the typed tree: `unsafe` blocks with reasons, `extern`
@@ -784,8 +787,8 @@ so that earlier work does not rule it out.
   remains open. COMPILER.md records the cross-executor requirements.
 * R2 implements the `Mutex` operations named in §8 and reports their lock costs.
   The `RwLock` operations remain open.
-* The debug-information format is the platform's; only line tables and function names
-  are planned for the first back end (COMPILER.md).
+* The M4 back end emits DWARF line tables and function names. Local variables
+  and source types remain open.
 * **There is no builtin reference.** Builtins are named across eight sections. One
   appendix table (name, signature, constant or not, `unsafe` or not, trap) is to be
   written. It is also to say what `@abs`, `@min`, `@max` and the other §26.2 math

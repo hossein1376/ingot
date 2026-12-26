@@ -24,6 +24,9 @@ pub enum Roots {
     Check,
     /// `main` and every `export fn` of the root package.
     Build,
+    /// Native cost measurement for a library without an executable entry.
+    /// Retain every concrete function, but do not synthesize a test runner.
+    Cost,
     /// Every `test` block of the root package (a `bench` block is `ingot bench`'s), or
     /// of one module of it when `discover` is given `test_module`. Tests of a
     /// dependency are never roots.
@@ -244,6 +247,7 @@ impl<'a> Discovery<'a> {
             let sig = self.decls.fn_sig(owner);
             let yes = match roots {
                 Roots::Check => matches!(kind, DefKind::Fn | DefKind::Test { .. }),
+                Roots::Cost => kind == DefKind::Fn,
                 Roots::Build => {
                     let module = self.sema.def(owner).module;
                     let package = self.sema.module(module).package.0 as usize;

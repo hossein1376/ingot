@@ -186,6 +186,7 @@ impl<'p> Codegen<'p> {
         let ret_ll = ret_abi.ret_ll();
         let text = {
             let mut g = FnGen {
+                debug: self.debug_scope(&body),
                 cg: self,
                 body: &body,
                 blocks: Vec::new(),
@@ -299,6 +300,7 @@ impl<'p> Codegen<'p> {
             error_name: None,
             params: (0..params as Local).collect(),
             builtin_slots: Default::default(),
+            loop_spans: Vec::new(),
             locals: locals
                 .into_iter()
                 .map(|ty| CfgLocal {

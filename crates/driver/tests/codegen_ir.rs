@@ -127,6 +127,11 @@ fn ir_at(path: &Path) -> String {
     .expect("emit IR")
 }
 
+/// Check the final operand or alignment independently of a trailing location.
+fn instruction(line: &str) -> &str {
+    line.split_once(", !dbg !").map_or(line, |(op, _)| op)
+}
+
 /// The text of the function whose symbol ends in `.name`.
 fn function_of<'a>(ir: &'a str, name: &str) -> &'a str {
     let start = ir
@@ -265,7 +270,7 @@ fn check_batch_memory(body: &str, element: &str, loads: usize) {
         .filter(|l| l.contains(&load) || l.contains(&store))
     {
         assert!(
-            line.ends_with("align 1") || line.ends_with("align 4"),
+            instruction(line).ends_with("align 1") || instruction(line).ends_with("align 4"),
             "{line}"
         );
     }
@@ -526,7 +531,7 @@ fn simd_loads_use_vector_ir_without_assuming_vector_alignment() {
     assert_eq!(block.matches("std.sys.rt.trap").count(), 1, "{block}");
     assert!(
         block.lines().any(|line| line.contains("load <4 x float>,")
-            && (line.ends_with("align 1") || line.ends_with("align 4"))),
+            && (instruction(line).ends_with("align 1") || instruction(line).ends_with("align 4"))),
         "{block}"
     );
     let compare = function_of(&ir, "compare");
@@ -546,7 +551,9 @@ fn simd_memory_checks_precede_unaligned_writes() {
     assert_eq!(
         stores
             .lines()
-            .filter(|line| line.contains("store <4 x float>") && line.ends_with("align 1"))
+            .filter(
+                |line| line.contains("store <4 x float>") && instruction(line).ends_with("align 1")
+            )
             .count(),
         2,
         "{stores}"
@@ -577,10 +584,9 @@ fn simd_lane_operations_keep_vector_values_in_ir() {
     assert!(pick.contains("select <8 x i1>"), "{pick}");
     assert!(!pick.contains("br i1 "), "{pick}");
     // Lane expressions call last(8) and next(2) at compile time.
-    assert!(
-        ir.lines()
-            .any(|line| line.contains("insertelement <8 x i16>") && line.ends_with("i64 7"))
-    );
+    assert!(ir.lines().any(
+        |line| line.contains("insertelement <8 x i16>") && instruction(line).ends_with("i64 7")
+    ));
     assert!(!ir.contains(".last\"("));
 
     let ir = ir_at(&simd.join("shuffle.ingot"));
@@ -667,7 +673,10 @@ fn large_byte_array_zeroes_lower_to_a_single_memset_per_assignment() {
             .lines()
             .filter(|line| line.contains("call void @llvm.memset."));
         let call = calls.next().expect("one memset");
-        assert!(call.ends_with(", i8 0, i64 65537, i1 false)"), "{call}");
+        assert!(
+            instruction(call).ends_with(", i8 0, i64 65537, i1 false)"),
+            "{call}"
+        );
         assert!(calls.next().is_none(), "{body}");
     }
 }
@@ -777,7 +786,14 @@ fn a_known_atomic_order_is_one_instruction_and_any_other_is_a_switch() {
 #[test]
 fn a_static_with_interior_mutability_is_a_writable_global() {
     let ir = ir_of("atomic.ingot");
-    let globals: Vec<&str> = ir.lines().filter(|l| l.starts_with("@static.")).collect();
+    // The runtime also has a one-byte reporting guard. Identify this
+    // fixture's Atomic[i64] and [2]i64 by their storage, not global IDs.
+    let globals: Vec<&str> = ir
+        .lines()
+        .filter(|l| {
+            l.starts_with("@static.") && (l.contains("[8 x i8]") || l.contains("[16 x i8]"))
+        })
+        .collect();
     assert_eq!(globals.len(), 2, "{globals:?}");
     let writable: Vec<&&str> = globals
         .iter()
@@ -788,7 +804,11 @@ fn a_static_with_interior_mutability_is_a_writable_global() {
         .filter(|l| l.contains(" private constant "))
         .collect();
     assert_eq!((writable.len(), fixed.len()), (1, 1), "{globals:?}");
-    assert!(writable[0].contains("align 8"), "{writable:?}");
+    assert!(
+        writable[0].contains("[8 x i8]") && writable[0].contains("align 8"),
+        "{writable:?}"
+    );
+    assert!(fixed[0].contains("[16 x i8]"), "{fixed:?}");
     assert!(!writable[0].contains("unnamed_addr"), "{writable:?}");
 }
 
@@ -800,6 +820,7 @@ fn variadic_calls_name_the_fixed_prefix_even_when_either_half_is_empty() {
     let calls = ir
         .lines()
         .filter(|l| l.contains("call i32 (i32, ...) @probe("))
+        .map(instruction)
         .collect::<Vec<_>>();
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(!calls[0].split("@probe(").nth(1).unwrap().contains(','));
@@ -843,13 +864,13 @@ fn byte_slice_comparisons_use_guarded_memcmp_including_nested_keys() {
             assert_eq!(body.matches("label %word").count(), calls);
             assert_eq!(
                 body.lines()
-                    .filter(|l| l.contains("icmp uge i64") && l.ends_with(", 4"))
+                    .filter(|l| l.contains("icmp uge i64") && instruction(l).ends_with(", 4"))
                     .count(),
                 calls
             );
             assert_eq!(
                 body.lines()
-                    .filter(|l| l.contains("load i32, ptr") && l.ends_with("align 1"))
+                    .filter(|l| l.contains("load i32, ptr") && instruction(l).ends_with("align 1"))
                     .count(),
                 2 * calls
             );

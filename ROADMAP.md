@@ -12,7 +12,7 @@ after the compiler can run the corresponding language features on the M4.
 | 2. B4 vector operations, implemented | [Native-width aliases](std/simd.ingot), [lane operations](conformance/simd/lanes.ingot), [shuffles](conformance/simd/shuffle.ingot), [byte lookup](conformance/simd/lookup.ingot) and [conversions](conformance/simd/vector_conversions.ingot) | Fast and optimized M4 runs cover mixed widths, constant generic indices, boundary values, saturation, NaNs and rounding. [IR tests](crates/driver/tests/codegen_ir.rs) check instruction selection. |
 | 3. B5 CPU kernels, implemented | [Kernel lowering](docs/impl/kernels.md) for vectors, masks, enums, structs and nontrapping operations. | [Vector helpers](conformance/kernels/simd_vectors.ingot) and [nested records](conformance/kernels/simd_structs.ingot) run on all three CPU executors. [Guard pages](conformance/kernels/simd_guard_pages.ingot), [T16](crates/driver/tests/test_cmd.rs) and [parallel reductions](conformance/kernels/par_vector_reduce.ingot) cover empty ranges, tails and the last partial slot. |
 | 4. B6 C ABI, implemented | [M4 aggregate arguments and returns](docs/impl/pipeline.md#m4-c-abi) for foreign calls, exports and callbacks. | The [driver test](crates/driver/tests/codegen_ir.rs) links separately compiled [C](crates/driver/tests/ir/c_abi.c) and [Ingot](crates/driver/tests/ir/c_abi.ingot) in fast and optimized builds. Both sides check layout and values across register, stack and indirect cases. |
-| 5. B7 tooling | Emit reproducible line tables and report optimized `not_inlined`, `loop` and `frame` costs. | Check source locations, byte-identical rebuilds and report contents against emitted code. |
+| 5. B7 tooling, implemented | Reproducible M4 line tables and [optimized costs](docs/impl/tools.md#optimized-costs) for missed inlining, loop vectorization and stack frames. | [Rebuilds](crates/driver/tests/reproducible.rs) check source locations, matching UUIDs and byte identity of the executable, IR and dSYM. [CLI tests](crates/driver/tests/cli.rs) compare reports with native code and stack usage. |
 
 B4 covers the portable operations defined in [§26.1–3](docs/04-hardware.md#26-simd).
 The [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document)
@@ -1254,10 +1254,12 @@ implemented.
 5. **R1 complete.** The macOS layer supports `std.mem`, including `Heap`, `Vm`,
    `Arena`, `FixedBuf` and `Box`. `std.list` and `std.str` use those allocators.
    The [library plan](docs/std/plan.md) tracks the remaining modules.
-6. **B4–B6 implemented on M4.** Native portable vector operations
+6. **B4–B7 implemented on M4.** Native portable vector operations
    and [CPU kernels](docs/impl/kernels.md) work across the three executors.
    The [C ABI](docs/impl/pipeline.md#m4-c-abi) supports aggregate arguments
-   and results. The next [compiler milestone](#current-compiler-milestones) is B7.
+   and results. Both build modes emit reproducible source line tables.
+   [Optimized cost reports](docs/impl/tools.md#optimized-costs) use LLVM's
+   measurements.
 7. **R4 in progress.** The [scheduler](docs/std/sched.md) parks tasks on
    one dispatcher. Channels, timers, `select` and cancellation can wake
    parked tasks. Parallel kernels, eligible loops and reductions share
@@ -1265,8 +1267,7 @@ implemented.
    have separate asynchronous pools. TCP operations use kqueue on macOS.
 8. **Tools.** Packages, workspaces, dependencies, `check`, `fix`, `fmt`, reports,
    cost analysis, queries and the language server work. The server implements a
-   subset of the [tool protocol](docs/impl/tools.md). Open work includes line
-   tables and optimizer cost items (`not_inlined`, `loop`, `frame`, B7),
+   subset of the [tool protocol](docs/impl/tools.md). Open work includes
    `ingot bench` and `ingot asm`.
 
 ## 2. Initial Linux native target: `x86_64-linux-znver4`

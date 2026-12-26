@@ -8,6 +8,7 @@
 
 use crate::files::{Files, Overlays};
 use crate::pipeline::{self, Analysis};
+use ingot_codegen::OptimizedKind;
 use ingot_diag::diagnostic::{Diagnostic, json_string};
 use ingot_diag::source::{Sources, Span};
 use ingot_sema::Target;
@@ -295,8 +296,8 @@ pub fn failure_summary(command: &str, started: Instant) -> String {
     )
 }
 
-/// `ingot cost [PATH] [--fn NAME]` as lines and a status.
-pub fn cost(path: &Path, function: Option<&str>, overlays: &Overlays) -> Output {
+/// `ingot cost [PATH] [--fn NAME] [--fast]` as lines and a status.
+pub fn cost(path: &Path, function: Option<&str>, fast: bool, overlays: &Overlays) -> Output {
     let started = Instant::now();
     let files = Files::new(overlays.clone());
     if !files.is_dir(path) && !files.exists(path) {
@@ -309,9 +310,28 @@ pub fn cost(path: &Path, function: Option<&str>, overlays: &Overlays) -> Output 
     let mut options = pipeline::Options::default();
     options.load.overlays = overlays.clone();
     options.load.cache = crate::cache::default_cache();
-    let analysis = match pipeline::analyze_path_with(path, &options) {
+    if !fast {
+        options.roots = ingot_cfg::instances::Roots::Cost;
+    }
+    let mut analysis = match pipeline::analyze_path_with(path, &options) {
         Ok(analysis) => analysis,
         Err(error) => return failure("cost", error.to_string(), started),
+    };
+    let can_measure = !fast && analysis.accepted() && analysis.front_end.is_some();
+    // Native lowering requires an error-free program. Like check, the command
+    // only displays source diagnostics from the requested file.
+    if let Some(file) = &analysis.only_file {
+        analysis
+            .diagnostics
+            .retain(|d| d.file == *file || !d.file.ends_with(".ingot"));
+    }
+    let optimized = if can_measure {
+        match crate::build::optimized_costs(&mut analysis) {
+            Ok(items) => items,
+            Err(error) => return failure("cost", error.to_string(), started),
+        }
+    } else {
+        Vec::new()
     };
     let mut lines = Vec::new();
     let mut human = String::new();
@@ -319,78 +339,25 @@ pub fn cost(path: &Path, function: Option<&str>, overlays: &Overlays) -> Output 
         lines.push(diagnostic.to_json_for(&analysis.sources, &analysis.target));
         human.push_str(&diagnostic.to_human(&analysis.sources));
     }
-    let mut shown = 0usize;
-    for item in &analysis.cost {
-        if let Some(name) = function
-            && item.fn_name != name
-        {
-            continue;
-        }
-        let file = analysis
-            .sources
-            .files
-            .get(item.file)
-            .map(|s| s.path.as_str())
-            .unwrap_or("");
-        if let Some(only) = &analysis.only_file
-            && file != only
-        {
-            continue;
-        }
-        shown += 1;
-        let mut line = String::from("{\"type\":\"cost\",\"kind\":");
-        json_string(&mut line, item.kind.name());
-        line.push_str(",\"fn\":");
-        json_string(&mut line, &item.fn_name);
-        line.push_str(",\"span\":");
-        ingot_diag::diagnostic::write_span(&mut line, &analysis.sources, file, item.span);
-        if let Some(through) = item.through {
-            line.push_str(",\"through\":");
-            json_string(&mut line, through);
-        }
-        if let Some(bytes) = item.bytes {
-            line.push_str(&format!(",\"bytes\":{bytes}"));
-        }
-        if let Some(allocator) = &item.allocator {
-            line.push_str(",\"allocator\":");
-            json_string(&mut line, allocator);
-        }
-        if let Some(decision) = item.spawn {
-            line.push_str(",\"route\":");
-            json_string(&mut line, decision.route());
-            line.push_str(",\"reason\":");
-            json_string(&mut line, decision.reason.name());
-            line.push_str(&format!(
-                ",\"polls_cancellation\":{}",
-                decision.polls_cancellation
-            ));
-        }
-        line.push('}');
-        lines.push(line);
-        let pos = analysis
-            .sources
-            .files
-            .get(item.file)
-            .map(|source| source.position(item.span.start));
-        match pos {
-            Some(pos) => human.push_str(&format!(
-                "{} {}:{}:{}",
-                item.kind.name(),
-                file,
-                pos.line,
-                pos.col
-            )),
-            None => human.push_str(&format!("{} {}", item.kind.name(), item.fn_name)),
-        }
-        if let Some(decision) = item.spawn {
-            human.push_str(&format!(
-                " route={} reason={} polls_cancellation={}",
-                decision.route(),
-                decision.reason.name(),
-                decision.polls_cancellation
-            ));
-        }
-        human.push('\n');
+    let mut rows: Vec<_> = analysis
+        .cost
+        .iter()
+        .map(CostRow::checked)
+        .chain(optimized.iter().map(CostRow::optimized))
+        .filter(|row| {
+            function.is_none_or(|name| row.name == name)
+                && analysis
+                    .only_file
+                    .as_ref()
+                    .is_none_or(|only| analysis.sources.get(row.file).path == *only)
+        })
+        .collect();
+    // The checked rows are already in CFG cost order. Stable sorting keeps
+    // that order for equal spans while interleaving the optimizer's results.
+    rows.sort_by_key(|row| (row.name, row.file, row.span.start, row.span.end));
+    let shown = rows.len();
+    for row in rows {
+        lines.push(row.render(&analysis.sources, &mut human));
     }
     let mut not_implemented = analysis.not_implemented.clone();
     not_implemented.sort();
@@ -412,8 +379,10 @@ pub fn cost(path: &Path, function: Option<&str>, overlays: &Overlays) -> Output 
     ));
     let exit = if !analysis.diagnostics.is_empty() {
         1
-    } else {
+    } else if ok {
         0
+    } else {
+        2
     };
     Output {
         lines,
@@ -421,5 +390,124 @@ pub fn cost(path: &Path, function: Option<&str>, overlays: &Overlays) -> Output 
         error: None,
         not_implemented,
         exit,
+    }
+}
+
+/// The checked graph and native optimizer provide different details at the
+/// same source positions. Both use the same filters and cost protocol.
+struct CostRow<'a> {
+    name: &'a str,
+    file: usize,
+    span: Span,
+    kind: &'static str,
+    detail: Detail<'a>,
+}
+
+enum Detail<'a> {
+    Checked(&'a ingot_cfg::removal::CostItem),
+    Native(&'a OptimizedKind),
+}
+
+impl<'a> CostRow<'a> {
+    fn checked(item: &'a ingot_cfg::removal::CostItem) -> Self {
+        Self {
+            name: &item.fn_name,
+            file: item.file,
+            span: item.span,
+            kind: item.kind.name(),
+            detail: Detail::Checked(item),
+        }
+    }
+
+    fn optimized(item: &'a ingot_codegen::OptimizedCost) -> Self {
+        Self {
+            name: &item.fn_name,
+            file: item.file,
+            span: item.span,
+            kind: match item.kind {
+                OptimizedKind::Frame { .. } => "frame",
+                OptimizedKind::NotInlined { .. } => "not_inlined",
+                OptimizedKind::Loop { .. } => "loop",
+            },
+            detail: Detail::Native(&item.kind),
+        }
+    }
+
+    fn render(&self, sources: &Sources, human: &mut String) -> String {
+        let source = sources.get(self.file);
+        let pos = source.position(self.span.start);
+        let mut line = String::from("{\"type\":\"cost\",\"kind\":");
+        json_string(&mut line, self.kind);
+        line.push_str(",\"fn\":");
+        json_string(&mut line, self.name);
+        line.push_str(",\"span\":");
+        ingot_diag::diagnostic::write_span(&mut line, sources, &source.path, self.span);
+        human.push_str(&format!(
+            "{} {}:{}:{}",
+            self.kind, source.path, pos.line, pos.col
+        ));
+        match self.detail {
+            Detail::Checked(item) => {
+                if let Some(through) = item.through {
+                    line.push_str(",\"through\":");
+                    json_string(&mut line, through);
+                }
+                if let Some(bytes) = item.bytes {
+                    line.push_str(&format!(",\"bytes\":{bytes}"));
+                }
+                if let Some(allocator) = &item.allocator {
+                    line.push_str(",\"allocator\":");
+                    json_string(&mut line, allocator);
+                }
+                if let Some(decision) = item.spawn {
+                    line.push_str(",\"route\":");
+                    json_string(&mut line, decision.route());
+                    line.push_str(",\"reason\":");
+                    json_string(&mut line, decision.reason.name());
+                    line.push_str(&format!(
+                        ",\"polls_cancellation\":{}",
+                        decision.polls_cancellation
+                    ));
+                    human.push_str(&format!(
+                        " route={} reason={} polls_cancellation={}",
+                        decision.route(),
+                        decision.reason.name(),
+                        decision.polls_cancellation
+                    ));
+                }
+            }
+            Detail::Native(OptimizedKind::Frame { bytes, symbol }) => {
+                line.push_str(&format!(",\"bytes\":{bytes},\"symbol\":"));
+                json_string(&mut line, symbol);
+                human.push_str(&format!(" bytes={bytes} symbol={symbol}"));
+            }
+            Detail::Native(OptimizedKind::NotInlined { callee, reason }) => {
+                line.push_str(",\"callee\":");
+                json_string(&mut line, callee);
+                line.push_str(",\"reason\":");
+                json_string(&mut line, reason);
+                human.push_str(&format!(" callee={callee} reason={reason}"));
+            }
+            Detail::Native(OptimizedKind::Loop {
+                vectorized,
+                bits,
+                reason,
+            }) => {
+                line.push_str(&format!(",\"vectorized\":{vectorized}"));
+                human.push_str(&format!(" vectorized={vectorized}"));
+                if let Some(bits) = bits {
+                    line.push_str(&format!(",\"bits\":{bits}"));
+                    human.push_str(&format!(" bits={bits}"));
+                }
+                if let Some(reason) = reason {
+                    line.push_str(",\"reason\":");
+                    json_string(&mut line, reason);
+                    human.push_str(&format!(" reason={reason}"));
+                }
+            }
+        }
+        line.push('}');
+        human.push('\n');
+        line
     }
 }

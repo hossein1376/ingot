@@ -1363,9 +1363,11 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.lower_if_stmt(cond, *then, otherwise.as_ref().map(|s| *s), mark);
             }
             HirStmt::While { cond, body, .. } => {
+                self.cfg.loop_spans.push(stmt.span);
                 self.lower_while(id, cond, *body, stmt.span);
             }
             HirStmt::Loop { body, .. } => {
+                self.cfg.loop_spans.push(stmt.span);
                 self.lower_loop(id, *body, stmt.span);
             }
             HirStmt::For {
@@ -1379,6 +1381,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 body,
                 ..
             } => {
+                self.cfg.loop_spans.push(stmt.span);
                 if *par {
                     self.lower_par_for_stmt(
                         id,

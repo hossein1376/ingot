@@ -133,6 +133,12 @@ conformance suite.
 Prints diagnostics as `check` does, then a summary with `artifact` (the path written)
 and `target`.
 
+On M4, both modes of `ingot build -o dir/prog` write the executable,
+the compiler's LLVM input `dir/prog.ll` and a matching `dir/prog.dSYM`.
+Keep the bundle with the executable for source-level debugging. The bundle
+contains function names and package-relative line and column information.
+Local variables and source types are outside the current debug information.
+
 ### `ingot run [--fast] [-- ARGS]`
 
 Builds, then runs the program with its standard streams inherited. It has no JSON mode.
@@ -263,13 +269,13 @@ inside the package, with `"pub(pkg)"` in `modifiers`:
   properties and layout depend on its arguments.
 * An `unsafe fn` has its safety preconditions in `doc`, and `"unsafe"` in `modifiers`.
 
-### `ingot cost [PATH] [--fn NAME]`
+### `ingot cost [PATH] [--fn NAME] [--fast]`
 
 ```json
 {"type":"cost","kind":"bounds_check","fn":"t.parse.digit_at","span":{...}}
 {"type":"cost","kind":"alloc","fn":"t.parse.read_all","span":{...},"allocator":"&Arena"}
 {"type":"cost","kind":"loop","fn":"t.simd.dot","span":{...},"vectorized":true,"bits":128}
-{"type":"cost","kind":"frame","fn":"t.simd.dot","span":{...},"bytes":48}
+{"type":"cost","kind":"frame","fn":"t.simd.dot","span":{...},"bytes":48,"symbol":"dot"}
 ```
 
 | `kind` | Extra fields |
@@ -282,12 +288,36 @@ inside the package, with `"pub(pkg)"` in `modifiers`:
 | `loop` | `vectorized`, `bits` when vectorized, `reason` when not |
 | `task_spawn` | [`route`, `reason` and `polls_cancellation`](#spawn-cost-details) |
 | `lock`, `park_point` | none |
-| `frame` | `bytes` |
+| `frame` | `bytes`, `symbol` (the native linkage name) |
 
-The first three rows and the concurrency row are the same in both build pipelines.
-`not_inlined`, `loop` and `frame` come from the optimizing pipeline and are absent with
-`--fast` (§31). Until B7, `ingot cost` reports the check, `alloc`, `indirect_call`,
-`copy`, `task_spawn`, `lock` and `park_point` rows only.
+Both modes report the same checks, allocations, indirect calls, copies and
+concurrency costs (§31). `--fast` stops there and needs no LLVM installation.
+The file argument and the fully qualified name in `--fn` filter both kinds of
+results. Output is ordered by function and source position. The summary's
+`checks` field counts all displayed cost rows.
+
+#### Optimized costs
+
+By default, a successful check also runs the M4 optimizing compiler through
+object generation. It links nothing and publishes no build artifacts. Executables
+use the same reachable functions as `build`. In a library without `main`, concrete
+functions are roots, including functions that instantiate generics.
+
+* `frame` measures each emitted source function's static stack bytes, including
+  register saves and spills. This can be zero. The `symbol` distinguishes instances
+  of the same generic. Fully inlined functions have no separate frame.
+* `not_inlined` identifies a direct call where LLVM reported a missed inline
+  of a small function. The current limit is 32 operations in the callee's
+  control-flow graph before inlining. Each assignment, check, cancellation
+  and block terminator counts once. Storage annotations cost nothing here.
+* `loop` groups LLVM decisions by the innermost enclosing source loop. A
+  vectorized instance takes precedence over misses at the same source span.
+  `bits` is the width of the widest vector load or store matching LLVM's
+  lane count, falling back to vector computation when needed. This is measured
+  just after loop vectorization, before target legalization. Interleaving
+  does not multiply the width. An unmeasurable vector width is a report error.
+  A loop without a vectorizer decision gets an explicit reason. For example,
+  an earlier pass may have unrolled or eliminated the loop.
 
 #### Spawn cost details
 

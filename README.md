@@ -83,7 +83,7 @@ pub fn main(env: &Env) -> void ! AppErr {
 | Every check is local to one function body | No GC, no hidden calls, no dynamic dispatch unless written `dyn` |
 | Syntax close to Rust, Zig, Go and Swift, new only where it removes a class of mistake | Arenas as the primary memory strategy, allocators with static dispatch |
 | JSON diagnostics with fix edits, and no warnings | Portable vector types up to 512 bits, with comparisons giving lane masks |
-| `ingot cost` lists every check, allocation and indirect call that survived | Structured tasks and `par for` on a work-stealing runtime that is linked only when used |
+| `ingot cost` reports surviving checks, allocations, indirect calls, missed inlining, loop vectorization and stack frames | Structured tasks and `par for` on a work-stealing runtime that is linked only when used |
 | The same semantics in every build mode | One kernel form that runs as SIMD, across cores, or on the GPU (Metal, Vulkan) |
 
 ## Platforms
@@ -116,7 +116,9 @@ interfaces, constants and ownership for all currently recognized targets. Its
 LLVM 22 back end builds native M4 programs with closures, `&dyn`, error returns,
 atomics, scoped tasks and the [M4 C ABI](docs/impl/pipeline.md#m4-c-abi).
 Ingot and C can pass and return compatible `copy struct` records by
-value, including through callbacks.
+value, including through callbacks. Both native build modes produce
+[reproducible source line tables](crates/driver/tests/reproducible.rs)
+and a matching `.dSYM` bundle beside the executable.
 
 The [task scheduler](docs/std/sched.md) uses one dispatcher. Tasks can park on
 channels, contended mutexes, joins, timers, scope exit, TCP operations and
@@ -183,9 +185,10 @@ can run on [`exec.seq`, `exec.simd` or `exec.par`](docs/impl/kernels.md)
 with vectors and masks of up to four lanes, payload-free copy enums
 and nested copy structs. Eligible `par for` loops
 over ranges and slices share the [native worker pool](docs/std/rt.md#indexed-worker-batches).
-The [next compiler milestone](ROADMAP.md#current-compiler-milestones) covers
-source line tables and optimized cost reporting.
-Other work includes IPv6 and UDP, additional
+[`ingot cost`](docs/impl/tools.md#optimized-costs) measures missed inlining,
+loop vectorization and stack frames in the optimized build. Use `--fast`
+for the checked program's costs without invoking LLVM.
+The [roadmap](ROADMAP.md#current-compiler-milestones) also covers IPv6 and UDP, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
 contains all **878 cases**.
 
@@ -204,7 +207,8 @@ target/release/ingot check --all-targets conformance/programs/arena_list.ingot
 ```
 
 ```sh
-target/release/ingot cost conformance/cost/call_borrow_keeps_second_check.ingot
+target/release/ingot cost --fast conformance/cost/call_borrow_keeps_second_check.ingot
+target/release/ingot cost --json --fn ipack.pipeline.buffer examples/ipack
 ```
 
 ```sh

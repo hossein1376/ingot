@@ -20,7 +20,8 @@ dispatch and reductions, [parallel SIMD kernels](docs/impl/kernels.md#parallel-d
 [worker-backed `par for`](docs/std/rt.md#indexed-worker-batches),
 `std.par.Split` and deterministic `map_reduce`. B6 implements the
 [M4 C ABI](docs/impl/pipeline.md#m4-c-abi) for foreign calls, exports
-and callbacks. The M4
+and callbacks. B7 adds reproducible source line tables and
+[optimized cost reports](docs/impl/tools.md#optimized-costs). The M4
 [scheduler](docs/std/sched.md) parks tasks on one dispatcher and can run
 [eligible spawns](docs/std/sched.md#spawn-workers) on CPU helpers. The
 [conformance passing list](conformance/README.md) contains all 878 cases.
@@ -371,8 +372,8 @@ the body, the body's deferred code and storage ends, `cancel(σ)` on an error ex
 
 B1–B3 implement the first native back end. R2 adds atomics and task lowering.
 B4 adds SIMD, B5 extends kernel dispatch and B6 adds the M4 C ABI.
-This section also describes
-planned work on other targets and debug information.
+B7 adds source locations and native cost measurements.
+This section also describes planned work on other targets.
 See [design decisions](docs/impl/decisions.md) for the
 rationale and [pipeline](docs/impl/pipeline.md) §6a, §7 and §8 for the rules.
 
@@ -532,31 +533,29 @@ stub libraries a linker needs itself, if each `extern` block named its library.)
 Tools on macOS; a C library's development files on Linux; an SDK's import libraries on
 Windows); `ingot targets` reports what it found.
 
-**Reproducible output** (pipeline §2). No timestamps (`/Brepro` for PE), a content
-build id (ELF build-id, Mach-O UUID), a fixed input order, and no absolute path in the
-output. On macOS no linker flag is needed today (B3, `crates/driver/tests/reproducible.rs`):
-with `ld` 27106.1 and clang 22.1.8 the three milestone programs link to the same bytes
-under both pipelines, from two directories at different absolute paths and depths, with
-a different `TMPDIR`, working directory, environment, time zone and source modification
-time. What the build needs is a fixed artifact file name, because `ld` signs an arm64
-executable ad hoc with that name as its identifier (`ingot build -o dir/prog` and
-`-o dir/prog2` differ in size and content, the UUID included). The Mach-O UUID is a hash of the
-output by default (`-random_uuid` makes two links of one object differ), so `-no_uuid`
-is not used. The debug map of object files, the leak the plan expected, exists only
-when the compile has debug information, which B7 adds: clang's one-step driver then
-names a random temporary object in an `OSO` entry, and neither `-oso_prefix` nor
-`-reproducible` removes it (measured on a C file). B7 therefore links from an object file
-at a fixed relative path, or keeps no debug map, and extends the reproducibility test to
-its `-g` build.
+**Reproducible output** (pipeline §2). Both M4 pipelines emit DWARF 4
+function names and source locations. Source paths are package-relative.
+The back end compiles `module.ll` to `module.o` in a private staging directory.
+It links with `-oso_prefix` to strip that directory from the Mach-O debug
+map and `ZERO_AR_DATE=1` to clear the object timestamp. LLVM 22's `dsymutil`
+runs there before the object is removed. The matching dSYM bundle and LLVM
+input are published beside the executable. Local variables and source types
+remain future work.
 
-**Cost items and debug information.** `indirect_call`, `task_spawn`, `copy` and
-`alloc` need no back end (step P3); `lock` after `std.sync`; `park_point` from 11a's
-call graph. `not_inlined`, `loop` and `frame` come from LLVM's optimization remarks
-(missed inlining, the loop vectorizer) and its stack-usage output, mapped back by line
-and column (step B7). Debug information is not needed for the first back end: trap
-messages carry their position in the static trap site. Line and column per instruction
-and a name per function come with B7; variables and types later; the format is the
-platform's.
+Keep the artifact name fixed because macOS `ld` uses it as the ad hoc
+signing identifier on arm64. The default Mach-O UUID is content-derived.
+[Reproducibility tests](crates/driver/tests/reproducible.rs) compare the
+executable, LLVM input and all files in the bundle across build directories
+in both modes. They also verify the DWARF, UUIDs and source positions.
+
+**Cost items.** The checked graph and instance discovery supply the costs
+available with `ingot cost --fast`. The default additionally runs the same
+optimized LLVM object compilation as `ingot build`, without linking.
+[Native measurements](crates/codegen/src/cost.rs) read LLVM 22's inlining
+and loop-vectorization records and its stack-usage file. The vectorizer
+reports lanes, so the compiler matches its decisions to the annotated IR
+immediately after the pass to measure the vector width in bits. See the
+[report contract](docs/impl/tools.md#optimized-costs) for attribution rules.
 
 **To confirm, and when.**
 
@@ -567,7 +566,7 @@ platform's.
 | Inline stack probes on aarch64 and on Windows | B1 (aarch64): **confirmed**. LLVM 22 emits inline probes on `arm64-apple-macosx` when a function carries the attribute group `{ "probe-stack"="inline-asm" "stack-probe-size"="16384" }`: at `-O0` a 64 KiB `alloca` gets an inline probe loop, and at `-O2` four `sub sp, #16384; str xzr, [sp]` pairs. Every function the back end defines carries that group, so `rt.stack_probe` is not needed on aarch64. The `-mstack-arg-probe` and `-mstack-probe-size` driver flags are x86/Windows and do nothing here. T3 must settle Windows. |
 | ~~LLVM no longer requiring a compare-exchange failure order no stronger than success~~ Settled in R2: LLVM 22.1.8 accepts `cmpxchg ... monotonic seq_cst` and `weak ... release acquire` at `-O2` | done |
 | ~~`minimumNumber`/`maximumNumber` intrinsics in the pinned version; the x86 cost of the float `@min`/`@max` rule~~ Settled in B4: LLVM 22.1.8 has `llvm.minimumnum`/`llvm.maximumnum` (scalar and vector), which are the §26.2 rule. On the M4 each is one `fminnm`/`fmaxnm` per register at `-O2` and `-O0`; on znver4 a vector is about six instructions (a sign-mask move, two blends, `vminps`, an unordered compare, a masked move) against one for `vminps`, and a scalar about ten | done |
-| ~~Which linker flags make a Mach-O byte-identical~~ Settled in B3: none today. `-reproducible` changes no byte, `-random_uuid` breaks identity, and the artifact file name must stay fixed (see "Reproducible output"). The debug map's temporary object path is B7's to avoid | done |
+| ~~Which linker flags make a Mach-O byte-identical~~ B3 confirmed that the artifact name must stay fixed. B7 strips the staging prefix and clears the debug map timestamp (see “Reproducible output”). | done |
 
 **The first milestone** (B1 to B3) is the twelve `run`/`trap` tests that need no
 vectors and no tasks (six `arith`, two `types`, three `errors`,
@@ -653,7 +652,8 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R5 sorting | — | In-place sorting of linear values through `Ord` or `FnMut`, byte ordering for `Str` | [`std.sort`](docs/std/plan.md#sorting) and [directory walk](examples/igrep/paths.ingot) |
 | R5 maps | — | Generic ownership of key/value pairs, fallible growth and borrowed views | [`std.map`](docs/std/map.md), [linear buckets](conformance/programs/map_owners.ingot) and [borrow conflicts](conformance/borrows/map_views.ingot) |
 | B7 byte comparison | — | Bounded four-byte ordering check and guarded `memcmp` for byte slices | [Rocq model](proofs/core/slice-operations.md), [native checks](conformance/types/byte_slice_compare.ingot) and [`isort` benchmark](packages/isort/README.md#benchmark) |
-| B7, remaining R5 | — | Line tables, optimizer cost items and further `io`, `fmt`, `fs`, `net` | their tests |
+| B7 tooling | — | Reproducible M4 source line tables and optimized cost reports | [DWARF and byte identity](crates/driver/tests/reproducible.rs), [costs checked against native output](crates/driver/tests/cli.rs) |
+| Remaining R5 | — | Further `io`, `fmt`, `fs`, `net` | their tests |
 | T2, T3, G1 | — | Initial Linux and Windows native profiles; additional portable and specialized profiles; Metal and Vulkan | the suite on each target |
 
 Each B and R step ends with the `run` and `trap` tests it names passing under both
