@@ -1,0 +1,4 @@
+name = "isudoku_cli"
+
+[deps]
+isudoku = { path = "../../packages/isudoku" }

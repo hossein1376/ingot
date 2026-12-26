@@ -1116,6 +1116,17 @@ retained baseline throughput, up from 20% before this change.
 splits into at most 16 disjoint branches. Finding a second solution
 can cancel remaining work. Every branch still reports and joins.
 
+## `isudoku` phase 4. Streaming CLI and measurements
+
+The [CLI](packages/isudoku/README.md#command-line) classifies one
+record at a time from a file or stdin. It preserves output order
+and separates work and cancellation statistics from the answers.
+In the [M4 Pro benchmark](packages/isudoku/README.md#benchmark),
+eight helpers ran 2.50× faster on hard unique puzzles and 3.51×
+faster on hard ambiguous puzzles. They ran 1.44× faster on the
+mixed stream. Empty grids took 3.78× as long because most branches
+finished before cancellation. Scalar remains the default.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

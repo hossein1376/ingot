@@ -1,19 +1,24 @@
 //! End-to-end Sudoku reports, including the boundaries of the stream reader.
-use super::{BOTH, check_package_tests, scratch};
+use super::{BOTH, check_package_tests, run_workers, scratch, scripted_io};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn build(dir: &Path, opt: bool) -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    build_with_std(dir, opt, &root.join("std"))
+}
+
+fn build_with_std(dir: &Path, opt: bool, std: &Path) -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let exe = dir.join("isudoku");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ingot"));
-    cmd.arg("build").env("INGOT_STD", root.join("std"));
+    cmd.arg("build").env("INGOT_STD", std);
     if !opt {
         cmd.arg("--fast");
     }
     let built = cmd
-        .arg(root.join("crates/driver/tests/data/isudoku_scalar"))
+        .arg(root.join("examples/isudoku"))
         .arg("-o")
         .arg(&exe)
         .output()
@@ -24,7 +29,7 @@ fn build(dir: &Path, opt: bool) -> PathBuf {
 
 #[test]
 fn isudoku_package_runs_in_both_native_modes() {
-    check_package_tests(&[("packages/isudoku", 9)]);
+    check_package_tests(&[("packages/isudoku", 9), ("examples/isudoku", 4)]);
 }
 
 const SOLVED: &str = concat!(
@@ -70,7 +75,10 @@ fn isudoku_classifies_and_recovers_at_record_boundaries() {
     raw.extend(SOLVED.bytes()); // final unterminated line
     let input = dir.join("puzzles");
     fs::write(&input, raw).unwrap();
-    let mut baseline = None;
+    let expected = format!(
+        "invalid\nunique {SOLVED}\ninvalid\nunique {SOLVED}\nunique {SOLVED}\nunsolvable\n\
+         invalid\ninvalid\ninvalid\ninvalid\ninvalid\nmultiple\nunique {SOLVED}\n"
+    );
     for opt in BOTH {
         let exe = build(&dir, opt);
         let out = Command::new(&exe)
@@ -78,26 +86,7 @@ fn isudoku_classifies_and_recovers_at_record_boundaries() {
             .output()
             .unwrap();
         assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
-        let stdout = String::from_utf8(out.stdout).unwrap();
-        let mut lines = stdout.lines();
-        for expected in [
-            "invalid 0".to_string(),
-            format!("unique {SOLVED} 1"),
-            "invalid 0".to_string(),
-            format!("unique {SOLVED} 2"),
-            format!("unique {SOLVED} 2"),
-            "unsolvable 1".to_string(),
-        ] {
-            assert_eq!(lines.next(), Some(expected.as_str()), "{stdout}");
-        }
-        for _ in 0..5 {
-            assert_eq!(lines.next(), Some("invalid 0"));
-        }
-        let count = lines.next().unwrap().strip_prefix("multiple ").unwrap();
-        assert!(count.parse::<u64>().unwrap() > 81);
-        assert_eq!(lines.next().unwrap(), format!("unique {SOLVED} 1"));
-        assert!(lines.next().is_none() && stdout.ends_with('\n'));
-        assert_eq!(baseline.get_or_insert_with(|| stdout.clone()), &stdout);
+        assert_eq!(out.stdout, expected.as_bytes());
 
         let empty = Command::new(&exe).stdin(Stdio::null()).output().unwrap();
         assert!(empty.status.success() && empty.stdout.is_empty() && empty.stderr.is_empty());
@@ -107,7 +96,7 @@ fn isudoku_classifies_and_recovers_at_record_boundaries() {
             .output()
             .unwrap();
         assert!(cr.status.success());
-        assert_eq!(cr.stdout, b"invalid 0\n");
+        assert_eq!(cr.stdout, b"invalid\n");
     }
     fs::remove_dir_all(dir).unwrap();
 }
@@ -136,26 +125,187 @@ fn isudoku_parallel_search_keeps_classifications_across_worker_counts() {
         let ir = fs::read_to_string(exe.with_extension("ll")).unwrap();
         assert!(ir.contains("; spawn: pool-eligible reason=polling polls_cancellation=true"));
         for n in ["1", "2", "8", "16"] {
-            let out = Command::new(&exe)
-                .arg("parallel")
-                .env("INGOT_TASK_WORKERS", n)
-                .stdin(fs::File::open(&input).unwrap())
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success() && out.stderr.is_empty(),
-                "{n}: {out:?}"
+            let out = run_workers(
+                Command::new(&exe)
+                    .args(["--mode", "parallel", "--workers", n, "--stats"])
+                    .arg(&input)
+                    .stdout(Stdio::piped()),
+                "1",
             );
+            assert!(out.status.success(), "{n}: {out:?}");
             let text = String::from_utf8(out.stdout).unwrap();
-            let results: Vec<_> = text
-                .lines()
-                .map(|row| {
-                    let (label, count) = row.rsplit_once(' ').unwrap();
-                    assert!(count.parse::<u64>().unwrap() > 0);
-                    label
+            assert_eq!(
+                text,
+                (expected.join("\n") + "\n").repeat(3),
+                "workers={n} opt={opt}"
+            );
+            let msg = String::from_utf8(out.stderr).unwrap();
+            let stats: std::collections::BTreeMap<_, _> = msg
+                .split_ascii_whitespace()
+                .map(|field| {
+                    let (name, count) = field.split_once('=').unwrap();
+                    (name, count.parse::<u64>().unwrap())
                 })
                 .collect();
-            assert_eq!(results, expected.repeat(3), "workers={n} opt={opt}");
+            assert_eq!(stats["records"], 12);
+            assert_eq!(stats["unique"], 3);
+            assert_eq!(stats["unsolvable"], 3);
+            assert_eq!(stats["multiple"], 6);
+            assert_eq!(stats["invalid"], 0);
+            assert!((3..=6).contains(&stats["stops"]));
+            assert!((24..=192).contains(&stats["started"]));
+            assert!(stats["interrupted"] <= stats["started"]);
+            assert!(stats["interrupted_nodes"] <= stats["nodes"]);
+            assert_eq!(stats["interrupted_nodes"] % 32, 0);
+            assert!(stats.contains_key("drain_ns"));
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn isudoku_closes_the_input_once_and_preserves_the_first_error() {
+    let (std, dir) = scripted_io(
+        &[("let n = ", "read"), ("return ", "close")],
+        r##"
+static input_fd: Atomic[i32] = Atomic[i32].init(-1);
+unsafe fn scripted_read(fd: i32, buf: *mut u8, len: i64) -> i64 {
+    input_fd.store(fd, .relaxed);
+    return unsafe("read into the caller's buffer") { read(fd, buf, len) };
+}
+unsafe fn scripted_close(fd: i32) -> i32 {
+    let result = unsafe("consume the real descriptor") { close(fd) };
+    if fd == input_fd.load(.relaxed) {
+        unsafe("mark the close attempt and report failure") { _ = write(2, "#".ptr, 1); }
+        return -1;
+    }
+    return result;
+}
+"##,
+    );
+    let src = dir.join("input");
+    fs::write(&src, b"?\n").unwrap();
+    for opt in BOTH {
+        let exe = build_with_std(&dir, opt, &std);
+        let out = Command::new(&exe)
+            .arg("--stats")
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(6), "{out:?}");
+        assert_eq!(out.stdout, b"invalid\n");
+        assert_eq!(out.stderr, b"#isudoku: failed to close input\n");
+        let out = Command::new(&exe)
+            .arg(&src)
+            .stdout(fs::File::open("/dev/null").unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(5), "{out:?}");
+        assert_eq!(out.stderr, b"#isudoku: failed to write stdout\n");
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn isudoku_cli_handles_paths_option_errors_aliases_and_failed_writes() {
+    use std::io::Write;
+    let dir = scratch("isudoku-options");
+    let puzzles = format!("{SOLVED}\n?\n");
+    let src = dir.join("--stats");
+    fs::write(&src, &puzzles).unwrap();
+    for opt in BOTH {
+        let exe = build(&dir, opt);
+        for args in [
+            &["--unknown"][..],
+            &["--mode"],
+            &["--mode", "other"],
+            &["--stats", "--stats"],
+            &["--mode", "parallel", "--workers", "0"],
+            &["--mode", "parallel", "--workers", "17"],
+            &["--mode", "parallel", "--workers", "+1"],
+            &["--workers", "2"],
+            &["a", "b"],
+        ] {
+            let out = Command::new(&exe).args(args).output().unwrap();
+            assert_eq!(out.status.code(), Some(4), "{args:?}: {out:?}");
+            assert!(out.stdout.is_empty() && out.stderr.starts_with(b"usage: isudoku "));
+        }
+        let out = Command::new(&exe)
+            .current_dir(&dir)
+            .args(["--stats", "--", "--stats"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let expected = format!("unique {SOLVED}\ninvalid\n");
+        assert_eq!(out.stdout, expected.as_bytes());
+        let stats = String::from_utf8(out.stderr).unwrap();
+        for field in [
+            "records=2",
+            "unique=1",
+            "invalid=1",
+            "unsolvable=0",
+            "multiple=0",
+            "nodes=1",
+            "started=0",
+            "interrupted=0",
+            "interrupted_nodes=0",
+            "stops=0",
+            "drain_ns=0",
+        ] {
+            assert!(
+                stats.split_ascii_whitespace().any(|s| s == field),
+                "{stats}"
+            );
+        }
+        let mut pipe = Command::new(&exe)
+            .args(["--mode", "parallel", "--workers", "2", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        pipe.stdin
+            .take()
+            .unwrap()
+            .write_all(puzzles.as_bytes())
+            .unwrap();
+        let out = pipe.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        assert_eq!(out.stdout, expected.as_bytes());
+        for bad in [dir.join("missing"), dir.clone()] {
+            let out = Command::new(&exe).arg(bad).output().unwrap();
+            assert_eq!(out.status.code(), Some(6), "{out:?}");
+            assert!(out.stdout.is_empty() && !out.stderr.is_empty());
+        }
+        for file in [false, true] {
+            let mut cmd = Command::new(&exe);
+            if file {
+                cmd.arg(&src);
+            } else {
+                cmd.stdin(fs::File::open(&src).unwrap());
+            }
+            let out = run_workers(
+                cmd.stdout(fs::OpenOptions::new().append(true).open(&src).unwrap()),
+                "1",
+            );
+            assert_eq!(out.status.code(), Some(5), "{out:?}");
+            assert_eq!(out.stderr, b"isudoku: input and output are the same file\n");
+            assert_eq!(fs::read(&src).unwrap(), puzzles.as_bytes());
+        }
+        // A read-only descriptor deterministically rejects writes.
+        for stats in [false, true] {
+            let mut cmd = Command::new(&exe);
+            let fd = fs::File::open("/dev/null").unwrap();
+            if stats {
+                cmd.arg("--stats").stderr(fd);
+            } else {
+                cmd.stdout(fd);
+            }
+            let out = cmd.arg(&src).output().unwrap();
+            assert_eq!(out.status.code(), Some(5), "{out:?}");
+            if stats {
+                assert_eq!(out.stdout, expected.as_bytes());
+            }
         }
     }
     fs::remove_dir_all(dir).unwrap();

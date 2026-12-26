@@ -18,6 +18,45 @@ LF does not add a record. The reader retains only an 8 KiB buffer and
 up to 83 record bytes, sufficient to reject overlong lines even after
 removing a CR. Consume the borrowed line before advancing the reader.
 
+## Command line
+
+```sh
+cargo build --release --locked --bin ingot
+target/release/ingot build examples/isudoku -o target/isudoku
+target/isudoku puzzles.txt
+target/isudoku --mode parallel --workers 4 --stats < puzzles.txt
+```
+
+```text
+isudoku [--mode scalar|parallel] [--workers N] [--stats] [--] [FILE|-]
+```
+
+The [executable](../../examples/isudoku/main.ingot) reads stdin if
+the path is omitted or `-`. Use `--` before a filename beginning
+with a dash. It finishes each record before starting the next and
+writes exactly one line per record, in order. A unique solution is
+`unique`, a space and 81 digits. Other lines are `invalid`,
+`unsolvable` or `multiple`. All four classifications count as
+success. An invalid record does not stop the stream.
+
+Scalar is the default. Only parallel mode accepts `--workers`. Set
+it to 1 for cooperative execution or 2–16 to request that many CPU
+helpers in addition to the dispatcher. Omitting the count uses the
+[scheduler setting](../../docs/std/sched.md#spawn-workers), normally 1.
+
+`--stats` writes one line to stderr on success. Each field is a
+decimal `name=value`. The first five fields count records and each
+classification. The rest sum [visits and branch counters](#parallel-search)
+over all records. `stops` counts early stop requests. `drain_ns` is
+their total drain time. The counters saturate at the `u64` maximum.
+
+Exit status 3 means allocation failed, 4 means usage, 5 means output
+failure or an input/stdout file alias, and 6 means input failure
+(including close) or external cancellation. Earlier reports may
+already have been written. The CLI checks for aliases after the shell
+has opened the descriptors, so redirecting with `>` can still truncate
+an input file before the CLI starts.
+
 ## Scalar search
 
 The solver tracks nine-bit digit masks for each row, column and box.
@@ -76,16 +115,61 @@ gets `.canceled`, and a failed allocation returns `.alloc`.
 
 The [independent reference](../../scripts/bench_isudoku.py) solves an
 exact-cover problem with 729 possible placements and 324 constraints.
-It checks classifications and unique grids. The native tests exercise
-invalid bytes, split CRLF, recovery after long lines and exact counts
-on small puzzles.
+It checks all 160 generated and fixed cases against both the scalar
+and parallel CLI in fast and optimized builds. It also compares the
+entire ordered output of every timed run. The [native tests](../../crates/driver/tests/test_cmd/isudoku.rs)
+exercise invalid bytes, split CRLF, oversized lines, aliases, write
+and close errors, scheduling and reuse. The Ingot tests check visit
+counts, cancellation and counter saturation.
 
 ```sh
 cargo test --release --locked -p ingot-driver --test test_cmd -- isudoku
 scripts/bench_isudoku.py --rounds 5
 ```
 
-The initial scalar run on Apple M4 Pro processed 160 records and
-81,526 nodes in 15.36 ms (median of five optimized runs after warm-up).
-This includes process startup, reading the input and writing reports.
-Both native modes produced identical output.
+## Benchmark
+
+Apple M4 Pro, macOS, optimized CLI. Each cell is the median elapsed
+time in milliseconds over five fresh processes after warm-up. The
+benchmark rotates the order of configurations and includes startup,
+file input, output and `--stats`. Columns 1–12 use parallel mode.
+One worker runs all branches cooperatively.
+
+| Input | Records | Scalar | 1 | 2 | 4 | 8 | 12 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hard unique | 64 | 68.03 | 68.69 | 40.78 | 29.16 | 27.17 | 26.72 |
+| Hard multiple | 64 | 100.73 | 110.90 | 50.63 | 34.18 | 28.67 | 28.40 |
+| Empty grids | 128 | 4.02 | 16.23 | 14.58 | 15.05 | 15.18 | 14.70 |
+| Forced moves | 512 | 4.61 | 4.44 | 4.59 | 4.58 | 4.56 | 4.55 |
+| Mixed | 2,560 | 187.43 | 252.72 | 162.66 | 138.13 | 130.13 | 130.24 |
+
+Each set repeats 16 times. The two hard sets each contain four
+generated puzzles selected for high scalar work. The forced set
+removes the diagonal of 32 solved grids. The mixed set includes all
+160 reference cases, of which 62 are invalid. These are synthetic
+workloads. The shortest measurements include substantial startup cost.
+
+All configurations visited 473,056 nodes on hard unique boards.
+Eight helpers improved throughput from 941 to 2,356 puzzles/s on
+that set and from 635 to 2,233 puzzles/s on hard multiple boards.
+At eight helpers, the mixed input improved from 13,658 to 19,672
+records/s. It also used 311 ms of CPU time and 2.12 MiB peak RSS,
+up from 186 ms and 1.48 MiB scalar. Twelve helpers added little.
+
+### Cancellation and extra work
+
+The table shows medians at eight helpers. Drain time is the mean
+per stop within each run, then the median across runs. It includes
+the scheduler and late reports. It gives no upper bound on latency.
+
+| Input | Scalar nodes | Parallel nodes | Stops | Interrupted branches | Visits in interrupted branches | µs per stop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hard multiple | 745,904 | 718,304 | 30 | 102 | 86,784 | 13.50 |
+| Empty grids | 11,776 | 104,749 | 128 | 7 | 384 | 2.25 |
+| Mixed | 1,304,416 | 1,588,583 | 686 | 298 | 116,576 | 3.57 |
+
+Search order can save work on hard ambiguous puzzles. On empty
+grids, nine short branches usually finished before the coordinator
+could stop them. The solver visited almost nine times as many nodes
+as the scalar search. Forced boards launched no branches. Use scalar
+for inexpensive puzzles and try four or eight helpers for hard ones.

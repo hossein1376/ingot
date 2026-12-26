@@ -612,6 +612,19 @@ target/release/ingot test packages/ipack
 target/release/ingot test examples/ipack
 ```
 
+The [`isudoku` CLI](packages/isudoku/README.md#command-line) reads
+one Sudoku puzzle per line. It reports invalid givens, no solution,
+a unique solved grid or multiple solutions. The optional
+[parallel search](packages/isudoku/README.md#parallel-search)
+can stop other branches once it finds two solutions.
+
+```sh
+target/release/ingot build examples/isudoku -o target/isudoku
+echo '1....7.9..3..2...8..96..5....53..9...1..8...26....4...3......1..4......7..7...3..' | target/isudoku --mode parallel --workers 4 --stats
+target/release/ingot test packages/isudoku
+target/release/ingot test examples/isudoku
+```
+
 Run the standard library tests, formatting check and conformance suite together.
 
 ```sh

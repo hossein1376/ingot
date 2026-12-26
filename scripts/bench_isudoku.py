@@ -13,7 +13,7 @@ from statistics import median
 
 ROOT = Path(__file__).resolve().parents[1]
 INGOT = ROOT / "target/release/ingot"
-APP = ROOT / "crates/driver/tests/data/isudoku_scalar"
+APP = ROOT / "examples/isudoku"
 DIGITS = "123456789"
 
 # Costly searches from generated boards. Remove clues in shuffled order
@@ -120,50 +120,118 @@ def build(directory, fast=False):
     return exe
 
 
-def verify(output, expected):
-    lines = output.decode("ascii").splitlines()
-    if len(lines) != len(expected):
-        raise ValueError(f"expected {len(expected)} reports, got {len(lines)}")
-    nodes = 0
-    for i, (line, want) in enumerate(zip(lines, expected)):
-        label, _, count = line.rpartition(" ")
-        if label != want or not count.isdigit() or (int(count) == 0) != (want == "invalid"):
-            raise ValueError(f"record {i+1}: got {line!r}, expected {want!r} and a node count")
-        nodes += int(count)
-    return nodes
+def output_for(puzzles):
+    return "".join(reference(p) + "\n" for p in puzzles).encode("ascii")
+
+
+def measure(exe, src, out, workers, expected):
+    cmd = [exe, "--stats"]
+    if workers:
+        cmd += ["--mode", "parallel", "--workers", str(workers)]
+    cmd.append(src)
+    # wait4 reports CPU and peak RSS for just this invocation (bytes on Darwin).
+    with out.open("wb") as sink, tempfile.TemporaryFile() as err:
+        start = time.perf_counter()
+        with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=sink, stderr=err) as child:
+            _, status, usage = os.wait4(child.pid, 0)
+            wall = time.perf_counter() - start
+            child.returncode = os.waitstatus_to_exitcode(status)
+        err.seek(0)
+        message = err.read().decode("ascii")
+    if child.returncode or out.read_bytes() != expected:
+        raise ValueError(f"wrong output or exit {child.returncode} for {cmd!r}: {message!r}")
+    stats = {k: int(v) for k, v in (field.split("=") for field in message.split())}
+    counts = Counter(line.split()[0].decode("ascii") for line in expected.splitlines())
+    records = sum(counts.values())
+    if (stats["records"] != records
+            or any(stats[k] != counts[k] for k in ("unique", "multiple", "unsolvable", "invalid"))
+            or stats["nodes"] < records - counts["invalid"]
+            or any(n < 0 for n in stats.values())
+            or not 0 <= stats["interrupted"] <= stats["started"] <= 16 * records
+            or stats["interrupted_nodes"] > stats["nodes"]
+            or stats["interrupted_nodes"] % 32
+            or (not stats["interrupted"] and stats["interrupted_nodes"])
+            or stats["stops"] > counts["multiple"]
+            or (not stats["stops"] and (stats["drain_ns"] or stats["interrupted"]))
+            or (not workers and (stats["started"] or stats["stops"]))):
+        raise ValueError(f"bad counters {message!r}")
+    return dict(ms=wall * 1000, cpu=(usage.ru_utime + usage.ru_stime) * 1000,
+                rss=usage.ru_maxrss / (1024 * 1024), rate=records / wall,
+                drain_us=stats["drain_ns"] / (max(1, stats["stops"]) * 1000), **stats)
+
+
+def workloads(sample):
+    # The cost of branching varies independently of solution count.
+    rng = random.Random(582)
+    easy = []
+    for _ in range(32):
+        row = grid(rng)
+        easy.append("".join("." if i % 10 == 0 else c for i, c in enumerate(row)))
+    return {
+        "unique": HARD[:4],
+        "multiple": HARD[4:],
+        "open": ["." * 81] * 8,
+        "forced": easy,
+        "mixed": sample,
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rounds", type=int, default=5)
-    args = parser.parse_args()
-    if args.rounds < 1 or not INGOT.is_file():
-        parser.error("build the release compiler and select a positive round count")
     sample = list(cases())
-    answers = [reference(s) for s in sample]
-    print("Exact-cover reference", dict(Counter(a.split()[0] for a in answers)))
+    sets = workloads(sample)
+    parser.add_argument("--case", choices=list(sets))
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--copies", type=int, default=16)
+    parser.add_argument("--workers", type=int, nargs="+", default=[1, 2, 4, 8, 12])
+    args = parser.parse_args()
+    if min(args.rounds, args.copies) < 1 or any(n < 1 or n > 16 for n in args.workers):
+        parser.error("use positive rounds and copies and worker counts in 1..16")
+    if not INGOT.is_file():
+        parser.error("build the release compiler first")
+    answers = output_for(sample)
+    data = "\n".join(sample).encode("ascii")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp).resolve()
-        src = work / "input"
-        src.write_text("\n".join(sample), encoding="ascii")
-        canonical = None
+        src, out = work / "puzzles", work / "reports"
         for fast in [True, False]:
             exe = build(work, fast)
-            walls = []
-            for i in range(1 + (0 if fast else args.rounds)):
-                with src.open("rb") as inp:
-                    start = time.perf_counter()
-                    run = subprocess.run([exe], stdin=inp, capture_output=True,
-                                         check=True, timeout=30)
-                    elapsed = time.perf_counter() - start
-                nodes = verify(run.stdout, answers)
-                if canonical is None:
-                    canonical = run.stdout
-                if run.stdout != canonical or run.stderr:
-                    raise ValueError(f"inconsistent output: {run.stderr!r}")
-                if i:
-                    walls.append(elapsed * 1000)
-        print(f"{len(sample)} records, {nodes} nodes, median {median(walls):.2f} ms")
+            for opts in ([], ["--mode", "parallel", "--workers", "4"]):
+                result = subprocess.run([exe, *opts], input=data, capture_output=True,
+                                        check=True, timeout=30)
+                if result.stdout != answers or result.stderr:
+                    raise ValueError(f"incorrect reports for {exe} {opts}: {result.stderr!r}")
+        print(f"Verified {len(sample)} records against exact cover in both builds and modes")
+        print(f"Medians of {args.rounds} rounds after warm-up, {args.copies} copies per set")
+        print("case       mode        ms   puzzles/s  CPU ms   MiB    nodes  started  "
+              "stops  interrupted  int.nodes  us/stop")
+        for name, rows in sets.items():
+            if args.case and name != args.case:
+                continue
+            expected = (answers if name == "mixed" else output_for(rows)) * args.copies
+            src.write_bytes(("".join(p + "\n" for p in rows) * args.copies).encode("ascii"))
+            order = list(dict.fromkeys([0, *args.workers]))
+            results = {n: [] for n in order}
+            # Complete searches have no scheduling-dependent cutoff.
+            exhaustive = b"multiple\n" not in expected
+            node_count = None
+            for run in range(1 + args.rounds):
+                start = run % len(order)
+                for n in order[start:] + order[:start]:
+                    stats = measure(exe, src, out, n, expected)
+                    if node_count is None:
+                        node_count = stats["nodes"]
+                    if (exhaustive or not n) and stats["nodes"] != node_count:
+                        raise ValueError(f"{name}: inconsistent visit count {stats['nodes']}")
+                    if run:
+                        results[n].append(stats)
+            for n, entries in results.items():
+                m = {key: median(row[key] for row in entries) for key in entries[0]}
+                mode = str(n) if n else "scalar"
+                print(f"{name:10} {mode:6} {m['ms']:8.2f} {m['rate']:10.0f} "
+                      f"{m['cpu']:7.2f} {m['rss']:5.2f} {m['nodes']:8.0f} "
+                      f"{m['started']:8.0f} {m['stops']:6.0f} {m['interrupted']:12.0f} "
+                      f"{m['interrupted_nodes']:10.0f} {m['drain_us']:8.2f}", flush=True)
 
 
 if __name__ == "__main__":
