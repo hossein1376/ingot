@@ -5,18 +5,13 @@
 - `zed/`: the Zed extension (highlighting, brackets, outline, indentation, and the
   `ingot-lsp` language server from `crates/lsp`).
 
-## Status before the redesign
+## Status
 
 The [language server](../LSP.md#status) handles diagnostics, quick fixes,
 navigation, symbols and completion. Zed builds its grammar from the local
-repository and revision `1eabde2` pinned in [extension.toml](zed/extension.toml).
+repository and revision pinned in [extension.toml](zed/extension.toml).
 
-At compiler commit `cd6052d`, Tree-sitter 0.27.2 passed all eight corpus tests
-and 418 highlighting assertions. The four queries compiled and matched Zed's
-copies. A separate parse of `std/` and `conformance/` succeeded on 802 of 811
-files after excluding tests marked with lexical or syntax errors.
-
-Two grammar changes would address the nine failures.
+The grammar needs coverage for two cases.
 
 - Accept the trailing comma that `ingot fmt` adds to multiline builtin calls
   (eight files, including [std.mem](../std/mem.ingot)).

@@ -1,10 +1,9 @@
 # Typed graph export for the guarded read
 
-This is the compiler side of the [first handoff](verification-plan.md).
-It records what phase 10 did. The [Rocq replay](../../proofs/core/replay.md)
-now proves the stated contract for all four bodies, including the actual
-split deletion and the unchanged combined pair. No compiler pass reads
-these files.
+The exporter records the graph before and after phase 10 for
+[compiler verification](verification-plan.md). [Rocq replay](../../proofs/core/replay.md)
+checks the guarded-read contract on all four bodies. The snapshots
+are test artifacts. Compiler passes never read them.
 
 ## Try a fresh function
 
@@ -59,11 +58,13 @@ installation is needed.
 | [Split](../../proofs/core/read_split.ingot) | [before](../../proofs/core/graphs/read_split.before.json) | [after](../../proofs/core/graphs/read_split.after.json) | removed |
 | [Combined](../../proofs/core/read_at.ingot) | [before](../../proofs/core/graphs/read_at.before.json) | [after](../../proofs/core/graphs/read_at.after.json) | retained |
 
-To compare surviving checks, use qualified names with the cost filter.
+After [building the compiler](../../README.md#trying-it), use `--fast`
+to isolate the checked costs of `read_at`. Expect no cost rows for the split
+guard and one `bounds_check` for the combined guard.
 
 ```sh
-cargo run -q --bin ingot -- cost proofs/core/read_split.ingot --fn read_split.read_at --json
-cargo run -q --bin ingot -- cost proofs/core/read_at.ingot --fn read_at.read_at --json
+target/release/ingot cost --fast proofs/core/read_split.ingot --fn read_split.read_at --json
+target/release/ingot cost --fast proofs/core/read_at.ingot --fn read_at.read_at --json
 ```
 
 ## Why this boundary

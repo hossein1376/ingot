@@ -784,8 +784,8 @@ so that earlier work does not rule it out.
   Scheduling parking tasks across workers and work stealing remain open.
 * [Sequential and masked SIMD dispatch](kernels.md) use the checked kernel
   CFG. The structured representation for Metal Shading Language and SPIR-V
-  remains open. COMPILER.md records the cross-executor requirements.
-* R2 implements the `Mutex` operations named in §8 and reports their lock costs.
+  remains open. See the [cross-executor requirements](../../COMPILER.md#simd-and-kernels).
+* The compiler recognizes the `Mutex` operations in §8 and reports their lock costs.
   The `RwLock` operations remain open.
 * The M4 back end emits DWARF line tables and function names. Local variables
   and source types remain open.

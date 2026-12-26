@@ -3,7 +3,7 @@
 Tree-sitter grammar for the [Ingot](https://github.com/hossein1376/ingot) language.
 The grammar follows [the language grammar](../../docs/grammar.md) for syntax
 highlighting and accepts a superset in ambiguous cases. Use the compiler for
-diagnostics. See [editor status](../README.md#status-before-the-redesign) for
+diagnostics. See [editor status](../README.md#status) for
 the known parsing gaps.
 
 ## Layout

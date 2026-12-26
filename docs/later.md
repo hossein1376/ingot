@@ -22,13 +22,13 @@ specification, or to the rejected list with a reason) when that changes.
 | A `packed struct` with bit fields | Deferred in the first design | — |
 | A compiler-provided structural `Eq`, `Ord` and `Hash` for a plain struct, on request (not a general derive mechanism) | Only if writing `std` shows the need | `std` is written (R1 onwards) |
 | `@config.name` values from `ingot.toml` for `when` | `when` cannot name a constant | — |
-| Conversions between raw pointers and `extern fn` pointers (`dlsym`, GPU function tables) | Needed first by the GPU runtime (COMPILER.md, "SIMD and kernels") | Step G1 |
+| Conversions between raw pointers and `extern fn` pointers (`dlsym`, GPU function tables) | Needed by GPU runtimes for dynamic symbol lookup and function tables | Step G1 |
 
 ## Hardware
 
 | Feature | Why it waits | Revisit when |
 |---|---|---|
-| Streaming-mode (SME) regions | The routines of `arch.aarch64.sme` are whole routines in assembly first (COMPILER.md, "SIMD and kernels") | — |
+| Streaming-mode (SME) regions | Start with whole assembly routines that enter and leave streaming mode without parking | — |
 | GPU textures, samplers and multi-pass pipelines | 04 §28 | after G1 |
 | Grid kernels (`Idx2`, `Idx3`, `Grid[T]`, `GridMut[T]`) | Reserved names (04 §27.1) | — |
 
@@ -39,7 +39,7 @@ specification, or to the rejected list with a reason) when that changes.
 | Test files beside a module: `x.test.ingot`, part of module `x`, loaded only by `ingot test` (and by `check`, `fmt` and the LSP) | v1 keeps "one module is one file" (*user*, 2026-11-19). Tests that need only public or `pub(pkg)` items can already live in a module of their own | A module's tests crowd out its code |
 | Dev-dependencies | Until a package is hurt by the lack (05 §33.2) | — |
 | A C-callable static library as a second build output | Needs a decision on who starts the runtime, and a generated header | — |
-| Stub libraries for cross-linking written by the compiler from the `extern` declarations | Each `extern` block would have to name its library (COMPILER.md, "Linking") | Cross-target builds (T2, T3) |
+| Stub libraries for cross-linking written by the compiler from the `extern` declarations | Each `extern` block would have to name its library | Cross-target builds (T2, T3) |
 
 The test-file design, as discussed: the file sees every item of its module, private
 ones included; its own helper items are visible only inside it, so the module's code

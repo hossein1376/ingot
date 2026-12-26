@@ -1,10 +1,11 @@
-# Standard library status and design order
+# Standard library guide
 
 ## Implemented in the bootstrap compiler
 
-The [library source](../../std/) contains the process and test entries, traps,
-the macOS system interface and [single-worker parking](sched.md#single-worker-parking).
-The following modules have implementations.
+Use this table to find the [source](../../std/) and available APIs.
+The [module notes](#module-notes) also cover proposals. Check the implementation
+before relying on a proposed type or operation. See [the runtime boundary](rt.md)
+for the compiler's entry points and [the scheduler](sched.md) for blocking behavior.
 
 | Module | Available in the bootstrap compiler |
 |---|---|
@@ -16,8 +17,10 @@ The following modules have implementations.
 | [hash](hash.md) | Allocation-free 64-bit hashing, byte keys and native structural `Hash` methods |
 | [map](map.md) | Scalar open addressing, linear keys and values, fallible insertion and borrowed lookup |
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex`, `Guard`, [channels](sync.md#6-chant-a) and [selectable receives](sched.md#selecting-on-channels) |
-| [task](../../std/task.ingot) | `Scope`, cancellation, [`Task.wait`](sched.md#selecting-on-task-completion) and `Task.join` on one thread |
+| [task](../../std/task.ingot) | `Scope`, cancellation, [`Task.wait`](sched.md#selecting-on-task-completion) and `Task.join` on the dispatcher, optional [CPU helpers](sched.md#spawn-workers) |
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
+| [simd](../../std/simd.ingot) and [exec](../../std/exec.ingot) | Native-width aliases and [CPU kernel executors](../impl/kernels.md) |
+| [fmt](../../std/fmt.ingot) | [Supported format strings](#standard-output-and-formatting) through compiler-generated printers. Custom printers remain unsupported. |
 | [io](../../std/io.ingot) | Synchronous streams through `Reader.read` and `Writer.write_all`, [copying](#stream-copy), [buffered line reading](#buffered-line-reading) and [buffered output](#buffered-output) |
 | [fs](fs.md) | Byte paths, linear files and directories, [shared positional reads](fs.md#positional-reads), borrowed readers, writers and entry names, isolated test roots |
 | [net](net.md) | IPv4 TCP listeners and linear streams, with nonblocking and task-aware operations |
@@ -234,29 +237,31 @@ writer cannot determine how much of a failed write reached the destination.
 `Writer` by value needs a `from` clause. Helpers taking `&Writer` work with
 both process streams and buffered streams. See the [`hexview` example](../../packages/hexview/README.md#buffered-output).
 
-## 1. Modules
+## Module notes
 
 **`std.time`.** The [timer API](time.md#3-clock) supports direct waits
 and `select`. The [scheduler](sched.md#timers) handles deadlines,
 cancellation and manually stepped test time.
 
-**`std.sys`.** The `unsafe` OS layer: `std.sys.macos`, `std.sys.linux`,
-`std.sys.windows` behind one internal interface. Needs `when @target.os`, `extern`,
-`unsafe`, and the OS declarations already listed in `rt.md` §5. It is the only module
-that knows about file descriptors, `HANDLE`s, `kqueue`, `io_uring` and IOCP. The
-public API above it must not expose those types. It is not designed as one surface
-up front: each module above it defines the slice it needs, and its items are
-`pub(pkg)`.
+**`std.sys`.** The [macOS interface](../../std/sys/macos.ingot) and
+[stack switch](../../std/sys/switch.s) serve the M4 backend. Linux and
+Windows need their own OS interfaces. Keep system handles, readiness
+queues and completion ports behind package-private APIs.
+
+**`std.sync`.** The [implementation](../../std/sync.ingot) includes
+atomics, mutex guards and bounded channels. The [synchronization design](sync.md)
+also specifies `RwLock`, `Once` and `WaitGroup`, which remain open.
 
 **`std.io`.** The synchronous standard streams, line reader and buffered
 writer are described above. Task-aware operations remain open. Parking calls need
 `rt.park`/`rt.wake`, `std.sys`, `std.mem` buffers and `std.time` for deadlines.
 They must report cancellation in a canceled scope.
 
-**`std.fmt`.** `Formatter`, `Format` implementations for every scalar, vector, slice
-and structural value, and the compile-time format string. Needs `std.io` for the
-writer and error, `std.text` for number printing, and the compiler's checked format
-string. The `Format` interface is built in and cannot move.
+**`std.fmt`.** [§35](../05-tooling.md#35-standard-library-outline) defines
+the format grammar. [`Format`](../../crates/sema/src/builtin.ingot) is a
+builtin interface. [`Formatter`](../../std/fmt.ingot) has no public writer
+methods yet. The compiler generates structural output for supported types
+without adding an interface implementation to `ingot api`.
 
 **`std.fs`.** [Files and directories](fs.md) use the `Fs` capability in `Env`.
 [Writable files](fs.md#writing) support exclusive creation, truncation and
@@ -272,11 +277,10 @@ caller-owned strings. The [JSON package](../../packages/json/) uses them
 for strings and numbers. Native float formatting shares the finite decimal
 printer. Decoding to scalar values, splitting and searching remain open.
 
-**`std.list`, `std.map`, `std.set`, `std.str`, `std.ring`, `std.heap`.** Owning
-containers. `List[T, A]` is a growable array and `Str[A]` is a byte string.
+**Owning containers.** `List[T, A]` is a growable array and `Str[A]` is a byte string.
 [`Map[K, V, A]`](map.md) uses scalar probing and [`std.hash`](hash.md).
-SIMD group probing is a possible optimization. `Set` is the
-key-only form, `ring` is a fixed ring buffer and `heap` is a binary heap.
+SIMD group probing is a possible optimization. Planned additions include a
+key-only `Set`, a fixed ring buffer and a binary heap.
 All use `std.mem` for allocation.
 Every one is linear, carries its allocator, and uses `deinit` for `Discard` elements and
 `deinit_with` for linear elements. The linear-argument failure shape of mem.md L2
@@ -315,9 +319,9 @@ candidate match. [`std.map`](map.md) provides this lookup for
 [`linefreq`](../../packages/linefreq/README.md).
 Seeded hashing remains open.
 
-**`std.rand`.** `Rand` capability and PRNGs. Needs `std.sys` for OS entropy,
-`std.mem` for state buffers, and the `Rand` in `Env`. The PRNG algorithms are fixed and
-documented; no language gap.
+**`std.rand`.** The [module](../../std/rand.ingot) declares the `Rand`
+capability. The design calls for OS entropy through `std.sys` and
+reproducible pseudorandom generators with documented algorithms.
 
 **`std.exec`, `std.gpu`.** `exec.seq`, `exec.simd`, `exec.par` are the CPU executors;
 `gpu.Device`, `Queue`, `Buffer`, `Grid` are the GPU side. The M4 backend
@@ -336,57 +340,17 @@ consumer of `arch.aarch64.sme`. No language gap beyond the SIMD and kernel gaps.
 target feature queries of `@target` and the `extern`/`unsafe` machinery. A program that
 imports one compiles only for that target. No runtime dependency.
 
-## 2. Order
+## Adding a library API
 
-Replaced by the language designer's second review (S6). Two rules first:
+Check the proposed declarations with `ingot check` using minimal bodies
+before accepting the design. Include a caller that exercises ownership,
+error propagation and any `from` or `into` clauses. Implement the operation
+with adjacent `test` blocks and run them under both native modes.
 
-1. **A std design document is accepted only when its declarations pass `ingot check`
-   as stubs** (signatures with trivial bodies). Three of review 2's findings (the
-   `thread.group` design, the missing `from` clauses, the `from` on `first_of`) would
-   have been found by compiling the declarations, and none by reading.
-2. **Implement before designing further.** After the first runnable programs (step B3),
-   write `rt` core, `mem`, `list` and `str`, `sync` and `task` for real, with `test`
-   blocks, before `io`, `fs` and `net` are designed. A design document comes one step
-   before the step that implements it (COMPILER.md's step plan: R1 to R5).
-
-`std.sys` is not designed as one surface up front: each module above it defines the
-part it needs, and `pub(pkg)` keeps it internal.
-
-The order: `rt` core; `mem`; `list`, `str` (`list` is the first real user of the
-allocator and of the `_or_return` convention, and needs no operating system); `sync`;
-`task` and the scheduler (its own document, `sched.md`, built in three stages: inline,
-parking, workers); `time`; the rest of `io`, `fmt` and the number printing of `text`;
-`fs`, `net`; `map`, `set`, `ring`,
-`heap`; `par`, `simd`, `sort`; `math`, `hash`, `rand` when needed; `exec`, `gpu`,
-`linalg` last; `arch.*` with the first intrinsic a module needs.
-
-## Decisions for the human
-
-- **D1. `@format`'s type.** The caller supplies a `&std.io.Writer`. The result is
-  `void ! std.io.WriteErr`. The formatter records the first error (§4.4).
-- **D2. Design order.** **Decided: replaced by review 2.** The order and the two rules
-  in §2 above.
-- **D3. `std.sys` visibility.** **Decided: settled by review 2.** `std.sys` items are
-  `pub(pkg)` (01-core §2), so programs cannot import them and `ingot api std` does not
-  print them.
-- **D4. Container error names.** **Decided: changed by review 2.** Per-container error
-  enums with a `from AllocErr` variant; the ordinary functions require `T: Discard`, and
-  the `_or_return` forms return `AllocFail[T]` (05-tooling §35).
-- **D5. `std.math` scope.** **Decided: accepted.** A fixed correctly rounded set, not a
-  full libm.
-
-## Language questions
-
-- **L1. `@format`'s type.** Settled by D1 and §35.
-- **L2. Kernel IR and the GPU emitters.** The [CPU executors](../impl/kernels.md)
-  use the checked CFG, including for masked vector batches. A structured
-  representation for Metal Shading Language and SPIR-V remains open (§28).
-- **L3. `@format` and the structural `Format` form.** Settled by review 2 (05-tooling
-  §35): it is not an `impl` or an item, is generated per printed instance, is not shown
-  by `ingot api`, prints the value as the language writes it and only visible fields,
-  and a type opts out by implementing `Format`. What the generated code calls is listed
-  in pipeline §8 once `std.fmt` exists.
-- **L4. `std.sys` in `ingot api`.** Settled by review 2: `pub(pkg)` (D3).
+Keep platform-specific handles and system calls inside `std.sys` with
+`pub(pkg)` visibility. For fallible insertion of linear values, follow the
+[allocation failure convention](../05-tooling.md#35-standard-library-outline)
+so callers recover ownership on failure.
 
 ## Traps in std
 
@@ -395,21 +359,21 @@ caller's use of indices or in `std`." The named runtime failures of section 16.1
 (T11–T13 and T17) are allowed. Every other case below is an error or a no-op, never a
 trap.
 
-| Place | What the document said | Classification |
+| Operation | Condition | Required behavior |
 |---|---|---|
 | `rt.md` §1 `trap` | the compiler's trap entry, codes T01–T17 | named runtime failure, section 16.1 |
 | `rt.md` §1 `stack_probe` / `stack_overflow` | guard page | T11, named in section 16.1 |
 | `rt.md` §2 `spawn` | no task record or stack | T12, named in section 16.1 |
 | `rt.md` L2 | `scope`, `spawn`, `par for`, `select` or parking in an `export fn` body | T17, named in section 16.1 |
 | `mem.md` §9 `copy` | short destination | T02, index/slice misuse; allowed by section 35 |
-| `mem.md` §1 `Allocator` | negative size or non-power-of-two alignment | neither; now `AllocErr.bad_request` |
-| `mem.md` §3 `Vm.reserve` | negative or too-large size | neither; now `.bad_request` |
-| `mem.md` §4 `Arena.init` | negative or too-large size | neither; now `.bad_request` |
+| `mem.md` §1 `Allocator` | negative size or non-power-of-two alignment | `AllocErr.bad_request` |
+| `mem.md` §3 `Vm.reserve` | negative or too-large size | `.bad_request` |
+| `mem.md` §4 `Arena.init` | negative or too-large size | `.bad_request` |
 | `mem.md` §11 `Allocator::free`/`resize` | broken safety precondition | section 16.2 undefined behavior, not a trap |
 | `sync.md` §2 `Atomic` order | invalid order | neither; orders are typed, so an invalid one cannot be written |
-| `sync.md` §7 `WaitGroup.add` | negative `n` | neither; now `WaitGroupErr.negative` |
-| `sync.md` §6 `Chan.init` | capacity less than 1 | neither; now `.bad_capacity` |
-| `time.md` §3 `after`, `after_ms` | negative delay | neither; now a zero delay |
+| `sync.md` §7 `WaitGroup.add` | negative `n` | `WaitGroupErr.negative` |
+| `sync.md` §6 `Chan.init` | capacity less than 1 | `.bad_capacity` |
+| `time.md` §3 `after`, `after_ms` | negative delay | Zero delay |
 | `time.md` §4 `ManualClock.step` | negative step | neither; now a zero step |
 | `time.md` §4 manual test clock | every task parked with a timer that can never fire | T13, named in section 16.1 |
 | `time.md` §1 `Duration` | arithmetic overflow | no trap; checked methods return `.none` and saturating methods clamp |

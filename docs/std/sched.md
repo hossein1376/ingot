@@ -1,4 +1,4 @@
-# The scheduler: how it is built
+# The M4 scheduler
 
 The M4 [runtime](../../std/sys/rt.ingot) supports cooperative parking
 on one dispatcher and optional [CPU helpers](#spawn-workers) for
@@ -287,52 +287,22 @@ first nonempty submission freezes this count, even
 with only one chunk. Subsequent setter calls return false. This setting leaves task
 scheduling and its test seed unchanged.
 
-## Three stages
+## Runtime invariants
 
-Each stage runs real programs, so each is a step that ends with tests passing (COMPILER.md
-steps R2, R3 and R4).
+- The dispatcher owns task and scope records. Retirement releases
+  statement-form tasks. A handle retains its result until joining or
+  scope cleanup. Posting a task transfers execution to one worker.
+- A parked operation keeps the storage behind its wait registration alive.
+  Recheck readiness after wakeup. Cancellation and normal completion can
+  race to satisfy the same wait.
+- Task records and cooperative stacks use reserved storage. Exhaustion
+  traps T12. Only the dispatcher can reuse a finished stack.
+- Read the current task from thread-local storage after switching stacks.
+  A CPU helper binds a separate cancellation flag during a nonparking call.
+  Operations requiring a task context in an `export fn` can trap T17.
 
-1. **Inline** (R2). One thread and no stack switch. `spawn` pushes a task record; `join`
-   and the scope wait run pending records on the current stack; `par for` runs its
-   chunks in order. An operation that would have to park runs other pending records
-   instead, and traps T13 when there are none. The [concurrency tests](../../conformance/concurrency/)
-   exercise scope exit, joining, cancellation, `par for`, atomics, mutexes
-   and nonblocking channel transfers.
-   A task record and
-   its argument and result record come from a region the runtime reserves from the
-   operating system (`Vm`), never from the general heap, and go back to a free list at
-   `join` or, for a statement-form spawn, when the task finishes; a scope's pending
-   records are a list in its `ScopeState`. The current task is found through the OS
-   thread-local slot from the start, so stages 2 and 3 change no caller.
-2. **Parking** (R3). The single-worker implementation above covers stacks,
-   the switch, blocking channels, wait queues, `select`, timers,
-   selectable receives, TCP readiness, positional file reads, the test
-   clock, T11 and T13.
-   The [replay tests](../../crates/driver/tests/test_cmd.rs) check
-   seeded task scheduling and `select` choices in both native modes.
-3. **Workers** (R4). A deque per worker with stealing; an unstolen spawn is run by its
-   parent at `join` (§23); the two groups on macOS (performance and efficiency cores,
-   by quality-of-service class); per-worker caches for task records, stacks and the
-   heap. [`exec.par`](../impl/kernels.md#parallel-dispatch), eligible
-   `par for` loops and eligible reductions share a synchronous pool.
-   [Eligible spawns](#spawn-workers) use a separate asynchronous pool.
-   Parallel execution of parking tasks and stealing remain open.
-
-## Rules that hold in every stage
-
-* A spawn that its parent runs inline shares the parent's stack. If it parks, the whole
-  stack parks, which is correct because the parent is waiting for it.
-* A task record is recycled at `join`, or when a statement-form task finishes, never
-  held until the scope's end (03-concurrency §23).
-* `spawn` and parking never call the general heap; running out of record or stack
-  memory traps T12.
-* The dispatcher reads the current task from its OS thread-local slot
-  after each switch. An optional second slot holds the cancellation
-  flag during a CPU helper's nonparking call.
-* The body of an `export fn` runs outside any task (T17 for anything that needs one);
-  `task.run(f)` enters the runtime from there.
-
-## Not normative
-
-The generator behind `--seed`, the size of the caches, the default `par for` grain
-beyond "at least eight chunks per worker", and the stealing policy.
+The [concurrency cases](../../conformance/concurrency/), [seeded replay
+tests](../../crates/driver/tests/test_cmd.rs) and [worker tests](../../crates/driver/tests/test_cmd/task_workers.rs)
+check these paths. The [Rocq model](../../proofs/core/scheduler.md) describes
+the assumptions behind the queue and retirement proofs. Cache sizes, the
+seed generator and the scheduling policy are implementation choices.

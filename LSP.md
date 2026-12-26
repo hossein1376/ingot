@@ -1,14 +1,13 @@
 # The language server
 
-An editor adapter for writing Ingot and drafting `std` while the compiler is still
-being built. It follows `docs/impl/tools.md`: §6 (`ingot serve`), §7 (the LSP table)
-and §5 (queries). Where this file and `docs/` disagree, `docs/` wins. The rules of
-COMPILER.md (spec is the only source of rules, tests first, determinism, the gate
-`scripts/verify.sh`) apply here too.
+The [language server](crates/lsp/) adapts the [tool protocol](docs/impl/tools.md)
+to LSP over standard input and output. Build it from the repository root
+with `cargo build --release --locked --bin ingot-lsp`. The
+[compiler working rules](COMPILER.md#working-rules) apply here too.
 
 ## Status
 
-L1–L4 are complete. Opening or editing an Ingot file runs the compiler's checks
+Opening or editing an Ingot file runs the compiler's checks
 with unsaved text, including ownership diagnostics. The adapter supports quick
 fixes, go to definition, hover, document and workspace symbols, and completion.
 See [editor support](editors/README.md) for the separate Tree-sitter grammar

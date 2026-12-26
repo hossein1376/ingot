@@ -5,6 +5,44 @@ borrowed trees. It depends only on the Ingot standard library. The separate
 [formatter](../../examples/jsonfmt/main.ingot) handles process arguments,
 standard streams and exit codes.
 
+## Command-line use
+
+From the repository root, build `jsonfmt` to read one JSON value and
+write compact JSON followed by a newline. It reads standard input through
+EOF by default or with `-`. You can also pass the JSON as one argument.
+
+```sh
+target/release/ingot build examples/jsonfmt -o target/jsonfmt
+printf '%s\n' '{ "value": [1.2500, true] }' | target/jsonfmt
+# {"value":[1.25,true]}
+target/jsonfmt '{ "value": 1.2500, "enabled": true }'
+# {"value":1.25,"enabled":true}
+target/jsonfmt '["hello", ["雪", "\uD83D\uDE03"], 42]'
+# ["hello",["雪","😃"],42]
+target/jsonfmt '{"value":1e}'
+# jsonfmt: syntax error at byte 11
+```
+
+For a file, use `target/jsonfmt - < input.json`. The formatter buffers the
+whole document in memory. Empty input and a second value are syntax errors.
+Objects and arrays share a nesting limit of 64 levels, counting the outer
+container. Diagnostics on standard error use zero-based byte offsets.
+The formatter finishes reading, parsing and serializing before writing
+to standard output. A write failure may leave a partial line.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Syntax error or excessive nesting |
+| 2 | Numeric overflow |
+| 3 | Allocation failure |
+| 4 | Extra arguments |
+| 5 | Standard output failure |
+| 6 | Standard input failure |
+
+See the [client with separate allocators](../../conformance/programs/json_client/main.ingot)
+for an example of embedding the library.
+
 ## Using the package
 
 Add a path dependency to the caller's `ingot.toml`. Paths are relative to

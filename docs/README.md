@@ -1,14 +1,10 @@
 # The Ingot language specification
 
-**Design draft.** This directory defines Ingot, including features that the
-bootstrap compiler does not yet implement. The two design reviews took place on
-2026-11-14 and 2026-11-16. [Design decisions](impl/decisions.md) records the
-changes since the first draft.
-
-The [bootstrap compiler](../COMPILER.md#steps) checks the three currently recognized target profiles and
-generates native code for `aarch64-macos-m4` through LLVM 22. See the
-[roadmap](../ROADMAP.md) for the implementation baseline before the redesign
-and the [conformance suite](../conformance/README.md) for known failures.
+This draft defines Ingot, including features still under development.
+For the current implementation see [compiler status](../README.md#status),
+[supported profiles](../README.md#platforms) and the [library guide](std/plan.md).
+The [roadmap](../ROADMAP.md) lists upcoming work. The
+[decision record](impl/decisions.md) explains changes to the design.
 
 ## Files
 
@@ -25,7 +21,7 @@ and the [conformance suite](../conformance/README.md) for known failures.
 | [later.md](later.md) | Features deliberately left for after v1: why each waits and what would bring it forward |
 | [research.md](research.md) | Sourced facts about the hardware and the platform ABIs, and what is still unsourced |
 | [impl/](impl/README.md) | For implementers: glossary, the diagnostic and trap catalog, compiler pipeline constraints, the ownership checker as algorithms, the tool protocol, and the decision record ([impl/decisions.md](impl/decisions.md)) |
-| [std/](std/plan.md) | Standard library design drafts (`rt`, `sched`, `task`, `sync`, `mem`, `list`, `str`, `text`, `env`, `time`) and implementation status. A draft becomes normative when the module is accepted. |
+| [std/](std/plan.md) | Standard library availability, API contracts and proposals. A draft becomes normative when the module is accepted. |
 | [../conformance/](../conformance/README.md) | Programs with an expected outcome, which every implementation must pass |
 
 Sections are numbered once across files 01 to 05, so "section 13" means the same thing

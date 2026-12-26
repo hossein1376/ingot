@@ -271,21 +271,15 @@ the compiler is built.
 
 ## 14. Implementation notes
 
-* A compiler for this language is being built on the `compiler` branch (`COMPILER.md`
-  records its design and steps). An earlier prototype (a different, smaller language: no
-  ownership checking, a Go front end, a direct AArch64 backend) was removed from the
-  tree when this specification became the definition of Ingot. It is in git history at
-  commit `ab090de`. Its JSON diagnostics and fix application, and its handling
-  of the Apple arm64 ABI and Mach-O, are worth reading before writing the new ones.
-* The ownership checker needs a control-flow-graph IR between the syntax tree and code
-  generation. Build that IR first; everything else hangs off it.
+* The [bootstrap compiler](../COMPILER.md) checks moves, ownership and
+  loans on a control-flow graph shared with check removal and code generation.
 * Optimized builds use LLVM IR across supported profiles. LLVM provides tuned
   CPU models, such as `apple-m4` and `znver4`, and supports the initial C ABIs and
   object formats. The costs are build speed and tracking LLVM's IR across versions. A small
   direct backend for `--fast` builds can come later if compile time demands it. Nothing
   in the language depends on LLVM, so the choice can be revisited.
-* Kernels need their own small IR with three emitters: masked vector code, Metal
-  Shading Language and SPIR-V.
+* [CPU kernels](impl/kernels.md) use the checked graph directly. Metal
+  Shading Language and SPIR-V need structured control flow for GPU emission.
 * **The compiler is bootstrapped in Rust**, and the language is designed so that the
   compiler can eventually be written in Ingot. The reasons:
   * Rust rejects a `match` that forgets a case. A compiler is a few dozen node kinds

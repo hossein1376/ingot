@@ -94,9 +94,8 @@ impl[T: Copy, A: Allocator] List[T, A] {
 }
 ```
 
-**Errors.** Allocating functions return `AllocErr` or `AllocFail[T]` directly, not a
-`ListErr` (plan.md D4): those two types are what `ingot cost` reports as `alloc`
-(05-tooling §31), and allocation is the only way a list operation fails.
+**Errors.** List allocation can fail with `AllocErr` or `AllocFail[T]`.
+Both produce an `alloc` row in [cost reports](../05-tooling.md#31-cost-reports-and-guaranteed-check-removal).
 
 **Indices.** `get`, `get_mut`, `remove`, `swap_remove` and an `insert` index outside
 the list (`i < 0`, `i >= len`, or `i > len` for `insert`) are the caller's misuse of an

@@ -13,7 +13,7 @@ the language's designer, made against the compiler as it was being built:
 Entries marked *user* are choices the user made between presented options. The others
 were recommendations the user accepted as a whole. The reviews themselves are working
 notes outside the repository; nothing in them is needed beyond this file, the spec,
-[../../COMPILER.md](../../COMPILER.md) (back-end design and the step plan) and
+the [compiler guide](../../COMPILER.md) and
 [../std/](../std/).
 
 A decision is changed by changing the spec and adding a line here, never by changing
@@ -313,15 +313,15 @@ code alone.
   generic parameters (H5 of review 1: a generic `+` could trap per instance).
 * **`@min`/`@max` on floats return the other operand when one is NaN and order `-0.0`
   below `0.0`** (review 1, D41), so a reduction's result does not depend on its order.
-  The [back-end notes](../../COMPILER.md) record LLVM 22 instruction counts for
-  the M4 and znver4 from the B4 investigation.
+  [Vector lowering](../../COMPILER.md#simd-and-kernels) uses LLVM's
+  `minimumnum` and `maximumnum` intrinsics for these semantics.
 * **`offset` on an index saturates at the `i32` limits** (review 1, D37).
-* **Grid kernels are deferred** (review 1, Q8) until 1-D kernels run on `exec.simd`;
-  grid layout and GPU buffers and textures are to be decided together. Small integer
-  element types in kernels (`i8 u8 i16 u16`) wait for the same point.
-* **The kernel IR is structured, not a CFG** (review 2, B6): two of the three emitters
-  (SPIR-V, Metal source) want structured control flow. Its document,
-  `docs/impl/kernels.md`, is written with step B5 (COMPILER.md).
+* **Grid kernels and narrow integer elements.** Grid layout, GPU buffers
+  and textures need a joint design. Kernel element types are specified
+  in [§27](../04-hardware.md#27-kernels).
+* **Structured control flow for GPU emission** (review 2, B6). SPIR-V
+  and Metal source both need structured control flow. The [CPU executors](kernels.md)
+  use the checked CFG directly.
 
 * **A dispatch's executor is concrete at each instance** (*user*, 2026-11-16, found
   reviewing P2; 04 §27.2, E1514). `E: Executor` resolves per instance; `&dyn Executor`
@@ -561,13 +561,11 @@ code alone.
   operation's origins when the lowering changed shape; `AtomicValue` was satisfied by
   types its own implications excluded; a closure type did not carry its owner's
   arguments, so instances of different owners merged.
-* **Toolchain checks from review 2.** [COMPILER.md](../../COMPILER.md) records the
-  LLVM 22 results for compare-exchange orders, `alwaysinline` at `-O0`, aarch64 stack
-  probes, Mach-O reproducibility and floating-point min/max. Windows stack probes
-  still need verification.
-* **Still unspecified** (pipeline §11): the builtin reference, the kernel IR,
-  the scheduler's algorithms beyond `docs/std/sched.md` and debug information
-  beyond line tables.
+* **Toolchain assumptions.** Recheck atomic orders, `alwaysinline` at
+  `-O0`, stack probes, [artifact reproducibility](../../COMPILER.md#reproducible-output)
+  and floating-point min/max when changing LLVM versions or targets.
+  [Pipeline §11](pipeline.md#11-known-gaps-in-this-document) tracks unresolved
+  design questions.
 
 ## 13. Verification in the redesign
 

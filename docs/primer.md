@@ -4,27 +4,34 @@ Read this before writing Ingot. It is the short form of the specification, order
 what trips up someone who already knows Rust, Zig, Go or Swift. Where this primer is
 silent, check the [specification](README.md) or run `ingot explain CODE`.
 
-This primer describes the complete language design. See the [roadmap](../ROADMAP.md)
-for compiler implementation status and the [standard library plan](std/plan.md) for
-module availability.
+The [compiler status](../README.md#status) and [standard library guide](std/plan.md)
+identify which parts of the design you can use today.
 
 ## 1. One complete program
 
-Count the newline bytes in a file with explicit allocation, native-width vectors
-and a deterministic chunked reduction.
+Count newline bytes in a file using a fixed buffer, native-width vectors
+and a deterministic chunked reduction. Save the program as `count.ingot`.
+The reader borrows the file. Both paths after opening it consume the file
+exactly once, preserving a read error if closing also fails.
 
 ```ingot
 import std.Env;
-import std.fs;
+import std.fs.CloseErr;
+import std.fs.OpenErr;
+import std.io.ReadErr;
+import std.io.Reader;
 import std.io.WriteErr;
-import std.mem.Arena;
-import std.mem.AllocErr;
 import std.par.map_reduce;
 import std.simd;
 
-enum AppErr { io: from fs.IoErr, write: from WriteErr, alloc: from AllocErr, usage }
+enum AppErr {
+    open: from OpenErr,
+    read: from ReadErr,
+    close: from CloseErr,
+    write: from WriteErr,
+    usage,
+}
 
-/// Counts newline bytes with native-width vectors.
 fn count_lines(data: []u8) -> i64 {
     let n = @lanes(simd.U8);
     let nl = @splat(simd.U8, '\n');
@@ -37,19 +44,44 @@ fn count_lines(data: []u8) -> i64 {
     return total + @count(@load_tail(simd.U8, data, i) == nl);
 }
 
-fn add(a: i64, b: i64) -> i64 { return a + b; }
+fn add(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+
+fn count_file(input: &Reader) -> i64 ! ReadErr {
+    var buf: [65536]u8 = @zero;
+    var total: i64 = 0;
+    loop {
+        let n = try input.read(&mut buf[..]);
+        if n == 0 {
+            return total;
+        }
+        let data = &buf[..n];
+        total += map_reduce(data.chunks(4096), 0, count_lines, add);
+    }
+}
 
 pub fn main(env: &Env) -> void ! AppErr {
-    if env.args.len != 2 { fail .usage; }
-
-    let arena = try Arena.init(env.vm, 1 << 30);
-    defer { arena.deinit(); }
-
-    let data: []u8 = try fs.read_all(env.fs, env.args[1], &arena);
-
-    let total = map_reduce(data.chunks(1 << 20), 0, count_lines, add);
+    if env.args.len != 2 {
+        fail .usage;
+    }
+    let file = try env.fs.open(env.args[1]);
+    let total = count_file(file.reader()) catch e => {
+        file.close() catch _ => {};
+        fail .read(e);
+    };
+    try file.close();
     try @format(env.stdout, "{}\n", total);
 }
+```
+
+From the repository root, after [building the compiler](../README.md#trying-it),
+compare the result with `wc -l`.
+
+```sh
+target/release/ingot build count.ingot -o target/count
+target/count README.md
+wc -l README.md
 ```
 
 ## 2. If you know Rust, these are the differences
@@ -171,18 +203,21 @@ let k = @nearest(f32, a);      // rounds
 ## 5. Errors
 
 ```ingot
+import std.io.ReadErr;
+import std.io.Reader;
+
 enum ParseErr { empty, bad_digit: u8 }
-enum LoadErr { io: from fs.IoErr, parse: from ParseErr }      // `from` lets try wrap
+enum LoadErr { read: from ReadErr, parse: from ParseErr }
 
 fn digit(c: u8) -> u8 ! ParseErr {
     if c < '0' || c > '9' { fail .bad_digit(c); }
     return c - '0';
 }
 
-fn load(files: &Fs, path: []u8, a: &Arena) -> u8 ! LoadErr {
-    let text = try files.read_all(path, a);     // IoErr is wrapped in LoadErr.io
-    if text.len == 0 { fail .parse(.empty); }
-    return try digit(text[0]);                  // ParseErr is wrapped in LoadErr.parse
+fn load(input: &Reader) -> u8 ! LoadErr {
+    var first: [1]u8 = @zero;
+    if try input.read(&mut first[..]) == 0 { fail .parse(.empty); }
+    return try digit(first[0]);
 }
 
 let d = digit(c) catch _ => 0;                  // replace the error with a value
