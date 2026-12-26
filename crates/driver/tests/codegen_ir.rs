@@ -489,6 +489,22 @@ fn large_indirect_arguments_stay_in_memory_through_generic_calls() {
 }
 
 #[test]
+fn generic_returns_use_the_instantiated_optional_abi() {
+    let ir = ir_of("generic_optional.ingot");
+    let defs: Vec<_> = ir
+        .lines()
+        .filter(|l| l.starts_with("define") && l.contains("generic_optional.pass"))
+        .collect();
+    assert_eq!(defs.len(), 2, "{defs:?}");
+    assert!(defs.iter().any(|l| l.contains("{ i8, i64 } @")), "{defs:?}");
+    assert!(
+        defs.iter()
+            .any(|l| l.contains(" i8 @") && l.contains("ptr %res")),
+        "{defs:?}"
+    );
+}
+
+#[test]
 fn only_a_break_reaches_the_end_of_an_unconditional_loop() {
     // An extra return without a value or result payload would fail IR emission.
     let ir = ir_of("terminal_loop.ingot");

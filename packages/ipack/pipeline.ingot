@@ -1,0 +1,329 @@
+// The dispatcher owns the stream cursor, writer and ordering window.
+// Each live position lends one owned set of buffers to a single task.
+import ipack.block_size;
+import ipack.header;
+import ipack.magic;
+import ipack.pack;
+import ipack.table_size;
+import ipack.unpack;
+import ipack.valid;
+import ipack.word;
+import std.fs.ReadAtFile;
+import std.io.ReadErr;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.Heap;
+import std.mem.eq;
+import std.sync.Chan;
+import std.task;
+
+pub copy enum Mode {
+    compress,
+    decompress,
+}
+
+pub copy enum PipelineErr {
+    invalid,
+    invalid_jobs,
+    canceled,
+    alloc: from AllocErr,
+    read: from ReadErr,
+    write: from WriteErr,
+    same_file,
+}
+
+pub copy struct Stats {
+    pub blocks: i64,
+    /// Maximum admitted blocks whose output was still pending.
+    pub peak_live: i64,
+    /// Maximum completions held behind an earlier unfinished block.
+    pub peak_reorder: i64,
+}
+
+copy struct Record {
+    offset: i64,
+    raw: i64,
+    stored: i64,
+}
+
+fn read(input: &ReadAtFile, offset: i64, dst: []mut u8) -> void ! PipelineErr {
+    var used: i64 = 0;
+    while used < dst.len {
+        let n = input.read_at(offset + used, dst[used..]) catch e => {
+            match e {
+                .failed => { fail .read(.failed); }
+                .canceled => { fail .canceled; }
+            }
+        };
+        if n == 0 {
+            fail .read(.failed);
+        }
+        used += n;
+    }
+}
+
+// All cursor arithmetic is bounded by the file size captured at entry.
+fn next(
+    input: &ReadAtFile,
+    mode: Mode,
+    size: i64,
+    cursor: &mut i64,
+) -> ?Record ! PipelineErr {
+    let pos = cursor.*;
+    let left = size - pos;
+    if mode == .compress {
+        if left == 0 {
+            return .none;
+        }
+        let n = if left < block_size { left } else { block_size };
+        cursor.* += n;
+        return .some(Record.{ offset: pos, raw: n, stored: 0 });
+    }
+    if left < 8 {
+        fail .invalid;
+    }
+    var buf: [8]u8 = @zero;
+    try read(input, pos, &mut buf[..]);
+    let n = word(&buf[..], 0) as i64;
+    let m = word(&buf[..], 4) as i64;
+    if n == 0 && m == 0 && left == 8 {
+        return .none;
+    }
+    if !valid(n, m) || m > left - 8 {
+        fail .invalid;
+    }
+    cursor.* += 8 + m;
+    return .some(Record.{ offset: pos + 8, raw: n, stored: m });
+}
+
+linear struct Block {
+    raw: List[u8, Heap],
+    stored: List[u8, Heap],
+    table: List[u32, Heap],
+    slot: i64,
+    raw_len: i64,
+    stored_len: i64,
+    error: ?PipelineErr,
+}
+
+type Results = Chan[Block, Heap];
+
+fn buffer[T: Copy](
+    heap: Heap,
+    len: i64,
+    zeros: []T,
+) -> List[T, Heap] ! AllocErr {
+    // Bulk initialization from a small scratch slice, without a whole
+    // block on the stack or per-element List.push calls in debug builds.
+    @assert(len % zeros.len == 0);
+    var data = try List[T, Heap].with_capacity(heap, len);
+    errdefer { data.deinit(); }
+    for _ in 0..(len / zeros.len) {
+        try data.extend(zeros);
+    }
+    return data;
+}
+
+fn allocate(heap: Heap, mode: Mode, slot: i64) -> Block ! PipelineErr {
+    let zero: [1024]u8 = @zero;
+    let raw = try buffer(heap, block_size, &zero[..]);
+    errdefer { raw.deinit(); }
+    let stored = try buffer(heap, block_size, &zero[..]);
+    errdefer { stored.deinit(); }
+    let empty: [256]u32 = @zero;
+    let entries = if mode == .compress { table_size } else { 0 };
+    let table = try buffer(heap, entries, &empty[..]);
+    return Block.{
+        raw: raw,
+        stored: stored,
+        table: table,
+        slot: slot,
+        raw_len: 0,
+        stored_len: 0,
+        error: .none,
+    };
+}
+
+fn release(block: Block) {
+    block.raw.deinit();
+    block.stored.deinit();
+    block.table.deinit();
+}
+
+fn release_slot(slot: ?Block) {
+    if let .some(block) = slot {
+        release(block);
+    }
+}
+
+fn transform(
+    input: &ReadAtFile,
+    record: Record,
+    block: &mut Block,
+) -> void ! PipelineErr {
+    let n = record.raw;
+    let m = record.stored;
+    block.raw_len = n;
+    if m == 0 {
+        try read(input, record.offset, block.raw.items_mut()[..n]);
+        scope s {
+            let job = spawn pack(
+                block.raw.items()[..n],
+                block.stored.items_mut(),
+                block.table.items_mut(),
+            ) in s;
+            block.stored_len = job.join();
+        }
+    } else {
+        try read(input, record.offset, block.stored.items_mut()[..m]);
+        scope s {
+            let job = spawn unpack(
+                block.stored.items()[..m],
+                block.raw.items_mut()[..n],
+            ) in s;
+            if !job.join() {
+                fail .invalid;
+            }
+        }
+    }
+}
+
+fn worker(input: &ReadAtFile, record: Record, owned: Block, results: &Results) {
+    var block = owned;
+    transform(input, record, &mut block) catch e => { block.error = .some(e); };
+    // One result per credit and the queue outlives every producer.
+    // Even during cancellation no producer needs the reader to run.
+    match results.try_send(block) {
+        .ok(_) => {}
+        else => { @panic("lost result credit"); }
+    }
+}
+
+fn emit(output: &Writer, mode: Mode, block: &Block) -> void ! PipelineErr {
+    if let .some(e) = block.error {
+        fail e;
+    }
+    if mode == .compress {
+        try header(output, block.raw_len, block.stored_len);
+        try output.write_all(block.stored.items()[..block.stored_len]);
+    } else {
+        try output.write_all(block.raw.items()[..block.raw_len]);
+    }
+}
+
+/// Process the size observed at entry, in order, with 1..64 credits.
+/// Supply a stable input. Errors can leave a prefix on the writer.
+/// A successful return never flushes or closes either caller handle.
+pub fn run(
+    input: &ReadAtFile,
+    output: &Writer,
+    heap: Heap,
+    mode: Mode,
+    jobs: i64,
+) -> Stats ! PipelineErr {
+    if jobs < 1 || jobs > 64 {
+        fail .invalid_jobs;
+    }
+    if task.canceled() {
+        fail .canceled;
+    }
+    if try output.same_file(try input.regular_file()) {
+        fail .same_file;
+    }
+    let size = try input.size();
+    var cursor: i64 = 0;
+    if mode == .decompress {
+        if size < 4 {
+            fail .invalid;
+        }
+        var buf: [4]u8 = @zero;
+        try read(input, 0, &mut buf[..]);
+        if !eq(&buf[..], magic) {
+            fail .invalid;
+        }
+        cursor = 4;
+    }
+    let results = Results.init(heap, jobs) catch _ => {
+        fail .alloc(.out_of_memory);
+    };
+    defer { results.deinit_with(release); }
+    var slots = try List[?Block, Heap].with_capacity(heap, jobs);
+    defer { slots.deinit_with(release_slot); }
+    for _ in 0..jobs {
+        slots.push_or_return(.none) catch f => {
+            release_slot(f.value);
+            fail .alloc(f.error);
+        };
+    }
+    if mode == .compress {
+        try output.write_all(magic);
+    }
+    var stats: Stats = @zero;
+    var admitted: i64 = 0;
+    var held: i64 = 0;
+    var ended = false;
+    var later: ?PipelineErr = .none;
+    scope s {
+        errdefer { s.cancel(); }
+        loop {
+            if task.canceled() {
+                fail .canceled;
+            }
+            while !ended && admitted - stats.blocks < jobs {
+                // A later header error belongs after the earlier blocks.
+                let record = next(input, mode, size, &mut cursor) catch e => {
+                    later = .some(e);
+                    ended = true;
+                    break;
+                };
+                let entry = record orelse {
+                    ended = true;
+                    break;
+                };
+                let slot = admitted % jobs;
+                let spare = @replace(slots.get_mut(slot), .none);
+                let block = spare orelse try allocate(heap, mode, slot);
+                spawn worker(input, entry, block, &results) in s;
+                admitted += 1;
+                if admitted - stats.blocks > stats.peak_live {
+                    stats.peak_live = admitted - stats.blocks;
+                }
+            }
+            if admitted == stats.blocks {
+                break;
+            }
+            let done = results.recv() catch _ => { fail .canceled; };
+            let i = done.slot;
+            let old = @replace(slots.get_mut(i), .some(done));
+            if let .some(previous) = old {
+                release(previous);
+                @panic("duplicate result");
+            }
+            held += 1;
+            // Inside [blocks, admitted), a present slot means completed.
+            // Outside that window it is idle, ready for reuse.
+            while stats.blocks < admitted {
+                let slot = slots.get(stats.blocks % jobs);
+                if let .some(block) = slot {
+                    try emit(output, mode, block);
+                    stats.blocks += 1;
+                    held -= 1;
+                } else {
+                    break;
+                }
+            }
+            if held > stats.peak_reorder {
+                stats.peak_reorder = held;
+            }
+        }
+    }
+    if let .some(e) = later {
+        fail e;
+    }
+    if mode == .compress {
+        try header(output, 0, 0);
+    }
+    return stats;
+}

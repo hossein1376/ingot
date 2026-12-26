@@ -47,6 +47,33 @@ The compressor fills each block before encoding, except the last one.
 The decoder checks each block before writing it. Earlier output can
 remain if a later record fails. Neither call closes the streams.
 
+## Ordered pipeline
+
+[`ipack.pipeline.run`](pipeline.ingot) borrows a positional input and
+a writer. It rejects a shared file identity before writing and uses the
+size observed at entry. Keep that input stable until return. Short reads
+are retried and an unexpected EOF is a read error. The decoder checks
+record lengths sequentially so workers only read bounded payloads.
+
+Choose `jobs` from 1 to 64. Each admitted block holds a credit until
+its output has been written in order. The window reuses heap buffers
+at `sequence % jobs` and allocates them on first use. Payload storage
+is at most 768 KiB per credit for compression or 512 KiB per credit
+for decompression, independent of input length. The runtime also needs
+task storage, channel slots and stacks.
+
+Each worker reads at its own offset, joins the computation borrowing its
+slices and sends the owned buffers back once. Even if the writer fails,
+the completion queue can hold one result per credit. Scope exit cancels
+and drains outstanding work before the queue and window release their
+buffers. Output can contain a prefix on error. Invalid records never
+contribute output. A writer error can leave part of a valid record.
+
+On success, `blocks` counts emitted records, `peak_live` counts the
+largest admitted window, and `peak_reorder` counts the largest number
+of received results waiting for an earlier block. The latter stays
+below `jobs` even if the very first read stalls.
+
 ## Scalar baseline
 
 The [fixture](../../crates/driver/tests/data/ipack_scalar/main.ingot)

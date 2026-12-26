@@ -4,6 +4,10 @@ import ipack.compress;
 import ipack.decode;
 import ipack.decompress;
 import ipack.encode;
+import ipack.pipeline.Mode;
+import ipack.pipeline.PipelineErr;
+import ipack.pipeline.Stats;
+import ipack.pipeline.run;
 import ipack.table_size;
 import std.Env;
 import std.fs.Fs;
@@ -185,4 +189,83 @@ test "incomplete streams, invalid sizes, malformed blocks and trailing input" {
         else => { @panic("missing end marker"); }
     }
     expect(fs, "xy");
+}
+
+fn pipeline(env: &Env, mode: Mode, jobs: i64) -> Stats ! PipelineErr {
+    let src = env.fs.open_read_at("source") catch _ => @panic("input");
+    defer { src.close() catch _ => @panic("close"); }
+    let dst = env.fs.create("result") catch _ => @panic("output");
+    defer { dst.close() catch _ => @panic("close"); }
+    return try run(&src, dst.writer(), env.heap, mode, jobs);
+}
+
+test "pipeline returns credits only after ordered emission" {
+    let env = @test_env().env;
+    // Four independently framed short blocks, including adjacent raw
+    // and overlapping-match blocks. No implicit last-short-block rule.
+    save(
+        env.fs,
+        "IPK1\x02\0\0\0\x02\0\0\0xy\x06\0\0\0\x05\0\0\0\0a\x81\x01\0\x01\0\0\0\x01\0\0\0\xff\x02\0\0\0\x02\0\0\0zz\0\0\0\0\0\0\0\0",
+    );
+    for jobs in 1..4 {
+        let stats = try pipeline(env, .decompress, jobs);
+        @assert(stats.blocks == 4 && stats.peak_live == jobs);
+        @assert(stats.peak_reorder >= 0 && stats.peak_reorder < jobs);
+        expect(env.fs, "xyaaaaaa\xffzz");
+    }
+    save(env.fs, "aaaaaa");
+    let stats = try pipeline(env, .compress, 64);
+    @assert(
+        stats.blocks == 1 && stats.peak_live == 1 && stats.peak_reorder == 0,
+    );
+    expect(env.fs, "IPK1\x06\0\0\0\x05\0\0\0\0a\x81\x01\0\0\0\0\0\0\0\0\0");
+    save(env.fs, "");
+    @assert((try pipeline(env, .compress, 1)).peak_live == 0);
+    expect(env.fs, "IPK1\0\0\0\0\0\0\0\0");
+}
+
+test "header and payload errors preserve only complete earlier blocks" {
+    let env = @test_env().env;
+    for wire in [4][]u8.{
+        "IPK1\x02\0\0\0\x02\0\0\0xy",
+        "IPK1\x02\0\0\0\x02\0\0\0xy\0\0\0\0\0\0\0\0!",
+        "IPK1\x02\0\0\0\x02\0\0\0xy\xff\xff\xff\xff\xff\xff\xff\xff",
+        "IPK1\x02\0\0\0\x02\0\0\0xy\x06\0\0\0\x05\0\0\0\0a\x81\0\0\x01\0\0\0\x01\0\0\0z\0\0\0\0\0\0\0\0",
+    } {
+        save(env.fs, wire);
+        match pipeline(env, .decompress, 3) {
+            .err(.invalid) => {}
+            else => { @panic("bad stream accepted"); }
+        }
+        expect(env.fs, "xy");
+    }
+}
+
+test "pipeline rejects invalid jobs, output aliasing and cancellation before work" {
+    let env = @test_env().env;
+    save(env.fs, "source bytes");
+    for jobs in [3]i64.{ -1, 0, 65 } {
+        match pipeline(env, .compress, jobs) {
+            .err(.invalid_jobs) => {}
+            else => { @panic("invalid window"); }
+        }
+        expect(env.fs, "");
+    }
+    scope s {
+        s.cancel();
+        match pipeline(env, .compress, 2) {
+            .err(.canceled) => {}
+            else => { @panic("expected cancellation"); }
+        }
+    }
+    expect(env.fs, "");
+    let input = try env.fs.open_read_at("source");
+    defer { input.close() catch _ => @panic("close"); }
+    let alias = try env.fs.append("source");
+    defer { alias.close() catch _ => @panic("close"); }
+    match run(&input, alias.writer(), env.heap, .compress, 2) {
+        .err(.same_file) => {}
+        else => { @panic("output aliases input"); }
+    }
+    @assert(try input.size() == 12);
 }

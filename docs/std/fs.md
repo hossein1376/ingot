@@ -92,6 +92,10 @@ buffer. A single owner calls `close` once, after the borrows end. A
 failed close consumes the file. The existing `File` with a shared
 cursor stays task-local.
 
+- `file.regular_file()` returns `?std.io.FileId ! std.io.ReadErr`.
+  Pass the identity to `Writer.same_file` before streaming output to
+  reject an alias, including a hard link. Keep the file open through
+  the comparison.
 - `file.size()` returns `i64 ! std.io.ReadErr`. It queries the current
   length each time. Other writers can change the contents or length
   between calls. Opening a file does not freeze its contents.

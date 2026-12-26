@@ -1794,6 +1794,10 @@ impl<'p> Codegen<'p> {
 
     /// `ret_abi` for a signature shape that has no `FnSig`, such as a `fn` pointer.
     fn ret_abi_for(&mut self, ret: TypeId, error: Option<TypeId>) -> Result<RetAbi, BuildError> {
+        // A definition returning T must select the same ABI as its
+        // instantiated callers, including the hidden pointer for ?Large.
+        let ret = self.resolve_ty(ret);
+        let error = error.map(|ty| self.resolve_ty(ty));
         if let Some(err) = error {
             let result_ty = self.program.decls.types.intern(TyKind::Result(ret, err));
             let layout = self.layout(result_ty)?;

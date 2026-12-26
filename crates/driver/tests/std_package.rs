@@ -216,7 +216,10 @@ fn capability_constructors_are_package_private() {
                         | "create" | "append",
                     )
                     | (Some("File"), "read" | "reader" | "close")
-                    | (Some("ReadAtFile"), "size" | "read_at" | "read_at_sync" | "close")
+                    | (
+                        Some("ReadAtFile"),
+                        "size" | "regular_file" | "read_at" | "read_at_sync" | "close",
+                    )
                     | (Some("WriteFile"), "writer" | "truncate_regular" | "close")
                     | (Some("Dir"), "next" | "open_node" | "close") => f.mods.public,
                     _ => !f.mods.pkg && !f.mods.public,

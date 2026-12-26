@@ -15,7 +15,7 @@ pub copy enum PackErr {
     same_file,
 }
 
-fn word(bytes: []u8, i: i64) -> u32 {
+pub(pkg) fn word(bytes: []u8, i: i64) -> u32 {
     return (bytes[i] as u32)
         | ((bytes[i + 1] as u32) << 8)
         | ((bytes[i + 2] as u32) << 16)
@@ -46,7 +46,7 @@ fn literals(src: []u8, start: i64, end: i64, dst: []mut u8, at: i64) -> i64 {
 // Positions plus one allow a zero-initialized table. Try the most
 // recent position per bucket, comparing bytes even on a hash hit.
 // Skip over each greedy match. A zero return requests raw storage.
-fn packed(src: []u8, dst: []mut u8, table: []mut u32) -> i64 {
+fn tokens(src: []u8, dst: []mut u8, table: []mut u32) -> i64 {
     for k in 0..table_size {
         table[k] = 0;
     }
@@ -95,7 +95,12 @@ pub fn encode(src: []u8, dst: []mut u8, table: []mut u32) -> i64 ! PackErr {
     if dst.len < src.len || table.len < table_size {
         fail .no_space;
     }
-    let n = packed(src, dst, table);
+    return pack(src, dst, table);
+}
+
+// Pure work on previously checked slices, including raw fallback.
+pub(pkg) fn pack(src: []u8, dst: []mut u8, table: []mut u32) -> i64 {
+    let n = if src.len < 6 { 0 } else { tokens(src, dst, table) };
     if n > 0 {
         return n;
     }
@@ -105,7 +110,13 @@ pub fn encode(src: []u8, dst: []mut u8, table: []mut u32) -> i64 ! PackErr {
     return src.len;
 }
 
-fn unpack(src: []u8, dst: []mut u8) -> bool {
+pub(pkg) fn unpack(src: []u8, dst: []mut u8) -> bool {
+    if src.len == dst.len {
+        for i in 0..src.len {
+            dst[i] = src[i];
+        }
+        return true;
+    }
     var i: i64 = 0;
     var j: i64 = 0;
     while i < src.len {
@@ -141,7 +152,7 @@ fn unpack(src: []u8, dst: []mut u8) -> bool {
     return j == dst.len;
 }
 
-fn valid(raw: i64, stored: i64) -> bool {
+pub(pkg) fn valid(raw: i64, stored: i64) -> bool {
     return stored > 0 && stored <= raw && raw <= block_size;
 }
 
@@ -151,18 +162,14 @@ pub fn decode(src: []u8, dst: []mut u8) -> void ! PackErr {
     if !valid(dst.len, src.len) {
         fail .invalid;
     }
-    if src.len == dst.len {
-        for i in 0..src.len {
-            dst[i] = src[i];
-        }
-    } else if !unpack(src, dst) {
+    if !unpack(src, dst) {
         fail .invalid;
     }
 }
 
-const magic: []u8 = "IPK1";
+pub(pkg) const magic: []u8 = "IPK1";
 
-fn header(output: &Writer, raw: i64, stored: i64) -> void ! PackErr {
+pub(pkg) fn header(output: &Writer, raw: i64, stored: i64) -> void ! WriteErr {
     var buf: [8]u8 = @zero;
     for i in 0..4 {
         buf[i] = @wrap(u8, raw >> (8 * i));

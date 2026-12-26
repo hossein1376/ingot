@@ -1,6 +1,7 @@
 // Byte paths. Only the runtime constructs a file-system capability.
 
 import std.io.BufferedWriter;
+import std.io.FileId;
 import std.io.ReadErr;
 import std.io.Reader;
 import std.io.WriteErr;
@@ -191,6 +192,11 @@ pub linear struct ReadAtFile {
 }
 
 impl ReadAtFile {
+    /// Identity for Writer.same_file while this handle remains open.
+    pub fn regular_file(self: &ReadAtFile) -> ?FileId ! ReadErr {
+        return try Reader.from_fd(self.fd).regular_file();
+    }
+
     /// Query the current byte length of the open file.
     pub fn size(self: &ReadAtFile) -> i64 ! ReadErr {
         return try os_file_size(self.fd);
@@ -506,6 +512,7 @@ test "positional reads share a file across scoped tasks and observe later growth
     defer {
         file.close() catch _ => { @panic("close input"); };
     }
+    @assert(try output.writer().same_file(try file.regular_file()));
     @assert(try file.size() == 0);
     try output.writer().write_all("ab\0\xff");
     @assert(try file.size() == 4);

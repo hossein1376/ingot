@@ -1,0 +1,22 @@
+import std.Env;
+
+copy struct Pair {
+    a: i64,
+    b: i64,
+}
+
+fn pass[T](x: T) -> T from x {
+    return x;
+}
+
+pub fn main(env: &Env) {
+    let small: ?u8 = .some(231);
+    @assert((pass(small) orelse 0) == 231);
+    let big: ?Pair = .some(Pair.{ a: 123, b: 456 });
+    let p = pass(big) orelse @panic("lost payload");
+    @assert(p.a == 123 && p.b == 456);
+    let empty: ?Pair = .none;
+    if let .some(_) = pass(empty) {
+        @panic("lost tag");
+    }
+}

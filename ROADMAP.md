@@ -1054,6 +1054,16 @@ one token stream. A block that would expand uses raw storage. A separate
 pipeline must handle out-of-order results. Compression of pseudorandom
 input took nearly five times as long as repeated text.
 
+## `ipack` phase 2. Bounded positional pipeline
+
+The [pipeline](packages/ipack/README.md#ordered-pipeline) transfers
+owned buffers through a bounded channel and emits results in file order.
+A [controlled test](crates/driver/tests/test_cmd/ipack.rs) holds the
+first read until three later blocks finish. A four-slot window suffices
+and reuses the same buffers for the next three blocks. Generic returns
+now select their native calling convention after type substitution.
+This fixed a crash when returning an optional aggregate in fast builds.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
