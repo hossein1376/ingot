@@ -30,13 +30,7 @@ impl BuiltinGen<'_, '_> {
                 self.hash(inner, &value)
             }
             TyKind::Dyn(..) => {
-                // &dyn Hash stores the data pointer and a table with its
-                // sole method at slot zero. Forward the caller's state.
-                let data = self.load_ll("ptr", ptr);
-                let table_ptr = self.gep(ptr, 8);
-                let table = self.load_ll("ptr", &table_ptr);
-                let method = self.load_ll("ptr", &table);
-                self.emit(format!("call void {method}(ptr {data}, ptr %a1)"));
+                self.forward_erased(ptr);
                 Ok(())
             }
             TyKind::Tuple(fields) => {

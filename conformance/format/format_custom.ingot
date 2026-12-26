@@ -1,0 +1,58 @@
+//! expect: run
+//! stderr: <07> .some(<07>) .none
+//! stderr: Pair.{ items: [<07>, <19>] } ([<07>, <19>], Event.item(<19>))
+//! stderr: [<19>] [42]
+//! section: 4.4, 35
+
+import std.Env;
+import std.fmt.Formatter;
+import std.io.WriteErr;
+import std.sync.Atomic;
+
+static calls: Atomic[i64] = Atomic[i64].init(0);
+
+copy struct Tag {
+    number: i64,
+}
+
+impl Format for Tag {
+    fn format(self: &Tag, out: &mut Formatter) {
+        _ = calls.add(1, .relaxed);
+        out.write("<");
+        @format(out, "{:02}", self.number);
+        out.write(">");
+    }
+}
+
+struct Pair {
+    items: [2]Tag,
+}
+
+enum Event {
+    item: Tag,
+}
+
+struct Wrap[T] {
+    value: T,
+}
+
+impl[T] Format for Wrap[T] {
+    fn format(self: &Wrap[T], out: &mut Formatter) {
+        @format(out, "[{}]", self.value);
+    }
+}
+
+pub fn main(env: &Env) -> void ! WriteErr {
+    let a = Tag.{ number: 7 };
+    let b = Tag.{ number: 19 };
+    let present: ?Tag = .some(a);
+    let absent: ?Tag = .none;
+    @debug("{} {} {}\n", a, present, absent);
+    @assert(calls.load(.relaxed) == 2);
+    let row = Pair.{ items: [2]Tag.{ a, b } };
+    let event = Event.item(b);
+    try @format(env.stderr, "{} {}\n", row, (&row.items[..], event));
+    @assert(calls.load(.relaxed) == 7);
+    @debug("{} {}\n", Wrap[Tag].{ value: b }, Wrap[i64].{ value: 42 });
+    @assert(calls.load(.relaxed) == 8);
+}

@@ -4,7 +4,7 @@
 use crate::consteval::{ConstState, Fail, Trap, int_binary, int_unary, lossless, wrap};
 use crate::defs::DefId;
 use crate::sigs::{ImplOf, ItemSig, LayoutKind, Tri};
-use crate::tests::STD;
+use crate::tests::{FMT_STUB, STD, STD_STUBS};
 use crate::ty::{
     ConstArg, ConstValue, GenericArg, IntTy, Mutability, Subst, TyKind, TypeId, TypeTable,
 };
@@ -13,12 +13,6 @@ use ingot_diag::source::{Source, Sources};
 use ingot_syntax::ast::{BinOp, UnOp};
 use ingot_syntax::lexer::lex;
 use ingot_syntax::parser::parse;
-
-/// The part of `std` the builtin declarations need, for tests that do not load all of it.
-const STD_MIN: [(&str, &str); 2] = [
-    ("fmt", include_str!("../../../std/fmt.ingot")),
-    ("hash", include_str!("../../../std/hash.ingot")),
-];
 
 struct D {
     out: Output,
@@ -61,7 +55,7 @@ fn build(with_std: bool, text: &str) -> D {
     let app_pkg = add("app", &[("", text)], &mut sources);
     inputs.push(add(
         "std",
-        if with_std { STD } else { &STD_MIN },
+        if with_std { STD } else { &STD_STUBS },
         &mut sources,
     ));
     let app = inputs.len();
@@ -2105,10 +2099,7 @@ fn a_diagnostic_inside_the_builtin_declarations_is_a_compiler_failure_not_an_err
     // A `std` without `hash` cannot resolve the declaration of `Hash`.
     let mut sources = Sources::default();
     let mut modules = Vec::new();
-    for (path, text) in [
-        ("std", "pub struct Env {}\n"),
-        ("std.fmt", include_str!("../../../std/fmt.ingot")),
-    ] {
+    for (path, text) in [("std", "pub struct Env {}\n"), ("std.fmt", FMT_STUB)] {
         let file = sources.add(Source::new(format!("{path}.ingot"), text));
         let source = sources.get(file);
         let (tokens, _) = lex(source);

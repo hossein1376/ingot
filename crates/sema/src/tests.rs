@@ -45,12 +45,12 @@ pub(super) const STD: &[(&str, &str)] = &[
     ("time", include_str!("../../../std/time.ingot")),
 ];
 
+pub(super) const FMT_STUB: &str = "pub struct Formatter {}\n";
+
 /// The modules of `std` the builtin declarations name (`std.hash.Hasher` and
 /// `std.fmt.Formatter`), for tests that do not load the real standard library.
-const STD_STUBS: [(&str, &str); 2] = [
-    ("hash", "pub struct Hasher {}\n"),
-    ("fmt", "pub struct Formatter {}\n"),
-];
+pub(super) const STD_STUBS: [(&str, &str); 2] =
+    [("hash", "pub struct Hasher {}\n"), ("fmt", FMT_STUB)];
 
 fn module_input(sources: &mut Sources, path: String, text: &str) -> ModuleInput {
     let file = sources.add(Source::new(format!("{path}.ingot"), text));

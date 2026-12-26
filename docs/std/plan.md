@@ -20,7 +20,7 @@ for the compiler's entry points and [the scheduler](sched.md) for blocking behav
 | [task](../../std/task.ingot) | `Scope`, cancellation, [`Task.wait`](sched.md#selecting-on-task-completion) and `Task.join` on the dispatcher, optional [CPU helpers](sched.md#spawn-workers) |
 | [par](../../std/par.ingot) | `Split`, read-only `[]T.chunks(width)` and deterministic `map_reduce` |
 | [simd](../../std/simd.ingot) and [exec](../../std/exec.ingot) | Native-width aliases and [CPU kernel executors](../impl/kernels.md) |
-| [fmt](../../std/fmt.ingot) | [Supported format strings](#standard-output-and-formatting) through compiler-generated printers. Custom printers remain unsupported. |
+| [fmt](../../std/fmt.ingot) | [Checked format strings](#standard-output-and-formatting), structural output and user-defined printers |
 | [io](../../std/io.ingot) | Synchronous streams through `Reader.read` and `Writer.write_all`, [copying](#stream-copy), [buffered line reading](#buffered-line-reading) and [buffered output](#buffered-output) |
 | [fs](fs.md) | Byte paths, linear files and directories, [shared positional reads](fs.md#positional-reads), borrowed readers, writers and entry names, isolated test roots |
 | [net](net.md) | IPv4 TCP listeners and linear streams, with nonblocking and task-aware operations |
@@ -171,6 +171,7 @@ output even in the middle of a nested value.
 | `{:.2}` on floats | Round to two decimal places with ties to even. `{:.0}` omits the point. |
 | `{:08.2}` on floats | Pad with zeros after any minus sign. For example, `-1.5` prints as `-0001.50`. Nonfinite values ignore precision and use spaces. |
 | `{}` on byte slices | Exact bytes at the top level, a quoted and escaped literal inside a structural value |
+| `{}` on a value with an explicit `Format` implementation or an `&dyn Format` | Whatever its `format` method writes, including when nested in a structural value |
 | `{}` on structs, enums, tuples, arrays, other slices and optionals | Structural form for supported fields, with `..` for fields hidden from the caller |
 | `{:b}`, `{:o}`, `{:x}`, `{:X}` on integers | Magnitude in the requested base, with a leading minus for negative values |
 | `{:x}`, `{:X}` on byte slices | Two lowercase or uppercase hex digits per byte |
@@ -178,11 +179,16 @@ output even in the middle of a nested value.
 | `{:08x}` on integers | Pad with zeros after any sign. Also works in decimal, binary, octal and uppercase hex. |
 | `{:<32x}` on byte slices | Print hex digits, then spaces up to 32 bytes. A longer slice prints in full. |
 
-Field widths on other types and user-defined `Format` implementations
-remain open. A type with an explicit implementation opts out of
-structural printing. Pointers, references, function values, `&dyn`,
-closures, `Idx`, vectors and masks also lack native printers. A checked use
-of an unsupported form reports a build error.
+Custom printers receive an exclusive borrow of a [`Formatter`](../../std/fmt.ingot).
+Use `out.write(bytes)` for raw bytes and `@format(out, "{}", value)` for
+checked fields. Both return `void` and leave error reporting to the
+outer call. A generic printer can use `value.format(out)` with a
+`T: Format` bound. A shared borrow can have its own explicit implementation.
+
+Field widths on types other than numbers and byte slices remain open.
+Pointers, ordinary references, function values, other `&dyn` interfaces,
+closures, `Idx`, vectors and masks lack native default printers.
+A checked use of an unsupported form reports a build error.
 
 ### Buffered output
 
@@ -257,12 +263,6 @@ also specifies `RwLock`, `Once` and `WaitGroup`, which remain open.
 writer are described above. Task-aware operations remain open. Parking calls need
 `rt.park`/`rt.wake`, `std.sys`, `std.mem` buffers and `std.time` for deadlines.
 They must report cancellation in a canceled scope.
-
-**`std.fmt`.** [§35](../05-tooling.md#35-standard-library-outline) defines
-the format grammar. [`Format`](../../crates/sema/src/builtin.ingot) is a
-builtin interface. [`Formatter`](../../std/fmt.ingot) has no public writer
-methods yet. The compiler generates structural output for supported types
-without adding an interface implementation to `ingot api`.
 
 **`std.fs`.** [Files and directories](fs.md) use the `Fs` capability in `Env`.
 [Writable files](fs.md#writing) support exclusive creation, truncation and

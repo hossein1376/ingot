@@ -23,7 +23,7 @@ use ingot_cfg::model::{
 };
 use ingot_diag::source::{Sources, Span};
 use ingot_sema::defs::{DefId, DefKind, ModuleId, Sema};
-use ingot_sema::sigs::{Declarations, FnSig, ItemSig, Layout, LayoutKind, ParamSig, Tri};
+use ingot_sema::sigs::{Declarations, FnSig, ItemSig, Layout, LayoutKind, ParamSig};
 use ingot_sema::ty::{
     ConstArg, ConstValue, FloatTy, GenericArg, IntTy, Lane, Mutability, Subst, TyKind, TypeId,
 };
@@ -334,7 +334,7 @@ struct Codegen<'p> {
     externs: BTreeMap<String, String>,
     use_memcmp: bool,
     functions: Vec<String>,
-    /// The generated bodies of the built-in `Eq`/`Ord`/`Hash` methods, by interface and
+    /// The generated bodies of the built-in `Eq`/`Ord`/`Hash`/`Format` methods, by interface and
     /// concrete type.
     builtin_symbols: BTreeMap<(DefId, TypeId), String>,
     builtin_requests: BTreeSet<(DefId, TypeId)>,
@@ -515,14 +515,18 @@ impl<'p> Codegen<'p> {
         for instance in self.program.instances {
             let key = instance.key.clone();
             if self.is_builtin_method(key.owner) {
-                // A generated Hash method may be reachable only from a
+                // A generated Hash or Format method may be reachable only from a
                 // dynamic method table. Register it without requiring a CFG.
-                if let Some(hash) = self.program.decls.builtins.hash
-                    && self.program.sema.def(key.owner).parent == Some(hash)
-                    && let Some(sig) = self.program.decls.interface_sig(hash)
+                if let Some(iface) = self.program.sema.def(key.owner).parent
+                    && [
+                        self.program.decls.builtins.hash,
+                        self.program.decls.builtins.format,
+                    ]
+                    .contains(&Some(iface))
+                    && let Some(sig) = self.program.decls.interface_sig(iface)
                     && let Some(GenericArg::Ty(ty)) = key.subst.get(sig.self_def)
                 {
-                    self.builtin_requests.insert((hash, *ty));
+                    self.builtin_requests.insert((iface, *ty));
                 }
                 continue;
             }
@@ -776,7 +780,7 @@ impl<'p> Codegen<'p> {
         let caller = &caller_key.subst;
         match target {
             CallTarget::Fn { fn_ref, .. } => {
-                if let Some((interface, ty)) = self.builtin_target(fn_ref, caller)? {
+                if let Some((interface, ty)) = self.builtin_target(fn_ref, caller) {
                     for key in structural_element_keys(
                         &mut *self.program.decls,
                         self.program.sema,
@@ -908,42 +912,16 @@ impl<'p> Codegen<'p> {
         .any(|i| i == parent)
     }
 
-    /// Whether a call is one of the generated built-in `Eq`/`Ord`/`Hash` methods, and for
+    /// Whether a call is one of the generated built-in `Eq`/`Ord`/`Hash`/`Format` methods, and for
     /// which concrete type. The caller's substitution is applied first.
     fn builtin_target(
         &mut self,
         fn_ref: &ingot_sema::typed::FnRef,
         caller: &Subst,
-    ) -> Result<Option<(DefId, TypeId)>, BuildError> {
-        if let Some((interface, ty)) =
-            builtin_structural_target(&mut *self.program.decls, fn_ref, caller)
-        {
-            self.builtin_requests.insert((interface, ty));
-            return Ok(Some((interface, ty)));
-        }
-        let ingot_sema::typed::FnSource::Interface {
-            interface,
-            self_ty,
-            via,
-            ..
-        } = &fn_ref.source
-        else {
-            return Ok(None);
-        };
-        if !matches!(
-            via,
-            ingot_sema::typed::InterfaceVia::Builtin | ingot_sema::typed::InterfaceVia::Bound
-        ) {
-            return Ok(None);
-        }
-        let ty = self.program.decls.instantiate(*self_ty, caller);
-        if Some(*interface) == self.program.decls.builtins.format
-            && (matches!(via, ingot_sema::typed::InterfaceVia::Builtin)
-                || self.program.decls.builtin_implements(ty, *interface) == Tri::Yes)
-        {
-            return self.ni("the built-in `Format` (R5)");
-        }
-        Ok(None)
+    ) -> Option<(DefId, TypeId)> {
+        let target = builtin_structural_target(self.program.decls, fn_ref, caller)?;
+        self.builtin_requests.insert(target);
+        Some(target)
     }
 
     /// `main` of the root package.
@@ -3006,7 +2984,29 @@ impl<'a, 'p> BuiltinGen<'a, 'p> {
             lines: Vec::new(),
         });
         self.cur = 0;
-        if self.name == "hash" {
+        if self.name == "format" {
+            if matches!(self.cg.program.decls.types.kind(self.ty), TyKind::Dyn(..)) {
+                self.forward_erased("%a0");
+            } else {
+                let mut key = self.cg.rt_key("format_builtin")?;
+                let param = self
+                    .cg
+                    .program
+                    .decls
+                    .generics_of(key.owner)
+                    .first()
+                    .ok_or_else(|| {
+                        BuildError::Internal(
+                            "missing type parameter on std.sys.rt.format_builtin".into(),
+                        )
+                    })?
+                    .def;
+                key.subst.insert(param, GenericArg::Ty(self.ty));
+                let print = self.cg.queue_runtime_helper(key);
+                self.emit(format!("call void {print}(ptr %a0, ptr %a1)"));
+            }
+            self.emit("ret void");
+        } else if self.name == "hash" {
             self.hash(self.ty, "%a0")?;
             self.emit("ret void");
         } else {
@@ -3041,6 +3041,16 @@ impl<'a, 'p> BuiltinGen<'a, 'p> {
         out.push_str("}\n");
         self.cg.functions.push(out);
         Ok(())
+    }
+
+    /// Hash and Format each have a single method at table slot zero with
+    /// the erased receiver followed by a mutable state reference.
+    fn forward_erased(&mut self, ptr: &str) {
+        let data = self.load_ll("ptr", ptr);
+        let table_ptr = self.gep(ptr, 8);
+        let table = self.load_ll("ptr", &table_ptr);
+        let method = self.load_ll("ptr", &table);
+        self.emit(format!("call void {method}(ptr {data}, ptr %a1)"));
     }
 
     fn emit(&mut self, line: impl Into<String>) {
@@ -7403,7 +7413,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
             },
             CallTarget::Fn { fn_ref, .. } => {
                 let caller_subst = self.cg.subst.clone();
-                if let Some((interface, ty)) = self.cg.builtin_target(fn_ref, &caller_subst)? {
+                if let Some((interface, ty)) = self.cg.builtin_target(fn_ref, &caller_subst) {
                     let name = self.cg.program.sema.def(fn_ref.def).name.clone();
                     let method = self
                         .cg
@@ -8518,7 +8528,7 @@ impl<'p> Codegen<'p> {
         Ok(())
     }
 
-    /// Emit the generated built-in `Eq`/`Ord`/`Hash` method for each requested type.
+    /// Emit the generated built-in `Eq`/`Ord`/`Hash`/`Format` method for each requested type.
     fn emit_builtins(&mut self) -> Result<(), BuildError> {
         loop {
             let next = self
@@ -8539,6 +8549,8 @@ impl<'p> Codegen<'p> {
                 "eq"
             } else if Some(interface) == self.program.decls.builtins.hash {
                 "hash"
+            } else if Some(interface) == self.program.decls.builtins.format {
+                "format"
             } else {
                 "cmp"
             };
@@ -8596,7 +8608,7 @@ impl<'p> Codegen<'p> {
             .instantiate(ret, &self.program.decls.subst_for(interface, &[]));
         let ret_ll = if name == "eq" {
             "i1".to_string()
-        } else if name == "hash" {
+        } else if matches!(name, "hash" | "format") {
             "void".to_string()
         } else {
             self.tag_only_enum(ret).ok_or_else(|| {

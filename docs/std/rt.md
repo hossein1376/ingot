@@ -74,8 +74,8 @@ pub(pkg) fn test_start(env: &Env, tests: []fn(&testing.TestEnv) -> i32) -> i32
 A test block is compiled as a function `fn(&testing.TestEnv) -> i32`, and
 `@test_env()` is its parameter (tools.md §3, `ingot test`): the `TestEnv` lives in
 `test_start`'s frame for the whole test, so no global state holds it. A `try` that
-leaves the block prints `error: ` and the structural form of its error to standard
-error, then returns 1. Arguments the harness did not write (a wrong count, an index
+leaves the block prints `error: `, the error formatted as `{}` and a newline to
+standard error, then returns 1. Arguments the harness did not write (a wrong count, an index
 out of range, a non-decimal index) make `test_start` return 2.
 
 The harness creates a private directory for each test. `test_start` opens it
@@ -88,9 +88,9 @@ private so a test cannot obtain the process capability by calling `start`.
 `entry` once. On M4 only `start_tasks` installs the [child stack guard
 handler](sched.md#task-stacks). LLVM emits the inline probes in place of
 the `stack_probe` call shown above. The process exits with status 101 after `trap` and
-with the status `entry` returns otherwise. `entry` is generated per package: it prints
-`error: ...` for a returned error in the structural form of that error's type, then
-returns 1. `start` itself performs no formatting and allocates nothing from an
+with the status `entry` returns otherwise. The generated `entry` prints
+a returned error in the same way as a test and returns 1.
+`start` itself performs no formatting and allocates nothing from an
 allocator. The one memory it needs, the table behind `Env.args` (one `[]u8` per
 argument, pointing into `argv`'s strings), is a single region reserved from the
 operating system through `std.sys` (`mmap` or `VirtualAlloc`), sized for `argc` entries,
@@ -136,8 +136,15 @@ overflow from doubling the length of a large input.
 The optional writer is present for `@format`. Debug output and error
 lines use standard error. Status 0 means success and 1 means
 `WriteErr.failed`. A failed fragment stops its structural printer, including
-any element loop. Later fragments of the same format call receive the
-failure status and skip writing.
+any element loop. Later fragments of the same operation receive the
+failure status and skip both writes and custom printers.
+
+`format_custom[T: Format]` lends a [`Formatter`](../../std/fmt.ingot) to
+the selected method, then returns its status. A nested `@format` starts
+with the formatter's current writer and status and records any failure
+before returning to the method. Only `std.fmt` needs to know how these
+fields are stored. A new call on the original writer starts with a fresh
+status. A failed buffered writer still rejects the write.
 
 The same `?&Writer` calling convention also handles [buffered output](plan.md#buffered-output).
 Each fragment goes through `Writer.write_all`. A buffered writer borrows

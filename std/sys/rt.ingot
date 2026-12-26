@@ -1,11 +1,11 @@
 // std.sys.rt: the runtime boundary (docs/std/rt.md §1).
 //
-// B1 needs the core: the trap record, `trap`, the generated process entry, and
-// the decimal integer printing a trap line uses. B3 adds `test_start`, the entry of
-// a test executable. The cooperative scheduler follows the entry points.
+// The compiler calls the entry points, trap handler and formatting helpers
+// in this module. Programs that spawn tasks also use the scheduler.
 
 import std.Env;
 import std.Vars;
+import std.fmt.Formatter;
 import std.fs.Fs;
 import std.fs.ReadAtErr;
 import std.hash.Hasher;
@@ -1830,6 +1830,38 @@ fn run_split[S: Split + Send + Discard, C: Copy + Sync](
         }
         @assert(index == end);
     }
+}
+
+// Lend one typed formatting context for an automatic Format call. This
+// ordinary call through a bound is visible to instance and task discovery.
+fn format_custom[T: Format](writer: ?&Writer, value: &T, failed: u8) -> u8 {
+    if failed != 0 {
+        return failed;
+    }
+    let stderr = Writer.init(2);
+    var out = Formatter.init(writer orelse &stderr);
+    value.format(&mut out);
+    return out.status();
+}
+
+// Direct and erased calls to the built-in Format methods use the ordinary
+// default field conversion, with the same first-error state.
+fn format_builtin[T](value: &T, out: &mut Formatter) {
+    @format(out, "{}", value.*);
+}
+
+// A nested @format borrows the existing writer for its fragments. Keep
+// Formatter's representation private to std.fmt.
+fn formatter_writer(out: &Formatter) -> &Writer from out {
+    return out.stream();
+}
+
+fn formatter_status(out: &Formatter) -> u8 {
+    return out.status();
+}
+
+fn formatter_record(out: &mut Formatter, failed: u8) {
+    out.record(failed);
 }
 
 // Native @format and @debug pass the previous fragment's result (0 for

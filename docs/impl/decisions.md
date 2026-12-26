@@ -528,6 +528,11 @@ code alone.
   as `@test_clock_step`, and a notion of a test-only function.
 * **The structural `Format` form is not an `impl`** (review 2, L4): generated per printed
   instance, writes the value as the language writes it, and prints only visible fields.
+* **A custom printer runs once per occurrence.** The method can have
+  side effects, so computing a size by running it twice would change
+  observable behavior. A borrowed `Formatter` records the first error
+  across raw writes and nested fields. Only the outer writer call
+  returns a result. See [§35](../05-tooling.md#35-standard-library-outline).
 * **Standard output** uses a shared borrow of the runtime's concrete
   `std.io.Writer` capability. Both `write_all` and `@format` report the first
   write failure through `void ! std.io.WriteErr`. See the

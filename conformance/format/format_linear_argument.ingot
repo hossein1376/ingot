@@ -1,10 +1,17 @@
 //! expect: accept
 //! section: 35
 
+import std.fmt.Formatter;
 import std.io.Writer;
 
 linear struct L {
     x: i64,
+}
+
+impl Format for L {
+    fn format(self: &L, out: &mut Formatter) {
+        @format(out, "linear({})", self.x);
+    }
 }
 
 // Both builtins read the linear value through shared borrows.

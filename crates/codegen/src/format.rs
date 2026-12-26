@@ -27,7 +27,20 @@ impl FnGen<'_, '_> {
             return Err(BuildError::Internal("missing format literal".into()));
         };
         let mut args = args.iter();
+        let nested = name == "format" && result_ty == self.cg.program.decls.types.void;
         let mut failed = "0".to_string();
+        let mut formatter = None;
+        let mut writer = writer;
+        if nested {
+            let stream = self.cg.runtime_helper("formatter_writer")?;
+            let status = self.cg.runtime_helper("formatter_status")?;
+            let out = writer;
+            writer = self.fresh_tmp();
+            failed = self.fresh_tmp();
+            self.emit(format!("{writer} = call ptr {stream}(ptr {out})"));
+            self.emit(format!("{failed} = call i8 {status}(ptr {out})"));
+            formatter = Some(out);
+        }
         let parts =
             parse(fmt).map_err(|_| BuildError::Internal("invalid checked format string".into()))?;
         for part in parts {
@@ -41,7 +54,11 @@ impl FnGen<'_, '_> {
                 }
             };
         }
-        if name == "debug" {
+        if let Some(out) = formatter {
+            let record = self.cg.runtime_helper("formatter_record")?;
+            self.emit(format!("call void {record}(ptr {out}, i8 {failed})"));
+        }
+        if name == "debug" || nested {
             return Ok(("zeroinitializer".to_string(), "{}".to_string()));
         }
         // void ! WriteErr has tag 0 (ok) or 1 (err). Both payloads are
@@ -197,6 +214,8 @@ impl FnGen<'_, '_> {
             )),
             TyKind::Bool
             | TyKind::Float(_)
+            | TyKind::Ref(..)
+            | TyKind::Dyn(..)
             | TyKind::Tuple(_)
             | TyKind::Optional(_)
             | TyKind::Array(..)

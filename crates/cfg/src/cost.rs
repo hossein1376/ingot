@@ -294,9 +294,9 @@ fn item_in_module(sema: &Sema, module: &str, name: &str) -> Option<DefId> {
     sema.module(*m).types.get(name).copied()
 }
 
-/// `park_point` rows over phase 11a's instance call graph: a terminator or call that
-/// may park, and every instance that can reach one. Indirect calls are assumed to park.
-pub fn park_points(
+/// Report indirect calls discovered after substitution and propagate
+/// possible parking through the phase 11a call graph.
+pub fn instance_call_costs(
     decls: &mut Declarations,
     sema: &Sema,
     cfgs: &Cfgs,
@@ -304,6 +304,18 @@ pub fn park_points(
 ) -> Vec<CostItem> {
     use std::collections::{BTreeSet, VecDeque};
     let mut direct = BTreeSet::new();
+    let mut items = Vec::new();
+    // An implicit printer or a generic bound can hide a call through
+    // &dyn Format. There is no indirect call terminator at the source site.
+    for (caller, span) in &instances.dyn_format_calls {
+        direct.insert(caller.clone());
+        if let Some((id, cfg)) = cfg_for_key(cfgs, caller) {
+            let mut call = item(id, cfg, CostKind::IndirectCall, *span);
+            call.through = Some("dyn");
+            items.push(call);
+            items.push(item(id, cfg, CostKind::ParkPoint, *span));
+        }
+    }
     for i in &instances.instances {
         if cfg_for_key(cfgs, &i.key)
             .is_some_and(|(_, cfg)| cfg_has_park(decls, sema, cfg, &i.key.subst))
@@ -320,7 +332,6 @@ pub fn park_points(
             }
         }
     }
-    let mut items = Vec::new();
     for key in &park {
         let Some((id, cfg)) = cfg_for_key(cfgs, key) else {
             continue;
@@ -341,7 +352,7 @@ pub fn park_points(
         items.push(item(id, cfg, CostKind::ParkPoint, *span));
     }
     let mut seen = BTreeSet::new();
-    items.retain(|i| seen.insert((i.fn_name.clone(), i.file, i.span.start)));
+    items.retain(|i| seen.insert((i.fn_name.clone(), i.file, i.span.start, i.kind)));
     items
 }
 
@@ -407,7 +418,7 @@ fn is_exec_par(decls: &Declarations, sema: &Sema, ty: TypeId) -> bool {
     sema.module(d.module).path == "std.exec" && d.name == "Par"
 }
 
-fn operand_type(decls: &mut Declarations, cfg: &Cfg, op: &Operand) -> Option<TypeId> {
+pub(crate) fn operand_type(decls: &mut Declarations, cfg: &Cfg, op: &Operand) -> Option<TypeId> {
     match op {
         Operand::Place(p, _) => place_type(decls, cfg, p),
         Operand::Const(c) => const_type(decls, c),
@@ -472,7 +483,7 @@ fn source_value(cfg: &Cfg, defs: &BTreeMap<Local, Rvalue>, op: &Operand, depth: 
     }
 }
 
-fn place_type(decls: &mut Declarations, cfg: &Cfg, place: &Place) -> Option<TypeId> {
+pub(crate) fn place_type(decls: &mut Declarations, cfg: &Cfg, place: &Place) -> Option<TypeId> {
     let mut ty = match place.base {
         PlaceBase::Local(l) => cfg.local(l).ty,
         PlaceBase::Static(d) => match decls.items.get(&d) {
@@ -507,15 +518,16 @@ fn place_type(decls: &mut Declarations, cfg: &Cfg, place: &Place) -> Option<Type
                 | TyKind::Optional(t) => t,
                 _ => return None,
             },
-            Projection::Payload { variant } => {
-                let TyKind::Adt(def, args) = decls.types.kind(ty).clone() else {
-                    return None;
-                };
-                let sig = decls.enum_sig(def)?.clone();
-                let payload = sig.variants.get(*variant)?.payload?;
-                let s = decls.subst_for(def, &args);
-                decls.types.subst(payload, &s)
-            }
+            Projection::Payload { variant } => match decls.types.kind(ty).clone() {
+                TyKind::Optional(t) if *variant == 1 => t,
+                TyKind::Result(ok, err) => *[ok, err].get(*variant)?,
+                TyKind::Adt(def, args) => {
+                    let payload = decls.enum_sig(def)?.variants.get(*variant)?.payload?;
+                    let s = decls.subst_for(def, &args);
+                    decls.types.subst(payload, &s)
+                }
+                _ => return None,
+            },
         };
     }
     Some(ty)

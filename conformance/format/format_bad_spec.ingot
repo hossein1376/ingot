@@ -1,6 +1,7 @@
 //! expect: reject
 //! section: 35
 
+import std.fmt.Formatter;
 import std.io.Writer;
 
 fn f(x: i64, y: f64, s: []u8) {
@@ -16,4 +17,8 @@ fn g(w: &Writer, y: f64) {
     @format(w, "{:>03}", true) catch _ => {}; //~ E0422
     @format(w, "{:7.3x}", y) catch _ => {}; //~ E0422
     @format(w, "{:.0009223372036854775808}", y) catch _ => {}; //~ E0422
+}
+
+fn nested(out: &mut Formatter) {
+    @format(out, "{:.1}", 1); //~ E0422
 }

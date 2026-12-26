@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "test_cmd/custom_format.rs"]
+mod custom_format;
 #[path = "test_cmd/ipack.rs"]
 mod ipack;
 #[path = "test_cmd/isudoku.rs"]
@@ -2036,30 +2038,7 @@ fn checked_but_unsupported_formats_fail_native_build() {
         stderr.contains("not implemented") && stderr.contains("@debug"),
         "{out:?}"
     );
-    // An explicit Format implementation opts out of structural printing,
-    // even when the value is nested and the caller can see its fields.
-    write(
-        &dir,
-        "main.ingot",
-        r#"
-import std.Env;
-import std.fmt.Formatter;
-struct Hidden { secret: i64 }
-impl Format for Hidden {
-    fn format(self: &Hidden, out: &mut Formatter) {}
-}
-pub fn main(env: &Env) {
-    let v: ?Hidden = .some(Hidden.{ secret: 42 });
-    @debug("{}", v);
-}
-"#,
-    );
-    let out = command(&["build", "--fast"], &dir).output().unwrap();
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("user-defined `Format`"),
-        "{out:?}"
-    );
+    fs::remove_dir_all(dir).unwrap();
 }
 
 fn isolated_std(label: &str) -> (PathBuf, PathBuf) {

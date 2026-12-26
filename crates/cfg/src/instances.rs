@@ -16,6 +16,9 @@ use ingot_sema::typed::{Bodies, ExprRes, FnDynCoercion, FnRef, FnSource, Interfa
 use ingot_sema::value::Value as SemValue;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod format;
+pub use format::custom_format_key;
+
 /// Which command's roots to use (pipeline §6a).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Roots {
@@ -91,6 +94,8 @@ pub struct Instances {
     pub instances: Vec<Instance>,
     /// Call edges between instances: `(caller, callee, span in the caller)`.
     pub call_edges: Vec<(InstanceKey, InstanceKey, Span)>,
+    /// Formatting calls that dispatch through a method table after substitution.
+    pub(crate) dyn_format_calls: Vec<(InstanceKey, Span)>,
     pub diagnostics: Vec<Diagnostic>,
     pub not_implemented: Vec<String>,
 }
@@ -139,6 +144,7 @@ pub fn discover(
         extra_cfgs: BTreeMap::new(),
         table_spans: BTreeMap::new(),
         call_edges: Vec::new(),
+        dyn_format_calls: Vec::new(),
         not_implemented: Vec::new(),
     };
     d.add_roots(roots);
@@ -175,8 +181,9 @@ struct Discovery<'a> {
     extra_cfgs: BTreeMap<crate::model::CfgKey, Cfg>,
     /// The source span of a method table, for its methods' `instantiation` labels.
     table_spans: BTreeMap<InstanceKey, Span>,
-    /// Edges created by call terminators only (not values and coercions).
+    /// Explicit and implicit calls, excluding function values and coercions.
     call_edges: Vec<(InstanceKey, InstanceKey, Span)>,
+    dyn_format_calls: Vec<(InstanceKey, Span)>,
     not_implemented: Vec<String>,
 }
 
@@ -401,6 +408,7 @@ impl<'a> Discovery<'a> {
         Instances {
             instances,
             call_edges,
+            dyn_format_calls: self.dyn_format_calls,
             diagnostics,
             not_implemented: self.not_implemented,
         }
@@ -488,6 +496,7 @@ impl<'a> Discovery<'a> {
             return edges;
         };
         let subst = key.subst.clone();
+        self.format_edges(key, &cfg, &mut edges);
         // A waitable method has both an ordinary single-wait entry (e.g.
         // for function values) and a select preparation entry. Both use
         // the same concrete poll implementation.
@@ -504,7 +513,7 @@ impl<'a> Discovery<'a> {
             match &block.term {
                 Terminator::Call { target, .. } | Terminator::Spawn { target, .. } => {
                     let before = edges.len();
-                    self.call_edges(key.owner, &cfg, &subst, target, span, &mut edges);
+                    self.call_edges(key, &cfg, target, span, &mut edges);
                     if matches!(&block.term, Terminator::Call { .. }) {
                         for edge in &edges[before..] {
                             self.call_edges.push((key.clone(), edge.0.clone(), edge.1));
@@ -735,17 +744,23 @@ impl<'a> Discovery<'a> {
 
     fn call_edges(
         &mut self,
-        owner: DefId,
+        key: &InstanceKey,
         cfg: &Cfg,
-        caller: &Subst,
         target: &CallTarget,
         span: Span,
         out: &mut Vec<(InstanceKey, Span)>,
     ) {
+        let owner = key.owner;
+        let caller = &key.subst;
         match target {
             CallTarget::Fn { fn_ref, .. } => {
                 if let Some((interface, ty)) = builtin_structural_target(self.decls, fn_ref, caller)
                 {
+                    if Some(interface) == self.decls.builtins.format
+                        && matches!(self.decls.types.kind(ty), TyKind::Dyn(..))
+                    {
+                        self.dyn_format_calls.push((key.clone(), span));
+                    }
                     for key in structural_element_keys(self.decls, self.sema, interface, ty) {
                         out.push((key, span));
                     }
@@ -1015,9 +1030,11 @@ pub fn method_table_methods(
         let Some(sig) = decls.interface_sig(iface).cloned() else {
             continue;
         };
-        // A generated Hash method has a vtable entry just like a user
+        // A generated Hash or Format method has a vtable entry just like a user
         // implementation. Its body is synthesized for the concrete Self.
-        if Some(iface) == decls.builtins.hash && is_structural_builtin(decls, ty, iface) {
+        if [decls.builtins.hash, decls.builtins.format].contains(&Some(iface))
+            && is_structural_builtin(decls, ty, iface)
+        {
             let mut subst = Subst::new();
             subst.insert(sig.self_def, GenericArg::Ty(ty));
             for &method in &sig.methods {
@@ -1118,7 +1135,7 @@ pub fn value_fn_refs(value: &SemValue, out: &mut Vec<FnRef>) {
     }
 }
 
-/// Whether `fn_ref` is a generated built-in `Eq`/`Ord`/`Hash` call, and for which type.
+/// Whether `fn_ref` is a generated built-in `Eq`/`Ord`/`Hash`/`Format` call, and for which type.
 pub fn builtin_structural_target(
     decls: &mut Declarations,
     fn_ref: &FnRef,
@@ -1148,7 +1165,9 @@ pub fn structural_element_keys(
     ty: TypeId,
 ) -> Vec<InstanceKey> {
     let mut out = Vec::new();
-    collect_structural_elements(decls, sema, interface, ty, &mut out);
+    if Some(interface) != decls.builtins.format {
+        collect_structural_elements(decls, sema, interface, ty, &mut out);
+    }
     out
 }
 
@@ -1228,12 +1247,12 @@ pub fn is_structural_builtin(decls: &mut Declarations, ty: TypeId, interface: De
     let b = decls.builtins;
     // A generic T or structural element can itself be an erased &dyn Hash.
     // Its generated method forwards to the stored method table.
-    if Some(interface) == b.hash
+    if [b.hash, b.format].contains(&Some(interface))
         && matches!(decls.types.kind(ty), TyKind::Dyn(_, i, _) if *i == interface)
     {
         return true;
     }
-    [b.eq, b.ord, b.hash].contains(&Some(interface))
+    [b.eq, b.ord, b.hash, b.format].contains(&Some(interface))
         && decls.builtin_implements(ty, interface) == ingot_sema::sigs::Tri::Yes
 }
 

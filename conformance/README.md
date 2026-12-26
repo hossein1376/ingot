@@ -33,7 +33,7 @@ also checks that repeated runs of `check --json` agree after removing timings.
 | Package boundaries | [External JSON client](programs/json_client/main.ingot), [private representation](packages/reject_json_representation/main.ingot) |
 | Runtime and parallelism | [Channel transfer](concurrency/channel_transfer.ingot), [selection](concurrency/select_ready.ingot), [parallel reduction](kernels/par_reduce.ingot) |
 | SIMD and memory | [Tail loads](simd/load_tail.ingot), [guarded stores](simd/store.ingot), [kernel guard pages](kernels/simd_guard_pages.ingot) |
-| Output and cost | [Format widths](format/format_width.ingot), [check removal](cost/store_has_no_check.ingot) |
+| Output and cost | [Custom printers](format/format_custom.ingot), [format widths](format/format_width.ingot), [check removal](cost/store_has_no_check.ingot) |
 
 ## Layout
 
@@ -120,7 +120,7 @@ expects `accept`.
 
 ## What is covered
 
-The 879 cases comprise 174 `accept`, 483 `reject`, 149 `run`, 11 `trap` and 62 `cost`.
+The 880 cases comprise 174 `accept`, 483 `reject`, 150 `run`, 11 `trap` and 62 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 

@@ -61,18 +61,19 @@ impl Fb {
 
     /// Stop on a failed write, including inside a collection loop.
     fn fragment(&mut self, callee: &str, args: &str) {
-        if !self.printer {
-            self.line(format!("call i8 {callee}(ptr null, {args}, i8 0)"));
-            return;
-        }
+        let (writer, stop) = if self.printer {
+            ("%writer", "failed")
+        } else {
+            ("null", "stop")
+        };
         let status = self.tmp();
         let failed = self.tmp();
         let next = self.label("next");
         self.line(format!(
-            "{status} = call i8 {callee}(ptr %writer, {args}, i8 0)"
+            "{status} = call i8 {callee}(ptr {writer}, {args}, i8 0)"
         ));
         self.line(format!("{failed} = icmp ne i8 {status}, 0"));
-        self.line(format!("br i1 {failed}, label %failed, label %{next}"));
+        self.line(format!("br i1 {failed}, label %{stop}, label %{next}"));
         self.start(&next);
     }
 
@@ -194,7 +195,9 @@ impl<'p> Codegen<'p> {
                 );
                 Ok(())
             }
-            TyKind::Adt(..)
+            TyKind::Ref(..)
+            | TyKind::Dyn(..)
+            | TyKind::Adt(..)
             | TyKind::Tuple(_)
             | TyKind::Array(..)
             | TyKind::Slice(..)
@@ -204,12 +207,10 @@ impl<'p> Codegen<'p> {
                 fb.fragment(&symbol, &format!("ptr {ptr}"));
                 Ok(())
             }
-            TyKind::RawPtr(..) | TyKind::Ref(..) => {
+            TyKind::RawPtr(..) => {
                 self.ni("the structural form of a pointer or reference (R5, std.fmt)")
             }
-            TyKind::Dyn(..) | TyKind::DynFn(..) => {
-                self.ni("the structural form of a `&dyn` (R5, std.fmt)")
-            }
+            TyKind::DynFn(..) => self.ni("the structural form of a `&dyn` (R5, std.fmt)"),
             TyKind::FnPtr(_) | TyKind::Closure(..) => {
                 self.ni("the structural form of a function value or closure (R5, std.fmt)")
             }
@@ -274,26 +275,28 @@ impl<'p> Codegen<'p> {
         out.push_str(if fb.printer {
             "  ret i8 0\n}\n"
         } else {
-            "  ret void\n}\n"
+            "  br label %stop\nstop:\n  ret void\n}\n"
         });
         self.functions.push(out);
     }
 
     fn show_type(&mut self, fb: &mut Fb, ty: TypeId) -> Result<(), BuildError> {
+        if let Some(key) =
+            ingot_cfg::instances::custom_format_key(self.program.sema, self.program.decls, ty)
+                .map_err(|msg| BuildError::NotImplemented(msg.into()))?
+        {
+            let call = self.queue_runtime_helper(key);
+            fb.fragment(&call, "ptr %v");
+            return Ok(());
+        }
         match self.program.decls.types.kind(ty).clone() {
             TyKind::Bool | TyKind::Float(_) => self.show_value(fb, "%v", ty),
+            TyKind::Ref(..) => {
+                self.ni("the structural form of a pointer or reference (R5, std.fmt)")
+            }
+            TyKind::Dyn(..) => self.ni("the structural form of a `&dyn` (R5, std.fmt)"),
             TyKind::Adt(def, _) if Some(def) == self.program.decls.builtins.idx => {
                 self.ni("the structural form of `Idx` (R5, std.fmt)")
-            }
-            TyKind::Adt(..)
-                if self.program.decls.builtins.format.is_some_and(|iface| {
-                    self.program
-                        .decls
-                        .satisfies(ty, &ingot_sema::sigs::Bound::Interface(iface, Vec::new()))
-                        == Tri::Yes
-                }) =>
-            {
-                self.ni("user-defined `Format` implementations (R5, std.fmt)")
             }
             TyKind::Adt(def, args) => match self.program.decls.item(def).cloned() {
                 Some(ItemSig::Struct(sig)) => self.show_struct(fb, ty, def, &args, &sig),
@@ -593,6 +596,8 @@ impl<'p> Codegen<'p> {
         self.show_text(&mut fb, "error: ")?;
         self.show_value(&mut fb, &slot, error)?;
         self.show_text(&mut fb, "\n")?;
+        fb.line("br label %stop");
+        fb.start("stop");
         fb.line("ret i32 1");
         let mut out = String::new();
         out.push_str("define internal i32 @_I.entry(ptr %env) nounwind #0 {\n");

@@ -1,6 +1,7 @@
 //! expect: reject
 //! section: 35
 
+import std.fmt.Formatter;
 import std.io.Writer;
 
 fn f(w: &Writer) {
@@ -16,4 +17,20 @@ fn forge() -> Writer from static {
 fn forge_with_value() -> Writer from static {
     let make = Writer.init; //~ E0306
     return make(2);
+}
+
+fn forge_formatter(w: &Writer) -> Formatter from w {
+    return Formatter.init(w); //~ E0306
+}
+
+fn extract_writer(out: &Formatter) -> &Writer from out {
+    return out.stream(); //~ E0306
+}
+
+fn shared(out: &Formatter) {
+    @format(out, "missing exclusive access") catch _ => {}; //~ E0401
+}
+
+fn alias(out: &mut Formatter) {
+    @format(out, "{}", out.*); //~ E1103
 }

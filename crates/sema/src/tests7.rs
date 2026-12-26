@@ -1629,3 +1629,23 @@ fn float_precision_is_checked_as_a_decimal_i64() {
         assert_eq!(span.start, source.find(field).unwrap());
     }
 }
+
+#[test]
+fn formatter_output_is_infallible_only_through_an_exclusive_borrow() {
+    let b = build(
+        r#"import std.fmt.Formatter;
+fn write(out: &mut Formatter, x: i64) {
+    out.write("[");
+    @format(out, "{:04x}", x);
+    out.write("]");
+}"#,
+    );
+    assert!(b.only_codes().is_empty(), "{:?}", b.only_codes());
+    for ty in ["&Formatter", "Formatter"] {
+        let source = format!(
+            r#"import std.fmt.Formatter;
+fn f(out: {ty}) {{ @format(out, "x"); }}"#
+        );
+        assert!(build(&source).only_codes().contains(&"E0401".to_string()));
+    }
+}

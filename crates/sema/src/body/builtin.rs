@@ -507,12 +507,22 @@ impl Checker<'_, '_, '_> {
                 };
                 let writer = self.mk(TyKind::Adt(writer, Vec::new()));
                 let writer = self.ref_to(Mutability::Shared, writer);
-                self.expect(args[0], writer);
+                let sink = self.expr(args[0], Some(writer));
+                let nested = matches!(self.kind(sink), TyKind::Ref(Mutability::Mut, ty)
+                    if matches!(self.kind(ty), TyKind::Adt(def, _) if Some(def) == self.std_type("std.fmt", "Formatter")));
+                if nested {
+                    self.check_reborrow(args[0]);
+                } else if !self.compatible(sink, writer) {
+                    self.mismatch(args[0], sink, writer);
+                }
                 let values = &args[2..];
                 for &a in values {
                     self.expr(a, None);
                 }
                 self.format_string(args[1], values, "format");
+                if nested {
+                    return (self.void(), None);
+                }
                 let error = self.mk(TyKind::Adt(error, Vec::new()));
                 (self.mk(TyKind::Result(self.void(), error)), None)
             }

@@ -328,6 +328,117 @@ pub fn main(env: &Env) {
 }
 
 #[test]
+fn implicit_format_checks_stop_at_a_custom_printer_and_reach_visible_payloads() {
+    use ingot_cfg::instances::Roots;
+    let source = r#"
+import std.Env;
+import std.fmt.Formatter;
+
+struct Field[const n: i64] { value: u8 }
+impl[const n: i64] Format for Field[n] {
+    fn format(self: &Field[n], out: &mut Formatter) {
+        @static_assert(n > 0, "invalid field");
+    }
+}
+struct Redacted { field: Field[0] }
+impl Format for Redacted {
+    fn format(self: &Redacted, out: &mut Formatter) { out.write("---"); }
+}
+pub fn main(env: &Env) {
+    let hidden = Redacted.{ field: Field[0].{ value: 1 } };
+    @debug("{}", hidden);
+    let visible: ?Field[0] = .some(Field[0].{ value: 2 });
+    @debug("{}", visible);
+}
+"#;
+    for roots in [Roots::Check, Roots::Build] {
+        let a = analyze_roots("implicit-format", source, roots);
+        assert!(a.not_implemented.is_empty(), "{:?}", a.not_implemented);
+        let [d] = a.diagnostics.as_slice() else {
+            panic!(
+                "{roots:?}: expected one diagnostic, got {:?}",
+                a.diagnostics
+            );
+        };
+        assert_eq!(d.code, "E0810", "{roots:?}: {d:?}");
+        let site = labels(d).last().expect("a call site").span;
+        assert_eq!(site.start, source.rfind("@debug").unwrap());
+    }
+}
+
+#[test]
+fn repeated_implicit_format_calls_keep_both_park_points() {
+    let source = r#"
+import std.fmt.Formatter;
+
+struct Callback { run: fn() }
+impl Format for Callback {
+    fn format(self: &Callback, out: &mut Formatter) { (self.run)(); }
+}
+
+fn show(x: ?Callback) {
+    @debug("{}", x);
+    @debug("{}", x);
+}
+"#;
+    let a = analyze("repeated-format", source);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    let mut sites: Vec<_> = a
+        .cost
+        .iter()
+        .filter(|c| c.fn_name == "app.show" && c.kind == ingot_cfg::removal::CostKind::ParkPoint)
+        .map(|c| c.span.start)
+        .collect();
+    sites.sort_unstable();
+    assert_eq!(
+        sites,
+        [
+            source.find("@debug").unwrap(),
+            source.rfind("@debug").unwrap()
+        ]
+    );
+}
+
+#[test]
+fn dynamic_printers_are_indirect_park_points_even_inside_an_optional() {
+    use ingot_cfg::removal::CostKind;
+    let source = r#"
+import std.fmt.Formatter;
+
+fn forward[T: Format](x: &T, out: &mut Formatter) { x.format(out); }
+
+fn show(value: &dyn Format, out: &mut Formatter) {
+    let x: ?&dyn Format = .some(value);
+    @format(out, "{}", x);
+    forward(&value, out);
+}
+"#;
+    let a = analyze("dynamic-format", source);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    for site in ["@format(", "x.format("] {
+        let at = source.find(site).unwrap();
+        assert!(
+            a.cost.iter().any(|c| c.span.start == at
+                && c.kind == CostKind::IndirectCall
+                && c.through == Some("dyn")),
+            "{:?}",
+            a.cost
+        );
+        assert!(
+            a.cost
+                .iter()
+                .any(|c| c.span.start == at && c.kind == CostKind::ParkPoint)
+        );
+    }
+    assert!(
+        a.cost
+            .iter()
+            .any(|c| c.span.start == source.find("forward(&value").unwrap()
+                && c.kind == CostKind::ParkPoint)
+    );
+}
+
+#[test]
 fn monomorphic_generic_recursion_is_not_e0809() {
     let analysis = analyze(
         "monomorphic",

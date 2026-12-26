@@ -315,9 +315,10 @@ impl Length for Vec3 {
   ```
 
   `hash` and `fmt` are `std.hash` and `std.fmt`; a module that implements `Hash` or
-  `Format` imports `std.hash.Hasher` or `std.fmt.Formatter` to name them. A `Formatter`
-  records the first write error itself, and `@format` returns it, so `format` cannot
-  fail. Every integer, `bool`, raw pointer and payload-free enum implements `Eq`, `Ord`
+  `Format` imports `std.hash.Hasher` or `std.fmt.Formatter` to name them.
+  The `format` method returns `void`. Its [formatter](05-tooling.md#35-standard-library-outline)
+  records the first write error for the outer `@format` call.
+  Every integer, `bool`, raw pointer and payload-free enum implements `Eq`, `Ord`
   and `Hash`, comparing and hashing by value. Floats implement `Eq` and `Ord` with the
   IEEE total order, under which NaN equals itself and `-0.0` differs from `0.0`; the
   operator `==` stays IEEE equality. An array, a slice (`[]T` or `[]mut T`), a tuple and

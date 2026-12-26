@@ -570,7 +570,7 @@ fn analyze_here(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
                 .into_iter()
                 .filter(|m| m != UNCHECKED),
         );
-        cost.extend(ingot_cfg::cost::park_points(
+        cost.extend(ingot_cfg::cost::instance_call_costs(
             &mut bodies.declarations,
             &output.sema,
             &cfgs,

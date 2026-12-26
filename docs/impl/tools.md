@@ -167,8 +167,9 @@ test, in source order (modules by path, then tests by position):
 * `status` is `ok`, `failed` (an error value reached the end of the test block),
   `trapped`, or `crashed` (the process ended any other way: a signal, or an exit status
   other than 0, 1 and 101; the line carries `exit` or `signal`, an integer). `error` is
-  the error value in the structural form of 05 §35, printed as the test's module sees
-  it. `trap` is the trap line: its code, the text after `trap Tnn: `, and the span of
+  the text following `error: ` on the first such line of standard error.
+  Use a single line for a custom error printer to preserve its full text
+  in this field. `trap` is the trap line: its code, the text after `trap Tnn: `, and the span of
   its position.
 * `seed` is present on a test that did not pass, so the run can be repeated with
   `--seed`. Without `--seed`, the seed is drawn from the operating system's entropy once
@@ -187,8 +188,9 @@ test, in source order (modules by path, then tests by position):
 the order above; the harness runs it once per test with two arguments, the test's index
 in that table and its temporary directory. The test's `env.args` holds `argv[0]` only.
 A test block is compiled as a function that takes the `&TestEnv` and returns 0 when it
-passes; a `try` that leaves the block prints `error: ` and the structural form of its
-error to standard error and returns 1. `@test_env()` is that parameter, so repeated
+passes. A `try` that leaves the block writes `error: `, the error formatted
+as [`{}`](../05-tooling.md#35-standard-library-outline) and a newline to standard
+error and returns 1. `@test_env()` is that parameter, so repeated
 calls give the same `&TestEnv` and no global state is needed.
 
 ### `ingot bench [PATH] [--filter TEXT]`

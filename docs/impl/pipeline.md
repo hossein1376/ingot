@@ -468,6 +468,15 @@ temporary. A size that depends on a type parameter is skipped in the generic bod
   table must also bring in the component implementations. The
   [byte-key client](../../crates/driver/tests/data/hash_client/main.ingot)
   exercises both paths across a package boundary.
+* **Formatting.** For `@format`, `@debug` and errors leaving `main` or a
+  test, follow the concrete types of the fields visible to the caller
+  and the possible payloads and elements. At a type with a custom
+  `Format` implementation, follow the [runtime call](../std/rt.md#1-core)
+  to that method and stop descending into its fields. This makes
+  per-instance checks and scheduler selection include implicit calls.
+  Keep each source location for cost reporting. A call through
+  `&dyn Format` counts as an indirect call and a possible park point,
+  including when a generic bound hides the dispatch.
 * **Order and depth.** A worklist from the roots, in canonical order (section 2). The
   depth of a root is 0, and of any other instance one more than the smallest depth of
   an instance that uses it, so depth does not depend on the order of discovery. A depth

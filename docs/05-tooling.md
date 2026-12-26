@@ -193,9 +193,9 @@ pub fn main(env: &Env) -> void ! AppErr { ... }
 ```
 
 `main` takes `&Env` and returns `void` or `u8` (the exit status), optionally fallible.
-If an error is returned, the runtime prints one line to standard error and exits with
-status 1. The line is `error: ` followed by the error value in the structural form of
-its type (section 35): `error: ParseErr.bad_digit(120)`.
+If an error is returned, the runtime writes `error: `, the error value formatted
+as `{}` (section 35) and a newline to standard error, then exits with status 1.
+For example, the default rendering might be `error: ParseErr.bad_digit(120)`.
 `Env` holds everything the process was given:
 
 | Field | Type | Gives |
@@ -476,7 +476,7 @@ Only the shape is specified here. Each module gets its own document as it is des
 | `std.mem` | `Allocator`, `Heap`, `Vm`, `Arena`, `FixedBuf`, `Box`, `Arc`, `Pool`/`Handle`, `copy`, `fill`, `eq` |
 | `std.list`, `std.map`, `std.set`, `std.str`, `std.ring`, `std.heap` | `List[T, A]`, [`Map[K, V, A]`](std/map.md) (open addressing), `Set`, `Str[A]`, fixed ring buffer, binary heap |
 | [`std.text`](std/text.md) | UTF-8 validation, encoding and decoding, number parsing and printing, splitting, searching (SIMD) |
-| `std.fmt` | `@format(writer, "x={} y={:.3}", x, y)`: the format string is checked at compile time against the argument types. Any value prints with `{}`: a type that does not implement `Format` gets the structural form (below) |
+| `std.fmt` | Compile-time checked format strings, custom `Format` implementations and structural output |
 | `std.io`, `std.fs`, `std.net` | `Reader`, `Writer`, buffered wrappers, files, directories, memory mapping, TCP and UDP. Blocking calls park the task |
 | `std.time` | `Clock`, `Instant`, `Duration`, `Timestamp` |
 | `std.sync` | `Cell`, `Atomic`, `LoadOrder`, `StoreOrder`, `AtomicOrder`, `Mutex`, `RwLock`, `Once`, `Chan`, `WaitGroup`. Contents are `Owned` (section 13.6) |
@@ -569,15 +569,45 @@ A malformed placeholder, a spec the argument's type does not support, or a count
 mismatch is E0422. The [library plan](std/plan.md) records which formats the
 bootstrap compiler can emit.
 
-**The structural form** is what `{}` prints for a type with no `Format` implementation.
-It is not an `impl` and not an item: the compiler generates it per printed instance
-(phase 11), `ingot api` does not show it, and a type opts out by implementing `Format`.
+**Custom formatting.** For each occurrence reached by `{}`, the compiler
+calls the applicable [`Format` implementation](01-core.md#44-interfaces-and-implementations)
+once with a shared borrow of the value. This also applies to elements,
+visible fields, active payloads and errors returned by `main` or a test.
+The implementation chooses what to expose. For example, this prints
+`#0007` for `Ticket.{ id: 7 }` and `.some(#0007)` for an optional holding it.
+
+```ingot
+import std.fmt.Formatter;
+
+struct Ticket {
+    id: i64,
+}
+
+impl Format for Ticket {
+    fn format(self: &Ticket, out: &mut Formatter) {
+        out.write("#");
+        @format(out, "{:04}", self.id);
+    }
+}
+```
+
+`out.write(bytes)` writes a `[]u8` verbatim. With an `&mut Formatter`
+destination, `@format(out, literal, args...)` uses the same checked grammar
+and evaluation order as the writer form. Both calls return `void`.
+The first write error stops output through the formatter, including
+further automatic calls to nested printers. It does not interrupt the
+current method or skip evaluation of later expressions in its body.
+The outer `@format` on a writer returns the error. `@debug` discards it.
+
+**The structural form** is what `{}` prints for a type with no applicable
+`Format` implementation. The compiler generates it per printed instance
+(phase 11). It does not satisfy a `Format` bound or appear in `ingot api`.
 It writes the value as the language writes it: `ParseErr.bad_digit(120)`,
 `Point.{ x: 1, y: 2 }`, `(1, 2)`, `[1, 2]`, `.none`. A type is named as declared, with
 its generic arguments and without its module path (`Pair[i64, bool].{ a: 1, b: true }`).
 A `[]u8` is a string literal with escapes (`"a\n"`); other slices and arrays are
 `[a, b]`. Outside the type's module it prints only the fields visible there, and `..`
-for the rest, so `@debug` cannot read private state. The `main` error line (section
+for the rest. The `main` error line (section
 33.1) and a failed test (section 32) print as the module that declares `main`, or the
 test, sees the value.
 

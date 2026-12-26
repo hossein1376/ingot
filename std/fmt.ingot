@@ -1,5 +1,86 @@
-// std.fmt (spec sections 4.4 and 35). `Formatter` is where a `Format` implementation
-// writes; it records the first write error itself. A capability-style type: no public
-// field, and no method yet.
+// Output state lent to a Format implementation (§§4.4, 35).
 
-pub struct Formatter {}
+import std.io.BufferedWriter;
+import std.io.Writer;
+import std.mem;
+import std.sync.Atomic;
+
+/// Write to the current formatting operation. The caller owns the writer
+/// and observes the first failure, including in a nested @format.
+pub struct Formatter {
+    writer: &Writer,
+    failed: bool,
+}
+
+impl Formatter {
+    pub(pkg) fn init(writer: &Writer) -> Formatter from writer {
+        return Formatter.{ writer: writer, failed: false };
+    }
+
+    /// Write bytes verbatim. A failed operation ignores further writes.
+    pub fn write(self: &mut Formatter, bytes: []u8) {
+        if !self.failed {
+            self.writer.write_all(bytes) catch _ => { self.failed = true; };
+        }
+    }
+
+    pub(pkg) fn stream(self: &Formatter) -> &Writer from self {
+        return self.writer;
+    }
+
+    pub(pkg) fn status(self: &Formatter) -> u8 {
+        return if self.failed { 1 } else { 0 };
+    }
+
+    pub(pkg) fn record(self: &mut Formatter, failed: u8) {
+        if failed != 0 {
+            self.failed = true;
+        }
+    }
+}
+
+struct Mark[T] {
+    value: T,
+    calls: &Atomic[i64],
+}
+
+impl[T: Format] Format for Mark[T] {
+    fn format(self: &Mark[T], out: &mut Formatter) {
+        _ = self.calls.add(1, .relaxed);
+        out.write("<");
+        self.value.format(out);
+        @format(out, ":{:02}>", 3);
+    }
+}
+
+test "custom formatting composes and keeps the first failure" {
+    let count = Atomic[i64].init(0);
+    let mark = Mark[i64].{ value: 7, calls: &count };
+    let sink = Writer.init(-1);
+    var scratch: [64]u8 = @zero;
+    let buffered = BufferedWriter.init(&sink, &mut scratch[..]);
+    {
+        defer { buffered.discard(); }
+        let nested: ?Mark[i64] = .some(mark);
+        try @format(buffered.writer(), "{} {}", nested, nested);
+        @assert(count.load(.relaxed) == 2);
+        match @format(&sink, "{} {}", nested, nested) {
+            .ok(_) => { @panic("invalid writer"); }
+            .err(_) => {}
+        }
+        @assert(count.load(.relaxed) == 2);
+    }
+    let expected = ".some(<7:03>) .some(<7:03>)";
+    @assert(mem.eq(&scratch[..expected.len], expected));
+}
+
+test "a failed custom printer suppresses later printers" {
+    let count = Atomic[i64].init(0);
+    let mark = Mark[i64].{ value: 7, calls: &count };
+    let sink = Writer.init(-1);
+    match @format(&sink, "{} {}", mark, mark) {
+        .ok(_) => { @panic("invalid writer"); }
+        .err(_) => {}
+    }
+    @assert(count.load(.relaxed) == 1);
+}
