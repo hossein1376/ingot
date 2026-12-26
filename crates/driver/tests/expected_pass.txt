@@ -698,6 +698,7 @@ simd/dot.ingot
 simd/float_scalar_math.ingot
 simd/float_vector_neg.ingot
 simd/gather_bad.ingot
+simd/gather_out_of_bounds.ingot
 simd/gather_scatter.ingot
 simd/instance_dispatch.ingot
 simd/instance_dispatch_i32.ingot
@@ -708,9 +709,15 @@ simd/load_tail.ingot
 simd/lookup.ingot
 simd/lookup_bad.ingot
 simd/mask_count.ingot
+simd/memory_borrow.ingot
+simd/scatter_duplicate.ingot
+simd/scatter_out_of_bounds.ingot
 simd/shuffle.ingot
 simd/shuffle_bad_width.ingot
 simd/shuffle_out_of_range.ingot
+simd/store.ingot
+simd/store_out_of_bounds.ingot
+simd/store_tail_out_of_bounds.ingot
 simd/vector_shape_mismatch.ingot
 simd/vector_values.ingot
 syntax/align_is_contextual.ingot

@@ -55,9 +55,10 @@ pub struct Cfg {
     pub params: Vec<Local>,
     /// Every local, by index; `locals[i]` is `%i`.
     pub locals: Vec<CfgLocal>,
-    /// Fresh, nonescaping `@replace` and `@swap` temporaries and the places they
-    /// borrow. Runtime access uses the saved address. Ownership and range
-    /// facts still transfer to and from the original place at the write.
+    /// Nonescaping temporaries for `@replace`, `@swap` and vector writes.
+    /// Runtime access uses the captured address or slice. The checker
+    /// activates the loan at the builtin and tracks the original place.
+    /// A newly constructed slice maps to itself.
     pub builtin_slots: std::collections::BTreeMap<Local, Place>,
     pub blocks: Vec<BlockData>,
     pub entry: Block,
@@ -87,7 +88,7 @@ impl Cfg {
         &self.locals[id as usize]
     }
 
-    /// Recover the original place for ownership transfer through a saved address.
+    /// Recover the original place behind a saved address or slice.
     pub(crate) fn builtin_slot<'a>(&'a self, slot: &'a Place) -> &'a Place {
         slot.root()
             .and_then(|l| self.builtin_slots.get(&l))

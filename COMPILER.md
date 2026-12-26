@@ -15,13 +15,13 @@ record the original implementation plan and completed work.
 
 The compiler currently checks `aarch64-macos-m4`, `x86_64-linux-znver4` and
 `x86_64-windows-znver4`. Native builds and tests work on the M4 profile. It also
-implements B4 vector arithmetic, masks and loads, B5 sequential and SIMD kernel
+implements B4 vector arithmetic, masks and memory operations, B5 sequential and SIMD kernel
 dispatch and reductions, [parallel SIMD kernels](docs/impl/kernels.md#parallel-dispatch),
 [worker-backed `par for`](docs/std/rt.md#indexed-worker-batches),
 `std.par.Split` and deterministic `map_reduce`. The M4
 [scheduler](docs/std/sched.md) parks tasks on one dispatcher and can run
 [eligible spawns](docs/std/sched.md#spawn-workers) on CPU helpers. The
-[conformance passing list](conformance/README.md) contains all 860 cases.
+[conformance passing list](conformance/README.md) contains all 867 cases.
 The M4 runtime supports [standard input](docs/std/plan.md#standard-input),
 [standard output and formatting](docs/std/plan.md#standard-output-and-formatting),
 [files and directories](docs/std/fs.md), [worker-backed positional reads](docs/std/sched.md#positional-file-reads),
@@ -435,14 +435,25 @@ absent from a program that never reaches it, and the entry calls `rt.start` or
   LLVM splits 256- and 512-bit vectors on NEON (§26.1). Comparisons produce
   `<N x i1>` predicates. Masks use `<N x i8>` with one 0 or 1 per lane for
   storage and calls (§25). Lane zero supplies bit zero for mask queries.
-- Full-width `@load` uses an element offset and `align 1`. A surviving CFG
+- Full-width `@load` and `@store` use an element offset and `align 1`. A surviving CFG
   check traps with T14 when `i < 0` or `i > len - lanes`. Subtracting from
   the nonnegative length avoids overflowing even at the maximum index.
-  The [loop case](conformance/cost/load_has_no_check.ingot) exercises §31.
-- `@load_tail` checks `0 <= i <= len`. LLVM's active lane mask and
-  `llvm.masked.load` read only the valid prefix with alignment 1 and
-  supply zeros for every other lane. The [guard-page test](conformance/simd/load_tail.ingot)
-  includes the case where the address is already one past the slice.
+  The unchecked forms omit the range check and retain the borrow rules.
+- `@load_tail` and `@store_tail` check `0 <= i <= len`. LLVM's active lane
+  mask limits the access to the valid prefix. Inactive lanes read as zero
+  and leave memory untouched. Guard-page tests cover [loads](conformance/simd/load_tail.ingot)
+  and [stores](conformance/simd/store.ingot) starting one past the slice.
+- [Gather and scatter](conformance/simd/gather_scatter.ingot) compare signed
+  indices widened to 64 bits against the length with an unsigned comparison.
+  After T14, `@scatter` compares each lane with its predecessors to detect
+  duplicates (T15). The first set bit identifies the offending lane for
+  either trap. Both checks precede the first write.
+- A vector write lends its destination across evaluation of the remaining
+  arguments. A [second mutable use](conformance/simd/memory_borrow.ingot)
+  conflicts immediately. Shared reads are allowed until the builtin activates
+  the loan. The saved slice keeps the original length, so [§31 checks](conformance/cost/store_has_no_check.ingot)
+  can use the guard on the original slice. A descriptor selected by an
+  array index keeps its own check because analysis groups all elements together.
 - Integer vector arithmetic wraps or saturates as requested. Shifts check
   the original scalar count against the lane width before converting and
   broadcasting it. Signedness selects the widening and right shift operations.
@@ -587,7 +598,7 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R1a | Sonnet | What R1 needs from the compiler: a type parameter that reached the back end unsubstituted, `@offset` in the checker and the back end, no E1004 through a raw pointer, `align` as a contextual keyword | done (b471845) |
 | R1b | Sonnet | `std.mem` (`Heap` on the system allocator, `Vm`, `Arena`, `FixedBuf`, `Box`, `copy`, `fill`, `eq`) with `test` blocks; `ingot test std` in the gate | done (73bb77d) |
 | R1c | Sonnet | `std.list` and `std.str` (`docs/std/list.md`, `str.md`) with `test` blocks | done (b5a9da4) |
-| B4 | — | Vectors, masks, the §26 builtins and T14/T15 checks | Native calls, full and tail loads with T14, splats, lane reads, comparisons, masks, arithmetic, widening and reductions work. Stores, indexed memory operations, shuffles and other conversions remain open. |
+| B4 | — | Vectors, masks, the §26 builtins and T14/T15 checks | Native calls, §26.3 memory operations, splats, lane reads, comparisons, masks, arithmetic, widening and reductions work. [Remaining work](ROADMAP.md#current-compiler-milestones) includes lane operations, shuffles, lookup and conversions. |
 | B5 | — | Kernel IR, `exec.seq` and `exec.simd` | [Sequential and masked dispatch](docs/impl/kernels.md) for scalar kernels, including `kernels/saxpy` and both `pgmblur` passes. |
 | R2a | Sonnet | Atomics in the back end: every `@atomic_*` builtin and `@fence`, typed orders (a constant order is one instruction, a variable one a branch over its values); a `static` whose type contains a `Cell` as a writable global | done (2983f3e) |
 | R2b | Sonnet | The inline scheduler (`sched.md` stage 1) and its compiler side: `rt`'s `scope_enter`, `task_spawn`, `task_join`, `scope_wait`, cancellation, `par_for_range` and `start_tasks`; `std.task`'s `Scope` and `Task.join`; spawn thunks and the `par for` chunk function (a range or a slice) in the back end | done (f34564f) |

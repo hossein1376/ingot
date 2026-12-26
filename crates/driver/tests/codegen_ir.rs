@@ -501,6 +501,39 @@ fn simd_loads_use_vector_ir_without_assuming_vector_alignment() {
 }
 
 #[test]
+fn simd_memory_checks_precede_unaligned_writes() {
+    let simd = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/simd");
+    let ir = ir_at(&simd.join("store.ingot"));
+    let stores = function_of(&ir, "round_trip");
+    // A checked store and a tail, plus an unchecked load and store.
+    assert_eq!(stores.matches("std.sys.rt.trap").count(), 2, "{stores}");
+    assert_eq!(
+        stores
+            .lines()
+            .filter(|line| line.contains("store <4 x float>") && line.ends_with("align 1"))
+            .count(),
+        2,
+        "{stores}"
+    );
+    assert!(stores.contains("@llvm.masked.store.v4f32.p0"), "{stores}");
+    assert!(function_of(&ir, "tails").contains("@llvm.masked.store.v64i8.p0"));
+
+    let ir = ir_at(&simd.join("gather_scatter.ingot"));
+    let gather = function_of(&ir, "gather");
+    assert_eq!(gather.matches("std.sys.rt.trap").count(), 1, "{gather}");
+    assert!(
+        gather.contains("@llvm.masked.gather.v4f32.v4p0"),
+        "{gather}"
+    );
+    let scatter = function_of(&ir, "scatter");
+    let (before, _) = scatter
+        .split_once("@llvm.masked.scatter.v4f32.v4p0")
+        .expect("scatter");
+    assert_eq!(before.matches("br i1 ").count(), 2, "{scatter}");
+    assert_eq!(scatter.matches("std.sys.rt.trap").count(), 2, "{scatter}");
+}
+
+#[test]
 fn pcmstat_widens_before_vector_multiplication_and_accumulation() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pcmstat_stream");
     let ir = ir_at(&source);

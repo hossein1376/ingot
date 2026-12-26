@@ -5409,7 +5409,8 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 Ok((v, "i32".into()))
             }
             "at_clamped" | "at_or" => self.kernel_read(operand(0)?, operand(1)?, arg(2), result_ty),
-            "load" | "load_tail" => self.vector_load(args, result_ty, name == "load_tail"),
+            "load" | "load_tail" | "store" | "store_tail" | "gather" | "scatter"
+            | "unchecked_load" | "unchecked_store" => self.vector_memory(name, args, result_ty),
             "reduce_add" | "reduce_min" | "reduce_max" | "reduce_and" | "reduce_or" => {
                 self.vector_reduce(name, operand(0)?)
             }
@@ -6406,8 +6407,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 self.emit(format!("{negative} = icmp slt i64 {i}, 0"));
                 self.emit(format!("{past} = icmp sgt i64 {i}, {last}"));
                 self.emit(format!("{bad} = or i1 {negative}, {past}"));
-                let text = b"vector access at \x01 out of bounds for length \x02";
-                self.guard(&bad, Trap::T14, text, at, &[i, len])?;
+                self.guard_vector_bounds(&bad, at, i, len)?;
             }
             CheckKind::Overflow => {
                 let ty = self.cg.resolve_ty(check.ty.ok_or_else(|| {
@@ -6501,9 +6501,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 self.guard(&cond, Trap::T07, text.as_bytes(), at, &[])?;
             }
             CheckKind::DispatchCover => self.dispatch_cover(check, at)?,
-            CheckKind::Gather | CheckKind::ScatterDistinct => {
-                return self.cg.ni("this check (B4)");
-            }
+            CheckKind::Gather | CheckKind::ScatterDistinct => self.indexed_check(check, at)?,
         }
         Ok(())
     }

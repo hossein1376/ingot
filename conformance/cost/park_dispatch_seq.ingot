@@ -9,4 +9,5 @@ kernel fn k(i: Idx, out: []mut i64) -> void {
 
 fn run(out: []mut i64) -> void {
     dispatch k(out) over 0..1 on exec.seq; //~ bounds_check
+    dispatch k(out) over 0..1 on exec.seq; //~ bounds_check
 }

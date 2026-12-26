@@ -425,6 +425,11 @@ impl Engine<'_> {
             defs.insert(x, value.clone());
         }
         match value {
+            // A vector write can change scalar lanes, never the borrowed
+            // slice descriptor. Keep facts about its length through argument
+            // evaluation. Ordinary mutable arguments still invalidate facts.
+            Rvalue::Reborrow { .. }
+                if target.is_some_and(|t| cfg.builtin_slots.contains_key(&t)) => {}
             Rvalue::Borrow {
                 place,
                 mutability: Mutability::Mut,
@@ -1323,7 +1328,14 @@ impl Engine<'_> {
         let Some(place) = &check.place else {
             return false;
         };
-        let key = place_key(place);
+        let key = place_key(cfg.builtin_slot(place));
+        if !key.stable()
+            && !self
+                .place_ty(cfg, place)
+                .is_some_and(|ty| matches!(self.decls.types.kind(ty), TyKind::Array(..)))
+        {
+            return false;
+        }
         match kind {
             BoundsKind::Index => {
                 let Some(index) = &check.lo else {
@@ -1663,9 +1675,9 @@ impl Engine<'_> {
         check: &Check,
         defs: &BTreeMap<Local, Rvalue>,
     ) -> Option<CheckKey> {
-        Some(CheckKey {
-            tag: check_tag(check.kind),
-            place: check.place.as_ref().map(place_key),
+        let key = CheckKey {
+            tag: check_tag(check.kind)?,
+            place: check.place.as_ref().map(|p| place_key(cfg.builtin_slot(p))),
             lo: check.lo.as_ref().map(|o| self.op_key(cfg, o, defs, 0)),
             hi: check.hi.as_ref().map(|o| self.op_key(cfg, o, defs, 0)),
             operands: check
@@ -1673,7 +1685,8 @@ impl Engine<'_> {
                 .iter()
                 .map(|o| self.op_key(cfg, o, defs, 0))
                 .collect(),
-        })
+        };
+        key.stable().then_some(key)
     }
 
     fn op_key(&self, cfg: &Cfg, op: &Operand, defs: &BTreeMap<Local, Rvalue>, depth: u32) -> OpKey {
@@ -2019,6 +2032,18 @@ enum ProjKey {
     Payload(usize),
 }
 
+impl PlaceKey {
+    // The overlap analysis merges all array elements and does not track
+    // aliases of raw pointers. Equality of such keys proves neither that
+    // two slices have the same length nor that a reloaded index is unchanged.
+    fn stable(&self) -> bool {
+        !self
+            .proj
+            .iter()
+            .any(|p| matches!(p, ProjKey::Index | ProjKey::DerefRaw))
+    }
+}
+
 fn place_key(place: &Place) -> PlaceKey {
     PlaceKey {
         base: base_key(place),
@@ -2175,6 +2200,13 @@ struct CheckKey {
 }
 
 impl CheckKey {
+    fn stable(&self) -> bool {
+        self.place.as_ref().is_none_or(PlaceKey::stable)
+            && self.lo.as_ref().is_none_or(OpKey::stable)
+            && self.hi.as_ref().is_none_or(OpKey::stable)
+            && self.operands.iter().all(OpKey::stable)
+    }
+
     fn mentions(&self, local: Local) -> bool {
         self.place
             .as_ref()
@@ -2202,6 +2234,16 @@ enum OpKey {
 }
 
 impl OpKey {
+    fn stable(&self) -> bool {
+        match self {
+            OpKey::Place(p) | OpKey::SliceLen(p) => p.stable(),
+            OpKey::Binary(_, a, b) => a.stable() && b.stable(),
+            OpKey::Unary(_, a) => a.stable(),
+            OpKey::Unknown => false,
+            _ => true,
+        }
+    }
+
     fn mentions(&self, local: Local) -> bool {
         match self {
             OpKey::Place(key) | OpKey::SliceLen(key) => key.base == BaseKey::Local(local),
@@ -2222,13 +2264,10 @@ enum CheckTag {
     Division,
     Shift,
     Narrow,
-    Gather,
-    Scatter,
-    Dispatch,
 }
 
-fn check_tag(kind: CheckKind) -> CheckTag {
-    match kind {
+fn check_tag(kind: CheckKind) -> Option<CheckTag> {
+    Some(match kind {
         CheckKind::Bounds(BoundsKind::Index) => CheckTag::BoundsIndex,
         CheckKind::Bounds(BoundsKind::Slice) => CheckTag::BoundsSlice,
         CheckKind::Bounds(BoundsKind::Vector { width, tail }) => {
@@ -2238,10 +2277,9 @@ fn check_tag(kind: CheckKind) -> CheckTag {
         CheckKind::Division => CheckTag::Division,
         CheckKind::Shift => CheckTag::Shift,
         CheckKind::Narrow => CheckTag::Narrow,
-        CheckKind::Gather => CheckTag::Gather,
-        CheckKind::ScatterDistinct => CheckTag::Scatter,
-        CheckKind::DispatchCover => CheckTag::Dispatch,
-    }
+        // Section 31 requires a fresh check at every indexed access and dispatch.
+        CheckKind::Gather | CheckKind::ScatterDistinct | CheckKind::DispatchCover => return None,
+    })
 }
 
 fn arithmetic(op: BinOp) -> bool {

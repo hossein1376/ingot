@@ -1,0 +1,13 @@
+//! expect: trap
+//! section: 26.3
+
+import std.Env;
+
+fn write(dst: []mut i32, start: i64) {
+    @store_tail(dst, start, @splat(i32x4, 1)); //~ T14
+}
+
+pub fn main(env: &Env) {
+    var dst: [4]i32 = @zero;
+    write(&mut dst[..], 5);
+}

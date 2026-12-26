@@ -75,6 +75,12 @@ returned from `count_lines`.
 
 Both native builds now run [mask counting](simd/mask_count.ingot) and
 report [T14 for a short vector load](simd/load_out_of_bounds.ingot).
+The [store tests](simd/store.ingot) cover unaligned vector writes,
+unchecked access and every tail length up to a guard page.
+[Gather and scatter](simd/gather_scatter.ingot) exercise both index widths.
+The [range](simd/scatter_out_of_bounds.ingot) and [duplicate](simd/scatter_duplicate.ingot)
+cases check T14 before T15. The [borrow cases](simd/memory_borrow.ingot)
+reject competing writes, including through an unchecked operation.
 The [vector calls](simd/vector_values.ingot) cover signed and unsigned
 comparisons, floating-point NaNs, mask bytes and PCM rail counts.
 The [borrow case](simd/load_borrow.ingot) rejects conflicting mutation
@@ -176,8 +182,8 @@ subranges and reuses their parents after the last child access.
 overlapping swaps, a local escaping through one half and retained loans.
 
 The [passing list](../crates/driver/tests/expected_pass.txt) now includes
-all **860 cases**.
-The determinism check runs `ingot check --json` three times on 817 entries,
+all **867 cases**.
+The determinism check runs `ingot check --json` three times on 824 entries,
 excluding standalone fix results.
 
 ## Layout
@@ -264,7 +270,7 @@ expects `accept`.
 
 ## What is covered
 
-The 860 cases comprise 178 `accept`, 480 `reject`, 134 `run`, 6 `trap` and 62 `cost`.
+The 867 cases comprise 177 `accept`, 481 `reject`, 136 `run`, 11 `trap` and 62 `cost`.
 Of the 44 fix results, 43 are separate `accept` cases. The remaining fix result
 belongs to a directory test.
 
@@ -291,9 +297,9 @@ as [stack_exhausted](concurrency/stack_exhausted.ingot) does for T11 and
 | E15xx | 13 of 14 | E1518 |
 | E16xx | 5 of 6 | E1605 |
 | E17xx | 11 of 12 | E1704 |
-| traps | 6 of 17 | T02, T05, T08, T09, T10, T11, T12, T13, T15, T16, T17 |
+| traps | 7 of 17 | T02, T05, T08, T09, T10, T11, T12, T13, T16, T17 |
 
-Markers cover 175 of the 205 active catalog codes. The totals exclude retired
+Markers cover 176 of the 205 active catalog codes. The totals exclude retired
 codes E0512 and E0513.
 
 E1701 for a *missing* `ingot.toml` has no conformance test, because the harness supplies

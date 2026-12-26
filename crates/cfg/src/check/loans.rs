@@ -4,7 +4,8 @@
 //! `O(v)` and `v` is use-live, or a live loan is rooted at `v` (a borrow of a
 //! container keeps what the container borrows). A two-phase exclusive loan is
 //! shared until the call, `spawn`, `dispatch`, `select` or `par for` that uses
-//! its temporary, and exclusive from that terminator on.
+//! its temporary, and exclusive from that terminator on. A builtin write
+//! activates its temporary at the statement itself.
 //!
 //! Access checks use [`Origins`] and the same transfer as [`super::origins::sets_before`].
 //! A storage end whose live holder is a scope is E1403, not E1105.
@@ -567,16 +568,20 @@ impl<'a> Cx<'a> {
             if *act != block {
                 continue;
             }
-            out.push(Access {
-                kind: Kind::Excl,
-                local: loan.local,
-                steps: loan.proj.clone(),
-                name: types.loan_name(loan),
-                span: loan.span,
-                killed: BTreeSet::new(),
-                except: Some(loan.id),
-            });
+            Self::activate_loan(types, loan, out);
         }
+    }
+
+    fn activate_loan(types: &mut Types<'_>, loan: &Loan, out: &mut Vec<Access>) {
+        out.push(Access {
+            kind: Kind::Excl,
+            local: loan.local,
+            steps: loan.proj.clone(),
+            name: types.loan_name(loan),
+            span: loan.span,
+            killed: BTreeSet::new(),
+            except: Some(loan.id),
+        });
     }
 
     fn stmt_accesses(
@@ -837,37 +842,17 @@ impl<'a> Cx<'a> {
             }
             return;
         }
-        if matches!(name, "replace" | "swap") {
-            for arg in args {
-                let p = match arg {
-                    BuiltinArg::Place(p) => p,
-                    BuiltinArg::Value(op) => {
-                        self.operand_access(types, op, span, out);
-                        continue;
-                    }
-                };
-                if let Some(id) = p.root().and_then(|l| self.act.slot_loans.get(&l)) {
-                    let loan = &self.origins.loans[*id as usize];
-                    out.push(Access {
-                        kind: Kind::Excl,
-                        local: loan.local,
-                        steps: loan.proj.clone(),
-                        name: types.loan_name(loan),
-                        span: loan.span,
-                        killed: BTreeSet::new(),
-                        except: Some(loan.id),
-                    });
-                }
-                self.place_access(types, p, Kind::Move, span, false, out);
-                self.place_access(types, p, Kind::Assign, span, true, out);
-            }
-            return;
-        }
-        let store = name.contains("store") || name.contains("scatter");
+        let replace = matches!(name, "replace" | "swap");
         for a in args {
             match a {
                 BuiltinArg::Value(op) => self.operand_access(types, op, span, out),
-                BuiltinArg::Place(p) if store => {
+                BuiltinArg::Place(p) if replace || vector_write(name) => {
+                    if let Some(id) = p.root().and_then(|l| self.act.slot_loans.get(&l)) {
+                        Self::activate_loan(types, &self.origins.loans[*id as usize], out);
+                    }
+                    if replace {
+                        self.place_access(types, p, Kind::Move, span, false, out);
+                    }
                     self.place_access(types, p, Kind::Assign, span, true, out);
                 }
                 BuiltinArg::Place(p) => self.place_access(types, p, Kind::Copy, span, false, out),
@@ -1614,8 +1599,12 @@ struct Activations {
     by_loan: BTreeMap<u32, (usize, BTreeSet<usize>)>,
     /// Creation sites mapped to the temporary moved by their automatic receiver call.
     receivers: BTreeMap<(usize, usize), Local>,
-    /// @replace and @swap activate at their builtin statement.
+    /// Fresh, nonescaping temporaries activated by a builtin write.
     slot_loans: BTreeMap<Local, u32>,
+}
+
+fn vector_write(name: &str) -> bool {
+    matches!(name, "store" | "store_tail" | "unchecked_store" | "scatter")
 }
 
 fn activations(cfg: &Cfg, loans: &[Loan]) -> Activations {

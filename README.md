@@ -171,15 +171,17 @@ IPv4 TCP listener or an outgoing stream. On macOS the scheduler uses
 connect, accept, read or write.
 
 The M4 back end supports [vector arithmetic and reductions](conformance/simd/arithmetic.ingot),
-[comparisons and masks](conformance/simd/vector_values.ingot), full loads
-and [zero-filled tail loads](conformance/simd/load_tail.ingot). Kernels
+[comparisons and masks](conformance/simd/vector_values.ingot), full and tail
+[loads](conformance/simd/load_tail.ingot) and [stores](conformance/simd/store.ingot),
+and [gather and scatter](conformance/simd/gather_scatter.ingot). Kernels
 can run on [`exec.seq`, `exec.simd` or `exec.par`](docs/impl/kernels.md),
 including masked dispatch and reductions. Eligible `par for` loops
 over ranges and slices share the [native worker pool](docs/std/rt.md#indexed-worker-batches).
-Remaining work includes explicit vector stores
-and indexed memory builtins, the full C ABI, IPv6 and UDP, additional
+The [next compiler milestones](ROADMAP.md#current-compiler-milestones) include
+vector permutations, conversions, aggregate kernel values and the full C ABI.
+Other work includes IPv6 and UDP, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **860 cases**.
+contains all **867 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.

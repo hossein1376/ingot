@@ -1,0 +1,14 @@
+//! expect: trap
+//! section: 26.3
+
+import std.Env;
+
+fn write(dst: []mut i64, ix: i64x4) {
+    @scatter(dst, ix, @splat(i64x4, 1)); //~ T15
+}
+
+pub fn main(env: &Env) {
+    var dst: [8]i64 = @zero;
+    let ix = @bits(i64x4, [4]i64.{ 7, 3, 3, 7 });
+    write(&mut dst[..], ix);
+}

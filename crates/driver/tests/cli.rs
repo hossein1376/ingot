@@ -534,6 +534,36 @@ fn build_native(source: &Path, exe: &Path, fast: bool) {
     assert!(built.status.success(), "{built:?}");
 }
 
+#[test]
+fn simd_traps_report_the_first_failing_lane_in_check_order() {
+    let dir = scratch("simd-traps");
+    let simd = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/simd");
+    for (case, message) in [
+        (
+            "gather_out_of_bounds",
+            "T14: vector access at 4294967296 out of bounds for length 4",
+        ),
+        (
+            "scatter_out_of_bounds",
+            "T14: vector access at -3 out of bounds for length 4",
+        ),
+        ("scatter_duplicate", "T15: scatter index 3 occurs twice"),
+    ] {
+        let source = simd.join(format!("{case}.ingot"));
+        for fast in [true, false] {
+            let exe = dir.join(format!("{case}-{fast}"));
+            build_native(&source, &exe, fast);
+            let run = Command::new(exe).output().unwrap();
+            assert_eq!(run.status.code(), Some(101), "{run:?}");
+            assert!(
+                stderr(&run).ends_with(&format!(": trap {message}\n")),
+                "{run:?}"
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn pipe_through(exe: &Path, bytes: &[u8]) -> Output {
     use std::io::Write;
     use std::process::Stdio;

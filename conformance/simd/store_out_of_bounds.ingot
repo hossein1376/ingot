@@ -1,0 +1,16 @@
+//! expect: trap
+//! section: 26.3
+
+import std.Env;
+
+fn write(dst: []mut i64) {
+    // The first store changes the next starting index from 0 to 1.
+    let v = @splat(i64x2, 1);
+    @store(dst, dst[0], v);
+    @store(dst, dst[0], v); //~ T14
+}
+
+pub fn main(env: &Env) {
+    var dst: [2]i64 = @zero;
+    write(&mut dst[..]);
+}

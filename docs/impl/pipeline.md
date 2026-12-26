@@ -324,6 +324,15 @@ Lowering must do the following, because the checker's rules are stated on the re
   reads the old value and stores the new one through the saved address. Keep the
   original place for move, origin and range analysis. If evaluating `v` exits
   early, the borrow ends without a write.
+* **Vector memory (§26.3)** evaluates the slice before the index. If evaluating
+  the index can change a shared descriptor, save a copy for the load or gather.
+  For a load or gather from a mutable slice, keep the source shared across
+  those effects. A store or scatter saves the destination in a fresh
+  two-phase borrow. Evaluate the index and value once, in order, then check
+  the saved operands. Scatter checks all indices for range before checking
+  for duplicates. The builtin statement activates the destination loan and
+  performs the write. Unchecked operations omit the range check and follow
+  the same evaluation and borrowing rules.
 * **`match`** becomes switches on tags and comparisons. Bindings are moves, copies or
   borrows of the payload place according to the scrutinee (`v`, `&v`, `&mut v`). An arm
   with a guard binds by shared borrow, tests the guard, and only then moves or copies
@@ -373,9 +382,19 @@ as below), and when a place rooted at it is borrowed exclusively. The borrow is 
 the analysis does not follow. While its loan is active nothing else can read the local
 (I2), so no new fact is made, and when the loan is dead nothing can write through it.
 A two-phase borrow kills the facts again at activation (the call terminator or the
-`@replace` statement), since the local may be read in between. A fact about
-`len(place)` dies when the place is assigned or an overlapping path is borrowed
-exclusively, with the same rules for activation.
+`@replace` or `@swap` statement), since the local may be read in between.
+A fact about `len(place)` dies when the place is assigned or an overlapping
+path is borrowed exclusively, with the same rules for activation.
+
+A vector write through a saved slice can change scalar elements only.
+Its temporary cannot escape. The original descriptor and its length remain
+unchanged, so the guard on that descriptor also covers the saved slice.
+An index read back from a written element can change. The analysis merges
+indexed projections for overlap tests, so matching such paths cannot prove
+equal index values or equal lengths of two selected slices. The
+[vector cost cases](../../conformance/cost/store_has_no_check.ingot) cover
+both restrictions.
+
 A rule-6 check dies with the facts about its operands. A raw pointer made from a
 borrow cannot change a local behind the analysis: its use ends at the local's next
 direct use (02-memory section 15), and every fact is made by such a use. Facts come

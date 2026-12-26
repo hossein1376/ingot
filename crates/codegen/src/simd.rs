@@ -13,69 +13,199 @@ impl Codegen<'_> {
 }
 
 impl FnGen<'_, '_> {
-    pub(super) fn vector_load(
+    /// Full, tail and indexed vector accesses share a slice descriptor.
+    /// All checks are separate CFG statements, including both scatter
+    /// checks. The unchecked forms use the very same unaligned access.
+    pub(super) fn vector_memory(
         &mut self,
+        name: &str,
         args: &[ingot_cfg::BuiltinArg],
-        ty: TypeId,
-        tail: bool,
+        result_ty: TypeId,
     ) -> Result<(String, String), BuildError> {
-        use ingot_cfg::BuiltinArg;
-        let [BuiltinArg::Place(slice), BuiltinArg::Value(index)] = args else {
-            return Err(BuildError::Internal(
-                "expected slice and index for @load".into(),
-            ));
+        use ingot_cfg::BuiltinArg::{Place, Value};
+        let (slice, index, store) = match args {
+            [Place(s), Value(i)] => (s, i, None),
+            [Place(s), Value(i), Value(v)] => (s, i, Some(v)),
+            _ => {
+                return Err(BuildError::Internal(format!(
+                    "invalid operands for @{name}"
+                )));
+            }
         };
-        let slice_ty = self.place_type(slice)?;
-        let TyKind::Slice(_, elem) = *self.cg.program.decls.types.kind(slice_ty) else {
-            return Err(BuildError::Internal("expected slice for @load".into()));
+        let ty = match store {
+            Some(v) => self.operand_ty(v)?,
+            None => self.cg.resolve_ty(result_ty),
         };
-        // Bounds are handled only by the CFG check, which may have been
-        // proved redundant. The element offset need not be vector-aligned.
-        let elem = self.cg.llvm_ty(elem)?;
-        let (ptr, _) = self.slice_ptr(slice)?;
-        let index = self.index_i64(index)?;
+        let TyKind::Vector(lane, n) = *self.cg.program.decls.types.kind(ty) else {
+            return Err(BuildError::Internal(format!("expected vector for @{name}")));
+        };
+        let elem_ty = self.cg.lane_ty(lane);
+        let elem = self.cg.llvm_ty(elem_ty)?;
         let ll = self.cg.llvm_ty(ty)?;
+        let (ptr, _) = self.slice_ptr(slice)?;
+        let indexed = matches!(name, "gather" | "scatter");
+        let (pos, pos_ty) = if indexed {
+            self.value(index)?
+        } else {
+            (self.index_i64(index)?, "i64".into())
+        };
         let addr = self.fresh_tmp();
-        let out = self.fresh_tmp();
         self.emit(format!(
-            "{addr} = getelementptr {elem}, ptr {ptr}, i64 {index}"
+            "{addr} = getelementptr {elem}, ptr {ptr}, {pos_ty} {pos}"
         ));
-        if tail {
-            // T14 guarantees index <= len. The inactive lanes of masked.load
-            // do not access memory, even when addr is one past the last lane.
-            let ty = self.cg.resolve_ty(ty);
-            let TyKind::Vector(lane, n) = *self.cg.program.decls.types.kind(ty) else {
-                return Err(BuildError::Internal(
-                    "expected vector for @load_tail".into(),
-                ));
-            };
-            let suffix = match lane {
-                Lane::Int(i) => format!("i{}", i.bits()),
-                Lane::Float(f) => f.name().into(),
-            };
+
+        let pred = format!("<{n} x i1>");
+        let suffix = match lane {
+            Lane::Int(_) => elem,
+            Lane::Float(f) => f.name().into(),
+        };
+        let masked = if indexed {
+            // GEP sign-extends i32 indices. T14 already rejected negative
+            // lanes and T15 proved all scatter destinations disjoint.
+            Some((
+                format!("{name}.v{n}{suffix}.v{n}p0"),
+                format!("<{n} x ptr>"),
+                "splat (i1 true)".into(),
+            ))
+        } else if name.ends_with("_tail") {
+            // Inactive lanes do not touch memory, even when the starting
+            // address is one past the last element.
             let active = format!("llvm.get.active.lane.mask.v{n}i1.i64");
-            let masked = format!("llvm.masked.load.v{n}{suffix}.p0");
-            let pred = format!("<{n} x i1>");
             self.cg
                 .externs
                 .entry(active.clone())
                 .or_insert_with(|| format!("declare {pred} @{active}(i64, i64)"));
-            self.cg
-                .externs
-                .entry(masked.clone())
-                .or_insert_with(|| format!("declare {ll} @{masked}(ptr, {pred}, {ll})"));
             let len = self.container_len(slice)?;
             let mask = self.fresh_tmp();
             self.emit(format!(
-                "{mask} = call {pred} @{active}(i64 {index}, i64 {len})"
+                "{mask} = call {pred} @{active}(i64 {pos}, i64 {len})"
             ));
-            self.emit(format!(
-                "{out} = call {ll} @{masked}(ptr align 1 {addr}, {pred} {mask}, {ll} zeroinitializer)"
-            ));
+            let op = if store.is_some() { "store" } else { "load" };
+            Some((format!("{op}.v{n}{suffix}.p0"), "ptr".into(), mask))
+        } else {
+            None
+        };
+        if let Some(value) = store {
+            let (v, _) = self.value(value)?;
+            if let Some((op, ptr_ty, mask)) = masked {
+                let op = format!("llvm.masked.{op}");
+                self.cg
+                    .externs
+                    .entry(op.clone())
+                    .or_insert_with(|| format!("declare void @{op}({ll}, {ptr_ty}, {pred})"));
+                self.emit(format!(
+                    "call void @{op}({ll} {v}, {ptr_ty} align 1 {addr}, {pred} {mask})"
+                ));
+            } else {
+                self.emit(format!("store {ll} {v}, ptr {addr}, align 1"));
+            }
+            return Ok(("zeroinitializer".into(), "{}".into()));
+        }
+        let out = self.fresh_tmp();
+        if let Some((op, ptr_ty, mask)) = masked {
+            let op = format!("llvm.masked.{op}");
+            self.cg
+                .externs
+                .entry(op.clone())
+                .or_insert_with(|| format!("declare {ll} @{op}({ptr_ty}, {pred}, {ll})"));
+            self.emit(format!("{out} = call {ll} @{op}({ptr_ty} align 1 {addr}, {pred} {mask}, {ll} zeroinitializer)"));
         } else {
             self.emit(format!("{out} = load {ll}, ptr {addr}, align 1"));
         }
         Ok((out, ll))
+    }
+
+    pub(super) fn guard_vector_bounds(
+        &mut self,
+        bad: &str,
+        at: Span,
+        index: String,
+        len: String,
+    ) -> Result<(), BuildError> {
+        self.guard(
+            bad,
+            Trap::T14,
+            b"vector access at \x01 out of bounds for length \x02",
+            at,
+            &[index, len],
+        )
+    }
+
+    /// Compare each lane to every earlier lane. The left edge of a
+    /// shifted copy is filled with -1, impossible after T14. Mark the
+    /// later occurrence so the lowest marked lane diagnoses T15.
+    fn repeated_lanes(&mut self, indices: &str, ll: &str, i: IntTy, n: u32) -> String {
+        let mut repeated = "zeroinitializer".to_string();
+        for distance in 1..n {
+            let lanes = (0..n)
+                .map(|k| format!("i32 {}", k.checked_sub(distance).unwrap_or(n)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let earlier = self.fresh_tmp();
+            let equal = self.fresh_tmp();
+            let union = self.fresh_tmp();
+            self.emit(format!(
+                "{earlier} = shufflevector {ll} {indices}, {ll} splat (i{} -1), <{n} x i32> <{lanes}>",
+                i.bits()
+            ));
+            self.emit(format!("{equal} = icmp eq {ll} {indices}, {earlier}"));
+            self.emit(format!("{union} = or <{n} x i1> {repeated}, {equal}"));
+            repeated = union;
+        }
+        repeated
+    }
+
+    pub(super) fn indexed_check(&mut self, check: &Check, at: Span) -> Result<(), BuildError> {
+        let (Some(slice), [index]) = (&check.place, check.operands.as_slice()) else {
+            return Err(BuildError::Internal(
+                "missing indexed access operands".into(),
+            ));
+        };
+        let ty = self.operand_ty(index)?;
+        let TyKind::Vector(Lane::Int(i), n) = *self.cg.program.decls.types.kind(ty) else {
+            return Err(BuildError::Internal("expected vector indices".into()));
+        };
+        let (indices, ll) = self.value(index)?;
+        let wide = format!("<{n} x i64>");
+        let ix = if i == IntTy::I32 {
+            let tmp = self.fresh_tmp();
+            self.emit(format!("{tmp} = sext {ll} {indices} to {wide}"));
+            tmp
+        } else {
+            indices.clone()
+        };
+        let pred = format!("<{n} x i1>");
+        let (invalid, len) = if check.kind == CheckKind::Gather {
+            let size = self.container_len(slice)?;
+            let lengths = self.splat(&wide, n, "i64", &size);
+            // One unsigned comparison catches negative and past-end indices.
+            let bad = self.fresh_tmp();
+            self.emit(format!("{bad} = icmp uge {wide} {ix}, {lengths}"));
+            (bad, Some(size))
+        } else {
+            (self.repeated_lanes(&indices, &ll, i, n), None)
+        };
+        let bits = self.fresh_tmp();
+        let bad = self.fresh_tmp();
+        self.emit(format!("{bits} = bitcast {pred} {invalid} to i{n}"));
+        self.emit(format!("{bad} = icmp ne i{n} {bits}, 0"));
+        // Keep the extraction in range on the nontrapping path too.
+        let safe = self.fresh_tmp();
+        self.emit(format!("{safe} = select i1 {bad}, i{n} {bits}, i{n} 1"));
+        let (first, _) = self.query_bits("first", n, safe)?;
+        let value = self.fresh_tmp();
+        self.emit(format!("{value} = extractelement {wide} {ix}, i64 {first}"));
+        if let Some(len) = len {
+            self.guard_vector_bounds(&bad, at, value, len)
+        } else {
+            self.guard(
+                &bad,
+                Trap::T15,
+                b"scatter index \x01 occurs twice",
+                at,
+                &[value],
+            )
+        }
     }
 
     pub(super) fn vector_splat(
@@ -252,6 +382,15 @@ impl FnGen<'_, '_> {
         // Both targets are little endian, so lane zero becomes the low bit.
         let bits = self.fresh_tmp();
         self.emit(format!("{bits} = bitcast <{n} x i1> {predicate} to i{n}"));
+        self.query_bits(name, n, bits)
+    }
+
+    fn query_bits(
+        &mut self,
+        name: &str,
+        n: u32,
+        bits: String,
+    ) -> Result<(String, String), BuildError> {
         let value = match name {
             "any" | "all" => {
                 let out = self.fresh_tmp();

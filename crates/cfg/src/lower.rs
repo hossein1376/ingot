@@ -2008,8 +2008,8 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     return self.lower_index_read(e);
                 }
                 match self.res(e) {
-                    ExprRes::Gather => self.lower_gather(&name, &args, ty, span),
-                    ExprRes::Scatter => self.lower_scatter(&name, &args, span),
+                    ExprRes::Gather => self.lower_load(&name, &args, ty, span),
+                    ExprRes::Scatter => self.lower_store(&name, &args, ty, span),
                     ExprRes::IdxMethod(m) => self.lower_idx_method(e, &args, m, ty, span),
                     ExprRes::SliceAt { clamped } => {
                         self.lower_slice_at(e, &args, clamped, ty, span)
@@ -5112,98 +5112,24 @@ impl<'a, 'b> Lowerer<'a, 'b> {
 // ------------------------------------------------------------------ builtins
 
 impl<'a, 'b> Lowerer<'a, 'b> {
-    fn lower_gather(
-        &mut self,
-        name: &str,
-        args: &[ExprId],
-        ty: TypeId,
-        span: Span,
-    ) -> Option<Operand> {
-        let base_expr = args.first().copied()?;
-        let Some(base) = self.value_place(base_expr) else {
-            self.fail("a `@gather` without a slice");
-            return None;
-        };
-        let idx = args.get(1).copied()?;
-        let idx_ty = self.ty(idx);
-        let idx_op = self.lower_expr(idx)?;
-        let idx_op = self.snapshot(idx_op, idx_ty, self.span(idx));
-        self.emit_check(Check {
+    fn indexed_checks(&mut self, base: &Place, idx: &Operand, scatter: bool, span: Span) {
+        let mut check = Check {
             kind: CheckKind::Gather,
             place: Some(base.clone()),
             lo: None,
             hi: None,
-            operands: vec![idx_op.clone()],
+            operands: vec![idx.clone()],
             places: Vec::new(),
             ty: None,
             ty_name: None,
             op: None,
             span,
-        });
-        Some(self.materialize(
-            Rvalue::Builtin {
-                name: name.to_string(),
-                type_arg: Some(ty),
-                type_arg_name: Some(self.ty_name(ty)),
-                args: vec![BuiltinArg::Place(base), BuiltinArg::Value(idx_op)],
-            },
-            ty,
-            span,
-        ))
-    }
-
-    fn lower_scatter(&mut self, name: &str, args: &[ExprId], span: Span) -> Option<Operand> {
-        let base_expr = args.first().copied()?;
-        let Some(base) = self.value_place(base_expr) else {
-            self.fail("a `@scatter` without a slice");
-            return None;
         };
-        let idx = args.get(1).copied()?;
-        let idx_ty = self.ty(idx);
-        let idx_op = self.lower_expr(idx)?;
-        let idx_op = self.snapshot(idx_op, idx_ty, self.span(idx));
-        let val = args.get(2).copied()?;
-        let val_ty = self.ty(val);
-        let val_op = self.lower_expr(val)?;
-        let val_op = self.snapshot(val_op, val_ty, self.span(val));
-        self.emit_check(Check {
-            kind: CheckKind::Gather,
-            place: Some(base.clone()),
-            lo: None,
-            hi: None,
-            operands: vec![idx_op.clone()],
-            places: Vec::new(),
-            ty: None,
-            ty_name: None,
-            op: None,
-            span,
-        });
-        self.emit_check(Check {
-            kind: CheckKind::ScatterDistinct,
-            place: Some(base.clone()),
-            lo: None,
-            hi: None,
-            operands: vec![idx_op.clone()],
-            places: Vec::new(),
-            ty: None,
-            ty_name: None,
-            op: None,
-            span,
-        });
-        Some(self.materialize(
-            Rvalue::Builtin {
-                name: name.to_string(),
-                type_arg: None,
-                type_arg_name: None,
-                args: vec![
-                    BuiltinArg::Place(base),
-                    BuiltinArg::Value(idx_op),
-                    BuiltinArg::Value(val_op),
-                ],
-            },
-            self.cx.decls.types.void,
-            span,
-        ))
+        if scatter {
+            self.emit_check(check.clone());
+            check.kind = CheckKind::ScatterDistinct;
+        }
+        self.emit_check(check);
     }
 
     fn lower_idx_method(
@@ -5438,7 +5364,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     value: i128::from(n),
                 }))
             }
-            "load" | "load_tail" | "unchecked_load" => self.lower_load(e, name, args, ty, span),
+            "load" | "load_tail" | "unchecked_load" => self.lower_load(name, args, ty, span),
             "store" | "store_tail" | "unchecked_store" => self.lower_store(name, args, ty, span),
             "unchecked_slice" => {
                 let base_expr = args.first().copied()?;
@@ -5597,7 +5523,6 @@ impl<'a, 'b> Lowerer<'a, 'b> {
 
     fn lower_load(
         &mut self,
-        _e: ExprId,
         name: &str,
         args: &[ExprId],
         ty: TypeId,
@@ -5634,12 +5559,14 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         let idx_ty = self.ty(idx);
         let idx_op = self.lower_expr(idx)?;
         let idx_op = self.snapshot(idx_op, idx_ty, self.span(idx));
-        let width = match self.kind(ty) {
-            TyKind::Vector(_, n) => n,
-            _ => 1,
-        };
-        let tail = name.ends_with("_tail");
-        if !name.starts_with("unchecked") {
+        if name == "gather" {
+            self.indexed_checks(&base, &idx_op, false, span);
+        } else if !name.starts_with("unchecked") {
+            let width = match self.kind(ty) {
+                TyKind::Vector(_, n) => n,
+                _ => 1,
+            };
+            let tail = name.ends_with("_tail");
             let check = self.bounds_vector(base.clone(), idx_op.clone(), width, tail, span);
             self.emit_check(check);
         }
@@ -5663,21 +5590,37 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         span: Span,
     ) -> Option<Operand> {
         let base_expr = args.first().copied()?;
-        let base = self.value_place(base_expr)?;
         let idx = args.get(1).copied()?;
+        let val = args.get(2).copied()?;
+        // Lend the destination exactly as for a mutable slice argument.
+        // Save the original place for §31. A new slice expression is
+        // already its own descriptor, with its own length.
+        let base_ty = self.ty(base_expr);
+        let at = self.span(base_expr);
+        let source = self.expr_place(base_expr);
+        let op = if let Some(place) = &source {
+            self.lend_arg(place.clone(), base_ty, at)
+        } else {
+            self.lower_arg(base_expr)?
+        };
+        let base = self.place_of_operand(op, base_ty, at);
+        self.cfg
+            .builtin_slots
+            .insert(base.root()?, source.unwrap_or_else(|| base.clone()));
         let idx_ty = self.ty(idx);
         let idx_op = self.lower_expr(idx)?;
         let idx_op = self.snapshot(idx_op, idx_ty, self.span(idx));
-        let val = args.get(2).copied()?;
         let val_ty = self.ty(val);
         let val_op = self.lower_expr(val)?;
         let val_op = self.snapshot(val_op, val_ty, self.span(val));
-        let width = match self.kind(val_ty) {
-            TyKind::Vector(_, n) => n,
-            _ => 1,
-        };
-        let tail = name.ends_with("_tail");
-        if !name.starts_with("unchecked") {
+        if name == "scatter" {
+            self.indexed_checks(&base, &idx_op, true, span);
+        } else if !name.starts_with("unchecked") {
+            let width = match self.kind(val_ty) {
+                TyKind::Vector(_, n) => n,
+                _ => 1,
+            };
+            let tail = name.ends_with("_tail");
             let check = self.bounds_vector(base.clone(), idx_op.clone(), width, tail, span);
             self.emit_check(check);
         }

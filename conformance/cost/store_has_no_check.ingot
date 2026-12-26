@@ -6,4 +6,35 @@ fn store(xs: []mut f32, i: i64, v: f32x4) {
     @assert(i <= 1000);
     @assert(i + 4 <= xs.len);
     @store(xs, i, v);
+    @store(xs, i, @splat(f32x4, 0.0));
+    @store(xs, i, @load(f32x4, xs, i));
+}
+
+fn unguarded(xs: []mut f32, i: i64, v: f32x4) {
+    @store(xs, i, @splat(f32x4, 0.0)); //~ bounds_check
+    @store(xs, i, v);
+}
+
+fn different_lengths(rows: []mut []mut f32, v: f32x4) {
+    @assert(rows.len >= 2);
+    @store(rows[0], 0, v); //~ bounds_check
+    @store(rows[1], 0, v); //~ bounds_check
+}
+
+fn different_sources(rows: [][]f32) {
+    @assert(rows.len >= 2);
+    _ = @load(f32x4, rows[0], 0); //~ bounds_check
+    _ = @load(f32x4, rows[1], 0); //~ bounds_check
+}
+
+fn changing_start(xs: []mut i64, v: i64x2) {
+    @assert(xs.len >= 1);
+    @store(xs, xs[0], v); //~ bounds_check
+    @store(xs, xs[0], v); //~ bounds_check
+}
+
+fn indexed(xs: []mut f32, idx: i32x4, v: f32x4) {
+    _ = @gather(f32x4, xs, idx); //~ bounds_check
+    @scatter(xs, idx, v); //~ bounds_check //~ scatter_check
+    @scatter(xs, idx, v); //~ bounds_check //~ scatter_check
 }

@@ -688,6 +688,7 @@ impl Checker<'_, '_, '_> {
         let v = self.expr(args[2], None);
         match (self.kind(s), self.kind(v)) {
             (TyKind::Slice(Mutability::Mut, el), TyKind::Vector(l, _)) => {
+                self.check_reborrow(args[0]);
                 let le = self.lane_ty(l);
                 if el != le {
                     let want = self.slice_of(le, true);
@@ -1807,7 +1808,7 @@ impl Checker<'_, '_, '_> {
                 };
                 let el = self.lane_ty(lane);
                 match self.kind(s) {
-                    TyKind::Slice(Mutability::Mut, se) if se == el => {}
+                    TyKind::Slice(Mutability::Mut, se) if se == el => self.check_reborrow(args[0]),
                     TyKind::Poison => return (self.void(), None),
                     _ => {
                         let n = self.name(s);

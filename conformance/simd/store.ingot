@@ -1,0 +1,56 @@
+//! expect: run
+//! section: 15, 26.3
+
+import std.Env;
+import std.mem.AllocErr;
+
+fn tails(dst: []mut u8) {
+    for start in 0..dst.len + 1 {
+        for i in 0..dst.len {
+            dst[i] = 0;
+        }
+        @store_tail(dst, start, @splat(u8x64, 7));
+        for i in 0..dst.len {
+            let expected: u8 = if i >= start && i - start < 64 { 7 } else { 0 };
+            @assert(dst[i] == expected);
+        }
+    }
+}
+
+fn round_trip(dst: []mut f32, v: f32x4) {
+    @store(dst, 1, v);
+    unsafe("four elements are available at positions one and two") {
+        let read = @unchecked_load(f32x4, dst, 1);
+        @unchecked_store(dst, 2, read);
+    }
+    @store_tail(dst, 6, v);
+}
+
+fn copy_within(dst: []mut f32) {
+    @store(dst, dst.len - 4, @load(f32x4, dst, 1));
+    @assert(dst[2] == 1.0 && dst[3] == 1.0 && dst[4] == 2.0 && dst[5] == 3.0);
+    let ix = @bits(i32x4, [4]i32.{ 5, 4, 3, 2 });
+    @scatter(dst, ix, @gather(f32x4, dst, ix));
+    @assert(dst[4] == 2.0);
+}
+
+pub fn main(env: &Env) -> void ! AllocErr {
+    let src = [4]f32.{ 1.0, 2.0, 3.0, -0.0 };
+    var dst: [8]f32 = @zero;
+    round_trip(&mut dst[..], @load(f32x4, &src[..], 0));
+    @assert(dst[0] == 0.0 && dst[1] == 1.0 && dst[2] == 1.0 && dst[3] == 2.0);
+    @assert(dst[4] == 3.0 && @bits(u32, dst[5]) == 0x8000_0000);
+    @assert(dst[6] == 1.0 && dst[7] == 2.0);
+    copy_within(&mut dst[0..6]);
+    @store_tail(&mut dst[..], 5, @splat(f32x4, dst[4]));
+    @assert(dst[5] == 2.0);
+    // Every tail length ends at an inaccessible page, including an empty tail.
+    let vm = env.vm;
+    let page = vm.page_size();
+    let base = try vm.reserve(2 * page);
+    unsafe("the last 65 bytes of the first page are writable until release") {
+        @assert(vm.commit(base, page));
+        tails(@slice_from_raw(@offset(base, page - 65), 65));
+        vm.release(base, 2 * page);
+    }
+}

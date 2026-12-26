@@ -8,6 +8,7 @@ fn f(xs: []mut i64, ys: []i64, p: *mut u8, q: *u8) {
         @unchecked_index(xs, 0) = a;
         let x = @unchecked_index(ys, 0);
         let s: []mut i64 = @unchecked_slice(xs, 0, 1);
+        _ = s;
         let t: []i64 = @unchecked_slice(ys, 0, 1);
         let b = @unchecked_add(a, 1);
         let c = @unchecked_sub(b, 1);
@@ -25,7 +26,6 @@ fn f(xs: []mut i64, ys: []i64, p: *mut u8, q: *u8) {
         let m: []mut u8 = @slice_from_raw(p, 1);
         let r2: &mut u8 = @borrow_from_raw(p);
         _ = x;
-        _ = s;
         _ = t;
         _ = k;
         _ = s2;

@@ -1,0 +1,28 @@
+//! expect: reject
+//! section: 5.1, 12, 15, 26.3
+
+fn change(s: []mut i32) -> i32x4 {
+    s[0] = 9;
+    return @splat(i32x4, 0);
+}
+
+fn conflict(s: []mut i32) {
+    @store(s, 0, change(s)); //~ E1102
+    @store_tail(s, 0, change(s)); //~ E1102
+    @scatter(s, change(s), @splat(i32x4, 3)); //~ E1102
+    @scatter(s, @splat(i32x4, 3), change(s)); //~ E1102
+    _ = @gather(i32x4, s, change(s)); //~ E1102
+}
+
+fn shared(s: &[]mut i32, idx: i32x4, v: i32x4) {
+    @store(s.*, 0, v); //~ E0610
+    @scatter(s.*, idx, v); //~ E0610
+}
+
+fn live_child(xs: []mut i64, v: i64x2) {
+    unsafe("the slice contains two elements") {
+        let child = @unchecked_slice(xs, 0, 1);
+        @unchecked_store(xs, 0, v); //~ E1102
+        _ = child;
+    }
+}

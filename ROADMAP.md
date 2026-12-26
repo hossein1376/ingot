@@ -1,5 +1,31 @@
 # Roadmap
 
+## Current compiler milestones
+
+Work through the [compiler steps](COMPILER.md#steps) directly. The application
+milestones below supply regression programs. Resume building new applications
+after the compiler can run the corresponding language features on the M4.
+
+| Order | Work | Evidence for completion |
+|---|---|---|
+| 1. B4 SIMD memory | Full, tail, unchecked and indexed accesses in [§26.3](docs/04-hardware.md#263-memory) | [Guard-page stores](conformance/simd/store.ingot), [gather and scatter](conformance/simd/gather_scatter.ingot), exact T14 and T15 diagnostics, borrow and [cost](conformance/cost/store_has_no_check.ingot) cases now exercise both native builds or the relevant checker. |
+| 2. B4 vector operations | Implement lane insertion, `@iota`, `@select`, [shuffles](conformance/simd/shuffle.ingot) and [byte lookup](conformance/simd/lookup.ingot). Audit conversions and the remaining §26 builtins against the specification. | Execute the currently check-only examples. Compare results with scalar expectations for every supported width, including mixed widths, boundary indices and conversion limits. Record any semantics still missing from the builtin reference. |
+| 3. B5 CPU kernels | Extend [kernel lowering](docs/impl/kernels.md) to the permitted vector, enum and struct values and nontrapping operations. | Compare `exec.seq`, `exec.simd` and `exec.par` for empty, partial and full batches. Cover helper calls, control flow, reductions and T16. |
+| 4. B6 C ABI | Complete M4 aggregate argument and return lowering. | Link separately compiled C and Ingot callers and callees in both directions. Compare layout and values across register, stack and indirect cases. |
+| 5. B7 tooling | Emit reproducible line tables and report optimized `not_inlined`, `loop` and `frame` costs. | Check source locations, byte-identical rebuilds and report contents against emitted code. |
+
+For each change, start with a small reproducer. Pair checker tests with a
+native test in fast and optimized builds whenever behavior is observable.
+Check diagnostics, cost reports and generated IR where the contract depends
+on them. Use focused suites while iterating and the repository gate before
+declaring a whole milestone complete.
+
+Keep [R4 worker eligibility](docs/impl/pipeline.md#worker-eligibility-for-spawn)
+separate from the C ABI. The next step there is bounded aggregate arguments and
+results with explicit wrapper and stack accounting. Parking and work stealing
+need their own scheduler invariants. Revisit the [Core proofs](proofs/core/README.md)
+when a compiler change relies on a new safety or check-removal rule.
+
 ## Current platform direction
 
 Ingot is moving towards broader hardware and operating-system support. The initial
@@ -1180,7 +1206,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 
 | Area | What remains |
 |---|---|
-| SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
+| SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document), lane operations, shuffles, lookup and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
 | Runtime (R4) | Parallel scheduling of tasks that can park and work stealing. See the [scheduler stages](docs/std/sched.md). |
 | Library (R5) | Finish §35 formatting, extend task-aware file operations beyond positional reads and extend [networking](docs/std/net.md) to IPv6 and UDP. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
@@ -1221,9 +1247,9 @@ implemented.
 5. **R1 complete.** The macOS layer supports `std.mem`, including `Heap`, `Vm`,
    `Arena`, `FixedBuf` and `Box`. `std.list` and `std.str` use those allocators.
    The [library plan](docs/std/plan.md) tracks the remaining modules.
-6. **B4–B5 in progress.** Native vector loads, masks, arithmetic and
-   reductions work. Kernels run on `exec.seq`, `exec.simd` and `exec.par`. Explicit
-   vector writes and indexed memory builtins remain open.
+6. **B4–B5 in progress.** Native vector memory, masks, arithmetic and
+   reductions work. Scalar kernels run on `exec.seq`, `exec.simd` and `exec.par`.
+   See the [current milestones](#current-compiler-milestones) for the remaining operations.
 7. **R4 in progress.** The [scheduler](docs/std/sched.md) parks tasks on
    one dispatcher. Channels, timers, `select` and cancellation can wake
    parked tasks. Parallel kernels, eligible loops and reductions share
