@@ -817,6 +817,15 @@ are local medians of five warm renders into the same buffer, excluding
 allocation, shading and output. The masked loop can spend time on
 lanes whose pixels have already escaped.
 
+## `mandel` phase 2. Kernel worker pool
+
+The [runtime](docs/std/rt.md#41-parallel-kernel-workers) distributes
+synchronous batches over a reusable group of pthreads and the caller.
+[Worker tests](std/par.ingot) check actual overlap and exactly-once
+execution. [Driver tests](crates/driver/tests/test_cmd.rs) inject partial
+initialization failures and count joins. The [proof](proofs/core/kernel-pool.md)
+covers claims, acknowledgements and reuse.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

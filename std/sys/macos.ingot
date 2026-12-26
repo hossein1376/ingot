@@ -766,3 +766,171 @@ pub(pkg) fn os_tls_set(key: u64, value: *mut u8) -> bool {
         return pthread_setspecific(key, value) == 0;
     }
 }
+
+// Darwin arm64 (<sys/_pthread/_pthread_types.h>): pthread_t is a
+// pointer. The opaque mutex and condition are 64 and 48 bytes, each
+// aligned as long. Initialize them at their final addresses only.
+type NativeMutex = [8]u64;
+type NativeCond = [6]u64;
+
+extern "c" {
+    fn pthread_mutex_init(m: *mut NativeMutex, attr: *u8) -> i32;
+    fn pthread_mutex_lock(m: *mut NativeMutex) -> i32;
+    fn pthread_mutex_unlock(m: *mut NativeMutex) -> i32;
+    fn pthread_mutex_destroy(m: *mut NativeMutex) -> i32;
+    fn pthread_cond_init(c: *mut NativeCond, attr: *u8) -> i32;
+    fn pthread_cond_wait(c: *mut NativeCond, m: *mut NativeMutex) -> i32;
+    fn pthread_cond_broadcast(c: *mut NativeCond) -> i32;
+    fn pthread_cond_signal(c: *mut NativeCond) -> i32;
+    fn pthread_cond_destroy(c: *mut NativeCond) -> i32;
+    fn pthread_create(
+        out: *mut *mut u8,
+        attr: *u8,
+        start: extern fn(*mut u8) -> *mut u8,
+        data: *mut u8,
+    ) -> i32;
+    fn pthread_join(handle: *mut u8, result: *mut *mut u8) -> i32;
+    fn atexit(f: extern fn() -> void) -> i32;
+    fn getenv(name: *u8) -> *u8;
+}
+
+pub(pkg) struct WorkerSync {
+    lock: sync.Cell[NativeMutex],
+    work: sync.Cell[NativeCond],
+    done: sync.Cell[NativeCond],
+}
+
+pub(pkg) fn os_worker_sync() -> WorkerSync {
+    return WorkerSync.{
+        lock: sync.Cell[NativeMutex].init(@zero),
+        work: sync.Cell[NativeCond].init(@zero),
+        done: sync.Cell[NativeCond].init(@zero),
+    };
+}
+
+pub(pkg) fn os_worker_count() -> i64 {
+    let name = "INGOT_KERNEL_WORKERS\0";
+    unsafe("getenv borrows a NUL-terminated name. Read its result before starting helpers; the runtime never modifies the environment") {
+        let value = getenv(name.ptr);
+        if value as u64 == 0 {
+            // unistd.h: _SC_NPROCESSORS_ONLN
+            let online = sysconf(58);
+            return if online <= 0 {
+                1
+            } else if online > 64 { 64 } else { online };
+        }
+        var n: i64 = 0;
+        var at = value;
+        while at.* != 0 {
+            let b = at.*;
+            if b < '0' || b > '9' {
+                return 0;
+            }
+            n = n * 10 + (b - '0') as i64;
+            if n > 64 {
+                return 0;
+            }
+            at = @offset(at, 1);
+        }
+        return n;
+    }
+}
+
+// A synchronization error invalidates the barrier. Do not unwind or
+// run exit handlers that might try to acquire a lock held here.
+fn must_succeed(status: i32) {
+    if status != 0 {
+        let msg = "<runtime>:0:0: trap T09: kernel worker synchronization failed\n";
+        unsafe("the literal is readable and the process must exit immediately") {
+            _ = write(2, msg.ptr, msg.len);
+            _exit(101);
+        }
+    }
+}
+
+pub(pkg) unsafe fn os_workers_init(p: &WorkerSync) -> bool {
+    unsafe("the caller owns fresh stable storage; destroy only the successfully initialized prefix on failure") {
+        let nil = @wrap(u64, 0) as *u8;
+        let lock = p.lock.get();
+        let work = p.work.get();
+        let done = p.done.get();
+        if pthread_mutex_init(lock, nil) != 0 {
+            return false;
+        }
+        if pthread_cond_init(work, nil) != 0 {
+            must_succeed(pthread_mutex_destroy(lock));
+            return false;
+        }
+        if pthread_cond_init(done, nil) != 0 {
+            must_succeed(pthread_cond_destroy(work));
+            must_succeed(pthread_mutex_destroy(lock));
+            return false;
+        }
+        return true;
+    }
+}
+
+pub(pkg) unsafe fn os_workers_destroy(p: &WorkerSync) {
+    unsafe("all workers have joined and the initialized primitives are idle") {
+        must_succeed(pthread_cond_destroy(p.done.get()));
+        must_succeed(pthread_cond_destroy(p.work.get()));
+        must_succeed(pthread_mutex_destroy(p.lock.get()));
+    }
+}
+
+pub(pkg) unsafe fn os_workers_lock(p: &WorkerSync) {
+    unsafe("the caller provides a live mutex it does not own") {
+        must_succeed(pthread_mutex_lock(p.lock.get()));
+    }
+}
+
+pub(pkg) unsafe fn os_workers_unlock(p: &WorkerSync) {
+    unsafe("the caller owns this mutex") {
+        must_succeed(pthread_mutex_unlock(p.lock.get()));
+    }
+}
+
+pub(pkg) unsafe fn os_workers_wait(p: &WorkerSync, done: bool) {
+    unsafe("the caller holds the mutex associated with both conditions") {
+        let cond = if done { p.done.get() } else { p.work.get() };
+        must_succeed(pthread_cond_wait(cond, p.lock.get()));
+    }
+}
+
+pub(pkg) unsafe fn os_workers_notify(p: &WorkerSync, done: bool) {
+    unsafe("the caller holds the mutex. Only the submitter waits on done") {
+        if done {
+            must_succeed(pthread_cond_signal(p.done.get()));
+        } else {
+            must_succeed(pthread_cond_broadcast(p.work.get()));
+        }
+    }
+}
+
+pub(pkg) unsafe fn os_start_worker(
+    start: extern fn(*mut u8) -> *mut u8,
+    data: *mut u8,
+) -> ?*mut u8 {
+    unsafe("the caller keeps data live through join. A null attribute pointer creates a joinable thread") {
+        var handle = @wrap(u64, 0) as *mut u8;
+        let result = pthread_create(
+            &mut handle as *mut *mut u8,
+            @wrap(u64, 0) as *u8,
+            start,
+            data,
+        );
+        return if result == 0 { .some(handle) } else { .none };
+    }
+}
+
+pub(pkg) unsafe fn os_join_worker(handle: *mut u8) {
+    unsafe("the caller holds a distinct, joinable worker handle, consumed exactly once") {
+        must_succeed(pthread_join(handle, @wrap(u64, 0) as *mut *mut u8));
+    }
+}
+
+pub(pkg) unsafe fn os_at_exit(f: extern fn() -> void) -> bool {
+    unsafe("the caller supplies a process-lifetime C callback safe to run at exit") {
+        return atexit(f) == 0;
+    }
+}

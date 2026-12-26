@@ -1054,3 +1054,30 @@ Check Scheduler.yield_peer.
 Print Assumptions Scheduler.yield_peer.
 Check Scheduler.reuse_once.
 Print Assumptions Scheduler.reuse_once.
+
+(* Serialized parallel kernel jobs. *)
+Require KernelPool.
+Check KernelPool.participants.
+Print Assumptions KernelPool.participants.
+Check KernelPool.claims.
+Print Assumptions KernelPool.claims.
+Check KernelPool.issued_once.
+Print Assumptions KernelPool.issued_once.
+Check KernelPool.counters.
+Print Assumptions KernelPool.counters.
+Check KernelPool.bounds.
+Print Assumptions KernelPool.bounds.
+Check KernelPool.cannot_underflow.
+Print Assumptions KernelPool.cannot_underflow.
+Check KernelPool.joined.
+Print Assumptions KernelPool.joined.
+Check KernelPool.quiescent.
+Print Assumptions KernelPool.quiescent.
+Check KernelPool.snapshot_guard.
+Print Assumptions KernelPool.snapshot_guard.
+Check KernelPool.snapshot_once.
+Print Assumptions KernelPool.snapshot_once.
+Check KernelPool.seen_stable.
+Print Assumptions KernelPool.seen_stable.
+Check KernelPool.reuse.
+Print Assumptions KernelPool.reuse.

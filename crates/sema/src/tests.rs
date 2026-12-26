@@ -34,6 +34,10 @@ pub(super) const STD: &[(&str, &str)] = &[
     ("sync", include_str!("../../../std/sync.ingot")),
     ("sys.macos", include_str!("../../../std/sys/macos.ingot")),
     ("sys.rt", include_str!("../../../std/sys/rt.ingot")),
+    (
+        "sys.workers",
+        include_str!("../../../std/sys/workers.ingot"),
+    ),
     ("task", include_str!("../../../std/task.ingot")),
     ("testing", include_str!("../../../std/testing.ingot")),
     ("text", include_str!("../../../std/text.ingot")),

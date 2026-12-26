@@ -594,7 +594,8 @@ diff. "Haiku" and "Sonnet" name the subagent that does the work.
 | R3 task stacks | — | Package stack budgets, guard-page T11 and allocation failure T12 | [Stacks](docs/std/sched.md#task-stacks) and [large frame](conformance/concurrency/stack_exhausted.ingot) |
 | R3 replay | — | Cooperative yield and seeded runnable task selection | [Handoff](conformance/concurrency/task_yield.ingot) and [queue ownership](proofs/core/scheduler.md) |
 | R3 JSON Lines | — | Bounded batches, scoped cancellation and ordered reports | [`jsonlcheck`](packages/jsonlcheck/README.md) and [stack measurements](packages/jsonlcheck/README.md#benchmark) |
-| R4 | — | Workers and `exec.par` | new concurrency run tests |
+| R4 kernel workers | — | Synchronous worker pool, configuration, dynamic claims and shutdown | [Thread overlap](std/par.ingot), [rollback](crates/driver/tests/test_cmd.rs) and [barrier proof](proofs/core/kernel-pool.md) |
+| R4 | — | Task workers and `exec.par` | new concurrency run tests |
 | R5 standard output | — | Synchronous writers for stdout and stderr, scalar and structural formatting, integer radices and hex bytes | [JSON CLI](crates/driver/tests/cli.rs) and [formatting tests](crates/driver/tests/test_cmd.rs) |
 | R5 field widths | — | Shared format-string parser, integer and byte-slice alignment, sign-aware integer zero padding | [Parser](crates/sema/src/format.rs) and [native field examples](conformance/format/format_width.ingot) |
 | R5 buffered output | — | Linear `BufferedWriter`, native formatting through `&Writer`, explicit flush and terminal write errors | [Output semantics](docs/std/plan.md#buffered-output) and [`hexview`](packages/hexview/README.md#buffered-output) |

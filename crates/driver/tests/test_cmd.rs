@@ -1929,6 +1929,150 @@ fn scripted_io(sites: &[(&str, &str)], script: &str) -> (PathBuf, PathBuf) {
 }
 
 #[test]
+fn kernel_workers_reuse_threads_and_join_on_success_and_partial_failure() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    // Instrument only the thread boundary. Run real helpers and count joins.
+    // Refuse a fourth helper or the exit handler after three successful starts.
+    let (std, dir) = scripted_io(
+        &[
+            ("let result = ", "pthread_create"),
+            ("must_succeed(", "pthread_join"),
+            ("return ", "atexit"),
+        ],
+        r#"
+static started: Atomic[i64] = Atomic[i64].init(0);
+
+unsafe fn scripted_pthread_create(
+    out: *mut *mut u8, attr: *u8,
+    start: extern fn(*mut u8) -> *mut u8, data: *mut u8,
+) -> i32 {
+    if started.add(1, .relaxed) == 3 {
+        return 11;
+    }
+    unsafe("forward unchanged to the real thread creator") {
+        return pthread_create(out, attr, start, data);
+    }
+}
+
+unsafe fn scripted_pthread_join(handle: *mut u8, result: *mut *mut u8) -> i32 {
+    unsafe("consume the joinable handle exactly once") {
+        let rc = pthread_join(handle, result);
+        if rc == 0 {
+            _ = write(2, "joined\n".ptr, 7);
+        }
+        return rc;
+    }
+}
+
+unsafe fn scripted_atexit(f: extern fn() -> void) -> i32 {
+    if started.load(.relaxed) == 3 {
+        return -1;
+    }
+    unsafe("the callback is valid until process exit") {
+        return atexit(f);
+    }
+}
+"#,
+    );
+    // A test helper in this scratch copy exercises the same entry
+    // as generated code without needing a particular kernel or grain size.
+    let rt = std.join("sys/rt.ingot");
+    let mut src = fs::read_to_string(&rt).unwrap();
+    src.push_str(
+        r#"
+static visited: Atomic[i64] = Atomic[i64].init(0);
+fn visit_chunk(data: *mut u8, i: i64) {
+    _ = visited.add(1, .relaxed);
+}
+pub fn exercise_chunks() {
+    for i in 1..65 {
+        visited.store(0, .relaxed);
+        unsafe("callback touches only the atomic counter and each dispatch waits for completion") {
+            kernel_chunks(@wrap(u64, 0) as *mut u8, i, visit_chunk);
+        }
+        @assert(visited.load(.relaxed) == i);
+    }
+}
+"#,
+    );
+    fs::write(rt, src).unwrap();
+    write(
+        &dir,
+        "main.ingot",
+        r#"import std.Env;
+import std.par.set_kernel_workers;
+import std.sys.rt.exercise_chunks;
+
+pub fn main(env: &Env) {
+    if env.args.len > 1 {
+        @assert(set_kernel_workers(2));
+    }
+    exercise_chunks();
+    @assert(!set_kernel_workers(1));
+}
+"#,
+    );
+
+    let bad = "<runtime>:0:0: trap T09: INGOT_KERNEL_WORKERS must be an integer from 1 to 64\n";
+    let oom = "<runtime>:0:0: trap T12: no memory for a task\n";
+    let exe = dir.join("workers");
+    for opt in BOTH {
+        let mut build = command(&["build"], &dir);
+        if !opt {
+            build.arg("--fast");
+        }
+        let built = build
+            .arg("-o")
+            .arg(&exe)
+            .env("INGOT_STD", &std)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        for (workers, override_count, joins, trap) in [
+            ("1", false, 0, ""),
+            ("003", false, 2, ""),
+            ("bad", true, 1, ""),
+            ("4", false, 3, oom),
+            ("5", false, 3, oom),
+            ("0", false, 0, bad),
+            ("65", false, 0, bad),
+            ("2x", false, 0, bad),
+            ("", false, 0, bad),
+        ] {
+            let mut cmd = Command::new(&exe);
+            cmd.env("INGOT_KERNEL_WORKERS", workers)
+                .stderr(Stdio::piped());
+            if override_count {
+                cmd.arg("override");
+            }
+            let mut child = cmd.spawn().unwrap();
+            let start = Instant::now();
+            while child.try_wait().unwrap().is_none() {
+                if start.elapsed() > Duration::from_secs(10) {
+                    let _ = child.kill();
+                    panic!(
+                        "worker shutdown hung for {workers}: {:?}",
+                        child.wait_with_output()
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let out = child.wait_with_output().unwrap();
+            let code = if trap.is_empty() { 0 } else { 101 };
+            assert_eq!(out.status.code(), Some(code), "workers={workers}: {out:?}");
+            assert_eq!(
+                out.stderr,
+                ("joined\n".repeat(joins) + trap).as_bytes(),
+                "workers={workers}"
+            );
+        }
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn task_stack_reservation_failure_in_run_is_t12() {
     let (std, dir) = scripted_io(
         &[("p = ", "mmap")],

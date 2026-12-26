@@ -19,6 +19,7 @@ that never blocks or spawns does not link the scheduler:
 |---|---|---|
 | core | entry, `trap`, stack probe | every executable |
 | sched | scope, task, park/wake, select, `par for` | a `scope`, `spawn`, `par for`, `select`, or a blocking std call is reachable |
+| kernel workers | [synchronous kernel batches](#41-parallel-kernel-workers) | a call to `kernel_chunks` is reachable |
 | test | `test_start`, the manual clock | `ingot test` |
 | os | the `extern` declarations of the three systems | the group that uses it |
 
@@ -405,6 +406,46 @@ Every iteration completes before the caller resumes. Future workers
 may steal halves and run them out of order. The worker scheduler will
 target at least eight chunks per worker by default. The planned `exec.par`
 will run each kernel chunk as `exec.simd`.
+
+### 4.1 Parallel kernel workers
+
+The M4 [kernel pool](../../std/sys/workers.ingot) runs synchronous
+batches on the submitting thread and a team of native helpers. These
+helpers execute compiler-generated kernel code only. They have their
+own OS stacks and never run cooperative tasks. Ordinary `par for` and
+`map_reduce` still execute inline.
+
+```ingot
+pub(pkg) unsafe fn kernel_chunks(
+    ctx: *mut u8, chunks: i64, run: fn(*mut u8, i64) -> void,
+)
+```
+
+The caller owns the captures until this call returns. Each call to
+`run(ctx, id)` must finish all access before returning and may only
+write storage disjoint from concurrent calls. It cannot park, retain
+`ctx` or start another dispatch. The caller submits 1 to 1024 chunks.
+A single chunk or one worker runs directly on the caller.
+
+On the first batch that needs helpers, the runtime initializes a mutex,
+two condition variables and joinable pthreads. It registers an exit
+handler once. Partial initialization joins the threads already created,
+destroys initialized synchronization objects and reports T12. Normal
+exit wakes idle helpers and joins them before releasing pool storage.
+
+Each submission publishes its callback, borrowed context and chunk count
+under the mutex, resets the atomic ticket counter and advances a generation.
+The caller participates. Each participant claims a chunk with a relaxed
+fetch-add until it gets a ticket outside the range. Each helper acknowledges
+the generation once under the mutex, even if it found no work. The caller
+waits for every helper before clearing the batch pointer. The mutex
+publishes the input and completion of output writes. The atomic counter
+only assigns distinct tickets. An unexpected synchronization failure
+terminates the process with T09.
+
+The [Rocq model](../../proofs/core/kernel-pool.md) proves unique claims,
+complete coverage at the barrier and safe reuse across generation wrap.
+It assumes the documented synchronization and callback behavior.
 
 ## 5. What is `extern`
 

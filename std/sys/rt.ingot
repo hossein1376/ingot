@@ -33,6 +33,7 @@ import std.sys.macos.os_tls_create;
 import std.sys.macos.os_tls_get;
 import std.sys.macos.os_tls_set;
 import std.sys.macos.os_write;
+import std.sys.workers;
 import std.task.Wait;
 import std.task.WaitCx;
 import std.testing;
@@ -1789,5 +1790,33 @@ fn run_select(arms: []mut SelectArm, has_else: bool) -> i64 {
         // stack and its operation borrows stay live until removal.
         let set = WaitSet.{ arms: arms.shared(), deadline: cx.deadline_ns() };
         park(.select_wait, &set as *WaitSet as *u8);
+    }
+}
+
+/// Run 1..=1024 kernel chunks and wait for completion. The caller owns
+/// ctx until return. The callback must be nonblocking and race-free for
+/// concurrent calls at distinct chunk indices and must not retain ctx.
+pub(pkg) unsafe fn kernel_chunks(
+    ctx: *mut u8,
+    chunks: i64,
+    run: fn(*mut u8, i64) -> void,
+) {
+    unsafe("compiler-generated captures, disjoint chunk indices and a synchronous barrier give the required lifetime and access") {
+        workers.dispatch_chunks(ctx, chunks, run) catch e => {
+            match e {
+                .busy => { not_on_a_task(); }
+                .init => { no_task_memory(); }
+                .config => {
+                    let site = TrapSite.{
+                        code: .t09,
+                        file: "<runtime>",
+                        line: 0,
+                        col: 0,
+                        text: "INGOT_KERNEL_WORKERS must be an integer from 1 to 64",
+                    };
+                    trap(&site, 0, 0, 0);
+                }
+            }
+        };
     }
 }

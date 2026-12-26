@@ -372,10 +372,10 @@ fixed as below, with the bracketed parts filled in.
 | T06 | `shift_out_of_range` | `<< >>` | `shift count {n} out of range for {bits}-bit value` |
 | T07 | `narrow_out_of_range` | `@narrow(T, x)` | `value does not fit in {T}` |
 | T08 | `assertion_failed` | `@assert` | `assertion failed: {source text of the condition}`, then `: {msg}` if a message was given |
-| T09 | `panic` | `@panic(msg)` | `{msg}` |
+| T09 | `panic` | `@panic(msg)`, invalid kernel worker configuration or synchronization failure | `{msg}` |
 | T10 | `unreachable` | `@unreachable()` | `entered unreachable code` |
 | T11 | `stack_exhausted` | function entry | `stack exhausted` |
-| T12 | `task_memory_exhausted` | `spawn`, `par for`, parking, and `rt.start` when the operating system refuses the `Env.args` table | `no memory for a task` |
+| T12 | `task_memory_exhausted` | `spawn`, `par for`, parking, kernel worker initialization, and `rt.start` when the operating system refuses the `Env.args` table | `no memory for a task` |
 | T13 | `deadlock` | the scheduler | `deadlock: all {n} tasks are waiting`, followed on the same line by nothing else. The list of tasks follows on further lines |
 | T14 | `vector_access_out_of_bounds` | `@load`, `@store`, `@load_tail`, `@store_tail`, `@gather`, `@scatter` | `vector access at {i} out of bounds for length {len}` (`{i}`: the start index; for `@gather` and `@scatter`, the index in the lowest lane that is out of range) |
 | T15 | `scatter_index_repeated` | `@scatter` | `scatter index {i} occurs twice` (`{i}`: the index of the lowest lane that repeats an earlier lane's) |

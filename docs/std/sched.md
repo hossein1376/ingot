@@ -140,6 +140,21 @@ rounds, ownership conservation and registration cleanup. It assumes one
 worker and nonblocking polls. It does not verify generated code or the
 stack switch.
 
+## Kernel worker count
+
+The [M4 kernel pool](rt.md#41-parallel-kernel-workers) counts the
+submitting thread as one worker. The default is the online logical CPU
+count capped at 64, or one if unavailable. Set `INGOT_KERNEL_WORKERS`
+to a decimal integer from 1 to 64. An invalid setting traps T09 at the
+first nonempty parallel kernel dispatch.
+
+`std.par.set_kernel_workers(n)` returns true for an accepted override.
+Values outside 1 through 64 are rejected without changing the setting.
+The last accepted override takes precedence over the environment. The
+first nonempty dispatch freezes this count, even when it has only one
+chunk. Subsequent setter calls return false. This setting leaves task
+scheduling and its test seed unchanged.
+
 ## Three stages
 
 Each stage runs real programs, so each is a step that ends with tests passing (COMPILER.md

@@ -1,4 +1,16 @@
 // Parallel iteration (section 19).
+import std.sync.Atomic;
+import std.sys.macos;
+import std.sys.rt;
+import std.sys.workers;
+
+/// Override INGOT_KERNEL_WORKERS before the first nonempty parallel
+/// kernel dispatch. Includes the caller. False for a count outside
+/// 1..=64 or after dispatch has frozen the worker count.
+pub fn set_kernel_workers(count: i64) -> bool {
+    return workers.configure(count);
+}
+
 /// A sized iterator that can give its first mid remaining items to a
 /// separate iterator. The right part yields the rest in the original order.
 pub interface Split: Iter {
@@ -119,4 +131,70 @@ test "map_reduce splits odd lengths at the midpoint with left and right in order
     // (1,2) -> 12 and (3,(4,5)) -> 75, then (12,75) -> 195.
     let value = map_reduce("12345".chunks(1), -1, digit, join);
     @assert(value == 195);
+}
+
+fn visit_slot(ctx: *mut u8, id: i64) {
+    unsafe("the context holds a live array of one aligned counter per chunk") {
+        _ = @atomic_add(@offset(ctx as *mut i64, id), 1, .relaxed);
+    }
+}
+
+test "kernel pool chunks run exactly once across repeated submissions" {
+    var counts: [1024]i64 = @zero;
+    for _ in 0..8 {
+        for n in [5]i64.{ 1, 1024, 2, 61, 17 } {
+            unsafe("each id indexes an independent slot; the array lives through the barrier") {
+                rt.kernel_chunks(
+                    &mut counts as *mut [1024]i64 as *mut u8,
+                    n,
+                    visit_slot,
+                );
+            }
+            for i in 0..counts.len {
+                @assert(counts[i] == if i < n { 1 } else { 0 });
+                counts[i] = 0;
+            }
+        }
+    }
+}
+
+test "kernel pool configuration freezes on the first dispatch" {
+    @assert(!set_kernel_workers(0));
+    @assert(!set_kernel_workers(65));
+    @assert(set_kernel_workers(2));
+    @assert(set_kernel_workers(1));
+    var count: i64 = 0;
+    unsafe("the single chunk uses count until dispatch returns") {
+        rt.kernel_chunks(&mut count as *mut i64 as *mut u8, 1, visit_slot);
+    }
+    @assert(count == 1 && !set_kernel_workers(2));
+}
+
+fn rendezvous(ctx: *mut u8, id: i64) {
+    _ = id;
+    let entered = unsafe("the test shares a live atomic through the barrier") {
+        &((ctx as *Atomic[i64]).*)
+    };
+    _ = entered.add(1, .release);
+    let start = macos.os_monotonic_ns();
+    while entered.load(.acquire) < 2 {
+        if macos.os_monotonic_ns() - start > 3000000000 {
+            @panic("kernel workers did not overlap");
+        }
+    }
+}
+
+test "kernel pool concurrency overlaps two callbacks" {
+    @assert(set_kernel_workers(2));
+    for _ in 0..8 {
+        let entered = Atomic[i64].init(0);
+        unsafe("two callbacks synchronize via a shared atomic; the caller waits for both") {
+            rt.kernel_chunks(
+                &entered as *Atomic[i64] as *mut u8,
+                2,
+                rendezvous,
+            );
+        }
+        @assert(entered.load(.acquire) == 2);
+    }
 }

@@ -52,7 +52,7 @@ fn std_resolves_without_a_diagnostic() {
         analysis.not_implemented
     );
     assert!(!analysis.not_implemented.contains(&UNCHECKED.to_string()));
-    assert_eq!(analysis.files, 23);
+    assert_eq!(analysis.files, 24);
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn capability_constructors_are_package_private() {
                     | (Some("Writer"), "truncate_regular") => internal,
                     (None, "copy")
                     | (Some("Reader"), "read" | "regular_file")
-                    | (Some("Writer"), "write_all" | "same_file")
+                    | (Some("Writer"), "write_all" | "same_file" | "is_regular_file")
                     | (
                         Some("BufferedWriter"),
                         "init" | "writer" | "flush" | "finish" | "discard",
