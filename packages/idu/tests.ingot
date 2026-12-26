@@ -1,0 +1,115 @@
+import idu.Usage;
+import idu.enqueue;
+import idu.serial;
+import std.list.List;
+import std.mem.FixedBuf;
+import std.mem.Heap;
+import std.str.Str;
+
+fn check(usage: Usage, bytes: u64, files: u64, dirs: u64, skipped: u64) {
+    @assert(usage.bytes == bytes && usage.files == files);
+    @assert(usage.dirs == dirs && usage.skipped == skipped);
+}
+
+test "an empty directory counts itself and each regular name contributes once" {
+    let env = @test_env().env;
+    check(try serial(env.fs, ".", env.heap), 0, 0, 1, 0);
+    let empty = try env.fs.create("empty");
+    try empty.close();
+    let data = try env.fs.create(".hidden");
+    data.writer().write_all("x\0\xff") catch _ => @panic("write");
+    try data.close();
+    check(try serial(env.fs, "empty", env.heap), 0, 1, 0, 0);
+    check(try serial(env.fs, ".hidden", env.heap), 3, 1, 0, 0);
+    check(try serial(env.fs, "./", env.heap), 3, 2, 1, 0);
+}
+
+test "invalid and missing inputs fail before traversal" {
+    let env = @test_env().env;
+    for path in [2][]u8.{ "", "a\0b" } {
+        match serial(env.fs, path, env.heap) {
+            .err(.open(.invalid_path)) => {}
+            else => @panic("invalid path"),
+        }
+    }
+    match serial(env.fs, "missing", env.heap) {
+        .err(.open(.not_found)) => {}
+        else => @panic("missing file"),
+    }
+    match serial(env.fs, "../", env.heap) {
+        .err(.open(.denied)) => {}
+        else => @panic("escaped the test root"),
+    }
+}
+
+test "files share a name buffer and allocation failure returns no total" {
+    let fs = @test_env().env.fs;
+    for name in [4][]u8.{ "aa", "bb", "cc", "dd" } {
+        let out = try fs.create(name);
+        try out.close();
+    }
+    var storage: [4]u8 = @zero;
+    let a = FixedBuf.init(&mut storage[..]);
+    check(try serial(fs, ".", &a), 0, 4, 1, 0);
+    var small: [1]u8 = @zero;
+    let b = FixedBuf.init(&mut small[..]);
+    match serial(fs, ".", &b) {
+        .err(.alloc(.out_of_memory)) => {}
+        else => @panic("insufficient scratch"),
+    }
+    check(try serial(fs, "aa", &b), 0, 1, 0, 0);
+}
+
+test "checked merge covers all four counters and leaves the old total on error" {
+    let max: u64 = 0xffff_ffff_ffff_ffff;
+    let one = Usage.{ bytes: 1, files: 1, dirs: 1, skipped: 1 };
+    for i in 0..4 {
+        var total = Usage.{ bytes: 0, files: 0, dirs: 0, skipped: 0 };
+        if i == 0 {
+            total.bytes = max - 1;
+        }
+        if i == 1 {
+            total.files = max - 1;
+        }
+        if i == 2 {
+            total.dirs = max - 1;
+        }
+        if i == 3 {
+            total.skipped = max - 1;
+        }
+        try total.merge(one);
+        let before = total;
+        match total.merge(one) {
+            .err(.overflow) => {}
+            else => @panic("wrapped total"),
+        }
+        check(total, before.bytes, before.files, before.dirs, before.skipped);
+    }
+}
+
+test "pending paths are independent relative names, including on failed insertion" {
+    let heap = @test_env().env.heap;
+    var paths = List[Str[Heap], Heap].init(heap);
+    defer {
+        paths.deinit_with(fn [](s: Str[Heap]) { s.deinit(); });
+    }
+    var name = [2]u8.{ 255, 'x' };
+    try enqueue(&mut paths, "", &name[..], heap);
+    name[1] = 'y';
+    try enqueue(&mut paths, "a/b", &name[..], heap);
+    @assert(paths.get(0).eq("\xffx"));
+    @assert(paths.get(1).eq("a/b/\xffy"));
+
+    // The path fits but there is no room for a list of owned strings.
+    var storage: [4]u8 = @zero;
+    let a = FixedBuf.init(&mut storage[..]);
+    var limited = List[Str[&FixedBuf], &FixedBuf].init(&a);
+    defer {
+        limited.deinit_with(fn [](s: Str[&FixedBuf]) { s.deinit(); });
+    }
+    match enqueue(&mut limited, "x", "yz", &a) {
+        .err(.alloc(.out_of_memory)) => {}
+        else => @panic("insufficient list storage"),
+    }
+    @assert(a.used() == 4 && limited.is_empty());
+}

@@ -1,0 +1,165 @@
+import std.fs.CloseErr;
+import std.fs.Dir;
+import std.fs.Fs;
+import std.fs.Metadata;
+import std.fs.Node;
+import std.fs.OpenErr;
+import std.io.ReadErr;
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.AllocFail;
+import std.mem.Allocator;
+import std.str.Str;
+
+pub copy enum WalkErr {
+    open: from OpenErr,
+    read: from ReadErr,
+    close: from CloseErr,
+    alloc: from AllocErr,
+    changed,
+    overflow,
+}
+
+/// Apparent byte lengths and entry counts, including the input itself.
+pub copy struct Usage {
+    pub bytes: u64,
+    pub files: u64,
+    pub dirs: u64,
+    pub skipped: u64,
+}
+
+fn add(a: u64, b: u64) -> u64 ! WalkErr {
+    let sum = a +% b;
+    if sum < a {
+        fail .overflow;
+    }
+    return sum;
+}
+
+impl Usage {
+    /// Add a complete summary. Leave all counts unchanged on overflow.
+    pub fn merge(self: &mut Usage, other: Usage) -> void ! WalkErr {
+        self.* = Usage.{
+            bytes: try add(self.bytes, other.bytes),
+            files: try add(self.files, other.files),
+            dirs: try add(self.dirs, other.dirs),
+            skipped: try add(self.skipped, other.skipped),
+        };
+    }
+}
+
+// A directory is counted when we visit it, not when we enqueue its name.
+fn leaf(info: Metadata) -> ?Usage {
+    var count: Usage = @zero;
+    match info {
+        .dir => { return .none; }
+        .file(bytes) => {
+            count.bytes = @narrow(u64, bytes);
+            count.files = 1;
+        }
+        .symlink | .other => { count.skipped = 1; }
+    }
+    return .some(count);
+}
+
+// A directory entry can change between metadata and open_node.
+fn directory(node: Node) -> Dir ! WalkErr {
+    match node {
+        .dir(dir) => { return dir; }
+        .file(file) => { try file.close(); }
+        .other => {}
+    }
+    fail .changed;
+}
+
+pub(pkg) fn enqueue[A: Allocator](
+    pending: &mut List[Str[A], A],
+    prefix: []u8,
+    name: []u8,
+    alloc: A,
+) -> void ! WalkErr {
+    var path = Str[A].init(alloc);
+    {
+        errdefer { path.deinit(); }
+        // Both lengths come from successful filesystem operations.
+        try path.reserve(prefix.len + name.len + 1);
+        if prefix.len != 0 {
+            try path.append(prefix);
+            try path.push('/');
+        }
+        try path.append(name);
+    }
+    pending.push_or_return(path) catch e => {
+        let AllocFail[Str[A]].{ error, value } = e;
+        value.deinit();
+        fail .alloc(error);
+    };
+}
+
+fn scan[A: Allocator](
+    dir: &mut Dir,
+    prefix: []u8,
+    pending: &mut List[Str[A], A],
+    scratch: &mut Str[A],
+    alloc: A,
+) -> Usage ! WalkErr {
+    var count: Usage = @zero;
+    count.dirs = 1;
+    while let .some(entry) = try dir.next() {
+        // next lends its name under an exclusive borrow of the cursor.
+        // Copy just that component before looking it up relative to dir.
+        scratch.clear();
+        try scratch.append(entry);
+        let name = scratch.bytes();
+        if let .some(item) = leaf(try dir.metadata(name)) {
+            try count.merge(item);
+        } else {
+            try enqueue(pending, prefix, name, alloc);
+        }
+    }
+    return count;
+}
+
+fn walk[A: Allocator](root: &mut Dir, alloc: A) -> Usage ! WalkErr {
+    var pending = List[Str[A], A].init(alloc);
+    defer {
+        pending.deinit_with(fn [](path: Str[A]) { path.deinit(); });
+    }
+    var scratch = Str[A].init(alloc);
+    defer { scratch.deinit(); }
+    var total = try scan(root, "", &mut pending, &mut scratch, alloc);
+    while let .some(path) = pending.pop() {
+        defer { path.deinit(); }
+        let name = path.bytes();
+        var child = try directory(try root.open_node(name));
+        let part = scan(
+            &mut child,
+            name,
+            &mut pending,
+            &mut scratch,
+            alloc,
+        ) catch e => {
+            child.close() catch _ => {};
+            fail e;
+        };
+        try child.close();
+        try total.merge(part);
+    }
+    return total;
+}
+
+/// Inspect a single input. Count hard links per name, skip symlinks and
+/// special entries, and fail without a partial summary on any error.
+/// Only relative directory paths are kept between visits.
+pub fn serial[A: Allocator](fs: &Fs, path: []u8, alloc: A) -> Usage ! WalkErr {
+    if let .some(item) = leaf(try fs.metadata(path)) {
+        return item;
+    }
+    var root = try directory(try fs.open_node(path));
+    let total = walk(&mut root, alloc) catch e => {
+        root.close() catch _ => {};
+        fail e;
+    };
+    try root.close();
+    return total;
+}

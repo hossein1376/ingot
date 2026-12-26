@@ -1,0 +1,37 @@
+# Directory usage
+
+`idu` counts the apparent byte lengths of regular files under a path.
+Sparse holes count toward the total. Each name for a hard-linked file
+contributes its full size. Directories contribute no bytes.
+
+## Library
+
+`idu.serial(fs, path, alloc)` returns `Usage ! WalkErr`. Pass `env.fs`
+and `env.heap` for a command-line program. The input itself contributes
+to the counts.
+
+| Field | What it counts |
+|---|---|
+| `bytes` | Sum of regular file lengths |
+| `files` | Regular file entries, including empty files |
+| `dirs` | Directories visited, including the root directory |
+| `skipped` | Symlinks and special entries such as FIFOs |
+
+All four counters are `u64`. `total.merge(part)` checks each addition
+and leaves `total` unchanged if any counter would overflow.
+
+The walk uses [entry metadata](../../docs/std/fs.md#inspecting-an-entry)
+and never reads file contents. It resolves a command-line path using
+the supplied `Fs` and keeps the root directory open. It queues relative
+paths only for directories. Each new lookup beneath the root rejects
+intermediate symlinks. The serial walker uses a fixed number of open
+descriptors regardless of depth. Memory for pending paths depends on
+the shape of the tree.
+
+A changing tree can produce observations from different moments. If
+a queued directory becomes a different kind of entry, opening it can
+fail or return `.changed`. A lookup, read, close, allocation or overflow
+error also fails the whole input. The caller never receives a partial
+summary. Path limits apply to the input and to each queued relative path.
+
+Run the library tests with `target/release/ingot test packages/idu`.
