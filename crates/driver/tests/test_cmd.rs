@@ -1963,11 +1963,9 @@ fn run_workers(cmd: &mut Command, workers: &str) -> Output {
 
 #[test]
 fn par_for_concurrent_bounds_traps_report_one_complete_diagnostic() {
-    let dir = scratch("worker-traps");
-    write(&dir, "ingot.toml", "name = \"bounds\"\n");
-    write(
-        &dir,
-        "main.ingot",
+    check_concurrent_traps(
+        "par_for",
+        "main.ingot:5:15",
         r#"import std.Env;
 
 fn fail_all(src: []i64, dst: []mut i64) {
@@ -1983,6 +1981,36 @@ pub fn main(env: &Env) {
 }
 "#,
     );
+}
+
+#[test]
+fn map_reduce_concurrent_bounds_traps_report_one_complete_diagnostic() {
+    check_concurrent_traps(
+        "map_reduce",
+        "main.ingot:5:12",
+        r#"import std.Env;
+import std.par.map_reduce;
+
+fn fail_all(src: []i64) -> i64 {
+    return src[1];
+}
+
+fn add(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+
+pub fn main(env: &Env) {
+    let data: [1024]i64 = @zero;
+    _ = map_reduce((&data[..]).chunks(1), 0, fail_all, add);
+}
+"#,
+    );
+}
+
+fn check_concurrent_traps(operation: &str, location: &str, source: &str) {
+    let dir = scratch(&format!("{operation}-traps"));
+    write(&dir, "ingot.toml", "name = \"bounds\"\n");
+    write(&dir, "main.ingot", source);
     let exe = dir.join("traps");
     for opt in BOTH {
         let mut build = command(&["build"], &dir);
@@ -1992,13 +2020,13 @@ pub fn main(env: &Env) {
         let built = build.arg("-o").arg(&exe).output().unwrap();
         assert!(built.status.success(), "{built:?}");
         let ir = fs::read_to_string(exe.with_extension("ll")).unwrap();
-        assert!(ir.contains("; par_for: pool-eligible"));
+        assert!(ir.contains(&format!("; {operation}: pool-eligible")));
         for workers in ["1", "4", "12"] {
             let out = run_workers(&mut Command::new(&exe), workers);
             assert_eq!(out.status.code(), Some(101), "{out:?}");
             assert_eq!(
                 out.stderr,
-                b"main.ingot:5:15: trap T01: index 1 out of bounds for length 1\n"
+                format!("{location}: trap T01: index 1 out of bounds for length 1\n").as_bytes()
             );
         }
     }
@@ -2007,16 +2035,27 @@ pub fn main(env: &Env) {
 
 #[test]
 fn kernel_workers_reuse_threads_and_join_on_success_and_partial_failure() {
-    // Instrument only the thread boundary. Run real helpers and count joins.
+    // Simulate a foreign caller first, then run real helpers and count joins.
     // Refuse a fourth helper or the exit handler after three successful starts.
     let (std, dir) = scripted_io(
         &[
             ("let result = ", "pthread_create"),
             ("must_succeed(", "pthread_join"),
+            ("return ", "pthread_main_np"),
             ("return ", "atexit"),
         ],
         r#"
 static started: Atomic[i64] = Atomic[i64].init(0);
+static foreign: Atomic[bool] = Atomic[bool].init(true);
+
+unsafe fn scripted_pthread_main_np() -> i32 {
+    if foreign.swap(false, .relaxed) {
+        return 0;
+    }
+    unsafe("the real query has no arguments") {
+        return pthread_main_np();
+    }
+}
 
 unsafe fn scripted_pthread_create(
     out: *mut *mut u8, attr: *u8,
@@ -2055,7 +2094,11 @@ unsafe fn scripted_atexit(f: extern fn() -> void) -> i32 {
         "main.ingot",
         r#"import std.Env;
 import std.exec;
+import std.par.map_reduce;
 import std.par.set_kernel_workers;
+
+fn head(part: []i64) -> i64 { return part[0]; }
+fn add(a: i64, b: i64) -> i64 { return a + b; }
 
 kernel fn count(i: Idx) -> i64 reduce(+) {
     return 1;
@@ -2065,10 +2108,14 @@ pub fn main(env: &Env) {
     // An empty range must leave both configuration and startup untouched.
     let empty = dispatch count() over 0..0 on exec.par;
     @assert(empty == 0);
+    // The simulated foreign call must stay inline even for invalid
+    // INGOT_KERNEL_WORKERS. It must leave the override available.
+    let pair = [2]i64.{ 10, 20 };
+    @assert(map_reduce((&pair[..]).chunks(1), -1, head, add) == 30);
     if env.args.len > 1 {
         @assert(set_kernel_workers(2));
     }
-    // An eligible loop starts the pool. Kernels must reuse that same
+    // An eligible loop starts the pool. Kernels and reductions reuse that
     // team, and thread creation failures take the same rollback path.
     var data: [65]i64 = @zero;
     par for n, x in &mut data[..] {
@@ -2082,6 +2129,7 @@ pub fn main(env: &Env) {
         let n = i * 257;
         let total = dispatch count() over 0..n on exec.par;
         @assert(total == n);
+        @assert(map_reduce((&data[..i]).chunks(1), -1, head, add) == i * (i + 1) / 2);
     }
     @assert(!set_kernel_workers(1));
 }

@@ -1,4 +1,4 @@
-// A synchronous, single-submitter pool for kernels and numeric par for loops.
+// A synchronous, single-submitter pool for kernels, numeric par for loops and reductions.
 // Helpers never enter the task scheduler or retain a caller's captures.
 import std.sync.Atomic;
 import std.sys.macos;

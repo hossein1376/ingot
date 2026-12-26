@@ -449,13 +449,39 @@ several checks fail, which one reports is unspecified. The exit
 handler skips joins during an active submission so a helper never
 tries to join itself.
 
+### Deterministic reduction batches
+
+At a [worker-eligible call](../impl/pipeline.md#worker-eligibility-for-map_reduce)
+the compiler passes the original arguments to `pool_map_reduce`.
+The caller retains its `Chunks[T]` and the callback pointers until
+the barrier. On macOS a foreign thread takes the ordinary inline path.
+Empty input returns the identity without touching the pool.
+
+For `n > 0` remaining chunks, let `k` be the largest power of two at
+most `min(n, 64)`. Split the [specified tree](../03-concurrency.md#191-deterministic-reductions)
+at depth `log2(k)`. Job `j` follows the bits of `j` from high to low,
+starting at the root. A zero selects the first `floor(n/2)` chunks of
+the current subtree and a one selects the remainder. Each job reduces
+its entire subtree and publishes a single result in slot `j`. Simply
+dividing the input into equal spans could change the grouping. For
+11 chunks at depth three the subtree sizes are 1, 1, 1, 2, 1, 2, 1 and 2.
+
+After the barrier the caller combines slots §2i` and §2i+1` into `i`
+in increasing order of `i`, halving the live prefix each round. This
+overwrites only slots already read. At most 64 partial results are
+live at the cut, independent of input length and worker count. A
+singleton submits one job and needs no combine. The [native test](../../conformance/concurrency/map_reduce_workers.ingot)
+compares uneven reductions with a recursive reference and checks a
+partially consumed floating-point input. The [Rocq model](../../proofs/core/kernel-pool.md#deterministic-map_reduce)
+checks tree reconstruction and unique coverage at normal return.
+
 ### 4.1 Parallel kernel workers
 
 The M4 [kernel pool](../../std/sys/workers.ingot) runs synchronous
 batches on the submitting thread and a team of native helpers. These
-helpers execute compiler-generated kernel chunks and eligible range
-and slice loops. They have their own OS stacks and never run cooperative
-tasks. `map_reduce` still executes inline.
+helpers execute compiler-generated kernel chunks, eligible range and
+slice loops and eligible `map_reduce` subtrees. They have their own
+OS stacks and never run cooperative tasks.
 
 ```ingot
 pub(pkg) unsafe fn kernel_chunks(
@@ -505,6 +531,7 @@ The following are the OS layer, declared in `std.sys.rt.os` under `when`:
 | `mmap` / `munmap` / `mprotect` (three spellings) | stacks, `Vm`, `Arena` |
 | `VirtualAlloc` / `VirtualFree` / `VirtualProtect` | Windows stacks, `Vm` |
 | `pthread_create` / `pthread_join` / `pthread_attr_*` | worker threads, `thread` |
+| `pthread_main_np` (macOS) | keep reductions called from other threads inline |
 | `CreateThread` / `WaitForSingleObject` | Windows workers, `thread` |
 | futex, `os_unfair_lock`, `WaitOnAddress` | `park`/`wake` |
 | `clock_gettime` / `mach_absolute_time` / `QueryPerformanceCounter` | deadlines, `Clock` |

@@ -934,3 +934,15 @@ pub(pkg) unsafe fn os_at_exit(f: extern fn() -> void) -> bool {
         return atexit(f) == 0;
     }
 }
+
+// Darwin <pthread.h>. A foreign thread entering an exported function
+// must not compete with the main thread for the shared worker pool.
+extern "c" {
+    fn pthread_main_np() -> i32;
+}
+
+pub(pkg) fn os_main_thread() -> bool {
+    unsafe("pthread_main_np takes no arguments and reports the calling thread") {
+        return pthread_main_np() == 1;
+    }
+}

@@ -4,9 +4,9 @@ import std.sys.macos;
 import std.sys.rt;
 import std.sys.workers;
 
-/// Override INGOT_KERNEL_WORKERS before the first nonempty exec.par
-/// dispatch or eligible par for. Counts include the caller. Returns
-/// false outside 1..=64 or once either operation freezes the count.
+/// Override INGOT_KERNEL_WORKERS before the first nonempty pool dispatch
+/// (exec.par, eligible par for or map_reduce). The caller counts as a worker.
+/// Returns false outside 1..=64 or after a dispatch freezes the count.
 pub fn set_kernel_workers(count: i64) -> bool {
     return workers.configure(count);
 }
@@ -110,6 +110,21 @@ fn reduce_part[
     let a = reduce_part(left, mid, map, combine);
     let b = reduce_part(right, n - mid, map, combine);
     return combine(a, b);
+}
+
+// A worker gets a nonempty subtree in chunk ordinals. Reuse the ordinary
+// midpoint fold on exactly those chunks, including a possible short tail.
+pub(pkg) fn reduce_chunks[T: Sync, A: Owned + Send + Copy](
+    xs: &Chunks[T],
+    lo: i64,
+    hi: i64,
+    map: &fn([]T) -> A,
+    combine: &fn(A, A) -> A,
+) -> A {
+    let start = lo * xs.width;
+    let end = if hi == xs.len() { xs.rest.len } else { hi * xs.width };
+    let part = xs.rest[start..end].chunks(xs.width);
+    return reduce_part(part, hi - lo, map, combine);
 }
 
 test "map_reduce returns the identity for empty input and only maps a singleton" {

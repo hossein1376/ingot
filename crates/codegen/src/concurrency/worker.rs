@@ -24,7 +24,7 @@ pub(crate) struct PoolPlan {
     pub map_reduce: Option<DefId>,
     /// A single map_reduce instance can serve both safe and ineligible
     /// callback pairs. Key by caller instance symbol and call-site block.
-    pub reductions: BTreeMap<String, BTreeSet<usize>>,
+    pub reductions: BTreeMap<String, BTreeMap<usize, [TypeId; 2]>>,
 }
 
 /// Decide before emitting any bodies: a helper with checked arithmetic
@@ -45,13 +45,14 @@ pub(crate) fn classify(cg: &mut Codegen<'_>, bodies: &[Body]) -> PoolPlan {
                 ..
             } = &block.term
                 && Some(fn_ref.def) == result.map_reduce
-                && let Some(helpers) = reduction(cg, &caller.cfg, block, &fn_ref.args, args)
+                && let Some((types, helpers)) =
+                    reduction(cg, &caller.cfg, block, &fn_ref.args, args)
             {
                 result
                     .reductions
                     .entry(caller.symbol.clone())
                     .or_default()
-                    .insert(index);
+                    .insert(index, types);
                 result.bodies.extend(helpers);
             }
             let Terminator::ParFor {
@@ -128,7 +129,7 @@ fn reduction(
     block: &BlockData,
     types: &[GenericArg],
     args: &[Operand],
-) -> Option<BTreeSet<CfgKey>> {
+) -> Option<([TypeId; 2], BTreeSet<CfgKey>)> {
     use GenericArg::Ty;
     let [Ty(source), Ty(acc), Ty(map_ty), Ty(combine_ty)] = types else {
         return None;
@@ -192,7 +193,7 @@ fn reduction(
             return None;
         }
     }
-    Some(check.helpers)
+    Some(([element, *acc], check.helpers))
 }
 
 struct CheckBody<'a, 'p> {

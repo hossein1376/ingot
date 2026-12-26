@@ -114,13 +114,14 @@ atomics and scoped tasks. The [roadmap](ROADMAP.md) tracks outstanding work.
 
 The [task scheduler](docs/std/sched.md) runs on one thread. Tasks can park on
 channels, contended mutexes, joins, timers and scope exit. `select` can
-wait for channel receives and timers. `par for` runs inline
-and supports ranges, slices and [`std.par.Split`](docs/03-concurrency.md#19-par-for)
-iterators, including read-only `chunks`. `std.par.map_reduce` combines results
-in a fixed binary tree for deterministic reductions. [`std.sync.Chan`](docs/std/sync.md#6-chant-a)
+wait for channel receives and timers. `par for` supports ranges, slices
+and [`std.par.Split`](docs/03-concurrency.md#19-par-for) iterators.
+[`std.par.map_reduce`](docs/03-concurrency.md#191-deterministic-reductions)
+combines results in a fixed binary tree. [`std.sync.Chan`](docs/std/sync.md#6-chant-a)
 supports bounded FIFO transfers with `send`, `recv`, `try_send` and `try_recv`.
-On M4, [`exec.par`](docs/impl/kernels.md#parallel-dispatch) distributes
-SIMD chunks across [native kernel workers](docs/std/sched.md#kernel-worker-count).
+On M4, [`exec.par`](docs/impl/kernels.md#parallel-dispatch), eligible
+range and slice loops and eligible reductions over read-only `chunks`
+share [native workers](docs/std/sched.md#kernel-worker-count).
 The standard library includes allocators, `List`, `Str`, `Cell`, `Atomic`,
 `Mutex`, `Guard`, `Scope` and `Task`.
 [`std.text`](docs/std/text.md) handles UTF-8 validation and encoding
@@ -164,7 +165,7 @@ over ranges and slices share the [native worker pool](docs/std/rt.md#indexed-wor
 Remaining work includes explicit vector stores
 and indexed memory builtins, the full C ABI, networking, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **849 cases**.
+contains all **850 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.

@@ -684,6 +684,26 @@ impl<'a, 'p> FnGen<'a, 'p> {
         Ok(())
     }
 
+    /// Only the selected call site changes. The specialized runtime body
+    /// takes the same four arguments and returns the exact accumulator type.
+    pub(super) fn pool_reduce(
+        &mut self,
+        types: [TypeId; 2],
+        args: &[Operand],
+        dest: Option<&Place>,
+        next: Block,
+    ) -> Result<(), BuildError> {
+        let mut key = self.cg.rt_key("pool_map_reduce")?;
+        let decls = &self.cg.program.decls;
+        let sig = decls.fn_sig(key.owner).cloned().ok_or_else(|| {
+            BuildError::Internal("missing signature of std.sys.rt.pool_map_reduce".into())
+        })?;
+        key.subst = decls.subst_for(key.owner, &types.map(ingot_sema::ty::GenericArg::Ty));
+        let symbol = self.cg.symbol_for_key(&key);
+        self.cg.queue_runtime_helper(key.clone());
+        self.call_direct_symbol(&symbol, &sig, &key.subst, args, dest, next, false)
+    }
+
     // ---------------------------------------------------------------- par for
 
     /// `par for`: builds the capture record, counts the iterations and hands the runtime

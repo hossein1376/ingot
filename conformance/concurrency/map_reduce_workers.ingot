@@ -1,0 +1,84 @@
+//! expect: run
+//! section: 19.1, 20
+
+import std.Env;
+import std.par.map_reduce;
+import std.par.set_kernel_workers;
+
+fn measure(part: []u8) -> i64 {
+    return (part[0] as i64) + part.len * 256;
+}
+
+// Both operand order and grouping affect this result.
+fn join(a: i64, b: i64) -> i64 {
+    return a *% 13 -% b *% 7;
+}
+
+fn reference(data: []u8, width: i64, n: i64) -> i64 {
+    if n == 1 {
+        return measure(data);
+    }
+    let left = n / 2;
+    let cut = left * width;
+    return join(
+        reference(data[..cut], width, left),
+        reference(data[cut..], width, n - left),
+    );
+}
+
+fn number(part: []f64) -> f64 {
+    return part[0];
+}
+
+fn add(a: f64, b: f64) -> f64 {
+    return a + b;
+}
+
+pub fn main(env: &Env) {
+    @assert(map_reduce("".chunks(1), -1, measure, join) == -1);
+    let f = fn [](part: []u8) -> i64 { return measure(part); };
+    @assert(map_reduce("a".chunks(1), -1, f, join) == measure("a"));
+    @assert(set_kernel_workers(4));
+
+    var buf: [1031]u8 = @zero;
+    for i in 0..buf.len {
+        buf[i] = @wrap(u8, i);
+    }
+    let data = &buf[..];
+    for width in [5]i64.{ 1, 2, 5, 64, 9223372036854775807 } {
+        for len in [13]i64.{
+            1031,
+            1,
+            2,
+            3,
+            5,
+            11,
+            31,
+            63,
+            64,
+            65,
+            127,
+            257,
+            999,
+        } {
+            let xs = data[..len];
+            let n = 1 + (len - 1) / width;
+            let got = map_reduce(xs.chunks(width), -1, measure, join);
+            @assert(got == reference(xs, width, n));
+            @assert(!set_kernel_workers(1));
+        }
+    }
+
+    // Drop the first item. Splitting the remaining four at the midpoint
+    // cancels to zero. A sequential left fold would produce one.
+    let values = [5]f64.{
+        99.0,
+        18014398509481984.0,
+        1.0,
+        -18014398509481984.0,
+        1.0,
+    };
+    var chunks = (&values[..]).chunks(1);
+    _ = chunks.next();
+    @assert(map_reduce(chunks, -1.0, number, add) == 0.0);
+}

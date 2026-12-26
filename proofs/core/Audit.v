@@ -1142,3 +1142,36 @@ Check ParRange.cover.
 Print Assumptions ParRange.cover.
 Check ParRange.after_join.
 Print Assumptions ParRange.after_join.
+
+(* Parallel midpoint map_reduce and in-place adjacent rounds. *)
+Require ParReduce.
+Check ParReduce.canonical.
+Print Assumptions ParReduce.canonical.
+Check ParReduce.calls.
+Print Assumptions ParReduce.calls.
+Check ParReduce.mask.
+Print Assumptions ParReduce.mask.
+Check ParReduce.subtree.
+Print Assumptions ParReduce.subtree.
+Check ParReduce.reduce_chunks.
+Print Assumptions ParReduce.reduce_chunks.
+Check ParReduce.unread.
+Print Assumptions ParReduce.unread.
+Check ParReduce.parent.
+Print Assumptions ParReduce.parent.
+Check ParReduce.pass.
+Print Assumptions ParReduce.pass.
+Check ParReduce.rebuild.
+Print Assumptions ParReduce.rebuild.
+Check ParReduce.scheduled.
+Print Assumptions ParReduce.scheduled.
+Check ParReduce.exclusive.
+Print Assumptions ParReduce.exclusive.
+Check ParReduce.slot_bounds.
+Print Assumptions ParReduce.slot_bounds.
+Check ParReduce.after_join.
+Print Assumptions ParReduce.after_join.
+Check ParReduce.empty.
+Print Assumptions ParReduce.empty.
+Check ParReduce.deterministic.
+Print Assumptions ParReduce.deterministic.

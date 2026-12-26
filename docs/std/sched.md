@@ -12,7 +12,8 @@ parks, [yields or reaches a test scheduling point](#scheduling-and-replay).
 When the root parks, it dispatches ready tasks from the process
 stack until the root's condition changes. Children switch back to this
 dispatcher on suspension and completion. Only the dispatcher recycles
-a finished stack. Eligible range and slice loops use [synchronous
+a finished stack. Eligible range and slice loops and [chunk
+reductions](rt.md#deterministic-reduction-batches) use [synchronous
 workers](rt.md#indexed-worker-batches). Other `par for` loops and
 `map_reduce` run inline.
 
@@ -148,12 +149,12 @@ The [M4 kernel pool](rt.md#41-parallel-kernel-workers) counts the
 submitting thread as one worker. The default is the online logical CPU
 count capped at 64, or one if unavailable. Set `INGOT_KERNEL_WORKERS`
 to a decimal integer from 1 to 64. An invalid setting traps T09 at the
-first nonempty parallel kernel dispatch or eligible `par for`.
+first nonempty pool submission from `exec.par`, `par for` or `map_reduce`.
 
 `std.par.set_kernel_workers(n)` returns true for an accepted override.
 Values outside 1 through 64 are rejected without changing the setting.
 The last accepted override takes precedence over the environment. The
-first nonempty submission of either kind freezes this count, even
+first nonempty submission freezes this count, even
 with only one chunk. Subsequent setter calls return false. This setting leaves task
 scheduling and its test seed unchanged.
 
@@ -182,8 +183,8 @@ steps R2, R3 and R4).
 3. **Workers** (R4). A deque per worker with stealing; an unstolen spawn is run by its
    parent at `join` (§23); the two groups on macOS (performance and efficiency cores,
    by quality-of-service class); per-worker caches for task records, stacks and the
-   heap. [`exec.par`](../impl/kernels.md#parallel-dispatch) and eligible
-   `par for` loops share a synchronous pool today. General task workers
+   heap. [`exec.par`](../impl/kernels.md#parallel-dispatch), eligible
+   `par for` loops and eligible reductions share a synchronous pool. General task workers
    and stealing remain open.
 
 ## Rules that hold in every stage

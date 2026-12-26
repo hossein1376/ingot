@@ -227,10 +227,17 @@ fn map_reduce_checks_both_callbacks_at_each_call_site() {
         ["pool-eligible", "inline", "inline", "inline"],
         "{mixed}"
     );
+    assert_eq!(
+        mixed.matches("std.sys.rt.pool_map_reduce").count(),
+        1,
+        "{mixed}"
+    );
+    assert_eq!(mixed.matches("std.par.map_reduce").count(), 3, "{mixed}");
     for name in ["custom", "captured", "oversized", "recursive"] {
         let body = function_of(&ir, name);
         assert!(body.contains("; map_reduce: inline"), "{body}");
         assert!(!body.contains("; map_reduce: pool-eligible"), "{body}");
+        assert!(!body.contains("std.sys.rt.pool_map_reduce"), "{body}");
     }
     assert!(function_of(&ir, "read").contains(".pool_trap\"("));
     assert!(function_of(&ir, "add").contains(".pool_trap\"("));

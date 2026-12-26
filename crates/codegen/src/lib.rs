@@ -7483,17 +7483,17 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 }
                 let (mut symbol, external, mut sig, subst) = self.cg.resolve_fn(fn_ref)?;
                 if self.cg.pool.map_reduce == Some(sig.def) {
-                    let eligible = self
+                    if let Some(&types) = self
                         .cg
                         .pool
                         .reductions
                         .get(&self.body.symbol)
-                        .is_some_and(|sites| sites.contains(&self.block_index));
-                    self.emit(if eligible {
-                        "; map_reduce: pool-eligible"
-                    } else {
-                        "; map_reduce: inline"
-                    });
+                        .and_then(|sites| sites.get(&self.block_index))
+                    {
+                        self.emit("; map_reduce: pool-eligible");
+                        return self.pool_reduce(types, args, dest, next);
+                    }
+                    self.emit("; map_reduce: inline");
                 }
                 if prepare_waitable && sig.mods.waitable {
                     symbol.push_str(".prepare");

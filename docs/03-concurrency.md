@@ -180,7 +180,10 @@ consumes `S.Item` where it is produced. The accumulator `A` must implement
 `Owned + Send + Discard`. Both callbacks are shared. The mapper requires
 `Sync + Fn(S.Item) -> A` and the combiner requires `Sync + Fn(A, A) -> A`.
 
-The current implementation evaluates both halves inline on one thread.
+On M4 the compiler can distribute [eligible reductions over read-only
+chunks](impl/pipeline.md#worker-eligibility-for-map_reduce) across the
+[worker pool](std/rt.md#deterministic-reduction-batches). Other reductions,
+including all user-defined `Split` iterators, run inline.
 A negative length or inconsistent child lengths trap T08. A missing or
 extra item in a leaf, including a nonempty iterator reporting zero items,
 traps T09.

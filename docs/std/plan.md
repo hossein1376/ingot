@@ -285,14 +285,14 @@ Every one is linear, carries its allocator, and uses `deinit` for `Discard` elem
 applies to `push`, `insert` and `reserve`.
 
 **`std.par`.** Eligible range and slice loops use the [M4 worker pool](rt.md#indexed-worker-batches).
-[`Split`](rt.md#4-par-for) and `chunks` run inline on one
-worker. The compiler can check `par for` over `Chunks[T]` with `T: Sync`
+Loops over a [`Split`](rt.md#4-par-for) run inline.
+The compiler can check `par for` over `Chunks[T]` with `T: Sync`
 and over user-defined iterators with a known `Send` item. The language
 cannot yet express a bound on `S.Item` for an arbitrary `S: Split`.
 [`map_reduce`](../03-concurrency.md#191-deterministic-reductions) works
-with a generic `S` because each leaf consumes its own item. It recurses
-inline and splits by remaining length alone. A future scheduler must keep
-that tree when distributing the work.
+with a generic `S` because each leaf consumes its own item. It splits by
+remaining length alone. [Eligible reductions](rt.md#deterministic-reduction-batches)
+over `Chunks[T]` distribute subtrees among workers and keep the same grouping.
 
 Remaining work includes `chunks_mut`, `zip`, `enumerate`, `sum`, `try_each`,
 `sort` and `Arenas`. `try_each` and `first_of` share the cancellation rule in task.md D2.

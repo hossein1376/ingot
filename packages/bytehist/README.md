@@ -112,7 +112,8 @@ sequence in half recursively and adds the two results at each split.
 Empty input returns all zeros. For `n` nonempty chunks there are `n - 1`
 merges of 256 bins, so smaller widths cost more work.
 
-The reduction runs on one thread today. It needs no shared lock or
+The 2 KiB histogram exceeds the [worker limit](../../docs/impl/pipeline.md#worker-eligibility-for-map_reduce)
+for small accumulators. This reduction runs inline. It needs no shared lock or
 caller scratch. The stack holds partial results along one path through
 the tree, with depth logarithmic in the chunk count.
 
@@ -176,8 +177,8 @@ invocations.
 | 128 MiB skewed | 2 | 224.44 | 228.87 | 231.25 |
 
 Scalar had the lowest median on both large inputs in both runs. Timings
-overlapped on the small inputs. The current runtime uses one thread, so
-partitioning and tree reduction add work without running any counts
+overlapped on the small inputs. These measurements used one thread, so
+partitioning and tree reduction added work without running any counts
 concurrently. The input distribution mattered more than the strategy.
 The scalar CLI took about five times as long on the large skewed input
 as on the large broad input.

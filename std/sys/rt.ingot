@@ -15,7 +15,10 @@ import std.mem.FixedBuf;
 import std.mem.Heap;
 import std.mem.Vm;
 import std.net.Net;
+import std.par.Chunks;
 import std.par.Split;
+import std.par.map_reduce;
+import std.par.reduce_chunks;
 import std.rand.Rand;
 import std.str.Str;
 import std.sync.Atomic;
@@ -23,6 +26,7 @@ import std.sys.macos.os_close;
 import std.sys.macos.os_exit;
 import std.sys.macos.os_ignore_sigpipe;
 import std.sys.macos.os_install_stack_guard;
+import std.sys.macos.os_main_thread;
 import std.sys.macos.os_map;
 import std.sys.macos.os_monotonic_ns;
 import std.sys.macos.os_open;
@@ -1909,4 +1913,92 @@ test "par for partitions cover the full ordinal range" {
     @assert(range_chunks(max, 1) == 512);
     @assert(range_chunks(35, 9) == 3);
     @assert(range_chunks(4, max) == 1);
+}
+
+struct Reduction[T, A] {
+    xs: Chunks[T],
+    n: i64,
+    count: i64,
+    map: fn([]T) -> A,
+    combine: fn(A, A) -> A,
+    slots: *mut ?A,
+}
+
+// Follow the high bits of id from the root down count's log2 levels.
+// Each split rounds to the left child's floor, exactly as in reduce_part.
+// A flat proportional split would move leaves between subtrees.
+fn subtree(n: i64, count: i64, id: i64) -> (i64, i64) {
+    var lo: i64 = 0;
+    var hi = n;
+    var bit = count / 2;
+    while bit > 0 {
+        let mid = lo + (hi - lo) / 2;
+        if (id & bit) == 0 {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+        bit /= 2;
+    }
+    return (lo, hi);
+}
+
+fn run_subtree[T: Sync, A: Owned + Send + Copy](ctx: *mut u8, id: i64) {
+    let job = unsafe("pool_map_reduce publishes a read-only job until the barrier") {
+        &((ctx as *Reduction[T, A]).*)
+    };
+    let (lo, hi) = subtree(job.n, job.count, id);
+    let value = reduce_chunks(&job.xs, lo, hi, &job.map, &job.combine);
+    unsafe("id uniquely owns its slot in 0..count, at most 64. The submitter accesses slots only after the barrier") {
+        @offset(job.slots, id).* = .some(value);
+    }
+}
+
+// Compiler-only specialization for checked numeric callbacks and small
+// owned accumulators (at most 32 bytes, alignment at most 8).
+unsafe fn pool_map_reduce[T: Sync, A: Owned + Send + Copy](
+    xs: Chunks[T],
+    identity: A,
+    map: fn([]T) -> A,
+    combine: fn(A, A) -> A,
+) -> A {
+    let n = xs.len();
+    if n == 0 {
+        return identity;
+    }
+    if !os_main_thread() {
+        return map_reduce(xs, identity, map, combine);
+    }
+    var count: i64 = 1;
+    while count < 64 && count * 2 <= n {
+        count *= 2;
+    }
+    var slots: [64]?A = @zero;
+    let job = Reduction[T, A].{
+        xs: xs,
+        n: n,
+        count: count,
+        map: map,
+        combine: combine,
+        slots: &mut slots as *mut [64]?A as *mut ?A,
+    };
+    unsafe("callbacks are worker-safe, inputs are shared, and each worker writes a distinct slot before kernel_chunks returns") {
+        kernel_chunks(
+            &job as *Reduction[T, A] as *mut u8,
+            count,
+            run_subtree.[T, A],
+        );
+    }
+
+    // Rebuild the top levels in order. Read both children before writing
+    // their parent, always behind the next unread pair.
+    while count > 1 {
+        count /= 2;
+        for i in 0..count {
+            let left = slots[2 * i] orelse @unreachable();
+            let right = slots[2 * i + 1] orelse @unreachable();
+            slots[i] = .some(combine(left, right));
+        }
+    }
+    return slots[0] orelse @unreachable();
 }

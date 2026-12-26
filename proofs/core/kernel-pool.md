@@ -113,6 +113,43 @@ map to valid range values or distinct logical slice elements, and each
 callback visits exactly its own interval. It does not verify address
 arithmetic, captures or callback effects.
 
+## Deterministic map_reduce
+
+[ParReduce.v](ParReduce.v) numbers the remaining items of a
+[Chunks iterator](../../std/par.ingot) from zero. Empty input returns
+the identity. For every positive length `n`, `canonical` proves there
+is exactly one midpoint tree. Each internal node splits its own length
+in half, rounding down on the left. `calls` counts exactly `n` maps
+and `n − 1` combines.
+
+For any `k = 2^d ≤ min(n, 64)`, `mask` connects the [runtime](../../std/sys/rt.ingot)
+test `id & bit` to the corresponding binary digit. Following those bits
+from highest to lowest, `subtree` proves that the computed interval
+selects a nonempty subtree inside the input. For any positive chunk
+width, `reduce_chunks` proves that the worker's subslice has exactly
+`hi − lo` chunks. Each boundary within it agrees with the original,
+including the end of a short final chunk.
+
+`exclusive` proves that running and completed jobs have distinct slot
+IDs below `k`. For any positive stride, `slot_bounds` gives disjoint
+byte intervals inside a 64-slot array. Each job writes its own partial
+before returning. At the barrier, `after_join` gives initialization
+of all `k` active slots, exactly one visit per item across the jobs,
+and no remaining worker access.
+
+The caller reads slots `2j` and `2j+1` before writing slot `j`, moving
+left to right. `pass` proves that each pair still contains its original
+inputs and that the shorter prefix represents the next level up.
+`scheduled` reconstructs the exact tree for any completion order,
+including serial execution. `deterministic` gives the same value for
+arbitrary deterministic map and combine functions, even when combine
+is nonassociative.
+
+The model assumes valid shared input, a valid choice of depth,
+faithful subtree evaluation and a live, suitably aligned array with
+the stated stride. It does not check native addresses, compiler
+lowering, callback side effects or their timing.
+
 ## Assumptions
 
 The serial shortcut for one participant or one chunk bypasses the pool.

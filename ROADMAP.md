@@ -911,6 +911,15 @@ marking a call eligible. The [IR tests](crates/driver/tests/ir/map_reduce.ingot)
 keep indirect and task-dependent calls inline even when the function
 types match. This phase leaves the execution order unchanged.
 
+## `iwc` phase 3. Deterministic parallel reductions
+
+The [M4 runtime](docs/std/rt.md#deterministic-reduction-batches)
+distributes up to 64 whole subtrees over the same workers as `par for`
+and `exec.par`. After the barrier the caller combines adjacent results
+to restore the exact midpoint tree. The [Rocq model](proofs/core/kernel-pool.md#deterministic-map_reduce)
+checks that schedule without assuming associativity. The [native test](conformance/concurrency/map_reduce_workers.ingot)
+covers odd splits, short tails, worker reuse and floating-point cancellation.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
