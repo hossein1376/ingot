@@ -1176,6 +1176,58 @@ fn fs_uses_the_test_directory_and_rejects_symlinks_at_any_depth() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn metadata_classifies_without_opening_the_leaf() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = scratch("metadata");
+    write(&dir, "ingot.toml", "name = \"metadata\"\n");
+    write(&dir, "main.ingot", include_str!("data/metadata.ingot"));
+    write(&dir, "tree/empty", "");
+    write(&dir, "tree/sub/raw", "abc");
+    let tree = dir.join("tree");
+    #[cfg(target_os = "linux")]
+    let sample = {
+        use std::os::unix::ffi::OsStrExt;
+        let path = tree.join(std::ffi::OsStr::from_bytes(b"sub/\xff"));
+        fs::write(&path, b"abc").unwrap();
+        path
+    };
+    #[cfg(not(target_os = "linux"))]
+    let sample = tree.join("sub/raw");
+    let large = fs::File::create(tree.join("large")).unwrap();
+    large.set_len((1 << 32) + 13).unwrap();
+    large
+        .set_permissions(fs::Permissions::from_mode(0o000))
+        .unwrap();
+    drop(large);
+    symlink("tree", dir.join("tree-link")).unwrap();
+    symlink("sub", tree.join("via")).unwrap();
+    symlink("../large", tree.join("sub/link")).unwrap();
+    symlink("missing", tree.join("broken")).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(tree.join("fifo"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let exe = dir.join("probe");
+    for opt in BOTH {
+        let mut build = command(&["build"], &dir);
+        if !opt {
+            build.arg("--fast");
+        }
+        let out = build.arg("-o").arg(&exe).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        // Bound the wait if a regression opens the FIFO for reading.
+        let out = run_workers(Command::new(&exe).current_dir(&dir).arg(&sample), "1");
+        assert!(out.status.success(), "{out:?}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 const TMPDIRS: &str = r#"import std.testing;
 
 extern "c" {

@@ -25,6 +25,10 @@ test "populated root" {
             .err(.denied) => {}
             else => { @panic("unsafe test node"); }
         }
+        match fs.metadata(path) {
+            .err(.denied) => {}
+            else => { @panic("unsafe test metadata"); }
+        }
         match fs.create(path) {
             .err(.denied) => {}
             else => { @panic("unsafe test output"); }
@@ -33,6 +37,14 @@ test "populated root" {
             .err(.denied) => {}
             else => { @panic("unsafe test append"); }
         }
+    }
+    match fs.metadata("via/") {
+        .err(.denied) => {}
+        else => { @panic("followed directory link"); }
+    }
+    match try fs.metadata("sub/input") {
+        .file(size) => { @assert(size == 6); }
+        else => { @panic("missing regular file"); }
     }
     let output = try fs.create("sub/output");
     output.writer().write_all("rooted") catch _ => { @panic("write"); };
@@ -43,10 +55,18 @@ test "populated root" {
                 root.close() catch _ => { @panic("directory close"); };
             }
             for path in [3][]u8.{ t.dir, "../outside", "via/outside" } {
+                match root.metadata(path) {
+                    .err(.denied) => {}
+                    else => { @panic("escaped directory via metadata"); }
+                }
                 match root.open_node(path) {
                     .err(.denied) => {}
                     else => { @panic("escaped directory"); }
                 }
+            }
+            match try root.metadata("leaf") {
+                .symlink => {}
+                else => { @panic("expected final symlink"); }
             }
             match try root.open_node("leaf") {
                 .other => {}

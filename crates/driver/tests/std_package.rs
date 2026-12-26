@@ -212,8 +212,8 @@ fn capability_constructors_are_package_private() {
                     (Some("Fs"), "init" | "rooted") => internal,
                     (
                         Some("Fs"),
-                        "open" | "open_node" | "open_read_at" | "create_new" | "open_write"
-                        | "create" | "append",
+                        "open" | "metadata" | "open_node" | "open_read_at" | "create_new"
+                        | "open_write" | "create" | "append",
                     )
                     | (Some("File"), "read" | "reader" | "close")
                     | (
@@ -221,7 +221,7 @@ fn capability_constructors_are_package_private() {
                         "size" | "regular_file" | "read_at" | "read_at_sync" | "close",
                     )
                     | (Some("WriteFile"), "writer" | "truncate_regular" | "close")
-                    | (Some("Dir"), "next" | "open_node" | "close") => f.mods.public,
+                    | (Some("Dir"), "next" | "metadata" | "open_node" | "close") => f.mods.public,
                     _ => !f.mods.pkg && !f.mods.public,
                 }
             } else if file == "net.ingot" {

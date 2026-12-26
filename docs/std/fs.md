@@ -201,6 +201,29 @@ can clear a regular destination before the first write. This takes
 other non-regular destinations alone. [`itee`](../../packages/itee/main.ingot)
 also checks append destinations to avoid extending its input indefinitely.
 
+## Inspecting an entry
+
+`fs.metadata(path)` and `dir.metadata(relative)` return `Metadata ! OpenErr`.
+They inspect the final entry without following it or opening it for I/O.
+This works for a FIFO even when no other process has opened the pipe.
+
+| Result | Meaning |
+|---|---|
+| `.file(bytes)` | Regular file with nonnegative apparent length in bytes (`i64`), including holes in sparse files |
+| `.dir` | Directory |
+| `.symlink` | Symbolic link, including a dangling link |
+| `.other` | Any other entry, such as a device, socket or FIFO |
+
+The process `Fs` follows intermediate links. A `Dir` rejects intermediate
+links, absolute paths and `..`. The test `Fs` also rejects final links
+with `.denied`. As with [directory traversal](#directory-traversal),
+a trailing slash on a regular file produces `.not_found` and a trailing
+slash on a link never makes the lookup follow it.
+
+The result is a copy. It holds no handle and gives no guarantee about a
+later open. Use [positional reads](#positional-reads) when a size and the
+data must refer to the same open file.
+
 ## Directory traversal
 
 `fs.open_node(path)` returns `Node ! OpenErr`. Match all three variants.

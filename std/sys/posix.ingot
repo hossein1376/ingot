@@ -1,6 +1,7 @@
 // POSIX runtime primitives for Linux and macOS. ABI constants
 // and layouts come from glibc x86-64 or the Darwin arm64 SDK.
 import std.fs.CreateErr;
+import std.fs.Metadata;
 import std.fs.OpenErr;
 import std.io.ReadErr;
 import std.net.Ipv4Addr;
@@ -1081,14 +1082,14 @@ const regular: u16 = 0x8000;
 const folder: u16 = 0x4000;
 const symlink: u16 = 0xa000;
 
-copy struct Metadata {
+copy struct Stat {
     kind: u16,
     device: u64,
     inode: u64,
     size: i64,
 }
 
-fn metadata(fd: i32, name: ?[]u8) -> Metadata ! OpenErr {
+fn metadata(fd: i32, name: ?[]u8) -> Stat ! OpenErr {
     var buf: [18]u64 = @zero;
     unsafe("buf fits struct stat with the required alignment and any name is NUL terminated") {
         let dst = &mut buf[0] as *mut u64;
@@ -1102,7 +1103,7 @@ fn metadata(fd: i32, name: ?[]u8) -> Metadata ! OpenErr {
             if status == 0 {
                 when @target.os == .linux {
                     // glibc x86-64 stat: dev, ino, mode, size at 0, 8, 24, 48.
-                    return Metadata.{
+                    return Stat.{
                         kind: @wrap(u16, buf[3]) & 0xf000,
                         device: buf[0],
                         inode: buf[1],
@@ -1110,7 +1111,7 @@ fn metadata(fd: i32, name: ?[]u8) -> Metadata ! OpenErr {
                     };
                 } else {
                     // Darwin arm64 stat: dev, mode, ino, size at 0, 4, 8, 96.
-                    return Metadata.{
+                    return Stat.{
                         kind: @wrap(u16, buf[0] >> 32) & 0xf000,
                         device: buf[0] & 0xffffffff,
                         inode: buf[1],
@@ -1164,27 +1165,115 @@ pub(pkg) fn os_truncate_regular(fd: i32) -> bool {
     }
 }
 
+// A nonzero offset means we opened a parent directory and own its fd.
+// Keep it pinned through the final fstatat and any following openat.
+struct NodePath {
+    dir: i32,
+    at: i64,
+    require_dir: bool,
+    info: Stat,
+}
+
+fn lookup_node(
+    path: []u8,
+    root: ?i32,
+    deny_links: bool,
+    name: []mut u8,
+) -> NodePath ! OpenErr {
+    try path_name(path, root, name);
+    // A trailing slash must not force traversal through a final symlink.
+    var end = path.len;
+    while end > 1 && name[end - 1] == '/' {
+        end -= 1;
+    }
+    name[end] = 0;
+    var dir = root orelse at_fdcwd;
+    var at: i64 = 0;
+    if let .some(_) = root {
+        // fstatat's NOFOLLOW protects only the last component. Resolve
+        // any parent first, refusing symlinks throughout the rooted path.
+        at = end;
+        while at > 0 && name[at - 1] != '/' {
+            at -= 1;
+        }
+        if at > 0 {
+            dir = try os_open(path[..at], root, true);
+        }
+    }
+    errdefer {
+        if at > 0 {
+            _ = os_close(dir);
+        }
+    }
+    let info = try metadata(dir, .some(name[at..].shared()));
+    if deny_links && dir != at_fdcwd && info.kind == symlink {
+        fail .denied;
+    }
+    return NodePath.{ dir: dir, at: at, require_dir: end != path.len, info: info };
+}
+
+pub(pkg) fn os_metadata(
+    path: []u8,
+    root: ?i32,
+    deny_links: bool,
+) -> Metadata ! OpenErr {
+    var name: [path_max]u8 = @zero;
+    let node = try lookup_node(path, root, deny_links, &mut name[..]);
+    if node.at > 0 && !os_close(node.dir) {
+        fail .failed;
+    }
+    if node.info.kind == regular {
+        if node.require_dir {
+            fail .not_found;
+        }
+        if node.info.size < 0 {
+            fail .failed;
+        }
+        return .file(node.info.size);
+    }
+    if node.info.kind == folder {
+        return .dir;
+    }
+    if node.info.kind == symlink {
+        return .symlink;
+    }
+    return .other;
+}
+
+pub(pkg) fn os_open_node(
+    path: []u8,
+    root: ?i32,
+    deny_links: bool,
+) -> ?(i32, bool) ! OpenErr {
+    var name: [path_max]u8 = @zero;
+    let node = try lookup_node(path, root, deny_links, &mut name[..]);
+    let child = open_checked(&node, &name[..]) catch e => {
+        if node.at > 0 {
+            _ = os_close(node.dir);
+        }
+        fail e;
+    };
+    if node.at > 0 && !os_close(node.dir) {
+        if let .some((opened, _)) = child {
+            _ = os_close(opened);
+        }
+        fail .failed;
+    }
+    return child;
+}
+
 // Filter special files before opening. The entry can still change, so
 // refuse links at open time, never wait on a FIFO, and check the actual
 // descriptor before giving it to the caller. True means a directory.
-fn open_checked(
-    dir: i32,
-    name: []u8,
-    require_dir: bool,
-    deny_links: bool,
-) -> ?(i32, bool) ! OpenErr {
-    let before = try kind(dir, .some(name));
-    if before == symlink && deny_links {
-        fail .denied;
-    }
-    if before != regular && before != folder {
+fn open_checked(node: &NodePath, name: []u8) -> ?(i32, bool) ! OpenErr {
+    if node.info.kind != regular && node.info.kind != folder {
         return .none;
     }
     var flags = o_cloexec | o_nofollow | o_nonblock | o_noctty;
-    if require_dir {
+    if node.require_dir {
         flags |= o_directory;
     }
-    let fd = try open_fd(dir, name, flags);
+    let fd = try open_fd(node.dir, name[node.at..], flags);
     let actual = kind(fd, .none) catch e => {
         _ = os_close(fd);
         fail e;
@@ -1196,51 +1285,6 @@ fn open_checked(
         return .none;
     }
     return .some((fd, actual == folder));
-}
-
-pub(pkg) fn os_open_node(
-    path: []u8,
-    root: ?i32,
-    deny_links: bool,
-) -> ?(i32, bool) ! OpenErr {
-    var name: [path_max]u8 = @zero;
-    try path_name(path, root, &mut name[..]);
-    // A trailing slash must not force traversal through a final symlink.
-    var end = path.len;
-    while end > 1 && path[end - 1] == '/' {
-        end -= 1;
-    }
-    name[end] = 0;
-    let require_dir = end != path.len;
-    if let .some(fd) = root {
-        // fstatat's NOFOLLOW protects only the last component. Resolve
-        // any parent first, refusing symlinks throughout the rooted path.
-        var at = end;
-        while at > 0 && name[at - 1] != '/' {
-            at -= 1;
-        }
-        if at > 0 {
-            let parent = try os_open(path[..at], root, true);
-            let child = open_checked(
-                parent,
-                &name[at..],
-                require_dir,
-                deny_links,
-            ) catch e => {
-                _ = os_close(parent);
-                fail e;
-            };
-            if !os_close(parent) {
-                if let .some((opened, _)) = child {
-                    _ = os_close(opened);
-                }
-                fail .failed;
-            }
-            return child;
-        }
-        return try open_checked(fd, &name[..], require_dir, deny_links);
-    }
-    return try open_checked(at_fdcwd, &name[..], require_dir, false);
 }
 
 // fdopendir takes ownership only on success. No pointer to the stream

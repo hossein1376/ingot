@@ -22,7 +22,7 @@ for the compiler's entry points and [the scheduler](sched.md) for blocking behav
 | [simd](../../std/simd.ingot) and [exec](../../std/exec.ingot) | Native-width aliases and [CPU kernel executors](../impl/kernels.md) |
 | [fmt](../../std/fmt.ingot) | [Checked format strings](#standard-output-and-formatting), structural output and user-defined printers |
 | [io](../../std/io.ingot) | [Task-aware streams](sched.md#file-and-stream-io), [copying](#stream-copy), [buffered line reading](#buffered-line-reading) and [buffered output](#buffered-output) |
-| [fs](fs.md) | Byte paths, linear files and directories, [shared positional reads](fs.md#positional-reads), borrowed readers, writers and entry names, isolated test roots |
+| [fs](fs.md) | Byte paths, [entry metadata](fs.md#inspecting-an-entry), linear files and directories, [shared positional reads](fs.md#positional-reads), borrowed readers, writers and entry names, isolated test roots |
 | [net](net.md) | IPv4 TCP listeners and linear streams, with nonblocking and task-aware operations |
 | [time](time.md) | Durations, monotonic instants, waitable timers and a manually stepped test clock |
 
@@ -268,7 +268,8 @@ also specifies `RwLock`, `Once` and `WaitGroup`, which remain open.
 
 **`std.fs`.** [Files and directories](fs.md) use the `Fs` capability in `Env`.
 [Writable files](fs.md#writing) support exclusive creation, truncation and
-append. Public metadata queries and memory mapping remain open.
+append. [Metadata](fs.md#inspecting-an-entry) reports the entry kind and
+regular file length. Memory mapping remains open.
 The portable design keeps paths as `[]u8` and accepts `/` everywhere.
 Windows will convert at the OS boundary with WTF-8.
 

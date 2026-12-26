@@ -1,0 +1,81 @@
+import std.Env;
+import std.fs.Dir;
+import std.fs.Fs;
+import std.fs.Metadata;
+import std.fs.OpenErr;
+
+fn expect_size(info: Metadata, bytes: i64) {
+    match info {
+        .file(n) => { @assert(n == bytes); }
+        else => { @panic("not a file"); }
+    }
+}
+
+fn bad_path(fs: &Fs, path: []u8, expected: OpenErr) {
+    match fs.metadata(path) {
+        .err(err) => { @assert(err == expected); }
+        else => { @panic("unexpected metadata"); }
+    }
+}
+
+fn bad_child(dir: &Dir, path: []u8, expected: OpenErr) {
+    match dir.metadata(path) {
+        .err(err) => { @assert(err == expected); }
+        else => { @panic("unexpected metadata"); }
+    }
+}
+
+pub fn main(env: &Env) -> void ! OpenErr {
+    let fs = env.fs;
+    let bytes: i64 = 4294967309;
+    expect_size(try fs.metadata("tree/empty"), 0);
+    expect_size(try fs.metadata("tree/large"), bytes);
+    expect_size(try fs.metadata(env.args[1]), 3);
+    // Process paths may follow an ordinary symlink in a prefix.
+    expect_size(try fs.metadata("tree-link/large"), bytes);
+    for path in [3][]u8.{ "tree-link/", "tree/sub/link", "tree/broken" } {
+        match try fs.metadata(path) {
+            .symlink => {}
+            else => { @panic("followed final link"); }
+        }
+    }
+    match try fs.metadata("tree///") {
+        .dir => {}
+        else => { @panic("expected directory"); }
+    }
+    match try fs.metadata("tree/fifo") {
+        .other => {}
+        else => { @panic("expected FIFO"); }
+    }
+    bad_path(fs, "tree/empty/", .not_found);
+    bad_path(fs, "tree/missing", .not_found);
+    bad_path(fs, "", .invalid_path);
+    bad_path(fs, "tree\0/large", .invalid_path);
+    let long: [4096]u8 = @zero;
+    bad_path(fs, &long[..], .too_long);
+
+    let root = match try fs.open_node("tree") {
+        .dir(dir) => dir,
+        else => { @panic("no directory"); }
+    };
+    defer { root.close() catch _ => @panic("close"); }
+    expect_size(try root.metadata("large"), bytes);
+    expect_size(try root.metadata("./sub//raw"), 3);
+    when @target.os == .linux {
+        expect_size(try root.metadata("sub/\xff"), 3);
+    }
+    bad_child(&root, "/", .denied);
+    bad_child(&root, "sub/../large", .denied);
+    bad_child(&root, "via/raw", .denied);
+    bad_child(&root, "sub/missing", .not_found);
+    bad_child(&root, "sub/raw//", .not_found);
+    bad_child(&root, "sub/raw\0tail", .invalid_path);
+    match try root.metadata("sub/link/") {
+        .symlink => {}
+        else => { @panic("followed relative link"); }
+    }
+    match try root.metadata("sub/") {
+        .dir => {}
+        else => { @panic("relative directory"); }
+    }
+}

@@ -11,6 +11,7 @@ import std.sys.posix.DirStream;
 import std.sys.posix.os_close;
 import std.sys.posix.os_create;
 import std.sys.posix.os_file_size;
+import std.sys.posix.os_metadata;
 import std.sys.posix.os_open;
 import std.sys.posix.os_open_node;
 import std.sys.posix.os_pread;
@@ -105,11 +106,25 @@ impl Fs {
         return WriteFile.{ output: Writer.init(fd) };
     }
 
+    /// Inspect without opening the final entry or following a final
+    /// symlink. As for open_node, a test root rejects links at any depth.
+    pub fn metadata(self: &Fs, path: []u8) -> Metadata ! OpenErr {
+        return try os_metadata(path, self.root, true);
+    }
+
     /// Open regular files and directories for traversal. Skip final
     /// symlinks and special files. A test root rejects symlinks instead.
     pub fn open_node(self: &Fs, path: []u8) -> Node ! OpenErr {
         return try open_node(path, self.root, true);
     }
+}
+
+/// A snapshot of a directory entry. Only regular files carry a byte length.
+pub copy enum Metadata {
+    file: i64,
+    dir,
+    symlink,
+    other,
 }
 
 pub enum Node {
@@ -139,6 +154,12 @@ impl Dir {
     /// The name borrows the directory until the next mutable use.
     pub fn next(self: &mut Dir) -> ?[]u8 ! ReadErr from self {
         return try self.stream.next();
+    }
+
+    /// Inspect a relative path beneath this directory. Deny intermediate
+    /// links and report a final link as .symlink, even with a trailing slash.
+    pub fn metadata(self: &Dir, path: []u8) -> Metadata ! OpenErr {
+        return try os_metadata(path, .some(self.fd), false);
     }
 
     /// Resolve a relative path beneath this directory. Parent components
