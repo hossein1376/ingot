@@ -31,8 +31,9 @@ The example below shows the language design. It still needs `std.simd` and
 [the JSON Lines validator](examples/jsonlcheck/main.ingot),
 [the Mandelbrot renderer](examples/mandel/main.ingot),
 [the N-body simulator](examples/nbody/main.ingot),
-[the streaming word counter](examples/iwc/main.ingot) and
-[the TCP echo server](examples/iechod/main.ingot).
+[the streaming word counter](examples/iwc/main.ingot),
+[the TCP echo server](examples/iechod/main.ingot) and
+[the HTTP download client](examples/ifetch/main.ingot).
 
 ```ingot
 import std.Env;
@@ -172,7 +173,7 @@ over ranges and slices share the [native worker pool](docs/std/rt.md#indexed-wor
 Remaining work includes explicit vector stores
 and indexed memory builtins, the full C ABI, IPv6 and UDP, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
-contains all **856 cases**.
+contains all **857 cases**.
 
 The [Ingot Core design](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md)
 are developing a formal account of ownership, borrowing and check removal.
@@ -559,6 +560,20 @@ target/release/ingot test packages/iechod
 target/release/ingot test --opt packages/iechod
 target/release/ingot test examples/iechod
 target/release/ingot test --opt examples/iechod
+```
+
+The [`ifetch` CLI](examples/ifetch/main.ingot) downloads a bounded HTTP
+response with a shared deadline and an optional mirror. The last command
+assumes a plaintext server on loopback serving `/data.json`. The
+[benchmark](packages/ifetch/README.md#benchmark) starts its own servers.
+
+```sh
+target/release/ingot build examples/ifetch -o target/ifetch
+target/release/ingot test packages/ifetch
+target/release/ingot test --opt packages/ifetch
+target/release/ingot test examples/ifetch
+target/release/ingot test --opt examples/ifetch
+target/ifetch --timeout-ms 3000 127.0.0.1:8080 /data.json
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

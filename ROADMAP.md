@@ -995,6 +995,18 @@ separately and transfers a linear byte list only on success. The
 connections open to check that the client finishes at the message
 boundary.
 
+## `ifetch` phase 4. Standalone client and mirror benchmark
+
+The [CLI](examples/ifetch/main.ingot) shares one deadline across a
+primary download and an optional mirror. It writes the first complete
+successful body, cancels pending work and joins every task. The compiler
+now [initializes the result](conformance/errors/void_handlers.ingot)
+when a `void` handler block in `catch` or `orelse` reaches its end.
+In the [loopback benchmark](packages/ifetch/README.md#benchmark), a
+mirror cut median time from 56.50 ms to 11.11 ms with a delayed primary.
+For a healthy 1 MiB body, racing took 18% longer and doubled the payload
+sent by the servers.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

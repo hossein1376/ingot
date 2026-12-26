@@ -1,0 +1,405 @@
+import ifetch.FetchErr;
+import ifetch.Limits;
+import ifetch.fetch;
+import ifetch.valid_path;
+import std.Env;
+import std.list.List;
+import std.mem.Heap;
+import std.mem.eq;
+import std.net.Ipv4Addr;
+import std.task;
+import std.task.Scope;
+import std.task.Task;
+import std.testing.ManualClock;
+import std.text.parse_i64;
+import std.time.Clock;
+import std.time.Duration;
+import std.time.Instant;
+
+copy struct Options {
+    primary: Ipv4Addr,
+    mirror: ?Ipv4Addr,
+    timeout: Duration,
+    limits: Limits,
+}
+
+fn endpoint(s: []u8) -> ?Ipv4Addr {
+    let addr = Ipv4Addr.parse(s) orelse { return .none; };
+    return if addr.port == 0 { .none } else { .some(addr) };
+}
+
+fn options(args: [][]u8) -> ?Options {
+    if args.len < 3 || args.len % 2 != 1 {
+        return .none;
+    }
+    let primary = endpoint(args[args.len - 2]) orelse { return .none; };
+    if !valid_path(args[args.len - 1]) {
+        return .none;
+    }
+    var timeout = Duration.from_millis(30000) orelse @unreachable();
+    var limits = Limits.{ max_header_bytes: 65536, max_body_bytes: 8388608 };
+    var mirror: ?Ipv4Addr = .none;
+    var i: i64 = 1;
+    while i < args.len - 2 {
+        let flag = args[i];
+        let value = args[i + 1];
+        i += 2;
+        if eq(flag, "--mirror") {
+            if let .some(_) = mirror {
+                return .none;
+            }
+            let addr = endpoint(value) orelse { return .none; };
+            mirror = .some(addr);
+            continue;
+        }
+        if value.len == 0 || value[0] == '+' || value[0] == '-' {
+            return .none;
+        }
+        let n = parse_i64(value) catch _ => { return .none; };
+        if eq(flag, "--max-body-bytes") {
+            limits.max_body_bytes = n;
+        } else if n > 0 && eq(flag, "--max-header-bytes") {
+            limits.max_header_bytes = n;
+        } else if n > 0 && eq(flag, "--timeout-ms") {
+            timeout = Duration.from_millis(n) orelse { return .none; };
+        } else {
+            return .none;
+        }
+    }
+    return .some(Options.{
+        primary: primary,
+        mirror: mirror,
+        timeout: timeout,
+        limits: limits,
+    });
+}
+
+type Body = List[u8, Heap];
+type Attempt = Task[Result[Body, FetchErr]];
+
+copy enum RunErr {
+    request: from FetchErr,
+    timeout,
+}
+
+// A canceled loser can already have finished successfully.
+fn discard(h: Attempt) {
+    let body = h.join() catch _ => { return; };
+    body.deinit();
+}
+
+struct Race {
+    group: &Scope,
+    clock: &Clock,
+    start: Instant,
+    timeout: Duration,
+}
+
+impl Race {
+    fn remaining(self: &Race) -> Duration {
+        let elapsed = self.clock.monotonic().duration_since(self.start);
+        return self.timeout.saturating_sub(elapsed);
+    }
+
+    fn stop(self: &Race) -> RunErr {
+        let canceled = self.group.is_canceled();
+        self.group.cancel();
+        if canceled {
+            return .request(.net(.canceled));
+        }
+        return .timeout;
+    }
+
+    fn one(self: &Race, h: Attempt) -> Body ! RunErr {
+        let left = self.remaining();
+        if left.as_nanos() > 0 {
+            select {
+                _ = h.wait() => { return try h.join(); }
+                timer = self.clock.after(left) => {
+                    _ = timer catch _ => {};
+                }
+            }
+        }
+        let reason = self.stop();
+        discard(h);
+        fail reason;
+    }
+
+    // A failure leaves the other attempt running on the original budget.
+    // If both fail, always report the primary's diagnostic.
+    fn first(
+        self: &Race,
+        done: Attempt,
+        other: Attempt,
+        primary: bool,
+    ) -> Body ! RunErr {
+        let body = done.join() catch first_error => {
+            let winner = self.one(other) catch last_error => {
+                match last_error {
+                    .request(_) => {
+                        if primary {
+                            fail .request(first_error);
+                        }
+                    }
+                    .timeout => {}
+                }
+                fail last_error;
+            };
+            return winner;
+        };
+        self.group.cancel();
+        discard(other);
+        return body;
+    }
+
+    fn two(self: &Race, a: Attempt, b: Attempt) -> Body ! RunErr {
+        let left = self.remaining();
+        if left.as_nanos() > 0 {
+            select {
+                _ = a.wait() => { return try self.first(a, b, true); }
+                _ = b.wait() => { return try self.first(b, a, false); }
+                timer = self.clock.after(left) => {
+                    _ = timer catch _ => {};
+                }
+            }
+        }
+        let reason = self.stop();
+        discard(a);
+        discard(b);
+        fail reason;
+    }
+}
+
+fn run(env: &Env, path: []u8, opts: Options) -> Body ! RunErr {
+    scope s {
+        let race = Race.{
+            group: s,
+            clock: env.clock,
+            start: env.clock.monotonic(),
+            timeout: opts.timeout,
+        };
+        let a = spawn fetch(
+            env.net,
+            env.heap,
+            opts.primary,
+            path,
+            opts.limits,
+        ) in s;
+        if let .some(addr) = opts.mirror {
+            let b = spawn fetch(
+                env.net,
+                env.heap,
+                addr,
+                path,
+                opts.limits,
+            ) in s;
+            return try race.two(a, b);
+        }
+        return try race.one(a);
+    }
+}
+
+fn usage(env: &Env) -> u8 {
+    env.stderr.write_all(
+        "usage: ifetch [--timeout-ms N] [--max-header-bytes N] [--max-body-bytes N] [--mirror IPv4:PORT] IPv4:PORT /path[?query]\n",
+    ) catch _ => {};
+    return 4;
+}
+
+fn error(env: &Env, code: u8, message: []u8) -> u8 {
+    @format(env.stderr, "ifetch: {}\n", message) catch _ => {};
+    return code;
+}
+
+fn report(env: &Env, e: FetchErr) -> u8 {
+    match e {
+        .invalid_path | .invalid_limits => { return usage(env); }
+        .alloc(_) => { return error(env, 3, "allocation failed"); }
+        .net(n) => {
+            let message = match n {
+                .refused => "connection refused",
+                .reset => "connection reset",
+                .denied => "permission denied",
+                .address_in_use => "address already in use",
+                .canceled => "canceled",
+                .failed => "network failure",
+            };
+            return error(env, 6, message);
+        }
+        .status(code) => {
+            @format(env.stderr, "ifetch: HTTP status {}\n", code) catch _ => {};
+            return 2;
+        }
+        .malformed => { return error(env, 2, "malformed response"); }
+        .truncated => { return error(env, 2, "truncated response"); }
+        .unsupported => { return error(env, 2, "unsupported response"); }
+        .overflow => { return error(env, 2, "size overflow"); }
+        .header_too_large => { return error(env, 2, "header too large"); }
+        .body_too_large => { return error(env, 2, "body too large"); }
+    }
+}
+
+pub fn main(env: &Env) -> u8 {
+    let opts = options(env.args) orelse { return usage(env); };
+    let body = run(env, env.args[env.args.len - 1], opts) catch e => {
+        match e {
+            .request(cause) => { return report(env, cause); }
+            .timeout => { return error(env, 7, "timeout"); }
+        }
+    };
+    defer { body.deinit(); }
+    env.stdout.write_all(body.items()) catch _ => {
+        return error(env, 5, "failed to write stdout");
+    };
+    return 0;
+}
+
+test "ifetch parses defaults, numeric limits, query and mirror" {
+    let args = [11][]u8.{
+        "ifetch",
+        "--timeout-ms",
+        "9223372036854",
+        "--max-body-bytes",
+        "0",
+        "--mirror",
+        "127.0.0.2:80",
+        "--max-header-bytes",
+        "42",
+        "127.0.0.1:8080",
+        "/index?q=1",
+    };
+    let defaults = options(&args[8..]) orelse @panic("defaults");
+    @assert(defaults.timeout.as_millis() == 30000);
+    @assert(defaults.limits.max_header_bytes == 65536);
+    @assert(defaults.limits.max_body_bytes == 8388608);
+    if let .some(_) = defaults.mirror {
+        @panic("unexpected mirror");
+    }
+    let opts = options(&args[..]) orelse @panic("explicit");
+    let mirror = opts.mirror orelse @panic("mirror");
+    @assert(mirror.ip[3] == 2 && mirror.port == 80);
+    @assert(
+        opts.primary.port == 8080 && opts.timeout.as_millis() == 9223372036854,
+    );
+    @assert(
+        opts.limits.max_header_bytes == 42 && opts.limits.max_body_bytes == 0,
+    );
+}
+
+test "ifetch rejects invalid targets, limits and multiple mirrors" {
+    let addr = "127.0.0.1:80";
+    for pair in [7]([]u8, []u8).{
+        ("--timeout-ms", "0"),
+        ("--timeout-ms", "9223372036855"),
+        ("--max-header-bytes", "0"),
+        ("--max-body-bytes", "-1"),
+        ("--max-body-bytes", "+1"),
+        ("--mirror", "127.0.0.2:0"),
+        ("--unknown", "1"),
+    } {
+        let args = [5][]u8.{ "ifetch", pair.0, pair.1, addr, "/" };
+        if let .some(_) = options(&args[..]) {
+            @panic("bad flag");
+        }
+    }
+    let args = [7][]u8.{
+        "ifetch",
+        "--mirror",
+        addr,
+        "--mirror",
+        addr,
+        addr,
+        "/",
+    };
+    if let .some(_) = options(&args[..]) {
+        @panic("two mirrors");
+    }
+    for pair in [3]([]u8, []u8).{
+        ("127.0.0.1:0", "/"),
+        (addr, "/#"),
+        (addr, "/x\r\n"),
+    } {
+        let bad = [3][]u8.{ "ifetch", pair.0, pair.1 };
+        if let .some(_) = options(&bad[..]) {
+            @panic("bad operand");
+        }
+    }
+}
+
+fn answer(heap: Heap, code: i64) -> Body ! FetchErr {
+    if code != 200 {
+        fail .status(code);
+    }
+    var body = Body.init(heap);
+    errdefer { body.deinit(); }
+    try body.extend("ok");
+    return body;
+}
+
+test "ifetch joins two finished attempts and reports primary on double failure" {
+    let env = @test_env().env;
+    for a in [2]i64.{ 200, 403 } {
+        for b in [2]i64.{ 200, 404 } {
+            scope s {
+                let race = Race.{
+                    group: s,
+                    clock: env.clock,
+                    start: env.clock.monotonic(),
+                    timeout: Duration.from_nanos(10),
+                };
+                let primary = spawn answer(env.heap, a) in s;
+                let mirror = spawn answer(env.heap, b) in s;
+                primary.wait();
+                mirror.wait();
+                match race.two(primary, mirror) {
+                    .ok(body) => {
+                        @assert(a == 200 || b == 200);
+                        @assert(eq(body.items(), "ok"));
+                        body.deinit();
+                    }
+                    .err(.request(.status(403))) => {
+                        @assert(a == 403 && b == 404);
+                    }
+                    else => { @panic("winner"); }
+                }
+            }
+        }
+    }
+}
+
+fn pending(clock: &Clock) -> Body ! FetchErr {
+    clock.after(Duration.from_nanos(100)) catch _ => { fail .net(.canceled); };
+    @panic("late timer");
+}
+
+fn tick(clock: &ManualClock) {
+    // If spawn picked us first, let the parent register its timer.
+    task.yield();
+    clock.step(Duration.from_nanos(7));
+}
+
+test "ifetch waits only the remaining budget after a failed primary" {
+    let t = @test_env();
+    let env = t.env;
+    scope s {
+        let race = Race.{
+            group: s,
+            clock: env.clock,
+            start: env.clock.monotonic(),
+            timeout: Duration.from_nanos(10),
+        };
+        let bad = spawn answer(env.heap, 500) in s;
+        let other = spawn pending(env.clock) in s;
+        bad.wait();
+        // Ensure the only remaining peer is parked before starting tick.
+        task.yield();
+        t.clock.step(Duration.from_nanos(3));
+        @assert(race.remaining().as_nanos() == 7);
+        spawn tick(t.clock) in s;
+        match race.first(bad, other, true) {
+            .err(.timeout) => {}
+            else => { @panic("deadline"); }
+        }
+        @assert(s.is_canceled());
+    }
+}

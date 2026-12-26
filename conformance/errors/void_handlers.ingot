@@ -1,0 +1,31 @@
+//! expect: run
+//! section: 6.3, 10
+
+import std.Env;
+
+enum Failure {
+    missing,
+}
+
+fn unit() {}
+
+fn maybe(ok: bool) -> void ! Failure {
+    if !ok {
+        fail .missing;
+    }
+}
+
+fn recover(ok: bool, count: &mut i64) {
+    let result = maybe(ok);
+    _ = result catch _ => { count.* += 1; };
+    let optional: ?void = if ok { .some(unit()) } else { .none };
+    _ = optional orelse { count.* += 10; };
+}
+
+pub fn main(env: &Env) {
+    var count: i64 = 0;
+    recover(true, &mut count);
+    @assert(count == 0);
+    recover(false, &mut count);
+    @assert(count == 11);
+}

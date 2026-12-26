@@ -1382,3 +1382,24 @@ fn f() -> i64 {
         analysis.diagnostics
     );
 }
+
+#[test]
+fn fallthrough_void_handlers_initialize_the_expression_on_both_edges() {
+    let analysis = analyze_main(
+        "void_handlers",
+        "\
+enum Error { failed }
+fn handle(result: Result[void, Error], value: ?void) {
+    _ = result catch _ => {};
+    let unit = value orelse {};
+    _ = unit;
+}
+",
+    );
+    assert_reached_phase_8(&analysis);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+}

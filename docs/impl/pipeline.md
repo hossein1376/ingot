@@ -307,6 +307,8 @@ Lowering must do the following, because the checker's rules are stated on the re
   (identity or a `from` variant), run the block's deferred code for an error exit, and
   return the error; on `ok`, move the payload out.
 * **`catch` and `orelse`** become a switch whose error or `none` arm is the handler.
+  A handler block that reaches the join produces `void`. That edge assigns
+  the unit value to the result temporary after the block's side effects.
 * **Receiver borrows and argument borrows** written directly in a call are created as
   *two-phase* borrows: created where they appear in evaluation order, activated at the
   call terminator. Record whether the first argument is an automatic exclusive

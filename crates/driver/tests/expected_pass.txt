@@ -414,6 +414,7 @@ errors/try_void_fallible.ingot
 errors/unhandled_result.fixed.ingot
 errors/unhandled_result.ingot
 errors/unhandled_result_operand.ingot
+errors/void_handlers.ingot
 format/buffered_writer.ingot
 format/format_bad_spec.ingot
 format/format_count.ingot

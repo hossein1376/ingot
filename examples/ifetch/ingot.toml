@@ -1,0 +1,4 @@
+name = "ifetch_cli"
+
+[deps]
+ifetch = { path = "../../packages/ifetch" }

@@ -2896,6 +2896,28 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         }
     }
 
+    /// Complete a catch/orelse handler with the same destination as the
+    /// success edge. A block may fall through only for a void success
+    /// type, in which case the expression still produces that unit value.
+    fn lower_handler(&mut self, handler: &hir::Handler, dest: Local, join: Block) {
+        let value = match handler {
+            hir::Handler::Expr(h) => self.lower_expr(*h),
+            hir::Handler::Block(b) => self.lower_block(*b).then_some(Operand::Const(Const::Unit)),
+        };
+        if let Some(op) = value
+            && self.reachable
+        {
+            self.emit(StmtKind::Assign {
+                place: Place::local(dest),
+                value: Rvalue::Use(op),
+            });
+            self.finish_frame();
+            self.goto(join);
+        } else {
+            self.frames.pop();
+        }
+    }
+
     fn lower_catch(&mut self, e: ExprId) -> Option<Operand> {
         let (value, binding, handler, span) = match &self.pkg.expr(e).kind {
             ExprKind::Catch {
@@ -2958,26 +2980,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 f.temps.push(l);
             }
         }
-        let handler_reach = match &handler {
-            hir::Handler::Expr(h) => {
-                if let Some(op) = self.lower_expr(*h) {
-                    self.emit(StmtKind::Assign {
-                        place: Place::local(dest),
-                        value: Rvalue::Use(op),
-                    });
-                    true
-                } else {
-                    false
-                }
-            }
-            hir::Handler::Block(b) => self.lower_block(*b),
-        };
-        if handler_reach && self.reachable {
-            self.finish_frame();
-            self.goto(join);
-        } else {
-            self.frames.pop();
-        }
+        self.lower_handler(&handler, dest, join);
         self.cur = join;
         self.reachable = true;
         Some(Operand::Place(Place::local(dest), self.consume_use(ty)))
@@ -3006,26 +3009,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         self.reachable = true;
         self.note_variant(vplace.clone(), vt, 0, true);
         self.push_frame(span);
-        let handler_reach = match &handler {
-            hir::Handler::Expr(h) => {
-                if let Some(op) = self.lower_expr(*h) {
-                    self.emit(StmtKind::Assign {
-                        place: Place::local(dest),
-                        value: Rvalue::Use(op),
-                    });
-                    true
-                } else {
-                    false
-                }
-            }
-            hir::Handler::Block(b) => self.lower_block(*b),
-        };
-        if handler_reach && self.reachable {
-            self.finish_frame();
-            self.goto(join);
-        } else {
-            self.frames.pop();
-        }
+        self.lower_handler(&handler, dest, join);
         // some: the payload.
         self.cur = some_block;
         self.reachable = true;
