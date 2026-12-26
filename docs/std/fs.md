@@ -255,6 +255,13 @@ of its parent. [`igrep`](../../examples/igrep/main.ingot) uses this to
 resolve queued paths beneath one open root. A listing is not a snapshot.
 Entries can disappear or change between listing and opening.
 
+`dir.base()` returns a copyable `DirBase` borrowed from the open directory.
+Its only operation, `base.open_node(relative)`, uses the same lookup rules
+as `dir.open_node`. Scoped tasks can share the base and open independent
+handles. The cursor stays with the task that owns `Dir`. While a task has
+the base, its owner cannot advance or close the directory. End the scope
+before reusing the cursor.
+
 [`std.sys.posix`](../../std/sys/posix.ingot) checks the
 kind with `fstatat` before opening, uses a nonblocking open that refuses a
 final symlink and checks the descriptor with `fstat`. Parent paths under

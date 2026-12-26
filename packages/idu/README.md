@@ -34,4 +34,28 @@ fail or return `.changed`. A lookup, read, close, allocation or overflow
 error also fails the whole input. The caller never receives a partial
 summary. Path limits apply to the input and to each queued relative path.
 
+## Parallel traversal
+
+`idu.parallel(fs, path, heap, jobs)` accepts 1 through 16 jobs, including
+the caller. One job uses the serial walk. The library leaves the process
+[dispatcher count](../../docs/std/sched.md#multiple-dispatchers) alone.
+The caller handles a chain of single directories by itself. Once there
+are independent subtrees, scoped tasks share a [borrowed directory
+base](../../docs/std/fs.md#directory-traversal) and open their own cursors.
+
+Each task works through a local stack of paths. It offers spare subtrees
+to a channel holding at most `jobs - 1` paths. If the channel is full,
+the task visits the path itself. A counter tracks active, queued and
+in-flight subtrees. The sender counts an offer before publishing it and
+undoes the increment if the offer fails. Receiving transfers that count
+to the new owner. The last task to finish a subtree closes the channel
+when the count reaches zero, waking idle tasks.
+
+After an error the team closes the channel early, waits for every worker
+and frees unvisited paths. When several operations fail concurrently,
+the first error recorded can vary. The root stays open through the wait.
+Cancellation is cooperative. `parallel` checks before starting and
+before returning a successful total. With multiple jobs, workers also
+check between directory visits. A scan already in progress can finish.
+
 Run the library tests with `target/release/ingot test packages/idu`.

@@ -149,7 +149,24 @@ pub linear struct Dir {
     stream: DirStream,
 }
 
+/// A shareable lookup base. The borrow keeps the directory open without
+/// sharing its enumeration cursor or giving the borrower a close operation.
+pub copy struct DirBase {
+    fd: &i32,
+}
+
+impl DirBase {
+    /// Open a new, independent handle under the same rules as Dir.open_node.
+    pub fn open_node(self: DirBase, path: []u8) -> Node ! OpenErr {
+        return try open_node(path, .some(self.fd.*), false);
+    }
+}
+
 impl Dir {
+    pub fn base(self: &Dir) -> DirBase from self {
+        return DirBase.{ fd: &self.fd };
+    }
+
     /// Return the next name in native order, omitting . and .. only.
     /// The name borrows the directory until the next mutable use.
     pub fn next(self: &mut Dir) -> ?[]u8 ! ReadErr from self {
@@ -165,7 +182,7 @@ impl Dir {
     /// Resolve a relative path beneath this directory. Parent components
     /// and intermediate symlinks are denied. Final links yield .other.
     pub fn open_node(self: &Dir, path: []u8) -> Node ! OpenErr {
-        return try open_node(path, .some(self.fd), false);
+        return try self.base().open_node(path);
     }
 
     pub fn close(self: Dir) -> void ! CloseErr {

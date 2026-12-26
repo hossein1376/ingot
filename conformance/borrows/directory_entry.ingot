@@ -2,6 +2,7 @@
 //! section: 10, 12, 13.1, 35
 
 import std.fs.Dir;
+import std.fs.DirBase;
 import std.io.ReadErr;
 
 fn advance(dir: &mut Dir) -> i64 ! ReadErr {
@@ -17,4 +18,25 @@ fn close_while_borrowed(handle: Dir) -> i64 {
     dir.close() catch _ => {}; //~ E1104
     let name = result orelse { return 0; };
     return name.len;
+}
+
+fn lookup(base: DirBase) {}
+
+fn close_during_lookup(handle: Dir) {
+    scope s {
+        spawn lookup(handle.base()) in s;
+        handle.close() catch _ => {}; //~ E1104
+    }
+}
+
+fn cursor_while_shared(dir: &mut Dir) -> void ! ReadErr {
+    let base = dir.base();
+    _ = try dir.next(); //~ E1102
+    lookup(base);
+}
+
+fn escape(dir: Dir) -> DirBase from static {
+    let base = dir.base();
+    dir.close() catch _ => {}; //~ E1104
+    return base; //~ E1203
 }

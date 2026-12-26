@@ -2,6 +2,7 @@
 //! section: 4.2, 10, 35
 
 import std.fs.Dir;
+import std.fs.DirBase;
 import std.fs.File;
 import std.fs.ReadAtFile;
 import std.fs.WriteFile;
@@ -36,4 +37,12 @@ fn make_output() -> WriteFile from static {
 
 fn unpack_output(file: WriteFile) {
     let WriteFile.{ .. } = file; //~ E0307
+}
+
+fn forge_base(fd: &i32) -> DirBase from fd {
+    return DirBase.{ fd: fd }; //~ E0315
+}
+
+fn empty_base() -> DirBase from static {
+    return @zero; //~ E0315
 }

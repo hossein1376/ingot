@@ -2,6 +2,8 @@
 //! section: 10, 12, 13.1, 35
 
 import std.fs.Dir;
+import std.fs.DirBase;
+import std.fs.OpenErr;
 import std.io.ReadErr;
 
 fn count_bytes(dir: &mut Dir) -> i64 ! ReadErr {
@@ -11,4 +13,23 @@ fn count_bytes(dir: &mut Dir) -> i64 ! ReadErr {
         bytes += alias.len;
     }
     return bytes;
+}
+
+fn lookup(base: DirBase) -> void ! OpenErr {
+    match try base.open_node("nested") {
+        .file(f) => { f.close() catch _ => {}; }
+        .dir(d) => { d.close() catch _ => {}; }
+        .other => {}
+    }
+}
+
+fn share_access(dir: Dir) {
+    let base = dir.base();
+    scope s {
+        let a = spawn lookup(base) in s;
+        let b = spawn lookup(base) in s;
+        a.join() catch _ => {};
+        b.join() catch _ => {};
+    }
+    dir.close() catch _ => {};
 }

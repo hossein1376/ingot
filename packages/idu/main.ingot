@@ -1,5 +1,6 @@
 import std.fs.CloseErr;
 import std.fs.Dir;
+import std.fs.DirBase;
 import std.fs.Fs;
 import std.fs.Metadata;
 import std.fs.Node;
@@ -9,7 +10,12 @@ import std.list.List;
 import std.mem.AllocErr;
 import std.mem.AllocFail;
 import std.mem.Allocator;
+import std.mem.Heap;
 import std.str.Str;
+import std.sync.Atomic;
+import std.sync.Chan;
+import std.sync.Mutex;
+import std.task;
 
 pub copy enum WalkErr {
     open: from OpenErr,
@@ -18,6 +24,8 @@ pub copy enum WalkErr {
     alloc: from AllocErr,
     changed,
     overflow,
+    invalid_jobs,
+    canceled,
 }
 
 /// Apparent byte lengths and entry counts, including the input itself.
@@ -120,6 +128,24 @@ fn scan[A: Allocator](
     return count;
 }
 
+fn visit[A: Allocator](
+    root: DirBase,
+    path: Str[A],
+    pending: &mut List[Str[A], A],
+    scratch: &mut Str[A],
+    alloc: A,
+) -> Usage ! WalkErr {
+    defer { path.deinit(); }
+    let name = path.bytes();
+    var child = try directory(try root.open_node(name));
+    let part = scan(&mut child, name, pending, scratch, alloc) catch e => {
+        child.close() catch _ => {};
+        fail e;
+    };
+    try child.close();
+    return part;
+}
+
 fn walk[A: Allocator](root: &mut Dir, alloc: A) -> Usage ! WalkErr {
     var pending = List[Str[A], A].init(alloc);
     defer {
@@ -129,21 +155,9 @@ fn walk[A: Allocator](root: &mut Dir, alloc: A) -> Usage ! WalkErr {
     defer { scratch.deinit(); }
     var total = try scan(root, "", &mut pending, &mut scratch, alloc);
     while let .some(path) = pending.pop() {
-        defer { path.deinit(); }
-        let name = path.bytes();
-        var child = try directory(try root.open_node(name));
-        let part = scan(
-            &mut child,
-            name,
-            &mut pending,
-            &mut scratch,
-            alloc,
-        ) catch e => {
-            child.close() catch _ => {};
-            fail e;
-        };
-        try child.close();
-        try total.merge(part);
+        try total.merge(
+            try visit(root.base(), path, &mut pending, &mut scratch, alloc),
+        );
     }
     return total;
 }
@@ -157,6 +171,202 @@ pub fn serial[A: Allocator](fs: &Fs, path: []u8, alloc: A) -> Usage ! WalkErr {
     }
     var root = try directory(try fs.open_node(path));
     let total = walk(&mut root, alloc) catch e => {
+        root.close() catch _ => {};
+        fail e;
+    };
+    try root.close();
+    return total;
+}
+
+type Paths = List[Str[Heap], Heap];
+type Queue = Chan[Str[Heap], Heap];
+
+struct Report {
+    total: Usage,
+    error: ?WalkErr,
+}
+
+linear struct Team {
+    queue: Queue,
+    active: Atomic[i64],
+    report: Mutex[Report],
+}
+
+// Each private DFS counts as one subtree regardless of its pending list.
+// Count an offer BEFORE making it visible. The sender still owns its own
+// subtree, so a failed offer can roll back without ever closing the queue.
+fn offer(team: &Team, path: Str[Heap]) -> ?Str[Heap] {
+    _ = team.active.add(1, .relaxed);
+    team.queue.try_send(path) catch e => {
+        _ = team.active.sub(1, .relaxed);
+        match e {
+            .full(local) => { return .some(local); }
+            .closed(unused) => { return .some(unused); }
+        }
+    };
+    return .none;
+}
+
+fn work(
+    team: &Team,
+    root: DirBase,
+    pending: &mut Paths,
+    heap: Heap,
+) -> Usage ! WalkErr {
+    var scratch = Str[Heap].init(heap);
+    defer { scratch.deinit(); }
+    var count: Usage = @zero;
+    loop {
+        if task.canceled() {
+            fail .canceled;
+        }
+        // The caller starts with the first fork. Keep one path local and
+        // visit rejected offers immediately. Only idle workers wait.
+        let path = if let .some(next) = pending.pop() {
+            if pending.is_empty() { next } else {
+                offer(team, next) orelse { continue; }
+            }
+        } else {
+            team.queue.recv() catch e => {
+                match e {
+                    .canceled => { fail .canceled; }
+                    .closed => { return count; }
+                }
+            }
+        };
+        // On failure a closed queue can still have buffered paths.
+        if team.queue.is_closed() {
+            path.deinit();
+            return count;
+        }
+        try count.merge(try visit(root, path, pending, &mut scratch, heap));
+        if !pending.is_empty() {
+            continue;
+        }
+        // No private work remains here. Zero rules out a queued subtree,
+        // another scanner or a sender in the middle of publication.
+        if team.active.sub(1, .relaxed) == 1 {
+            team.queue.close();
+            return count;
+        }
+    }
+}
+
+fn worker(team: &Team, root: DirBase, heap: Heap, initial: Paths) {
+    var pending = initial;
+    defer {
+        pending.deinit_with(fn [](p: Str[Heap]) { p.deinit(); });
+    }
+    let result = work(team, root, &mut pending, heap);
+    var guard = team.report.lock();
+    let report = guard.get();
+    match result {
+        .ok(count) => {
+            if let .none = report.error {
+                report.total.merge(count) catch e => {
+                    report.error = .some(e);
+                };
+            }
+        }
+        .err(error) => {
+            if let .none = report.error {
+                report.error = .some(error);
+            }
+        }
+    }
+    let failed = if let .some(_) = report.error { true } else { false };
+    guard.unlock();
+    if failed {
+        team.queue.close();
+    }
+}
+
+fn distribute(root: &mut Dir, heap: Heap, jobs: i64) -> Usage ! WalkErr {
+    var pending = Paths.init(heap);
+    defer {
+        pending.deinit_with(fn [](p: Str[Heap]) { p.deinit(); });
+    }
+    var scratch = Str[Heap].init(heap);
+    defer { scratch.deinit(); }
+    var total = try scan(root, "", &mut pending, &mut scratch, heap);
+    let base = root.base();
+    // A single-child chain needs no worker, queue or nested scope.
+    while pending.len() == 1 {
+        if task.canceled() {
+            fail .canceled;
+        }
+        let path = pending.pop() orelse @unreachable();
+        try total.merge(
+            try visit(base, path, &mut pending, &mut scratch, heap),
+        );
+    }
+    if pending.is_empty() {
+        return total;
+    }
+    return try subtrees(base, heap, jobs, &mut pending, total);
+}
+
+// Called at the first fork with at least two pending relative paths and
+// 2..16 jobs. The caller participates using its existing list of paths.
+pub(pkg) fn subtrees(
+    base: DirBase,
+    heap: Heap,
+    jobs: i64,
+    pending: &mut List[Str[Heap], Heap],
+    total: Usage,
+) -> Usage ! WalkErr {
+    let queue = Queue.init(heap, jobs - 1) catch e => {
+        match e {
+            .alloc(error) => { fail .alloc(error); }
+            .bad_capacity => { @unreachable(); }
+        }
+    };
+    let team = Team.{
+        queue: queue,
+        active: Atomic[i64].init(1),
+        report: Mutex[Report].init(Report.{ total: total, error: .none }),
+    };
+    scope s {
+        for _ in 1..jobs {
+            spawn worker(&team, base, heap, Paths.init(heap)) in s;
+        }
+        worker(&team, base, heap, @replace(pending, Paths.init(heap)));
+    }
+    let Team.{ queue: rest, active: _, report } = team;
+    rest.deinit_with(fn [](p: Str[Heap]) { p.deinit(); });
+    let outcome = report.into_inner();
+    if let .some(error) = outcome.error {
+        fail error;
+    }
+    return outcome.total;
+}
+
+/// Share independent subtrees among 1..16 tasks including the caller.
+/// Each task owns its cursor. Only the borrowed root base is shared.
+pub fn parallel(fs: &Fs, path: []u8, heap: Heap, jobs: i64) -> Usage ! WalkErr {
+    if jobs < 1 || jobs > 16 {
+        fail .invalid_jobs;
+    }
+    if task.canceled() {
+        fail .canceled;
+    }
+    let total = if jobs == 1 {
+        try serial(fs, path, heap)
+    } else {
+        try shared_walk(fs, path, heap, jobs)
+    };
+    if task.canceled() {
+        fail .canceled;
+    }
+    return total;
+}
+
+fn shared_walk(fs: &Fs, path: []u8, heap: Heap, jobs: i64) -> Usage ! WalkErr {
+    if let .some(item) = leaf(try fs.metadata(path)) {
+        return item;
+    }
+    var root = try directory(try fs.open_node(path));
+    let total = distribute(&mut root, heap, jobs) catch e => {
         root.close() catch _ => {};
         fail e;
     };

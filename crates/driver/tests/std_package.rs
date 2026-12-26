@@ -106,7 +106,7 @@ fn capability_types_have_no_public_field() {
         ("mem.ingot", &["Heap", "Vm"]),
         (
             "fs.ingot",
-            &["Fs", "File", "ReadAtFile", "Dir", "WriteFile"],
+            &["Fs", "File", "ReadAtFile", "Dir", "DirBase", "WriteFile"],
         ),
         ("net.ingot", &["Net", "TcpListener", "TcpStream"]),
         ("time.ingot", &["Clock", "Instant", "Duration"]),
@@ -221,7 +221,8 @@ fn capability_constructors_are_package_private() {
                         "size" | "regular_file" | "read_at" | "read_at_sync" | "close",
                     )
                     | (Some("WriteFile"), "writer" | "truncate_regular" | "close")
-                    | (Some("Dir"), "next" | "metadata" | "open_node" | "close") => f.mods.public,
+                    | (Some("Dir"), "base" | "next" | "metadata" | "open_node" | "close")
+                    | (Some("DirBase"), "open_node") => f.mods.public,
                     _ => !f.mods.pkg && !f.mods.public,
                 }
             } else if file == "net.ingot" {

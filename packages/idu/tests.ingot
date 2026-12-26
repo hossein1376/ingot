@@ -1,6 +1,8 @@
 import idu.Usage;
 import idu.enqueue;
+import idu.parallel;
 import idu.serial;
+import idu.subtrees;
 import std.list.List;
 import std.mem.FixedBuf;
 import std.mem.Heap;
@@ -112,4 +114,79 @@ test "pending paths are independent relative names, including on failed insertio
         else => @panic("insufficient list storage"),
     }
     @assert(a.used() == 4 && limited.is_empty());
+}
+
+test "parallel validates jobs before walking and honors cancellation" {
+    let env = @test_env().env;
+    for n in [3]i64.{ -1, 0, 17 } {
+        match parallel(env.fs, "missing", env.heap, n) {
+            .err(.invalid_jobs) => {}
+            else => @panic("job count"),
+        }
+    }
+    let out = try env.fs.create("file");
+    try out.close();
+    for n in [3]i64.{ 1, 2, 16 } {
+        check(try parallel(env.fs, ".", env.heap, n), 0, 1, 1, 0);
+        check(try parallel(env.fs, "file", env.heap, n), 0, 1, 0, 0);
+        scope s {
+            s.cancel();
+            match parallel(env.fs, "file", env.heap, n) {
+                .err(.canceled) => {}
+                else => @panic("pre-canceled walk"),
+            }
+        }
+    }
+}
+
+test "a bounded queue counts every offered or retained subtree and drains on errors" {
+    let env = @test_env().env;
+    let heap = env.heap;
+    let file = try env.fs.create("data");
+    file.writer().write_all("abc") catch _ => @panic("write");
+    try file.close();
+    let root = match try env.fs.open_node(".") {
+        .dir(dir) => dir,
+        else => { @panic("missing directory"); }
+    };
+    defer { root.close() catch _ => @panic("close"); }
+    var pending = List[Str[Heap], Heap].init(heap);
+    defer {
+        pending.deinit_with(fn [](p: Str[Heap]) { p.deinit(); });
+    }
+    for jobs in [2]i64.{ 2, 16 } {
+        // Each "." opens an independent cursor on the same test tree.
+        for _ in 0..64 {
+            try enqueue(&mut pending, "", ".", heap);
+        }
+        check(
+            try subtrees(root.base(), heap, jobs, &mut pending, @zero),
+            192,
+            64,
+            64,
+            0,
+        );
+        for _ in 0..64 {
+            try enqueue(&mut pending, "", ".", heap);
+        }
+        try enqueue(&mut pending, "", "missing", heap);
+        match subtrees(root.base(), heap, jobs, &mut pending, @zero) {
+            .err(.open(.not_found)) => {}
+            else => @panic("missing child"),
+        }
+        try enqueue(&mut pending, "", ".", heap);
+        try enqueue(&mut pending, "", "data", heap);
+        match subtrees(root.base(), heap, jobs, &mut pending, @zero) {
+            .err(.changed) => {}
+            else => @panic("file instead of child directory"),
+        }
+        var large: Usage = @zero;
+        large.bytes = 0xffff_ffff_ffff_ffff;
+        try enqueue(&mut pending, "", ".", heap);
+        try enqueue(&mut pending, "", ".", heap);
+        match subtrees(root.base(), heap, jobs, &mut pending, large) {
+            .err(.overflow) => {}
+            else => @panic("parallel total wrapped"),
+        }
+    }
 }
