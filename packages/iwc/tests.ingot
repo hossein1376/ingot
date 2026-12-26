@@ -1,0 +1,128 @@
+import iwc.Summary;
+import iwc.chunked;
+import iwc.partitioned;
+import iwc.scan;
+
+fn same(a: Summary, b: Summary) {
+    @assert(a.lines == b.lines && a.words == b.words && a.bytes == b.bytes);
+    @assert(a.first == b.first && a.last == b.last);
+}
+
+test "LF and all six separators across the full byte range" {
+    let zero: Summary = @zero;
+    same(scan(""), zero);
+    var data = [3]u8.{ 'a', 0, 'b' };
+    for n in 0..256 {
+        data[1] = @narrow(u8, n);
+        let mid = scan(&data[1..2]);
+        let all = scan(&data[..]);
+        let space = n == 9
+            || n == 10
+            || n == 11
+            || n == 12
+            || n == 13
+            || n == 32;
+        @assert(mid.first == !space && mid.last == !space);
+        @assert(all.words == if space { 2 } else { 1 });
+        @assert(all.lines == if n == 10 { 1 } else { 0 });
+        @assert(all.bytes == 3 && all.first && all.last);
+    }
+}
+
+test "every pair of split points preserves counts in either grouping" {
+    let data: []u8 = "\t\xff\0a\r\nbc\x0b\x0c \n!\x80";
+    let expected = scan(data);
+    @assert(expected.lines == 2 && expected.words == 3 && expected.bytes == 14);
+    @assert(!expected.first && expected.last);
+    for i in 0..data.len + 1 {
+        for j in i..data.len + 1 {
+            let a = scan(data[..i]);
+            let b = scan(data[i..j]);
+            let c = scan(data[j..]);
+            var left = a;
+            try left.merge(b);
+            try left.merge(c);
+            same(left, expected);
+            var right = b;
+            try right.merge(c);
+            var joined = a;
+            try joined.merge(right);
+            same(joined, expected);
+        }
+    }
+}
+
+test "both partitions cover short tails, oversized widths and reusable scratch" {
+    let data: []u8 = "a\0b \xc2\xa0c\n\n\td\xff\r";
+    let expected = scan(data);
+    @assert(expected.lines == 2 && expected.words == 3);
+    var scratch: [16]Summary = @zero;
+    for width in 1..data.len + 2 {
+        same(try partitioned(data, width, &mut scratch[..]), expected);
+        same(try chunked(data, width), expected);
+        for i in 0..1 + (data.len - 1) / width {
+            let lo = i * width;
+            let hi = if lo + width > data.len { data.len } else { lo + width };
+            same(scratch[i], scan(data[lo..hi]));
+        }
+    }
+    let max: i64 = 9223372036854775807;
+    scratch[1] = scan("untouched");
+    same(try partitioned(data, max, &mut scratch[..]), expected);
+    same(try chunked(data, max), expected);
+    same(scratch[1], scan("untouched"));
+}
+
+test "invalid widths and short scratch leave the slots untouched" {
+    var slots = [1]Summary.{ scan("sentinel") };
+    for width in [2]i64.{ 0, -1 } {
+        match partitioned("", width, &mut slots[..]) {
+            .err(.width) => {}
+            else => { @panic("invalid partition width"); }
+        }
+        match chunked("x", width) {
+            .err(.width) => {}
+            else => { @panic("invalid chunk width"); }
+        }
+    }
+    match partitioned("abc", 2, &mut slots[..]) {
+        .err(.scratch) => {}
+        else => { @panic("short scratch"); }
+    }
+    same(try partitioned("", 1, &mut slots[..0]), scan(""));
+    same(try chunked("", 17), scan(""));
+    same(slots[0], scan("sentinel"));
+}
+
+test "one word across long blocks is counted once" {
+    let data: [65537]u8 = @zero;
+    var slots: [65]Summary = @zero;
+    let expected = scan(&data[..]);
+    @assert(
+        expected.bytes == 65537 && expected.words == 1 && expected.lines == 0,
+    );
+    same(try partitioned(&data[..], 1024, &mut slots[..]), expected);
+    same(try chunked(&data[..], 1024), expected);
+    var total: Summary = @zero;
+    for block in (&data[..]).chunks(4093) {
+        try total.merge(try chunked(block, 777));
+    }
+    same(total, expected);
+}
+
+test "an overflowing append changes neither counts nor boundary state" {
+    let max: u64 = 0xffff_ffff_ffff_ffff;
+    var total = scan("first");
+    total.bytes = max - 1;
+    let before = total;
+    match total.merge(scan("x\n")) {
+        .err(.overflow) => {}
+        else => { @panic("expected byte overflow"); }
+    }
+    same(total, before);
+    try total.merge(scan("x"));
+    @assert(total.bytes == max && total.words == 1);
+    let full = total;
+    try total.merge(scan(""));
+    same(total, full);
+}

@@ -1546,6 +1546,11 @@ fn check_package_tests(sources: &[(&str, i64)]) {
 }
 
 #[test]
+fn iwc_runs_its_counting_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/iwc", 6)]);
+}
+
+#[test]
 fn nbody_runs_its_simulation_and_cli_tests_in_both_pipelines() {
     check_package_tests(&[("packages/nbody", 4), ("examples/nbody", 3)]);
 }

@@ -894,6 +894,14 @@ at every worker count. For 4096 bodies over eight steps the ordinary
 parallel loop ran 3.88× faster than scalar with four workers and 8.49×
 faster with twelve. At 256 bodies, four workers finished fastest.
 
+## `iwc` phase 1. Composable byte counts
+
+The [library](packages/iwc/README.md) counts LF bytes, words and bytes
+without retaining the input. Each summary carries two edge bits so a
+word spanning any number of partitions counts once. The [tests](packages/iwc/tests.ingot)
+compare a scalar scan, explicit `par for` partitions and a reduction
+over `chunks`, including empty blocks, short tails and counter overflow.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained

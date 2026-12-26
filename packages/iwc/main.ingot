@@ -1,0 +1,114 @@
+import std.par.map_reduce;
+
+pub copy enum CountErr {
+    width,
+    scratch,
+    overflow,
+}
+
+/// Counts and edge state for one byte stream. first and last say whether
+/// the corresponding byte belongs to a word. Both are false for empty
+/// input. The all-zero summary is the identity for concatenation.
+pub copy struct Summary {
+    pub lines: u64,
+    pub words: u64,
+    pub bytes: u64,
+    pub first: bool,
+    pub last: bool,
+}
+
+impl Summary {
+    /// Append a block in input order without retaining its data. If a
+    /// counter would overflow, leave the entire previous summary intact.
+    pub fn merge(self: &mut Summary, next: Summary) -> void ! CountErr {
+        let total = combine(self.*, next);
+        if total.bytes < self.bytes
+            || total.lines < self.lines
+            || total.words < self.words {
+            fail .overflow;
+        }
+        self.* = total;
+    }
+}
+
+fn in_word(b: u8) -> bool {
+    return b != 32 && (b < 9 || b > 13);
+}
+
+/// Count LF bytes and maximal runs of non-whitespace bytes. Whitespace
+/// means ASCII space and 9 through 13. No decoding or allocation.
+pub fn scan(data: []u8) -> Summary {
+    var out: Summary = @zero;
+    if data.len != 0 {
+        out.first = in_word(data[0]);
+    }
+    out.bytes = @narrow(u64, data.len);
+    // Within one slice both counters are bounded by its i64 length.
+    for b in data {
+        let word = in_word(b);
+        out.lines +%= (b == 10) as u64;
+        out.words +%= (word && !out.last) as u64;
+        out.last = word;
+    }
+    return out;
+}
+
+// Adjacent pieces of one slice sum to at most data.len. For longer
+// streams merge checks the wrapped totals. A fused word consumes one
+// word of the right piece, so no valid count can decrease.
+fn combine(left: Summary, right: Summary) -> Summary {
+    if left.bytes == 0 {
+        return right;
+    }
+    if right.bytes == 0 {
+        return left;
+    }
+    let fused = (left.last && right.first) as u64;
+    return Summary.{
+        lines: left.lines +% right.lines,
+        words: left.words +% (right.words -% fused),
+        bytes: left.bytes +% right.bytes,
+        first: left.first,
+        last: right.last,
+    };
+}
+
+/// Reduce consecutive slices of at most width bytes in input order.
+pub fn chunked(data: []u8, width: i64) -> Summary ! CountErr {
+    if width <= 0 {
+        fail .width;
+    }
+    let empty: Summary = @zero;
+    return map_reduce(data.chunks(width), empty, scan, combine);
+}
+
+/// Use one caller-provided slot per chunk. Overwrite only the required
+/// prefix, and leave all slots untouched on argument errors.
+pub fn partitioned(
+    data: []u8,
+    width: i64,
+    scratch: []mut Summary,
+) -> Summary ! CountErr {
+    if width <= 0 {
+        fail .width;
+    }
+    if data.len == 0 {
+        return @zero;
+    }
+    let n = 1 + (data.len - 1) / width;
+    if scratch.len < n {
+        fail .scratch;
+    }
+    par for i, slot in scratch[..n] {
+        // i * width <= data.len - 1. Test the remaining length before
+        // adding width so even an i64::MAX chunk is safe.
+        let lo = i * width;
+        let hi = if data.len - lo < width { data.len } else { lo + width };
+        slot.* = scan(data[lo..hi]);
+    }
+    var total: Summary = @zero;
+    for i in 0..n {
+        total = combine(total, scratch[i]);
+    }
+    return total;
+}
