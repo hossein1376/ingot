@@ -86,18 +86,25 @@ impl Server {
     }
 
     fn finish(mut self) {
-        let start = Instant::now();
-        while self.child.as_mut().unwrap().try_wait().unwrap().is_none() {
-            assert!(start.elapsed() < LIMIT, "server did not stop");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let out = self.child.take().unwrap().wait_with_output().unwrap();
+        let out = wait_for_exit(self.child.take().unwrap());
         assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
         assert_eq!(
             self.lines.recv_timeout(LIMIT),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
         );
     }
+}
+
+fn wait_for_exit(mut child: Child) -> std::process::Output {
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() >= LIMIT {
+            let _ = child.kill();
+            panic!("server did not stop: {:?}", child.wait_with_output());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    child.wait_with_output().unwrap()
 }
 
 impl Drop for Server {
@@ -235,5 +242,118 @@ fn tcp_service_limits_admission_reuses_slots_and_cancels() {
             }
             server.finish();
         }
+    }
+}
+
+#[test]
+fn iechod_cli_drains_finite_sessions_and_cancels_on_deadline() {
+    let data = (0..=255).cycle().take(16387).collect::<Vec<_>>();
+    for fast in [true, false] {
+        let bin = Binary::build("examples/iechod", "cli", fast);
+        let local = "127.0.0.1:0";
+        let server = bin.start(&[
+            "--listen",
+            local,
+            "--connections",
+            "2",
+            "--yield-bytes",
+            "257",
+        ]);
+        let mut first = server.connect();
+        echo(&mut first, b"ready");
+        let mut second = server.connect();
+        echo(&mut second, &data);
+        finish_echo(second);
+        echo(&mut first, &data);
+        finish_echo(first);
+        server.finish();
+
+        let server = bin.start(&[
+            "--listen",
+            local,
+            "--mode",
+            "sequential",
+            "--connections",
+            "2",
+        ]);
+        finish_echo(server.connect());
+        let mut peer = server.connect();
+        echo(&mut peer, &data);
+        finish_echo(peer);
+        server.finish();
+
+        // A deadline must wake admission without a final client, even
+        // when the last admitted session is parked on a silent peer.
+        bin.start(&["--listen", local, "--duration-ms", "25"])
+            .finish();
+        for mode in ["sequential", "concurrent"] {
+            let server = bin.start(&[
+                "--listen",
+                local,
+                "--mode",
+                mode,
+                "--duration-ms",
+                "300",
+                "--max-clients",
+                "1",
+            ]);
+            let mut peer = server.connect();
+            echo(&mut peer, b"now idle");
+            assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+            server.finish();
+        }
+    }
+}
+
+#[test]
+fn iechod_cli_reports_bad_options_bind_announcement_and_service_errors() {
+    let occupied = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = occupied.local_addr().unwrap().to_string();
+    for fast in [true, false] {
+        let bin = Binary::build("examples/iechod", "errors", fast);
+        let run = |address: &str, options: &[&str], stdout: Stdio| {
+            let child = Command::new(&bin.0)
+                .args(["--listen", address])
+                .args(options)
+                .stdout(stdout)
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            wait_for_exit(child)
+        };
+        let local = "127.0.0.1:0";
+        for args in [
+            &["--max-clients", "0"][..],
+            &["--connections", "1", "--duration-ms", "1"],
+            &["--mode", "unknown"],
+        ] {
+            let out = run(local, args, Stdio::piped());
+            assert_eq!(out.status.code(), Some(4), "{out:?}");
+            assert!(out.stdout.is_empty() && out.stderr.starts_with(b"usage: iechod "));
+        }
+        let out = run(&addr, &[], Stdio::piped());
+        assert_eq!(out.status.code(), Some(6), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, b"iechod: address already in use\n");
+
+        // A read-only file as stdout fails the port announcement.
+        let out = run(local, &[], fs::File::open("/dev/null").unwrap().into());
+        assert_eq!(out.status.code(), Some(5), "{out:?}");
+        assert_eq!(out.stderr, b"iechod: failed to write stdout\n");
+
+        // Oversized channel capacity is rejected before allocating. A
+        // worker failure must reach the parent even in timed mode.
+        let out = run(
+            local,
+            &[
+                "--max-clients",
+                "9223372036854775807",
+                "--duration-ms",
+                "500",
+            ],
+            Stdio::piped(),
+        );
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        assert_eq!(out.stderr, b"iechod: allocation failed\n");
     }
 }

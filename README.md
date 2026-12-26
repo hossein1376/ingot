@@ -30,8 +30,9 @@ The example below shows the language design. It still needs `std.simd` and
 [the log follower](examples/ifollow/main.ingot),
 [the JSON Lines validator](examples/jsonlcheck/main.ingot),
 [the Mandelbrot renderer](examples/mandel/main.ingot),
-[the N-body simulator](examples/nbody/main.ingot) and
-[the streaming word counter](examples/iwc/main.ingot).
+[the N-body simulator](examples/nbody/main.ingot),
+[the streaming word counter](examples/iwc/main.ingot) and
+[the TCP echo server](examples/iechod/main.ingot).
 
 ```ingot
 import std.Env;
@@ -157,6 +158,10 @@ writer semantics](docs/std/plan.md#standard-output-and-formatting).
 For [buffered output](docs/std/plan.md#buffered-output), `std.io.BufferedWriter`
 uses caller-provided storage and lends an `&Writer` to the same functions.
 
+[`env.net.listen`](docs/std/net.md) opens a linear IPv4 TCP listener.
+On macOS the scheduler parks tasks waiting to accept, read or write
+with [kqueue](docs/std/sched.md#tcp-readiness).
+
 The M4 back end supports [vector arithmetic and reductions](conformance/simd/arithmetic.ingot),
 [comparisons and masks](conformance/simd/vector_values.ingot), full loads
 and [zero-filled tail loads](conformance/simd/load_tail.ingot). Kernels
@@ -164,7 +169,7 @@ can run on [`exec.seq`, `exec.simd` or `exec.par`](docs/impl/kernels.md),
 including masked dispatch and reductions. Eligible `par for` loops
 over ranges and slices share the [native worker pool](docs/std/rt.md#indexed-worker-batches).
 Remaining work includes explicit vector stores
-and indexed memory builtins, the full C ABI, networking, additional
+and indexed memory builtins, the full C ABI, outbound TCP, additional
 native targets and GPU execution. The [conformance passing list](conformance/README.md)
 contains all **854 cases**.
 
@@ -539,6 +544,20 @@ target/release/ingot test packages/iwc
 target/release/ingot test --opt packages/iwc
 target/release/ingot test examples/iwc
 target/release/ingot test --opt examples/iwc
+```
+
+The [`iechod` CLI](examples/iechod/main.ingot) echoes binary TCP
+streams. This command listens on loopback for ten seconds and prints
+the selected port. See the [CLI options](packages/iechod/README.md#command-line-use)
+and [sequential and concurrent measurements](packages/iechod/README.md#benchmark).
+
+```sh
+target/release/ingot build examples/iechod -o target/iechod
+target/iechod --listen 127.0.0.1:0 --duration-ms 10000
+target/release/ingot test packages/iechod
+target/release/ingot test --opt packages/iechod
+target/release/ingot test examples/iechod
+target/release/ingot test --opt examples/iechod
 ```
 
 Run the standard library tests, formatting check and conformance suite together.

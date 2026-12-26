@@ -956,6 +956,17 @@ any finished peer release a slot. [Loopback tests](crates/driver/tests/tcp.rs)
 exercise cancellation while the server waits for either a connection
 or a free slot.
 
+## `iechod` phase 4. Standalone TCP server and benchmark
+
+The [CLI](examples/iechod/main.ingot) announces the bound port and
+serves until an optional connection count or deadline. The count
+drains accepted sessions. The deadline cancels them and joins their
+tasks. [Loopback measurements](packages/iechod/README.md#benchmark)
+cover binary round trips, resets, descriptor reuse and slow readers.
+With 256 clients the concurrent server delivered 2.42× the sequential
+throughput. A slow reader delayed a second client's probe for 108 ms
+in sequential mode and 0.14 ms in concurrent mode.
+
 ## Core checkpoint
 
 The [guarded reads](proofs/core/replay.md) cover a removed and a retained
@@ -1011,7 +1022,7 @@ run on the M4. Both the examples and `std` pass `ingot check --all-targets`.
 |---|---|
 | SIMD and kernels (B4–B5) | Finish the [builtin reference](docs/impl/pipeline.md#11-known-gaps-in-this-document) and remaining explicit vector operations, including stores, gathers, scatters, shuffles and conversions. Extend `exec.simd` beyond primitive scalar kernel values. |
 | Runtime (R4) | Worker threads and `exec.par`. See the [scheduler stages](docs/std/sched.md). |
-| Library (R5) | Finish §35 formatting. Task-aware file and network I/O also need the runtime's parking support. |
+| Library (R5) | Finish §35 formatting, add task-aware file operations and extend [TCP support](docs/std/net.md) to outbound connections. |
 | Editors | Bring the [Tree-sitter grammar](editors/README.md) up to date with builtin calls and contextual `spawn`. Remaining [LSP work](LSP.md#status) includes references, rename and formatting. |
 
 ## 0. Design questions to revisit

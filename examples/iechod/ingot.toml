@@ -1,0 +1,4 @@
+name = "iechod_cli"
+
+[deps]
+iechod = { path = "../../packages/iechod" }

@@ -1,0 +1,305 @@
+import iechod.Config;
+import iechod.ServeErr;
+import iechod.serve;
+import std.Env;
+import std.mem.Heap;
+import std.mem.eq;
+import std.net.Ipv4Addr;
+import std.net.TcpListener;
+import std.sync.Chan;
+import std.task;
+import std.task.Scope;
+import std.text.parse_i64;
+import std.time.Clock;
+import std.time.Duration;
+
+copy struct Options {
+    address: Ipv4Addr,
+    config: Config,
+    duration_ms: ?i64,
+}
+
+fn decimal(text: []u8) -> ?i64 {
+    if text.len == 0 || text[0] == '+' || text[0] == '-' {
+        return .none;
+    }
+    let n = parse_i64(text) catch _ => { return .none; };
+    return .some(n);
+}
+
+fn endpoint(text: []u8) -> ?Ipv4Addr {
+    var addr: Ipv4Addr = @zero;
+    var at: i64 = 0;
+    for i in 0..4 {
+        let start = at;
+        while at < text.len && text[at] >= '0' && text[at] <= '9' {
+            at += 1;
+        }
+        let sep: u8 = if i == 3 { ':' } else { '.' };
+        if at == text.len || text[at] != sep {
+            return .none;
+        }
+        let value = decimal(text[start..at]) orelse { return .none; };
+        if value > 255 {
+            return .none;
+        }
+        addr.ip[i] = @narrow(u8, value);
+        at += 1;
+    }
+    let port = decimal(text[at..]) orelse { return .none; };
+    if port > 65535 {
+        return .none;
+    }
+    addr.port = @narrow(u16, port);
+    return .some(addr);
+}
+
+fn options(args: [][]u8) -> ?Options {
+    var opts = Options.{
+        address: Ipv4Addr.loopback(9000),
+        config: Config.{
+            mode: .concurrent,
+            max_clients: 256,
+            yield_bytes: 65536,
+            connections: .none,
+        },
+        duration_ms: .none,
+    };
+    var i: i64 = 1;
+    while i < args.len {
+        if args.len - i < 2 {
+            return .none;
+        }
+        let flag = args[i];
+        let value = args[i + 1];
+        i += 2;
+        if eq(flag, "--listen") {
+            opts.address = endpoint(value) orelse { return .none; };
+        } else if eq(flag, "--mode") {
+            if eq(value, "sequential") {
+                opts.config.mode = .sequential;
+            } else if eq(value, "concurrent") {
+                opts.config.mode = .concurrent;
+            } else {
+                return .none;
+            }
+        } else {
+            let n = decimal(value) orelse { return .none; };
+            if n == 0 {
+                return .none;
+            }
+            if eq(flag, "--max-clients") {
+                opts.config.max_clients = n;
+            } else if eq(flag, "--connections") {
+                opts.config.connections = .some(n);
+            } else if eq(flag, "--yield-bytes") {
+                opts.config.yield_bytes = n;
+            } else if eq(flag, "--duration-ms") {
+                if let .none = Duration.from_millis(n) {
+                    return .none;
+                }
+                opts.duration_ms = .some(n);
+            } else {
+                return .none;
+            }
+        }
+    }
+    if let .some(_) = opts.duration_ms {
+        if let .some(_) = opts.config.connections {
+            return .none;
+        }
+    }
+    return .some(opts);
+}
+
+type Stop = Chan[bool, Heap];
+
+// The server closes done on early exit. Only a real deadline should
+// turn a cancellation into successful shutdown.
+fn alarm(s: &Scope, clock: &Clock, ms: i64, done: &Stop) -> bool {
+    select {
+        ended = done.recv() => {
+            _ = ended catch _ => { return false; };
+            return false;
+        }
+        timer = clock.after_ms(ms) => {
+            _ = timer catch _ => { return false; };
+            s.cancel();
+            return true;
+        }
+    }
+}
+
+fn run(env: &Env, listener: &TcpListener, opts: Options) -> void ! ServeErr {
+    let ms = opts.duration_ms orelse {
+        try serve(listener, env.heap, opts.config);
+        return;
+    };
+    let done = Stop.init(env.heap, 1) catch _ => { fail .alloc; };
+    defer { done.deinit(); }
+    scope s {
+        let timer = spawn alarm(s, env.clock, ms, &done) in s;
+        // Prepare the timer before accepting even a ready backlog.
+        task.yield();
+        let error: ?ServeErr = match serve(listener, env.heap, opts.config) {
+            .ok(_) => .none,
+            .err(e) => .some(e),
+        };
+        done.close();
+        let expired = timer.join();
+        if let .some(e) = error {
+            match e {
+                .canceled => {
+                    if expired {
+                        return;
+                    }
+                }
+                else => {}
+            }
+            fail e;
+        }
+    }
+}
+
+fn usage(env: &Env) -> u8 {
+    env.stderr.write_all(
+        "usage: iechod [--listen IPv4:PORT] [--max-clients N] [--mode sequential|concurrent] [--connections N] [--yield-bytes N] [--duration-ms N]\n",
+    ) catch _ => {};
+    return 4;
+}
+
+fn error(env: &Env, code: u8, message: []u8) -> u8 {
+    @format(env.stderr, "iechod: {}\n", message) catch _ => {};
+    return code;
+}
+
+fn report(env: &Env, e: ServeErr) -> u8 {
+    match e {
+        .invalid => { return usage(env); }
+        .alloc => { return error(env, 3, "allocation failed"); }
+        .accept(_) => { return error(env, 6, "failed to accept"); }
+        .canceled => { return error(env, 6, "canceled"); }
+        .close => { return error(env, 7, "failed to close connection"); }
+    }
+}
+
+pub fn main(env: &Env) -> u8 {
+    let opts = options(env.args) orelse { return usage(env); };
+    let listener = env.net.listen(opts.address) catch e => {
+        match e {
+            .address_in_use => {
+                return error(env, 6, "address already in use");
+            }
+            .denied => { return error(env, 6, "permission denied"); }
+            else => { return error(env, 6, "failed to listen"); }
+        }
+    };
+    var status: u8 = 0;
+    @format(env.stdout, "{}\n", listener.local_addr().port) catch _ => {
+        status = error(env, 5, "failed to write stdout");
+    };
+    if status == 0 {
+        run(env, &listener, opts) catch e => { status = report(env, e); };
+    }
+    listener.close() catch _ => {
+        let code = error(env, 7, "failed to close listener");
+        if status == 0 {
+            return code;
+        }
+    };
+    return status;
+}
+
+test "defaults and explicit connection limits" {
+    let args = [13][]u8.{
+        "iechod",
+        "--listen",
+        "127.0.0.1:0",
+        "--max-clients",
+        "3",
+        "--mode",
+        "sequential",
+        "--connections",
+        "0008",
+        "--yield-bytes",
+        "512",
+        "--mode",
+        "concurrent",
+    };
+    let defaults = options(&args[..1]) orelse @panic("defaults");
+    @assert(defaults.address.ip[0] == 127 && defaults.address.ip[3] == 1);
+    @assert(
+        defaults.address.port == 9000 && defaults.config.mode == .concurrent,
+    );
+    @assert(
+        defaults.config.max_clients == 256 && defaults.config.yield_bytes
+            == 65536,
+    );
+    @assert((defaults.config.connections orelse -1) == -1);
+    @assert((defaults.duration_ms orelse -1) == -1);
+    let opts = options(&args[..11]) orelse @panic("configuration");
+    @assert(opts.address.port == 0 && opts.config.mode == .sequential);
+    @assert(opts.config.max_clients == 3 && opts.config.yield_bytes == 512);
+    @assert((opts.config.connections orelse -1) == 8);
+    let last = options(&args[..]) orelse @panic("last mode");
+    @assert(last.config.mode == .concurrent);
+}
+
+test "IPv4 requires four octets and a decimal port" {
+    let high = endpoint("255.128.0.001:65535") orelse @panic("upper limit");
+    @assert(high.ip[0] == 255 && high.ip[1] == 128);
+    @assert(high.ip[2] == 0 && high.ip[3] == 1 && high.port == 65535);
+    for bad in [13][]u8.{
+        "",
+        "localhost:0",
+        "::1:0",
+        "1.2.3:4",
+        "1.2.3.4.5:6",
+        "1.2.3.256:0",
+        "127..0.1:0",
+        "127.0.0.1",
+        "127.0.0.1:",
+        "127.0.0.1:65536",
+        "127.0.0.1:-0",
+        "127.0.0.1:+1",
+        "127.0.0.1:2x",
+    } {
+        if let .some(_) = endpoint(bad) {
+            @panic("bad endpoint accepted");
+        }
+    }
+}
+
+test "deadline bounds, conflicting limits and invalid options" {
+    let args = [5][]u8.{
+        "iechod",
+        "--duration-ms",
+        "9223372036854",
+        "--connections",
+        "1",
+    };
+    let opts = options(&args[..3]) orelse @panic("maximum timer");
+    @assert((opts.duration_ms orelse 0) == 9223372036854);
+    if let .some(_) = options(&args[..]) {
+        @panic("conflicting termination conditions");
+    }
+    for pair in [10]([]u8, []u8).{
+        ("--duration-ms", "9223372036855"),
+        ("--duration-ms", "0"),
+        ("--connections", "0"),
+        ("--max-clients", "-1"),
+        ("--max-clients", "0"),
+        ("--yield-bytes", "0"),
+        ("--yield-bytes", "9223372036854775808"),
+        ("--mode", "parallel"),
+        ("--listen", "127.0.0.1:65536"),
+        ("--unknown", "1"),
+    } {
+        let bad = [3][]u8.{ "iechod", pair.0, pair.1 };
+        for size in 2..4 {
+            if let .some(_) = options(&bad[..size]) {
+                @panic("invalid option accepted");
+            }
+        }
+    }
+}
