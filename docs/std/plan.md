@@ -290,8 +290,9 @@ Every one is linear, carries its allocator, and uses `deinit` for `Discard` elem
 `deinit_with` for linear elements. The linear-argument failure shape of mem.md L2
 applies to `push`, `insert` and `reserve`.
 
-**`std.par`.** Eligible range and slice loops use the [native worker pool](rt.md#indexed-worker-batches).
-Loops over a [`Split`](rt.md#4-par-for), including `for_each(xs, f)`, run inline.
+**`std.par`.** Eligible direct loops over ranges, slices, `Chunks` and
+`ChunksMut` use the [native worker pool](rt.md#indexed-worker-batches).
+Other [`Split`](rt.md#4-par-for) loops, including `for_each(xs, f)`, run inline.
 For a generic `par for`, write
 [`S: Split + Send + Discard, S.Item: Send`](../01-core.md#8-generics).
 For `Chunks[T]`, `T: Sync` makes both the iterator and its shared slices

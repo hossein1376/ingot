@@ -346,7 +346,7 @@ fn par_for_checks_the_transitive_body_before_selecting_workers() {
     let ir = ir_at(&dir().join("par_for.ingot"));
     // Even a callee emitted before the loop can trap on a pool thread.
     assert!(function_of(&ir, "inc").contains(".pool_trap\"("));
-    for name in ["numeric", "stepped"] {
+    for name in ["numeric", "stepped", "split"] {
         let body = function_of(&ir, name);
         assert!(body.contains("; par_for: pool-eligible"), "{name}");
         assert!(body.contains(".par_for_pool\"("), "{name}");
@@ -360,15 +360,12 @@ fn par_for_checks_the_transitive_body_before_selecting_workers() {
         "large_frame",
         "submits",
         "nested",
-        "split",
     ] {
         let body = function_of(&ir, name);
         assert!(body.contains("; par_for: inline"), "{name}");
         assert!(!body.contains("; par_for: pool-eligible"), "{name}");
         assert!(!body.contains(".par_for_pool\"("), "{name}");
-        if name != "split" {
-            assert!(body.contains(".par_for_range\"("), "{name}");
-        }
+        assert!(body.contains(".par_for_range\"("), "{name}");
     }
 }
 

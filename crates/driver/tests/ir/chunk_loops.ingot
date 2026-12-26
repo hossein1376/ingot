@@ -1,0 +1,126 @@
+import std.Env;
+import std.par.ChunksMut;
+import std.par.Split;
+import std.task;
+
+fn bump(n: i64) -> i64 {
+    return n + 1;
+}
+
+fn fill(parts: ChunksMut[i64], src: []i64, grain: i64) {
+    par (grain: grain) for i, chunk in parts {
+        for j in 0..chunk.len {
+            chunk[j] += bump(src[j]) + i * 10;
+        }
+    }
+}
+
+fn inspect(xs: []i64) {
+    var parts = xs.chunks(3);
+    _ = parts.next();
+    // The first element of each remaining chunk is 1 + 10*i.
+    // Also check that the index of the short tail starts from zero.
+    par for i, part in parts {
+        _ = part[part[0] - 1 - 10 * i];
+    }
+}
+
+fn omitted(xs: []mut i64) {
+    par for _ in xs.chunks_mut(3) {}
+}
+
+fn oversized(xs: [][32]u8) {
+    par for _ in xs.chunks(1) {}
+}
+
+fn unchecked(xs: []i64) {
+    par for part in xs.chunks(1) {
+        unsafe("every chunk is nonempty") { _ = @unchecked_index(part, 0); }
+    }
+}
+
+fn poll() {
+    _ = task.canceled();
+}
+
+fn calls_task(xs: []i64) {
+    par for _ in xs.chunks(1) {
+        poll();
+    }
+}
+
+fn indirect(xs: []mut i64, f: fn()) {
+    par for _ in xs.chunks_mut(1) {
+        f();
+    }
+}
+
+fn generic[T: Send](xs: []mut T) {
+    par for _ in xs.chunks_mut(1) {
+        poll();
+    }
+}
+
+fn suspends(xs: []mut i64) {
+    par for _ in xs.chunks_mut(1) {
+        task.yield();
+    }
+}
+
+struct Chunks {}
+
+impl Iter for Chunks {
+    type Item = i64;
+
+    fn next(self: &mut Chunks) -> ?i64 {
+        return .none;
+    }
+}
+
+impl Split for Chunks {
+    fn len(self: &Chunks) -> i64 {
+        return 0;
+    }
+
+    fn split_at(self: Chunks, mid: i64) -> (Chunks, Chunks) {
+        return (self, Chunks.{});
+    }
+}
+
+fn custom() {
+    par for _ in Chunks.{} {}
+}
+
+pub fn main(env: &Env) {
+    let src = [3]i64.{ 0, 1, 2 };
+    let huge: i64 = 9223372036854775807;
+    for grain in [3]i64.{ 1, 2, huge } {
+        var data: [18]i64 = @zero;
+        var parts = (&mut data[1..17]).chunks_mut(3);
+        let head = parts.next() orelse @panic("missing head");
+        let (prefix, suffix) = parts.split_at(1);
+        fill(suffix, &src[..], grain);
+        fill(prefix, &src[..], grain);
+        head[0] = 8;
+        @assert(data[0] == 0 && data[1] == 8 && data[17] == 0);
+        for i in 0..3 {
+            @assert(data[i + 4] == i + 1);
+        }
+        for i in 0..10 {
+            @assert(data[i + 7] == 10 * (i / 3) + (i % 3) + 1);
+        }
+        inspect(&data[4..17]);
+        omitted(&mut data[..]);
+        fill((&mut data[..0]).chunks_mut(3), &src[..], grain);
+        fill((&mut data[..1]).chunks_mut(huge), &src[..], grain);
+        @assert(data[0] == 1);
+        calls_task(&data[..]);
+        indirect(&mut data[..], poll);
+        generic(&mut data[..]);
+        suspends(&mut data[..]);
+    }
+    let big: [2][32]u8 = @zero;
+    oversized(&big[..]);
+    unchecked(&src[..]);
+    custom();
+}

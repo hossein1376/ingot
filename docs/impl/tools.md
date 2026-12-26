@@ -338,7 +338,8 @@ inside the package, with `"pub(pkg)"` in `modifiers`:
 | `not_inlined` | `callee`, `reason` |
 | `loop` | `vectorized`, `bits` when vectorized, `reason` when not |
 | `task_spawn` | [`route`, `reason`, `polls_cancellation` and `symbol` for generic caller instances](#spawn-cost-details) |
-| `lock`, `park_point` | none |
+| `lock` | none |
+| `park_point` | [`route` and `reason` on direct `Split` loops](#split-loop-cost-details) |
 | `frame` | `bytes`, `symbol` (the native linkage name) |
 
 Both modes report the same checks, allocations, indirect calls, copies and
@@ -351,8 +352,27 @@ A `park_point` marks a place where execution may park. It follows call
 edges across packages. For example, calling
 [`std.par.for_each`](../03-concurrency.md#192-visiting-each-item) reaches
 a `par for` loop. A generic caller can have several concrete instances
-and a single `park_point` at the shared source location. This row says
-nothing about which worker executes the callback.
+and a single `park_point` at the shared source location. A call that
+reaches a loop indirectly does not inherit its route.
+
+#### Split loop cost details
+
+For a direct `par for` over a `Split` iterator, the `park_point` at the
+loop carries the [native worker decision](pipeline.md#worker-eligibility-for-par-for)
+in both modes. Inspect the shared and mutable examples with
+
+```sh
+ingot cost --fast --json crates/driver/tests/ir/chunk_loops.ingot
+```
+
+* `route=pool-eligible reason=compute` allows a worker batch. Empty
+  input, the configured worker count and concurrent use of the pool can
+  all affect actual parallelism.
+* `route=inline` keeps the loop on the current task. For example,
+  `unsupported_split` means the compiler does not recognize the iterator,
+  `generic` excludes a generic loop, and `polling` or `yield_or_park`
+  identifies code that needs the scheduler. Other restrictions include
+  indirect calls, unsupported data or layout, and the worker stack budget.
 
 #### Optimized costs
 

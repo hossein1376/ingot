@@ -747,7 +747,7 @@ targets glibc on x86-64 with 4096-byte pages. Windows remains check-only.
 
 ### Worker eligibility for `par for`
 
-For an ordinary range or slice, the native back end inspects the checked
+For a range, slice or standard chunk iterator, the native back end inspects the checked
 item body and its direct callees. The LLVM comment `par_for: pool-eligible`
 identifies a loop that can use synchronous workers. `par_for: inline`
 identifies a loop that stays on the caller. Both paths use the usual
@@ -759,7 +759,7 @@ compute with numbers, read shared data, update its own item and call a
 checked numeric function. Bounds and arithmetic checks still apply.
 The compiler keeps a loop on the caller if it cannot rule out parking,
 foreign code, access to task state or another submission to the same
-pool. Indirect calls, recursion and `Split` iteration also stay inline.
+pool. Indirect calls and recursion also stay inline.
 The initial subset admits direct, nongeneric user functions with
 numeric data, small aggregates, slices and borrows. Unknown operations
 or types, unsafe blocks and calls into `std` stay on the caller.
@@ -770,6 +770,15 @@ the call tree. Its 128 KiB budget includes 16 KiB for the wrapper and
 runtime. It charges for frames, local components and CFG operations,
 counting a callee at each call site. This is a conservative selection
 heuristic. LLVM chooses the actual frame sizes and spills.
+
+For a direct `Split` loop, [`ingot cost`](tools.md#split-loop-cost-details)
+and code generation use the same classifier. Only the declarations of
+`std.par.Chunks[T]` and `std.par.ChunksMut[T]` with the expected private
+fields and item callback signature qualify. The compiler checks the
+remaining slice and width before submitting [indexed jobs](../std/rt.md#indexed-worker-batches).
+It uses the same index space for loops that omit the index or item.
+Generic loops, including the one in `std.par.for_each`, and user-defined
+`Split` implementations use `par_for_split` on the caller.
 
 The [test cases](../../crates/driver/tests/ir/par_for.ingot) include a
 large local array in a callee and a call that reaches `task.yield`

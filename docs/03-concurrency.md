@@ -160,16 +160,16 @@ fn histogram(data: []u8, bins: &[256]Atomic[i64]) {
   `break`, `continue` to an outer loop, `return` and `try` are not allowed in the body.
   `fail` is not allowed either. A fallible body uses `par.try_each`, which returns the
   first error and cancels the rest.
-* **Chunking.** The runtime splits the work recursively and lets idle workers steal
-  halves. Work stealing lets chunks be distributed dynamically, including on systems with
-  performance and efficiency cores running at different speeds. The default grain aims for at least eight
-  chunks per worker. `par(grain: n) for ...` sets the smallest chunk in items.
+* **Chunking.** `par (grain: n) for ...` requests at least `n` items per
+  job unless the entire input is shorter. For `xs.chunks_mut(64)` and
+  grain 4, a job handles at least four slices if four remain. The width
+  of each slice stays the same regardless of the grain or worker count.
 
-  The current [implementation](std/rt.md#indexed-worker-batches)
-  distributes eligible range and slice loops using a shared ticket
-  counter. Other bodies and `Split` iterators execute on the caller.
-  [Work stealing](std/sched.md#multiple-dispatchers) applies to fresh
-  cooperative tasks. Parallel loop batches still use the ticket counter.
+  The [worker pool](std/rt.md#indexed-worker-batches) distributes eligible
+  range, slice and direct `Chunks` and `ChunksMut` loops using a shared
+  ticket counter. Other bodies and user-defined `Split` iterators execute
+  on the caller. [Work stealing](std/sched.md#multiple-dispatchers)
+  applies to fresh cooperative tasks.
 
 ### 19.1 Deterministic reductions
 
@@ -229,7 +229,7 @@ The iterator requires `S: Split + Send + Discard`, the item requires
 `S.Item: Send` and the shared callback requires `F: Sync + Fn(S.Item)`.
 An item may borrow from the source or be [linear](../conformance/concurrency/par_for_split.ingot).
 The callback takes it by value and must consume a linear item on every path.
-The library uses `par for` with its [current inline execution for `Split`](std/rt.md#4-par-for).
+The library's generic `par for` currently [runs on the caller](std/rt.md#4-par-for).
 
 ## 20. `Send` and `Sync`
 

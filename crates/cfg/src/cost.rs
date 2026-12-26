@@ -80,11 +80,10 @@ pub fn spawn_costs(
     decls: &mut Declarations,
     sema: &Sema,
     cfgs: &Cfgs,
-    checked: &[usize],
+    workers: &crate::worker::WorkerBodies<'_>,
     instances: &[crate::instances::Instance],
 ) -> Vec<CostItem> {
     let mut items = Vec::new();
-    let workers = crate::worker::WorkerBodies::new(sema, checked, cfgs.iter().map(|(_, cfg)| cfg));
     let mut callers = BTreeMap::new();
     for instance in instances {
         if let Some(key) = instance.key.cfg_key() {
@@ -137,6 +136,7 @@ fn item(id: CfgId, cfg: &Cfg, kind: CostKind, span: Span) -> CostItem {
         bytes: None,
         allocator: None,
         spawn: None,
+        split: None,
         spawn_symbol: None,
     }
 }
@@ -351,6 +351,7 @@ pub fn instance_call_costs(
     sema: &Sema,
     cfgs: &Cfgs,
     instances: &crate::instances::Instances,
+    workers: &crate::worker::WorkerBodies<'_>,
 ) -> Vec<CostItem> {
     use std::collections::{BTreeSet, VecDeque};
     let mut direct = instances.par_for_callers.clone();
@@ -398,7 +399,11 @@ pub fn instance_call_costs(
         };
         for block in &cfg.blocks {
             if term_park(decls, sema, cfg, &key.subst, &block.term) {
-                items.push(item(id, cfg, CostKind::ParkPoint, block.term_span));
+                let mut row = item(id, cfg, CostKind::ParkPoint, block.term_span);
+                if matches!(block.term, Terminator::ParFor { split: Some(_), .. }) {
+                    row.split = Some(workers.split(decls, cfg, &block.term, &key.subst).0);
+                }
+                items.push(row);
             }
         }
     }

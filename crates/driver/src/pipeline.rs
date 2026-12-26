@@ -682,11 +682,16 @@ fn analyze_here(
                 .into_iter()
                 .filter(|m| m != UNCHECKED),
         );
+        let workers = ingot_cfg::worker::WorkerBodies::new(
+            &output.sema,
+            &checked_feed,
+            removed_cfgs.iter().map(|(_, cfg)| cfg),
+        );
         cost.extend(ingot_cfg::cost::spawn_costs(
             &mut bodies.declarations,
             &output.sema,
             &removed_cfgs,
-            &checked_feed,
+            &workers,
             &discovered.instances,
         ));
         cost.extend(ingot_cfg::cost::instance_call_costs(
@@ -694,6 +699,7 @@ fn analyze_here(
             &output.sema,
             &cfgs,
             &discovered,
+            &workers,
         ));
         cost.sort_by(|a, b| {
             (a.fn_name.clone(), a.file, a.span.start, a.span.end, a.kind).cmp(&(

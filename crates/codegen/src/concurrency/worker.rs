@@ -11,6 +11,7 @@ pub(crate) struct PoolPlan {
     /// Any bodies that may run concurrently need the shared trap guard.
     bodies: BTreeMap<CfgKey, BTreeSet<Subst>>,
     pub spawns: BTreeMap<String, BTreeMap<usize, SpawnEligibility>>,
+    pub splits: BTreeMap<String, BTreeMap<usize, SplitRoute>>,
     pub map_reduce: Option<DefId>,
     /// A single map_reduce instance can serve both safe and ineligible
     /// callback pairs. Key by caller instance symbol and call-site block.
@@ -57,6 +58,16 @@ pub(crate) fn classify(cg: &mut Codegen<'_>, bodies: &[Body]) -> PoolPlan {
                 if decision.pool_eligible() {
                     result.include(helpers);
                 }
+            }
+            if matches!(block.term, Terminator::ParFor { split: Some(_), .. }) {
+                let (route, helpers) =
+                    workers.split(cg.program.decls, &caller.cfg, &block.term, &caller.subst);
+                result
+                    .splits
+                    .entry(caller.symbol.clone())
+                    .or_default()
+                    .insert(index, route);
+                result.include(helpers);
             }
             if !caller.subst.is_empty() || caller.sig.mods.unsafe_ {
                 continue;

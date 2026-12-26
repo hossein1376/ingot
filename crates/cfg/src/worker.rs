@@ -5,7 +5,7 @@
 use crate::model::*;
 use ingot_sema::defs::{DefId, Sema};
 use ingot_sema::sigs::{Declarations, FnSig, ItemSig};
-use ingot_sema::ty::{ConstArg, GenericArg, Subst, TyKind, TypeId};
+use ingot_sema::ty::{ConstArg, GenericArg, Mutability, Subst, TyKind, TypeId};
 use ingot_sema::typed::{FnRef, FnSource, InterfaceVia};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,10 +27,11 @@ pub const MAX_PARTS: usize = 32;
 /// A deterministic diagnostic priority when more than one obstacle
 /// occurs. Finding a poll never erases any other reason to stay inline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum SpawnReason {
+pub enum WorkerReason {
     Compute,
     Polling,
     Unsupported,
+    UnsupportedSplit,
     UnsupportedData,
     Abi,
     Budget,
@@ -42,12 +43,13 @@ pub enum SpawnReason {
     UnsafeOrForeign,
 }
 
-impl SpawnReason {
+impl WorkerReason {
     pub fn name(self) -> &'static str {
         match self {
             Self::Compute => "compute",
             Self::Polling => "polling",
             Self::Unsupported => "unsupported",
+            Self::UnsupportedSplit => "unsupported_split",
             Self::UnsupportedData => "unsupported_data",
             Self::Abi => "abi",
             Self::Budget => "budget",
@@ -63,13 +65,13 @@ impl SpawnReason {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpawnEligibility {
-    pub reason: SpawnReason,
+    pub reason: WorkerReason,
     pub polls_cancellation: bool,
 }
 
 impl SpawnEligibility {
     pub fn pool_eligible(self) -> bool {
-        matches!(self.reason, SpawnReason::Compute | SpawnReason::Polling)
+        matches!(self.reason, WorkerReason::Compute | WorkerReason::Polling)
     }
 
     pub fn route(self) -> &'static str {
@@ -77,6 +79,36 @@ impl SpawnEligibility {
             "pool-eligible"
         } else {
             "cooperative"
+        }
+    }
+}
+
+/// Only the two standard chunk iterators have a known ordinal-to-item
+/// mapping. The optional remainder of ChunksMut is checked before dispatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChunkSource {
+    pub slice: TypeId,
+    pub optional_rest: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitRoute {
+    Pool(ChunkSource),
+    Inline(WorkerReason),
+}
+
+impl SplitRoute {
+    pub fn route(self) -> &'static str {
+        match self {
+            Self::Pool(_) => "pool-eligible",
+            Self::Inline(_) => "inline",
+        }
+    }
+
+    pub fn reason(self) -> WorkerReason {
+        match self {
+            Self::Pool(_) => WorkerReason::Compute,
+            Self::Inline(reason) => reason,
         }
     }
 }
@@ -97,7 +129,7 @@ fn concrete(decls: &mut Declarations, arg: &GenericArg) -> bool {
 pub struct WorkerBodies<'a> {
     sema: &'a Sema,
     checked: &'a [usize],
-    bodies: BTreeMap<DefId, &'a Cfg>,
+    bodies: BTreeMap<CfgKey, &'a Cfg>,
     canceled: Option<DefId>,
     yield_task: Option<DefId>,
 }
@@ -111,10 +143,7 @@ impl<'a> WorkerBodies<'a> {
         Self {
             sema,
             checked,
-            bodies: cfgs
-                .filter(|cfg| cfg.key.body == BodyKey::Item)
-                .map(|cfg| (cfg.key.owner, cfg))
-                .collect(),
+            bodies: cfgs.map(|cfg| (cfg.key, cfg)).collect(),
             canceled: task_fn("canceled"),
             yield_task: task_fn("yield"),
         }
@@ -130,10 +159,79 @@ impl<'a> WorkerBodies<'a> {
             active: BTreeSet::new(),
             helpers: BTreeSet::new(),
             decision: SpawnEligibility {
-                reason: SpawnReason::Compute,
+                reason: WorkerReason::Compute,
                 polls_cancellation: false,
             },
         }
+    }
+
+    /// Shared by cost and lowering after Send/Sync and loan checks. A
+    /// package-local child CFG index is not stable across dependencies.
+    pub fn split(
+        &self,
+        decls: &mut Declarations,
+        caller: &Cfg,
+        term: &Terminator,
+        subst: &Subst,
+    ) -> (SplitRoute, BTreeSet<WorkerInstance>) {
+        use WorkerReason::*;
+        let inline = |reason| (SplitRoute::Inline(reason), BTreeSet::new());
+        let Terminator::ParFor {
+            stmt,
+            split: Some(f),
+            iterand: ParIterand::Value(Operand::Place(place, _)),
+            ..
+        } = term
+        else {
+            return inline(Unsupported);
+        };
+        let owner = caller.key.owner;
+        if !subst.is_empty() || !decls.generics_of(owner).is_empty() {
+            return inline(Generic);
+        }
+        if decls.fn_sig(owner).is_some_and(|s| s.mods.unsafe_) {
+            return inline(UnsafeOrForeign);
+        }
+        let key = CfgKey {
+            owner,
+            body: BodyKey::ParFor(*stmt),
+        };
+        let Some(body) = self.bodies.get(&key) else {
+            return inline(Unavailable);
+        };
+        let mut check = self.check(decls);
+        if !check.user_code(owner) {
+            return inline(Unavailable);
+        }
+        let [GenericArg::Ty(iterator), GenericArg::Ty(captures)] = f.args.as_slice() else {
+            return inline(Abi);
+        };
+        if !place.proj.is_empty()
+            || place
+                .root()
+                .is_none_or(|id| caller.local(id).ty != *iterator)
+        {
+            return inline(Abi);
+        }
+        let source = match check.chunk_source(*iterator) {
+            Ok(s) => s,
+            Err(reason) => return inline(reason),
+        };
+        // The Split ABI includes the item and index even for omitted bindings.
+        if body.params.iter().map(|id| body.local(*id).ty).ne([
+            *captures,
+            source.slice,
+            check.decls.types.i64_,
+        ]) || body.ret != check.decls.types.void
+            || body.error.is_some()
+        {
+            return inline(Abi);
+        }
+        if !check.accepts_body(body) {
+            return inline(check.decision.reason);
+        }
+        check.helpers.insert((key, Subst::new()));
+        (SplitRoute::Pool(source), check.helpers)
     }
 
     /// After Send/Sync and lifetime checks, admit only bounded thunk records.
@@ -148,18 +246,18 @@ impl<'a> WorkerBodies<'a> {
         check.spawn = true;
         check.left = SPAWN_BUDGET;
         if unsafe_ {
-            check.reject(SpawnReason::UnsafeOrForeign);
+            check.reject(WorkerReason::UnsafeOrForeign);
         }
         if let Some(caller) = caller.filter(|s| s.map.values().all(|a| concrete(check.decls, a))) {
             check.subst = caller.clone();
             if let CallTarget::Fn { fn_ref, .. } = target {
                 check.callee(fn_ref);
             } else {
-                check.reject(SpawnReason::Indirect);
+                check.reject(WorkerReason::Indirect);
             }
         } else {
             // A checked generic template can have no concrete callers.
-            check.reject(SpawnReason::Generic);
+            check.reject(WorkerReason::Generic);
         }
         (check.decision, check.helpers)
     }
@@ -183,18 +281,18 @@ impl CheckBody<'_> {
         self.workers.checked.contains(&package) && sema.packages[package].name != "std"
     }
 
-    fn reject(&mut self, reason: SpawnReason) {
+    fn reject(&mut self, reason: WorkerReason) {
         self.decision.reason = self.decision.reason.max(reason);
     }
 
     // Polling is never supported inside parallel loops or reductions.
     pub fn accepts_body(&mut self, cfg: &Cfg) -> bool {
         self.body(cfg);
-        self.decision.reason == SpawnReason::Compute
+        self.decision.reason == WorkerReason::Compute
     }
     pub fn accepts_callee(&mut self, f: &FnRef) -> bool {
         self.callee(f);
-        self.decision.reason == SpawnReason::Compute
+        self.decision.reason == WorkerReason::Compute
     }
 
     fn resolve(&mut self, ty: TypeId) -> TypeId {
@@ -262,6 +360,63 @@ impl CheckBody<'_> {
         Some(limit - left)
     }
 
+    // Verify both nominal identity and the exact private record the native
+    // wrapper unpacks. Apply the ordinary data bound even to ignored items.
+    fn chunk_source(&mut self, iterator: TypeId) -> Result<ChunkSource, WorkerReason> {
+        use WorkerReason::*;
+        let sema = self.workers.sema;
+        let module = sema.module(*sema.module_paths.get("std.par").ok_or(Unavailable)?);
+        let TyKind::Adt(def, args) = self.decls.types.kind(iterator).clone() else {
+            return Err(UnsupportedSplit);
+        };
+        let m = if module.types.get("Chunks") == Some(&def) {
+            Mutability::Shared
+        } else if module.types.get("ChunksMut") == Some(&def) {
+            Mutability::Mut
+        } else {
+            return Err(UnsupportedSplit);
+        };
+        let [GenericArg::Ty(elem)] = args.as_slice() else {
+            return Err(Abi);
+        };
+        let ty = self.decls.struct_sig(def).ok_or(Abi)?;
+        let [rest, width] = ty.fields.as_slice() else {
+            return Err(Abi);
+        };
+        if ty.kind != ingot_syntax::ast::StructKind::Plain
+            || ty.align.is_some()
+            || ty
+                .fields
+                .iter()
+                .any(|f| f.public || f.pkg || f.align.is_some())
+            || rest.name != "rest"
+            || width.name != "width"
+            || width.ty != self.decls.types.i64_
+        {
+            return Err(Abi);
+        }
+        let rest = rest.ty;
+        let subst = self.decls.subst_for(def, &args);
+        let rest = self.decls.instantiate(rest, &subst);
+        let slice = self.decls.types.intern(TyKind::Slice(m, *elem));
+        let optional_rest = m == Mutability::Mut;
+        let expected = if optional_rest {
+            self.decls.types.intern(TyKind::Optional(slice))
+        } else {
+            slice
+        };
+        if rest != expected {
+            return Err(Abi);
+        }
+        if !self.decls.props(slice).send.is_yes() || self.parts(slice, MAX_PARTS).is_none() {
+            return Err(UnsupportedData);
+        }
+        Ok(ChunkSource {
+            slice,
+            optional_rest,
+        })
+    }
+
     fn spawn_abi(&mut self, sig: &FnSig) -> bool {
         sig.error.is_none()
             && sig.params.len() <= 16
@@ -286,11 +441,11 @@ impl CheckBody<'_> {
                 TyKind::Adt(..) | TyKind::Tuple(_) | TyKind::Array(..)
             ) {
                 let Some(n) = self.shape(ty, MAX_PARTS, false) else {
-                    return self.reject(SpawnReason::UnsupportedData);
+                    return self.reject(WorkerReason::UnsupportedData);
                 };
                 if self.left < 2 * n {
                     self.left = 0;
-                    return self.reject(SpawnReason::Budget);
+                    return self.reject(WorkerReason::Budget);
                 }
                 self.left -= 2 * n;
             }
@@ -301,7 +456,7 @@ impl CheckBody<'_> {
     // operation are reported independently of their order. Bound the walk
     // even for recursive call graphs, repeated calls and partial programs.
     fn body(&mut self, cfg: &Cfg) {
-        use SpawnReason::*;
+        use WorkerReason::*;
         if self.left < FRAME {
             self.reject(Budget);
             return;
@@ -366,7 +521,7 @@ impl CheckBody<'_> {
     }
 
     fn callee(&mut self, f: &FnRef) {
-        use SpawnReason::*;
+        use WorkerReason::*;
         let def = f.def;
         let Some(sig) = self.decls.fn_sig(def) else {
             return self.reject(Unavailable);
@@ -434,7 +589,7 @@ impl CheckBody<'_> {
     }
 
     fn function(&mut self, def: DefId, sig: &FnSig) {
-        use SpawnReason::*;
+        use WorkerReason::*;
         if Some(def) == self.workers.canceled {
             self.decision.polls_cancellation = true;
             return self.reject(Polling);
@@ -442,7 +597,15 @@ impl CheckBody<'_> {
         if !self.user_code(def) {
             return self.reject(Unsupported);
         }
-        let Some(body) = self.workers.bodies.get(&def).copied() else {
+        let Some(body) = self
+            .workers
+            .bodies
+            .get(&CfgKey {
+                owner: def,
+                body: BodyKey::Item,
+            })
+            .copied()
+        else {
             return self.reject(Unavailable);
         };
         // Even a cycle that changes its generic arguments stays local.

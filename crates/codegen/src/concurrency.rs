@@ -15,6 +15,7 @@
 
 use super::*;
 use ingot_cfg::model::{BodyKey, CfgKey, CfgLocal, Local, PlaceUse, SelectOp, SelectOperation};
+use ingot_cfg::worker::{ChunkSource, SplitRoute};
 
 pub(super) mod worker;
 
@@ -33,6 +34,8 @@ const SCHEDULER_ROOTS: [&str; 5] = [
 enum ParIter {
     /// `lo..hi` or `lo..=hi`, with a step: the loop variable is `lo + index * step`.
     Range { ty: TypeId, int: IntTy },
+    /// A standard chunk iterator, normalized to its remaining slice and width.
+    Chunks(ChunkSource),
     /// A slice: the item is the element at the index, or a borrow of it.
     Slice {
         slice_ty: TypeId,
@@ -756,8 +759,23 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let item_sig = item_body.sig.clone();
         let param_ty = |i: usize| item_sig.params[i].ty;
         let tuple_ty = self.cg.resolve_ty(param_ty(0));
-        if let Some(f) = split {
-            self.emit("; par_for: inline");
+        let route = self
+            .cg
+            .pool
+            .splits
+            .get(&self.body.symbol)
+            .and_then(|sites| sites.get(&self.block_index))
+            .copied();
+        if let Some(d) = route {
+            self.emit(format!(
+                "; par_for: {} reason={}",
+                d.route(),
+                d.reason().name()
+            ));
+        }
+        if let Some(f) = split
+            && !matches!(route, Some(SplitRoute::Pool(_)))
+        {
             let ParIterand::Value(it) = iterand else {
                 return Err(BuildError::Internal(
                     "a range with a Split runtime call".into(),
@@ -808,8 +826,9 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 param_ty(next_param - 1)
             })
         };
-        let item_ty = take(binds_item);
-        let index_ty = take(binds_index);
+        // A Split body always has the complete fn(C, S.Item, i64) ABI.
+        let item_ty = take(binds_item || split.is_some());
+        let index_ty = take(binds_index || split.is_some());
 
         // What is iterated, and the record that carries it to the chunk function.
         let (iter, mut record_tys) = match iterand {
@@ -822,6 +841,10 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 };
                 (ParIter::Range { ty, int }, vec![tuple_ty, ty, ty])
             }
+            ParIterand::Value(_) if let Some(SplitRoute::Pool(source)) = route => (
+                ParIter::Chunks(source),
+                vec![tuple_ty, source.slice, self.cg.program.decls.types.i64_],
+            ),
             ParIterand::Value(op) => {
                 let slice_ty = self.operand_ty(op)?;
                 match self.cg.program.decls.types.kind(slice_ty).clone() {
@@ -880,6 +903,11 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 self.emit(format!("store {ll} {step_v}, ptr {at}"));
                 self.par_for_count(*int, &ll, &lo_v, &hi_v, &step_v, *inclusive)
             }
+            ParIterand::Value(op) if let ParIter::Chunks(source) = iter => {
+                let dst = self.ptr_at(&rec, field(1));
+                let width = self.ptr_at(&rec, field(2));
+                self.prepare_chunks(op, source, &dst, &width)?
+            }
             ParIterand::Value(op) => {
                 let (v, ll) = self.value(op)?;
                 let v = self.as_ssa(&v, &ll, 8)?;
@@ -925,8 +953,15 @@ impl<'a, 'p> FnGen<'a, 'p> {
         self.cg
             .emit_synthetic(chunk.clone(), cfg, |g| g.generate_chunk(&plan))?;
 
-        if self.cg.pool.contains(item_cfg, &Subst::new()) {
-            self.emit("; par_for: pool-eligible");
+        let pool = match route {
+            Some(SplitRoute::Pool(_)) => true,
+            Some(SplitRoute::Inline(_)) => unreachable!("inline Split already emitted"),
+            None => self.cg.pool.contains(item_cfg, &Subst::new()),
+        };
+        if pool {
+            if split.is_none() {
+                self.emit("; par_for: pool-eligible");
+            }
             let pool = self.cg.runtime_helper("par_for_pool")?;
             self.emit(format!(
                 "call void {pool}(i64 {count}, i64 {grain}, ptr {}, ptr {rec})",
@@ -947,6 +982,58 @@ impl<'a, 'p> FnGen<'a, 'p> {
         }
         self.emit(format!("br label %{}", self.label_of(next)));
         Ok(())
+    }
+
+    /// Move the iterator's unconsumed slice and positive width into the
+    /// synchronous dispatch record. ChunksMut holds a temporary optional:
+    /// validate its discriminant before reading any part of the payload.
+    fn prepare_chunks(
+        &mut self,
+        op: &Operand,
+        source: ChunkSource,
+        dst: &str,
+        width_dst: &str,
+    ) -> Result<String, BuildError> {
+        let Operand::Place(place, _) = op else {
+            return Err(BuildError::Internal(
+                "chunk iterator without a snapshot".into(),
+            ));
+        };
+        let span = self.body.cfg.blocks[self.block_index].term_span;
+        let mut src = place.clone().field(0, None);
+        if source.optional_rest {
+            let (tag, ll) = self.discriminant(&src)?;
+            let missing = self.fresh_tmp();
+            self.emit(format!("{missing} = icmp ne {ll} {tag}, 1"));
+            self.guard(&missing, Trap::T09, b"missing remainder", span, &[])?;
+            src = src.payload(1);
+        }
+        let (width, _) = self.value(&Operand::Place(
+            place.clone().field(1, None),
+            PlaceUse::Copy,
+        ))?;
+        let invalid = self.fresh_tmp();
+        self.emit(format!("{invalid} = icmp sle i64 {width}, 0"));
+        self.guard(&invalid, Trap::T08, b"invalid chunk width", span, &[])?;
+
+        let (value, ll) = self.value(&Operand::Place(src, PlaceUse::Move))?;
+        self.emit(format!("store {ll} {value}, ptr {dst}"));
+        self.emit(format!("store i64 {width}, ptr {width_dst}"));
+        // b + (len - b) / width, with b=1 iff nonempty. Both empty
+        // and maximal inputs are exact, including width=i64::MAX.
+        let len = self.fresh_tmp();
+        self.emit(format!("{len} = extractvalue {ll} {value}, 1"));
+        let any = self.fresh_tmp();
+        self.emit(format!("{any} = icmp ne i64 {len}, 0"));
+        let bias = self.fresh_tmp();
+        self.emit(format!("{bias} = zext i1 {any} to i64"));
+        let tail = self.fresh_tmp();
+        self.emit(format!("{tail} = sub i64 {len}, {bias}"));
+        let q = self.fresh_tmp();
+        self.emit(format!("{q} = udiv i64 {tail}, {width}"));
+        let count = self.fresh_tmp();
+        self.emit(format!("{count} = add i64 {q}, {bias}"));
+        Ok(count)
     }
 
     /// The number of iterations of `lo..hi` or `lo..=hi` by `step`, as an `i64` in
@@ -1051,6 +1138,16 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 self.emit(format!("{step} = load {ll}, ptr {at}"));
                 (lo, step)
             }
+            ParIter::Chunks(ChunkSource { slice, .. }) => {
+                let ll = self.cg.llvm_ty(*slice)?;
+                let at = self.ptr_at(&rec, layout.fields[1].offset);
+                let value = self.fresh_tmp();
+                self.emit(format!("{value} = load {ll}, ptr {at}"));
+                let at = self.ptr_at(&rec, layout.fields[2].offset);
+                let width = self.fresh_tmp();
+                self.emit(format!("{width} = load i64, ptr {at}"));
+                (value, width)
+            }
             ParIter::Slice { slice_ty, .. } => {
                 let ll = self.cg.llvm_ty(*slice_ty)?;
                 let at = self.ptr_at(&rec, layout.fields[1].offset);
@@ -1097,6 +1194,41 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     let v = self.fresh_tmp();
                     self.emit(format!("{v} = add {ll} {first}, {scaled}"));
                     self.emit(format!("store {ll} {v}, ptr %l{local}"));
+                }
+                ParIter::Chunks(ChunkSource { slice, .. }) => {
+                    let TyKind::Slice(_, elem) = *self.cg.program.decls.types.kind(*slice) else {
+                        return Err(BuildError::Internal("non-slice chunk item".into()));
+                    };
+                    let elem_ll = self.cg.llvm_ty(elem)?;
+                    let ll = self.cg.llvm_ty(*slice)?;
+                    let width = &second;
+                    let base = self.fresh_tmp();
+                    self.emit(format!("{base} = extractvalue {ll} {first}, 0"));
+                    let len = self.fresh_tmp();
+                    self.emit(format!("{len} = extractvalue {ll} {first}, 1"));
+                    // k < count implies k * width < len. Bound the last item
+                    // with the suffix length; (k+1) * width could overflow.
+                    let at = self.fresh_tmp();
+                    self.emit(format!("{at} = mul i64 {k}, {width}"));
+                    let remaining = self.fresh_tmp();
+                    self.emit(format!("{remaining} = sub i64 {len}, {at}"));
+                    let short = self.fresh_tmp();
+                    self.emit(format!("{short} = icmp ult i64 {remaining}, {width}"));
+                    let n = self.fresh_tmp();
+                    self.emit(format!(
+                        "{n} = select i1 {short}, i64 {remaining}, i64 {width}"
+                    ));
+                    let data = self.fresh_tmp();
+                    self.emit(format!(
+                        "{data} = getelementptr {elem_ll}, ptr {base}, i64 {at}"
+                    ));
+                    let ptr = self.fresh_tmp();
+                    self.emit(format!(
+                        "{ptr} = insertvalue {ll} zeroinitializer, ptr {data}, 0"
+                    ));
+                    let value = self.fresh_tmp();
+                    self.emit(format!("{value} = insertvalue {ll} {ptr}, i64 {n}, 1"));
+                    self.emit(format!("store {ll} {value}, ptr %l{local}"));
                 }
                 ParIter::Slice {
                     elem, exclusive, ..

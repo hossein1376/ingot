@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "test_cmd/chunk_workers.rs"]
+mod chunk_workers;
 #[path = "test_cmd/custom_format.rs"]
 mod custom_format;
 #[path = "test_cmd/ipack.rs"]

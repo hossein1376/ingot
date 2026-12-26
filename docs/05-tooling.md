@@ -52,7 +52,7 @@ that is visible in its source. One object per item:
 | `loop` | one entry per loop: vectorized or not, the vector width, the reason if not |
 | `task_spawn` | a `spawn` with [worker eligibility and reason](impl/tools.md#spawn-cost-details), reported separately for each concrete instance of a generic caller |
 | `lock` | a call of a function that pipeline.md section 8 lists as a lock (`Mutex.lock`, `RwLock.read`, `RwLock.write` and their `try_` forms) |
-| `park_point` | a call to a function that may park, including indirect calls. The analysis uses the call graph of phase 11a |
+| `park_point` | an operation or call that may park, including indirect calls. A direct `par for` over a `Split` also reports the [execution route and reason](impl/tools.md#split-loop-cost-details) |
 | `frame` | stack frame size |
 
 `@narrow`, `@assert` and `@panic` are not cost items: they are written in the source.

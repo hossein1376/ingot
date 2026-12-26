@@ -461,7 +461,7 @@ forms each item (`&mut xs[i]`, or the element `xs[i]`) itself. The index a loop 
 (`par for i, x in xs`) is the same `i`. A range of more than `i64::MAX` iterations is
 cut to that many: it cannot finish.
 
-For a [`Split`](../03-concurrency.md#19-par-for), the compiler specializes
+For [`Split`](../03-concurrency.md#19-par-for) loops that run inline, the compiler specializes
 [`par_for_split`](../../std/sys/rt.ingot) on the iterator and a tuple of
 shared borrows. The compiler checks that `S.Item` is `Send` at the loop.
 The callback takes the same three arguments even when the loop omits
@@ -480,10 +480,19 @@ lengths before descending and checks the index before each callback.
 The implementer must preserve item identity and order across a split.
 Length checks alone cannot detect substituted or duplicated values.
 
-Every iteration completes before the caller resumes. A `Split`
-callback can use the scheduler, so it stays on the calling task.
+Every iteration completes before the caller resumes. A callback that
+may use the scheduler stays on the calling task.
 
 ### Indexed worker batches
+
+For [eligible direct chunk loops](../impl/pipeline.md#worker-eligibility-for-par-for)
+the compiler uses the remaining slice and its positive width `w`. If
+the slice has `m` elements, the item count is zero for empty input and
+`1 + (m - 1) / w` otherwise. Each item index `i` starts at `p = i * w`
+and covers `min(w, m - p)` elements. This avoids multiplying the exclusive
+end index by the width, which could overflow for a short final slice.
+A consumed prefix stays outside the batch. The [partition proof](../../proofs/core/kernel-pool.md#mutable-chunks)
+connects these indices to the original elements through splits and yields.
 
 The runtime checks for a current task even on an empty loop. A zero
 count returns without starting workers or freezing the configuration.
@@ -546,8 +555,8 @@ checks tree reconstruction and unique coverage at normal return.
 
 The [kernel pool](../../std/sys/workers.ingot) runs synchronous
 batches on the submitting thread and a team of native helpers. These
-helpers execute compiler-generated kernel chunks, eligible range and
-slice loops and eligible `map_reduce` subtrees. They have their own
+helpers execute compiler-generated kernel chunks, eligible range, slice
+and chunk loops and eligible `map_reduce` subtrees. They have their own
 OS stacks and never run cooperative tasks.
 
 ```ingot
