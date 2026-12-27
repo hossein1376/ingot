@@ -1,0 +1,290 @@
+// Nearest-color quantization of an 8-bit RGB raster.
+import std.io.ReadErr;
+import std.io.Reader;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.Allocator;
+import std.mem.FixedBuf;
+import std.mem.copy;
+import std.str.Str;
+import std.text.append_i64;
+
+pub copy struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+// Every difference is in -255..=255 and the sum is at most 195075.
+// Wrapping operations are exact in these bounds.
+fn distance(p: Rgb, q: Rgb) -> i32 {
+    let r = (p.r as i32) -% (q.r as i32);
+    let g = (p.g as i32) -% (q.g as i32);
+    let b = (p.b as i32) -% (q.b as i32);
+    return r *% r +% g *% g +% b *% b;
+}
+
+/// First entry minimizing squared RGB distance. An empty palette traps T08.
+pub fn nearest(pixel: Rgb, palette: []Rgb) -> Rgb {
+    @assert(palette.len > 0);
+    var best = palette[0];
+    var score = distance(pixel, best);
+    for i in 1..palette.len {
+        let d = distance(pixel, palette[i]);
+        if d < score {
+            best = palette[i];
+            score = d;
+        }
+    }
+    return best;
+}
+
+// The sixteen basic colors in index order, packed as 0xRRGGBB.
+const colors: [16]i32 = [16]i32.{
+    0x000000,
+    0x800000,
+    0x008000,
+    0x808000,
+    0x000080,
+    0x800080,
+    0x008080,
+    0xc0c0c0,
+    0x808080,
+    0xff0000,
+    0x00ff00,
+    0xffff00,
+    0x0000ff,
+    0xff00ff,
+    0x00ffff,
+    0xffffff,
+};
+
+fn unpack(x: i32) -> Rgb {
+    return Rgb.{ r: @wrap(u8, x >> 16), g: @wrap(u8, x >> 8), b: @wrap(u8, x) };
+}
+
+/// Replace each pixel with its nearest basic color. Earlier colors win ties.
+pub fn quantize(pixels: []mut Rgb) {
+    let table = colors;
+    for i in 0..pixels.len {
+        let p = pixels[i];
+        var best = unpack(table[0]);
+        var score = distance(p, best);
+        for j in 1..table.len {
+            let candidate = unpack(table[j]);
+            let d = distance(p, candidate);
+            if d < score {
+                best = candidate;
+                score = d;
+            }
+        }
+        pixels[i] = best;
+    }
+}
+
+pub copy enum PaletteErr {
+    header,
+    dimensions,
+    maxval,
+    truncated,
+    trailing,
+    read: from ReadErr,
+    write: from WriteErr,
+    alloc: from AllocErr,
+}
+
+/// Convert exactly one P6 image through EOF, writing a canonical header
+/// followed by RGB triples. A late failure may leave a prefix. The caller
+/// owns both streams and is responsible for flushing any buffered output.
+pub fn convert[A: Allocator](
+    reader: &Reader,
+    writer: &Writer,
+    alloc: A,
+) -> void ! PaletteErr {
+    let read = fn [reader](dst: []mut u8) -> i64 ! ReadErr {
+        return try reader.read(dst);
+    };
+    let write = fn [writer](src: []u8) -> void ! WriteErr {
+        try writer.write_all(src);
+    };
+    try convert_with(read, write, alloc);
+}
+
+fn space(c: u8) -> bool {
+    return c == 32 || (c >= 9 && c <= 13);
+}
+
+struct Input[R: FnMut([]mut u8) -> i64 ! ReadErr] {
+    read: R,
+    buf: [8192]u8,
+    at: i64,
+    end: i64,
+}
+
+impl[R: FnMut([]mut u8) -> i64 ! ReadErr] Input[R] {
+    fn available(self: &mut Input[R]) -> bool ! ReadErr {
+        if self.at == self.end {
+            self.end = try (self.read)(&mut self.buf[..]);
+            self.at = 0;
+        }
+        return self.at < self.end;
+    }
+
+    fn byte(self: &mut Input[R]) -> u8 ! PaletteErr {
+        if !(try self.available()) {
+            fail .header;
+        }
+        let c = self.buf[self.at];
+        self.at += 1;
+        return c;
+    }
+
+    // As in P5, the CR or LF terminating a comment counts as whitespace.
+    fn separator(self: &mut Input[R], c: u8) -> void ! PaletteErr {
+        if c == '#' {
+            loop {
+                let next = try self.byte();
+                if next == 10 || next == 13 {
+                    return;
+                }
+            }
+        }
+        if !space(c) {
+            fail .header;
+        }
+    }
+
+    fn number(
+        self: &mut Input[R],
+        limit: i64,
+        error: PaletteErr,
+    ) -> i64 ! PaletteErr {
+        var c = try self.byte();
+        while space(c) || c == '#' {
+            try self.separator(c);
+            c = try self.byte();
+        }
+        if c < '0' || c > '9' {
+            fail .header;
+        }
+        var value: i64 = 0;
+        while c >= '0' && c <= '9' {
+            let digit = (c - '0') as i64;
+            if value > limit / 10
+                || (value == limit / 10 && digit > limit % 10) {
+                fail error;
+            }
+            value = value * 10 + digit;
+            c = try self.byte();
+        }
+        try self.separator(c);
+        if value == 0 {
+            fail error;
+        }
+        return value;
+    }
+
+    fn header(self: &mut Input[R]) -> (i64, i64) ! PaletteErr {
+        if try self.byte() != 'P' || try self.byte() != '6' {
+            fail .header;
+        }
+        let first = try self.byte();
+        try self.separator(first);
+        // Require width * height * 3 to fit, before any allocation.
+        let limit: i64 = 9223372036854775807 / 3;
+        let width = try self.number(limit, .dimensions);
+        let height = try self.number(limit / width, .dimensions);
+        if try self.number(255, .maxval) != 255 {
+            fail .maxval;
+        }
+        // No further whitespace or comment handling after this separator.
+        return (width, height);
+    }
+
+    fn raster(self: &mut Input[R], dst: []mut u8) -> void ! PaletteErr {
+        let buffered = self.end - self.at;
+        var n = if buffered < dst.len { buffered } else { dst.len };
+        copy(dst, &self.buf[self.at..self.at + n]);
+        self.at += n;
+        while n < dst.len {
+            let got = try (self.read)(dst[n..]);
+            if got == 0 {
+                fail .truncated;
+            }
+            n += got;
+        }
+    }
+}
+
+fn workspace[T: Copy, A: Allocator](
+    n: i64,
+    zero: T,
+    alloc: A,
+) -> List[T, A] ! AllocErr from alloc, zero {
+    var result = try List[T, A].with_capacity(alloc, n);
+    errdefer { result.deinit(); }
+    for _ in 0..n {
+        try result.push(zero);
+    }
+    return result;
+}
+
+const batch: i64 = 65536;
+
+// Reader.read and Writer.write_all semantics, with injectable short reads.
+pub(pkg) fn convert_with[
+    A: Allocator,
+    R: FnMut([]mut u8) -> i64 ! ReadErr,
+    W: FnMut([]u8) -> void ! WriteErr,
+](read: R, write: W, alloc: A) -> void ! PaletteErr {
+    var input = Input[R].{ read: read, buf: @zero, at: 0, end: 0 };
+    let (width, height) = try input.header();
+    let count = width * height;
+    let capacity = if count < batch { count } else { batch };
+    let blank: Rgb = @zero;
+    let byte: u8 = 0;
+    var raw = try workspace(capacity * 3, byte, alloc);
+    defer { raw.deinit(); }
+    var pixels = try workspace(capacity, blank, alloc);
+    defer { pixels.deinit(); }
+
+    var left = count;
+    while left > 0 {
+        let n = if left < capacity { left } else { capacity };
+        let bytes = raw.items_mut()[..n * 3];
+        try input.raster(bytes);
+        if left == n && try input.available() {
+            fail .trailing;
+        }
+        if left == count {
+            // Even two 19-digit dimensions fit in 64 bytes.
+            var buf: [64]u8 = @zero;
+            let arena = FixedBuf.init(&mut buf[..]);
+            var header = Str[&FixedBuf].init(&arena);
+            defer { header.deinit(); }
+            try header.reserve(64);
+            try header.append("P6\n");
+            try append_i64(&mut header, width);
+            try header.push(' ');
+            try append_i64(&mut header, height);
+            try header.append("\n255\n");
+            try write(header.bytes());
+        }
+        let row = pixels.items_mut()[..n];
+        for i in 0..n {
+            let j = i * 3;
+            row[i] = Rgb.{ r: bytes[j], g: bytes[j + 1], b: bytes[j + 2] };
+        }
+        quantize(row);
+        for i in 0..n {
+            let j = i * 3;
+            bytes[j] = row[i].r;
+            bytes[j + 1] = row[i].g;
+            bytes[j + 2] = row[i].b;
+        }
+        try write(bytes.shared());
+        left -= n;
+    }
+}

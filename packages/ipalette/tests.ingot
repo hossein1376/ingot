@@ -1,0 +1,184 @@
+import ipalette.PaletteErr;
+import ipalette.Rgb;
+import ipalette.convert_with;
+import ipalette.nearest;
+import ipalette.quantize;
+import std.io.ReadErr;
+import std.io.WriteErr;
+import std.mem.Allocator;
+import std.mem.Arena;
+import std.mem.FixedBuf;
+import std.mem.Heap;
+import std.mem.copy;
+import std.mem.eq;
+
+test "exact squared distance, first ties and empty pixel slices" {
+    let black: Rgb = @zero;
+    let white = Rgb.{ r: 255, g: 255, b: 255 };
+    let maroon = Rgb.{ r: 128, g: 0, b: 0 };
+    let palette = [3]Rgb.{ maroon, black, white };
+    let halfway = Rgb.{ r: 64, g: 0, b: 0 };
+    @assert(nearest(halfway, &palette[..]).r == 128);
+    @assert(nearest(black, &palette[2..]).b == 255);
+    var px = [3]Rgb.{ halfway, Rgb.{ r: 160, g: 160, b: 160 }, white };
+    quantize(&mut px[..0]);
+    quantize(&mut px[..]);
+    @assert(px[0].r == 0 && px[1].g == 192 && px[2].b == 255);
+}
+
+// Bound each read separately and optionally fail the final EOF probe.
+// A full output slice simulates a failed write.
+fn run[A: Allocator](
+    alloc: A,
+    input: []u8,
+    step: i64,
+    read_error: bool,
+    output: []mut u8,
+) -> i64 ! PaletteErr {
+    var at: i64 = 0;
+    let read = fn [input, step, read_error, &mut at](
+        buf: []mut u8,
+    ) -> i64 ! ReadErr {
+        if read_error && at.* == input.len {
+            fail .failed;
+        }
+        var n: i64 = 0;
+        while n < step && n < buf.len && at.* < input.len {
+            buf[n] = input[at.*];
+            n += 1;
+            at.* += 1;
+        }
+        return n;
+    };
+    var dst = output;
+    var used: i64 = 0;
+    let write = fn [&mut dst, &mut used](bytes: []u8) -> void ! WriteErr {
+        if bytes.len > dst.len - used.* {
+            fail .failed;
+        }
+        copy(dst.*[used.*..], bytes);
+        used.* += bytes.len;
+    };
+    try convert_with(read, write, alloc);
+    return used;
+}
+
+fn check(heap: Heap, input: []u8, expected: []u8) -> void ! PaletteErr {
+    var output: [64]u8 = @zero;
+    for step in 1..input.len + 1 {
+        let n = try run(heap, input, step, false, &mut output[..]);
+        @assert(eq(&output[..n], expected));
+    }
+}
+
+test "comments and exactly one final separator at every short-read boundary" {
+    let heap = @test_env().env.heap;
+    try check(
+        heap,
+        "P6#hi\r\n0001\x0b#width\n1\x0c255 #\0\xff",
+        "P6\n1 1\n255\n\0\0\xff",
+    );
+    try check(heap, "P6 1 1 255\r\n\xff\0", "P6\n1 1\n255\n\0\xff\0");
+    try check(heap, "P6 1 1 255#rgb\n \x80\0", "P6\n1 1\n255\n\0\x80\0");
+    try check(
+        heap,
+        "P6 2 1 255\n\xff\xfd\0\xff\0\xfc",
+        "P6\n2 1\n255\n\xff\xff\0\xff\0\xff",
+    );
+}
+
+test "one wide row crosses a batch with a one-pixel tail" {
+    let header = "P6\n65537 1\n255\n";
+    let size = header.len + 65537 * 3;
+    let arena = try Arena.init(@test_env().env.vm, 2 * size + 64);
+    defer { arena.deinit(); }
+    let zero: u8 = 0;
+    let input = try arena.alloc_slice(size, zero);
+    let output = try arena.alloc_slice(size, zero);
+    copy(input, header);
+    input[size - 4] = 255;
+    input[size - 3] = 128;
+    let n = try run(@test_env().env.heap, input.shared(), 4093, false, output);
+    @assert(n == size && eq(input.shared(), output.shared()));
+}
+
+fn rejected(heap: Heap, input: []u8) -> PaletteErr {
+    var out: [64]u8 = @zero;
+    _ = run(heap, input, 1, false, &mut out[..]) catch e => { return e; };
+    @panic("expected rejection");
+}
+
+test "malformed P6 headers, unsupported depths and overflowing raster lengths" {
+    let heap = @test_env().env.heap;
+    for s in [6][]u8.{
+        "",
+        "P5 1 1 255\n",
+        "P61 1 255\n",
+        "P6 #",
+        "P6 -1 1 255\n",
+        "P6 1 1 255x",
+    } {
+        match rejected(heap, s) {
+            .header => {}
+            else => { @panic("expected malformed header"); }
+        }
+    }
+    for s in [5][]u8.{
+        "P6 0 1 255\n",
+        "P6 1 0 255\n",
+        "P6 1 9223372036854775808 255\n",
+        "P6 3074457345618258603 1 255\n",
+        "P6 3074457345618258602 2 255\n",
+    } {
+        match rejected(heap, s) {
+            .dimensions => {}
+            else => { @panic("expected bad dimensions"); }
+        }
+    }
+    for s in [3][]u8.{ "P6 1 1 0\n", "P6 1 1 1\n", "P6 1 1 256\n" } {
+        match rejected(heap, s) {
+            .maxval => {}
+            else => { @panic("expected unsupported depth"); }
+        }
+    }
+}
+
+test "short and oversized rasters, including the largest valid dimensions" {
+    let heap = @test_env().env.heap;
+    for s in [2][]u8.{ "P6 1 1 255\nxy", "P6 3074457345618258602 1 255\n" } {
+        match rejected(heap, s) {
+            .truncated => {}
+            else => { @panic("expected truncated raster"); }
+        }
+    }
+    match rejected(heap, "P6 1 1 255\nrgb\n") {
+        .trailing => {}
+        else => { @panic("expected trailing byte"); }
+    }
+}
+
+test "failures preparing either workspace, probing EOF and writing header or raster" {
+    let heap = @test_env().env.heap;
+    let input = "P6 1 1 255\nrgb";
+    var output: [32]u8 = @zero;
+    var scratch: [3]u8 = @zero;
+    for capacity in [2]i64.{ 0, 3 } {
+        let a = FixedBuf.init(&mut scratch[..capacity]);
+        match run(&a, input, 1, false, &mut output[..]) {
+            .err(.alloc(e)) => {
+                @assert(e == .out_of_memory && a.used() == capacity);
+            }
+            else => { @panic("expected allocation failure"); }
+        }
+    }
+    match run(heap, input, 2, true, &mut output[..]) {
+        .err(.read(e)) => { @assert(e == .failed); }
+        else => { @panic("expected read failure"); }
+    }
+    for limit in [2]i64.{ 0, 11 } {
+        match run(heap, input, 3, false, &mut output[..limit]) {
+            .err(.write(e)) => { @assert(e == .failed); }
+            else => { @panic("expected write failure"); }
+        }
+    }
+}
