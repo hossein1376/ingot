@@ -428,6 +428,7 @@ impl Batch<'_, '_, '_> {
         let mut frame = Frame {
             cfg,
             locals: vec![None; cfg.locals.len()],
+            saved: BTreeMap::new(),
             masks: vec![None; cfg.blocks.len()],
             result: None,
         };
@@ -472,18 +473,33 @@ impl Batch<'_, '_, '_> {
                 ));
             }
             for (l, local) in cfg.locals.iter().enumerate() {
+                let id = l as u32;
                 if region
                     .as_ref()
-                    .is_some_and(|r| !r.carried.contains(&(l as u32)))
+                    .is_some_and(|r| !r.carried.contains_key(&id))
                     || matches!(self.kind(local.ty), TyKind::Slice(..) | TyKind::Void)
                 {
                     continue;
                 }
                 let name = self.f.fresh_tmp();
+                let ll = self.wide(local.ty)?;
+                if region
+                    .as_ref()
+                    .is_some_and(|r| r.split_exit(id, self.kind(local.ty)))
+                {
+                    let saved = self.f.fresh_tmp();
+                    phis.push((
+                        Slot::Saved(id),
+                        saved.clone(),
+                        ll.clone(),
+                        frame.locals[l].clone(),
+                    ));
+                    frame.saved.insert(id, saved);
+                }
                 phis.push((
                     Slot::Local(l),
                     name.clone(),
-                    self.wide(local.ty)?,
+                    ll,
                     frame.locals[l].replace(name),
                 ));
             }
@@ -520,12 +536,13 @@ impl Batch<'_, '_, '_> {
             self.f.cur = header;
             for (slot, name, ll, init) in phis {
                 let value = match slot {
-                    Slot::Mask(b) => &frame.masks[b as usize],
-                    Slot::Local(l) => &frame.locals[l],
-                    Slot::Return => &frame.result,
+                    Slot::Mask(b) => frame.masks[b as usize].as_deref(),
+                    Slot::Local(l) => frame.locals[l].as_deref(),
+                    Slot::Saved(id) => Some(frame.saved[&id].as_str()),
+                    Slot::Return => frame.result.as_deref(),
                 };
                 let start = init.as_deref().unwrap_or("zeroinitializer");
-                let end = value.as_deref().unwrap_or("zeroinitializer");
+                let end = value.unwrap_or("zeroinitializer");
                 self.f.emit(format!(
                     "{name} = phi {ll} [ {start}, %{entry} ], [ {end}, %{back} ]"
                 ));
@@ -535,6 +552,9 @@ impl Batch<'_, '_, '_> {
         }
         if let Some(r) = &region {
             // All and only lanes entering the loop reach its unique exit.
+            for (id, value) in std::mem::take(&mut frame.saved) {
+                frame.locals[id as usize] = Some(value);
+            }
             frame.masks[r.exit() as usize] = Some(active.into());
             self.blocks(bodies, &mut frame, &r.suffix, None)?;
         }
@@ -728,7 +748,15 @@ impl Batch<'_, '_, '_> {
             // At the unique unconditional latch the next iteration runs
             // exactly these lanes. Dead-on-exit locals need not preserve any
             // other lane's value. Memory writes always retain their mask.
-            if latch.is_some_and(|r| !r.live_out.contains(&id)) {
+            if let Some(r) = latch {
+                if let Some(saved) = frame.saved.get_mut(&id) {
+                    // Only continuing lanes write this local. Keep the last
+                    // value of every lane for the exit, but feed the next
+                    // iteration directly rather than through that select.
+                    *saved = self.blend(ty, mask, &v, saved)?;
+                } else if r.live_out.contains(&id) {
+                    return self.merge(&mut frame.locals[id as usize], ty, v, mask);
+                }
                 frame.locals[id as usize] = Some(v);
                 return Ok(());
             }
@@ -1186,6 +1214,7 @@ impl Batch<'_, '_, '_> {
 struct Frame<'a> {
     cfg: &'a Cfg,
     locals: Vec<Option<String>>,
+    saved: BTreeMap<u32, String>,
     masks: Vec<Option<String>>,
     result: Option<String>,
 }
@@ -1200,6 +1229,7 @@ impl Frame<'_> {
 
 enum Slot {
     Local(usize),
+    Saved(u32),
     Mask(Block),
     Return,
 }
@@ -1215,8 +1245,11 @@ struct SingleLoop<'a> {
     prefix: &'a [Block],
     body: Vec<Block>,
     suffix: Vec<Block>,
-    carried: BTreeSet<u32>,
+    // Some(block) iff a single whole-local write occurs in the loop.
+    carried: BTreeMap<u32, Option<Block>>,
+    live_in: BTreeSet<u32>,
     live_out: BTreeSet<u32>,
+    guard_inputs: BTreeSet<u32>,
     latch: Option<Block>,
 }
 
@@ -1224,6 +1257,47 @@ impl SingleLoop<'_> {
     fn exit(&self) -> Block {
         self.suffix[0]
     }
+
+    // A separate saved exit value costs a register. Prefer it for
+    // floating-point recurrences and integer inputs to the loop guard,
+    // where blending every update delays the next computation or test.
+    fn split_exit(&self, id: u32, ty: &TyKind) -> bool {
+        self.latch.is_some()
+            && self.carried[&id] == self.latch
+            && self.live_in.contains(&id)
+            && self.live_out.contains(&id)
+            && match ty {
+                TyKind::Float(_) => true,
+                TyKind::Int(_) => self.guard_inputs.contains(&id),
+                _ => false,
+            }
+    }
+}
+
+// Approximate guard inputs by the header's binary operands and copies.
+// Evaluation can snapshot an operand into a temp before the comparison.
+fn guard_inputs(cfg: &Cfg, head: Block) -> BTreeSet<u32> {
+    let mut inputs = BTreeSet::new();
+    let mut input = |operand: &Operand| {
+        if let Operand::Place(p, _) = operand
+            && p.proj.is_empty()
+        {
+            inputs.extend(p.root());
+        }
+    };
+    for stmt in &cfg.block(head).stmts {
+        if let StmtKind::Assign { value, .. } = &stmt.kind {
+            match value {
+                Rvalue::Use(x) => input(x),
+                Rvalue::Binary { lhs, rhs, .. } => {
+                    input(lhs);
+                    input(rhs);
+                }
+                _ => {}
+            }
+        }
+    }
+    inputs
 }
 
 fn single_loop<'a>(
@@ -1288,7 +1362,7 @@ fn single_loop<'a>(
     let (body, suffix): (Vec<_>, Vec<_>) = rest.iter().copied().partition(|&b| reaches[b as usize]);
     let exit = *suffix.first()?;
     let mut latches = Vec::new();
-    let mut writes = BTreeSet::new();
+    let mut writes = BTreeMap::new();
     for &b in &body {
         let targets = edges(b)?;
         if targets
@@ -1301,17 +1375,23 @@ fn single_loop<'a>(
             latches.push(b);
         }
         let block = cfg.block(b);
+        let mut record = |id| {
+            writes
+                .entry(id)
+                .and_modify(|w| *w = None)
+                .or_insert(Some(b));
+        };
         for stmt in &block.stmts {
             if let StmtKind::Assign { place, .. } = &stmt.kind
                 && place.proj.is_empty()
             {
-                writes.insert(place.root()?);
+                record(place.root()?);
             }
         }
         if let Terminator::Call { dest: Some(p), .. } = &block.term
             && p.proj.is_empty()
         {
-            writes.insert(p.root()?);
+            record(p.root()?);
         }
     }
     let latch = match latches.as_slice() {
@@ -1322,12 +1402,15 @@ fn single_loop<'a>(
     // every path before use. Its intra-sweep joins still merge by mask.
     let mut live = ingot_cfg::check::live_in_locals(cfg)?;
     let live_out = std::mem::take(&mut live[exit as usize]);
-    writes.retain(|id| live[head as usize].contains(id) || live_out.contains(id));
+    let live_in = std::mem::take(&mut live[head as usize]);
+    writes.retain(|id, _| live_in.contains(id) || live_out.contains(id));
     Some(SingleLoop {
         prefix,
         body,
         suffix,
         carried: writes,
+        live_in,
+        guard_inputs: guard_inputs(cfg, head),
         live_out,
         latch,
     })

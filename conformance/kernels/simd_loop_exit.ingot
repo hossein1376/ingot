@@ -43,6 +43,29 @@ kernel fn selected(i: Idx, steps: []i32, values: []mut i32) {
     }
 }
 
+// Of the floating-point locals, only x has a single write at the
+// unconditional latch. The conditional update of y can be skipped and
+// the final guard still changes z.
+kernel fn wide(i: Idx, steps: []i32, values: []mut f64) {
+    var x = values[i];
+    var y = x;
+    var z = x;
+    var k = steps[i];
+    loop {
+        z = z + 1.0;
+        if k == 0 {
+            break;
+        }
+        if (k & 1) != 0 {
+            y = y + x;
+        }
+        z = z + y;
+        x = x * 0.875 + 0.25;
+        k = k -% 1;
+    }
+    values[i] = x + y + z;
+}
+
 pub fn main(env: &Env) {
     let lengths = [8]i32.{ 0, 1, 21, 2, 5, 0, 3, 19 };
     var steps: [521]i32 = @zero;
@@ -87,5 +110,14 @@ pub fn main(env: &Env) {
                 @assert(got[j] == want[j] && par_out[j] == want[j]);
             }
         }
+    }
+    var seq: [521]f64 = @zero;
+    var simd: [521]f64 = @zero;
+    var par_values: [521]f64 = @zero;
+    dispatch wide(&steps[..], &mut seq[..]) over 0..521 on exec.seq;
+    dispatch wide(&steps[..], &mut simd[..]) over 0..521 on exec.simd;
+    dispatch wide(&steps[..], &mut par_values[..]) over 0..521 on exec.par;
+    for j in 0..521 {
+        @assert(simd[j] == seq[j] && par_values[j] == seq[j]);
     }
 }

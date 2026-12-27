@@ -442,10 +442,22 @@ fn simd_dispatch_emits_vector_arithmetic_and_both_memory_paths() {
 fn simd_loop_helpers_use_their_own_exit_structure() {
     let kernels = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kernels");
     let common = ir_at(&kernels.join("simd_loop_exit.ingot"));
-    for callback in ["mix.par_chunk", "selected.par_chunk"] {
+    for callback in ["mix.par_chunk", "selected.par_chunk", "wide.par_chunk"] {
         let body = function_of(&common, callback);
         assert!(body.contains("\nsimd.loop"));
         assert!(!body.contains("\nsimd.sweep"));
+    }
+    // Only x splits. Both the conditional update of y and the two
+    // writes to z must retain a single masked recurrence each.
+    let wide = function_of(&common, "wide.par_chunk");
+    let phis = loop_phis(wide, "<2 x double>");
+    assert_eq!(phis.len(), 4);
+    for (name, update) in phis {
+        if wide.contains(&format!("fmul <2 x double> {name},")) {
+            assert!(wide.contains(&format!("{update} = fadd <2 x double>")));
+        } else {
+            assert!(wide.contains(&format!("{update} = select <2 x i1>")));
+        }
     }
 
     // The kernel and its helper both have early returns inside their loops.
@@ -453,6 +465,18 @@ fn simd_loop_helpers_use_their_own_exit_structure() {
     let main = function_of(&multiple, "main");
     assert!(main.contains("\nsimd.sweep"));
     assert!(!main.contains("\nsimd.loop"));
+}
+
+// (header name, back-edge input), independent of temporary numbering.
+fn loop_phis<'a>(body: &'a str, ty: &str) -> Vec<(&'a str, &'a str)> {
+    let prefix = format!(" = phi {ty} [ ");
+    body.lines()
+        .filter_map(|line| line.trim().split_once(&prefix))
+        .map(|(name, arms)| {
+            let (_, back) = arms.split_once("], [ ").unwrap();
+            (name, back.split_once(',').unwrap().0)
+        })
+        .collect()
 }
 
 fn dispatch_instance<'a>(ir: &'a str, wrapper: &str, executor: &str) -> &'a str {
@@ -475,8 +499,19 @@ fn mandel_simd_loops_only_repeat_the_escape_recurrence() {
         let (hot, finish) = rest.split_once("\nsimd.done").expect("common exit");
         assert!(setup.contains("sdiv <4 x i32>"));
         assert!(setup.contains("srem <4 x i32>"));
-        // Only the mask, real and imaginary components and count need phis.
-        assert!(hot.matches(" = phi ").count() <= 4, "{hot}");
+        // The guard takes the unblended increment. The final output
+        // takes the count that preserved each lane on its exit.
+        assert_eq!(hot.matches(" = phi ").count(), 5, "{hot}");
+        let phis = loop_phis(hot, "<4 x i32>");
+        assert_eq!(phis.len(), 2);
+        for (name, update) in phis {
+            if hot.contains(&format!("icmp slt <4 x i32> {name},")) {
+                assert!(hot.contains(&format!("{update} = add <4 x i32> {name},")));
+            } else {
+                assert!(hot.contains(&format!("{update} = select <4 x i1>")));
+                assert!(finish.contains(&format!(".store.v4i32.p0(<4 x i32> {update},")));
+            }
+        }
         assert!(hot.contains("fmul <4 x float>"));
         assert!(hot.contains("@llvm.vector.reduce.or.v4i1"));
         for op in ["sdiv", "srem", "store", "sitofp"] {

@@ -174,6 +174,22 @@ live sibling fields on the other paths.
    incoming mask. Each lane owns its output element and reads neighbors
    only from shared inputs, so other lanes cannot observe this delay.
 
+A local live at both the header and exit can use two values when its
+only write in the loop is at the single unconditional back edge. The
+emitter counts call destinations as writes too. It initializes both
+values from the same incoming local. If the back edge takes lanes `B`
+and computes `v`, the next sweep uses `v` directly while the exit gets
+`saved = select(B, v, saved)`. A lane that failed the guard keeps its
+last saved value and never resumes. This removes a dependency on the
+mask from the recurrence without changing any arithmetic or memory
+mask. Conditional or multiple writes keep the ordinary masked updates.
+
+The second value costs a register. The emitter chooses this form for
+scalar floating-point recurrences and scalar integers likely to feed
+the guard. It approximates the latter by operands of copies and binary
+operations in the header block. This heuristic affects profitability
+only. Both forms preserve each lane's exit value.
+
 In [`mandel`](../../packages/mandel/README.md#benchmark), this keeps
 the coordinate divisions and final output store outside the escape
 loop in both `exec.simd` and `exec.par`. The [exit test](../../conformance/kernels/simd_loop_exit.ingot)

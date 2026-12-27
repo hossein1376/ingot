@@ -1375,6 +1375,12 @@ Check KernelLoop.inactive.
 Print Assumptions KernelLoop.inactive.
 Check KernelLoop.delay.
 Print Assumptions KernelLoop.delay.
+Check KernelLoop.advance_exact.
+Print Assumptions KernelLoop.advance_exact.
+Check KernelLoop.split_saved.
+Print Assumptions KernelLoop.split_saved.
+Check KernelLoop.split_delay.
+Print Assumptions KernelLoop.split_delay.
 
 (* Indexed par for jobs over ranges and slices. *)
 Require ParRange.

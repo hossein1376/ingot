@@ -108,3 +108,78 @@ Proof.
       destruct (fst p); cbn [emit calls]; now rewrite Count.
 Qed.
 End Loop.
+
+(* One header and exit local written only at the unconditional latch.
+   Rest includes all other live state, even effects of the final guard. *)
+Section Split.
+Context {Local Rest : Type}.
+Variable pass : Local * Rest -> bool * (Local * Rest).
+Variable suffix : Local * Rest -> Local * Rest.
+Hypothesis latch_only : forall x y, pass x = (false,y) -> fst y = fst x.
+
+(* The suffix sees saved. The loop reads recurrence instead of its first
+   component. A lane missing the latch gets arbitrary recurrence bits. *)
+Record carry := Carry { recurrence : Local; saved : @lane (Local * Rest) }.
+Definition start p := Carry (fst (snd p)) (initial p).
+Definition agrees c :=
+  live (saved c) = true -> recurrence c = fst (value (saved c)).
+
+Definition advance (unused : Local) c :=
+  let s := saved c in
+  if live s then
+    let '(back,(v,rest)) := pass (recurrence c, snd (value s)) in
+    let raw := if back then v else unused in
+    let keep := if back then raw else fst (value s) in
+    Carry raw (Lane (entered s) back (keep,rest) (calls s))
+  else Carry unused s.
+
+Lemma advance_exact unused c :
+  agrees c ->
+  saved (advance unused c) = tick pass suffix false (saved c) /\
+  agrees (advance unused c).
+Proof.
+  destruct c as [r [entry active [x other] count]].
+  unfold agrees, advance, tick. cbn [saved recurrence live value entered calls fst snd].
+  destruct active; [|intros; split; [reflexivity|discriminate]].
+  intro H. rewrite (H eq_refl).
+  destruct (pass (x,other)) as [[|] [v rest]] eqn:P; [split; reflexivity|].
+  pose proof (latch_only _ _ P) as E. cbn in E. subst v. split; [reflexivity|discriminate].
+Qed.
+
+Fixpoint split_run n (unused : nat -> Local) c :=
+  match n with
+  | 0 => c
+  | S k => split_run k unused (advance (unused k) c)
+  end.
+
+Theorem split_saved n unused p :
+  let c := split_run n unused (start p) in
+  saved c = run pass suffix false n (initial p) /\
+  (live (saved c) = true -> recurrence c = fst (value (saved c))).
+Proof.
+  assert (H : forall c, agrees c ->
+    saved (split_run n unused c) = run pass suffix false n (saved c) /\
+    agrees (split_run n unused c)).
+  { induction n as [|k IH]; intros c A; [now split|].
+    destruct (advance_exact (unused k) c A) as [E Next].
+    cbn [split_run run]. rewrite <- E. now apply IH. }
+  apply (H (start p)). intro. reflexivity.
+Qed.
+
+(* Every lane may have its own arbitrary sequence of unused values. *)
+Theorem split_delay n (xs : list ((bool * (Local * Rest)) * (nat -> Local))) :
+  let inputs := map fst xs in
+  let out := map (fun p => saved (split_run n (snd p) (start (fst p)))) xs in
+  let old := batch pass suffix true n inputs in
+  out = batch pass suffix false n inputs /\
+  map live old = map live out /\
+  (existsb live out = false -> old = map (flush suffix) out).
+Proof.
+  intros inputs out old.
+  assert (E : out = batch pass suffix false n inputs).
+  { unfold inputs, out. rewrite pointwise, map_map.
+    apply map_ext. intros [p unused]. exact (proj1 (split_saved n unused p)). }
+  rewrite E. destruct (delay pass suffix n inputs) as [M [_ F]].
+  split; [reflexivity|]. split; [exact M|]. intro Done. exact (proj1 (F Done)).
+Qed.
+End Split.

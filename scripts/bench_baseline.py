@@ -29,9 +29,14 @@ DIMENSIONS = ("1001", "769", "256")
 IMAGE = "e3f16204b971230edae56979866fe51f82959570bd53fe6153e89cfaab06e658"
 
 
-def toolchains(ingot, only):
-    versions = {"ingot": hashlib.sha256(ingot.read_bytes()).hexdigest()}
+def toolchains(ingot, only, compare_ingot=None):
     tools = {"ingot": [ingot]}
+    if compare_ingot:
+        tools["base"] = [compare_ingot.resolve(strict=True)]
+    versions = {
+        name: hashlib.sha256(cmd[0].read_bytes()).hexdigest()
+        for name, cmd in tools.items()
+    }
     if only:
         return tools, versions
     mac = platform.system() == "Darwin"
@@ -66,6 +71,13 @@ def toolchains(ingot, only):
     ]
     tools["go"] = ["go", "build", "-buildvcs=false"]
     return tools, versions
+
+
+def commands(tools):
+    return {
+        k: [k if k in ("ingot", "base") else Path(v[0]).name, *v[1:]]
+        for k, v in tools.items()
+    }
 
 
 def sample(cmd, env, **streams):
@@ -339,17 +351,13 @@ def main():
     opts = parser.parse_args()
     if min(opts.rounds, opts.build_rounds) < 1 or not opts.ingot.is_file():
         parser.error("use positive rounds and build the Ingot release compiler first")
-    tools, versions = toolchains(opts.ingot.resolve(), opts.ingot_only)
-    if opts.compare_ingot:
-        tools["base"] = [opts.compare_ingot.resolve(strict=True)]
-        versions["base"] = hashlib.sha256(tools["base"][0].read_bytes()).hexdigest()
+    tools, versions = toolchains(
+        opts.ingot.resolve(), opts.ingot_only, opts.compare_ingot
+    )
     report = {
         "host": platform.platform(),
         "versions": versions,
-        "commands": {
-            k: [Path(v[0]).name if k not in ("base", "ingot") else k, *v[1:]]
-            for k, v in tools.items()
-        },
+        "commands": commands(tools),
         "build_ms": {},
         "runtime_ms": {},
         "inputs": {},

@@ -87,15 +87,32 @@ loop completion, the final states agree. The suffix runs once per
 entering lane. Inactive tail lanes and lanes excluded at a helper call
 never run it.
 
+At a unique unconditional back edge, a local that the suffix cannot read
+may already be overwritten in retired lanes. A live exit value needs
+separate protection.
+
+The [emitter](../../crates/codegen/src/kernel/simd.rs) can split a local
+live at both header and exit when its only write is a whole assignment
+at the unique unconditional latch. The loop recurrence and saved exit
+value start equal. The recurrence takes the raw assignment, while the
+saved value changes only under the back-edge mask. `advance_exact` assumes
+a pass without a back edge leaves this local unchanged (`latch_only`).
+The final guard can still update other state. Retired lanes never resume,
+so their recurrence bits can be arbitrary.
+
+`split_saved` proves that after any number of sweeps the saved lane state
+equals the ordinary masked state and the recurrence agrees on live lanes.
+This preserves the initial value on an immediate exit or a skipped lane.
+`split_delay` lifts the result to a batch, including live-mask equality
+and agreement with the eager suffix once the mask empties.
+
 The prefix must bring every entering lane to the header once, and all
 loop exits must reach the same suffix. Each lane's state includes its
-own observable effects and every local needed later. At a unique
-unconditional back edge, the [emitter](../../crates/codegen/src/kernel/simd.rs)
-may overwrite a local in retired lanes only if the suffix cannot read
-it. Other lanes must neither depend on a lane's effects nor change its
-state. The proof assumes correct masked guard and body evaluation and
-defined inactive computations. It does not check CFG recognition,
-liveness analysis, LLVM emission or termination.
+own observable effects and every local needed later. Other lanes must
+neither depend on a lane's effects nor change its state. The proof assumes
+correct masked evaluation of the guard and body, with defined computations
+on inactive lanes. It does not check CFG recognition, liveness analysis,
+LLVM emission or termination.
 
 ## Indexed par for jobs
 

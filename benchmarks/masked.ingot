@@ -1,0 +1,88 @@
+import std.exec;
+
+// A four-lane loop with two exit tests and a different path for odd inputs.
+kernel fn steps(i: Idx) -> u32 reduce(+) {
+    var x = @wrap(u32, i.pos());
+    var n: u32 = 0;
+    while x != 1 && n < 512 {
+        if (x & 1) == 0 {
+            x = x >> 1;
+        } else {
+            x = x *% 3 +% 1;
+        }
+        n = n +% 1;
+    }
+    return n;
+}
+
+// Exponentiation by squaring. Only some iterations update the result.
+kernel fn power(i: Idx) -> u32 reduce(+) {
+    var x = @wrap(u32, i.pos());
+    var k = x & 255;
+    var result: u32 = 1;
+    while k != 0 {
+        if (k & 1) != 0 {
+            result = result *% x;
+        }
+        x = x *% x;
+        k = k >> 1;
+    }
+    return result;
+}
+
+// Two lanes. Each iteration removes one set bit.
+kernel fn ones(i: Idx) -> u64 reduce(+) {
+    var x = @wrap(u64, i.pos()) *% 0x9e3779b97f4a7c15;
+    var n: u64 = 0;
+    while x != 0 {
+        x = x & (x -% 1);
+        n = n +% 1;
+    }
+    return n;
+}
+
+// The loop guard and the result both depend on the running balance.
+kernel fn grow(i: Idx) -> u32 reduce(+) {
+    var x = @wrap(u32, i.pos());
+    while x < 1000000 {
+        x = x +% (x >> 4) +% 1;
+    }
+    return x;
+}
+
+// The floating-point recurrence is separate from the loop counter.
+kernel fn decay(i: Idx) -> u32 reduce(+) {
+    var x = @nearest(f32, i.pos());
+    var k = i.pos() & 63;
+    while k != 0 {
+        x = x * 0.875 + 0.25;
+        k = k -% 1;
+    }
+    return @bits(u32, x);
+}
+
+// The half-open range starts at one and ends with a single active lane.
+bench "collatz" {
+    let total = dispatch steps() over 1..65538 on exec.simd;
+    @assert(total == 6763795);
+}
+
+bench "power" {
+    let total = dispatch power() over 1..65538 on exec.simd;
+    @assert(total == 2194621697);
+}
+
+bench "ones" {
+    let total = dispatch ones() over 1..65538 on exec.simd;
+    @assert(total == 2097210);
+}
+
+bench "grow" {
+    let total = dispatch grow() over 1..65538 on exec.simd;
+    @assert(total == 3155817708);
+}
+
+bench "decay" {
+    let total = dispatch decay() over 1..65538 on exec.simd;
+    @assert(total == 3970464120);
+}

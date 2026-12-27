@@ -19,6 +19,7 @@ from bench_baseline import (
     IMAGE,
     ROOT,
     build,
+    commands,
     sample_usage,
     snapshot_sources,
     toolchains,
@@ -57,7 +58,7 @@ SOURCES = [
 def command(exe, lang, view, mode):
     w, h, _ = CASES[view]
     executor, workers = MODES[mode]
-    if lang == "ingot":
+    if lang in ("ingot", "base"):
         args = [
             "--width",
             str(w),
@@ -127,6 +128,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ingot", type=Path, default=ROOT / "target/release/ingot")
     parser.add_argument("--ingot-only", action="store_true")
+    parser.add_argument(
+        "--compare-ingot",
+        type=Path,
+        help="also run a baseline compiler on the same sources",
+    )
     parser.add_argument("--rounds", type=int, default=12)
     parser.add_argument("--build-rounds", type=int, help="default: min(6, rounds)")
     parser.add_argument("--output", type=Path, help="save raw samples as JSON")
@@ -135,7 +141,9 @@ def main():
         opts.build_rounds = min(6, opts.rounds)
     if min(opts.rounds, opts.build_rounds) < 1 or not opts.ingot.is_file():
         parser.error("use positive rounds and build the Ingot release compiler first")
-    tools, versions = toolchains(opts.ingot.resolve(), opts.ingot_only)
+    tools, versions = toolchains(
+        opts.ingot.resolve(), opts.ingot_only, opts.compare_ingot
+    )
     settings = {}
     if not opts.ingot_only:
         tools["cpp"].append("-pthread")
@@ -147,7 +155,7 @@ def main():
     report = {
         "host": platform.platform(),
         "versions": versions,
-        "commands": {k: [Path(v[0]).name, *v[1:]] for k, v in tools.items()},
+        "commands": commands(tools),
         "go_env": settings,
         "cases": {
             name: {"width": w, "height": h, "iterations": LIMIT, "sha256": digest}

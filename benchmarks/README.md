@@ -57,6 +57,17 @@ AVX even at this width. Pass `--ingot-only` to skip the reference toolchains.
 python3 scripts/bench_execution.py --build-rounds 6 --rounds 24 --output target/execution.json
 ```
 
+To [compare masked loop lowering](#masked-loop-lowering), save a release
+compiler from the earlier revision as `target/ingot-before`. The execution
+harness rotates both compilers and all three references on one snapshot.
+Add `--ingot-only` for a comparison of the two Ingot compilers alone.
+
+```sh
+python3 scripts/bench_execution.py --compare-ingot target/ingot-before --build-rounds 9 --rounds 30 --output target/masked.json
+target/ingot-before bench benchmarks/masked.ingot --iterations 12 --json
+target/release/ingot bench benchmarks/masked.ingot --iterations 12 --json
+```
+
 ## Compiler phases
 
 Use [the phase benchmark](../scripts/bench_phases.py) to compare `check`,
@@ -910,7 +921,8 @@ its warmed library cache. These differences affect both time and file size.
 
 ### SIMD and parallel execution
 
-On the full image, Ingot's scalar time was within 0.1 ms of C++ and Rust.
+Before the [masked loop change](#masked-loop-lowering), Ingot's scalar
+time on the full image was within 0.1 ms of C++ and Rust.
 Single-thread SIMD sped up Ingot by **1.77×** and the references by
 **2.97–3.19×**. Going from one worker to eight gave Ingot another
 **5.34×**. The largest gap appears before the worker pool starts. The
@@ -959,9 +971,8 @@ one iteration limit test across the batch. Ingot tests each lane's counter.
 In a separate [12-round control](apple-m4-pro-lane-limit.json), changing
 only C++ to test the limit per lane raised full-view SIMD time from 22.54
 to 23.35 ms. Ingot took 39.61 ms in that run. This leaves most of the gap
-unexplained. Ingot's generated loop also narrows masks to 16 bits and
-widens them again for the counter update. Profiling that sequence and
-the loop exit test would help isolate their cost.
+unexplained. Ingot's generated loop also narrowed masks to 16 bits and
+widened them again for the counter update.
 
 **Workloads and checks.**
 The [Mandelbrot CLI](../examples/mandel) and [three references](mandel_exec)
@@ -990,6 +1001,68 @@ threads or Go goroutines with `GOMAXPROCS` set to the worker count.
 Each run starts a fresh process. Timings include worker startup, allocation,
 shading, file output and shutdown. For separate Ingot render timings, see
 the [renderer benchmark](../packages/mandel/README.md#benchmark).
+
+### Masked loop lowering
+
+The [compiler](../docs/impl/kernels.md#single-loop-with-a-common-exit)
+can keep two versions of a value updated in a SIMD loop and used after it.
+The next iteration reads the update directly. A separate copy changes
+only for lanes still running, so each finished lane keeps its own result.
+This removes the wait for the mask from the next iteration's input.
+
+On the M4 Pro, changing the mask width and the instruction used to test
+for active lanes produced the same optimized loop. The version with
+separate values still narrows and widens masks, but the next counter
+increment can run independently. Both compilers recorded 36,614,548
+iterations across 769,769 pixels in the full view with either SIMD or
+four workers. The measurements below use uninstrumented builds.
+
+The [paired run](apple-m4-pro-masked.json) compares release Ingot at
+`53f1227` with the revised compiler, using the same machine, toolchains
+and inputs as the [execution baseline](#simd-and-parallel-execution).
+Each cell is the median wall time in ms over 30 runs after one warm-up.
+The three references ran alongside both Ingot versions in this experiment.
+
+| Image and mode | Ingot before | Ingot after | C++ | Rust | Go |
+|---|---:|---:|---:|---:|---:|
+| Full, scalar | 67.50 | 67.54 | 67.98 | 68.03 | 69.14 |
+| Full, SIMD | 37.47 | 24.25 | 20.53 | 20.89 | 22.80 |
+| Full, 1 worker | 37.30 | 23.99 | 20.49 | 20.95 | 22.86 |
+| Full, 2 workers | 20.27 | 13.31 | 11.60 | 11.79 | 13.13 |
+| Full, 4 workers | 11.85 | 8.23 | 7.20 | 7.50 | 8.24 |
+| Full, 8 workers | 7.22 | 5.33 | 4.72 | 5.01 | 5.56 |
+| Interior, SIMD | 48.65 | 30.14 | 26.04 | 26.41 | 28.18 |
+| Interior, 8 workers | 8.37 | 5.73 | 5.08 | 5.18 | 5.89 |
+| Exterior, SIMD | 3.53 | 3.49 | 2.82 | 3.32 | 4.02 |
+| Exterior, 8 workers | 2.64 | 2.63 | 2.42 | 3.06 | 3.64 |
+
+Full-view wall time fell **35.3%** for SIMD and **26.1%** with eight
+workers. The short exterior loop showed no clear gain. Its two- and
+four-worker times increased by 3.7% and 5.7% in the first run. An
+[Ingot-only repeat](apple-m4-pro-masked-exterior.json) over 120 rounds
+measured 2.31 → 2.34 ms and 2.16 → 2.16 ms respectively. Across nine
+builds, median optimized build time was 373.66 → 367.89 ms. Both optimized
+executables were 38,800 bytes.
+
+**Independent kernels.** Each [benchmark](masked.ingot) checks a reduction
+over 65,537 inputs, including a one-lane tail. After a discarded warm-up,
+the two compilers alternated order over [12 rounds](apple-m4-pro-masked-kernels.json).
+The table shows medians of per-iteration measurements from `ingot bench`,
+with 12 iterations per round.
+
+| Kernel | Before (µs) | After (µs) | Before (million cycles) | After (million cycles) |
+|---|---:|---:|---:|---:|
+| Integer growth | 2,936.50 | 1,042.71 | 12.77 | 4.47 |
+| Floating-point decay | 662.00 | 576.79 | 2.84 | 2.48 |
+| Collatz steps | 15,039.58 | 14,974.17 | 59.96 | 59.97 |
+| Integer power | 172.00 | 172.67 | 0.74 | 0.74 |
+| 64-bit bit count | 1,542.00 | 1,566.54 | 6.68 | 6.69 |
+
+Integer growth and floating-point decay used **65.0%** and **12.7%**
+fewer cycles. Splitting every eligible local had increased cycle counts
+on the bit-counting kernel. The final rule avoids the extra register for
+integers that the loop header does not read. The last three controls
+stayed within 0.2% of their original cycle counts.
 
 ## Method and limits
 

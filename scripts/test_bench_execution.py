@@ -37,7 +37,7 @@ class Execution(unittest.TestCase):
         tiny = b"P5\n1 1\n255\n\0"
         digest = hashlib.sha256(tiny).hexdigest()
         report = {"runtime_ms": {}, "peak_rss_bytes": {}, "cpu_ms": {}}
-        binaries = {"ingot": "ingot", "go": "go"}
+        binaries = {"ingot": "ingot", "go": "go", "base": "base"}
 
         def run(cmd, env, src, dest):
             if cmd[0] == "go":
