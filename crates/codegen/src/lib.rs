@@ -7755,6 +7755,11 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     return self.dyn_interface_call(fn_ref, args, dest, next);
                 }
                 let (mut symbol, external, mut sig, subst) = self.cg.resolve_fn(fn_ref)?;
+                if let Some(ingot_cfg::worker::SplitRoute::Pool(source)) =
+                    self.split_route("for_each")
+                {
+                    return self.pool_for_each(source, args, next);
+                }
                 if self.cg.pool.map_reduce == Some(sig.def) {
                     if let Some(&types) = self
                         .cg

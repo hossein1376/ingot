@@ -339,7 +339,7 @@ inside the package, with `"pub(pkg)"` in `modifiers`:
 | `loop` | `vectorized`, `bits` when vectorized, `reason` when not |
 | `task_spawn` | [`route`, `reason`, `polls_cancellation` and `symbol` for generic caller instances](#spawn-cost-details) |
 | `lock` | none |
-| `park_point` | [`route` and `reason` on direct `Split` loops](#split-loop-cost-details) |
+| `park_point` | [`route` and `reason` on direct `Split` loops and `std.par.for_each` calls](#split-loop-cost-details) |
 | `frame` | `bytes`, `symbol` (the native linkage name) |
 
 Both modes report the same checks, allocations, indirect calls, copies and
@@ -357,12 +357,14 @@ reaches a loop indirectly does not inherit its route.
 
 #### Split loop cost details
 
-For a direct `par for` over a `Split` iterator, the `park_point` at the
-loop carries the [native worker decision](pipeline.md#worker-eligibility-for-par-for)
-in both modes. Inspect the shared and mutable examples with
+In both modes the `park_point` at a direct [`par for` over a `Split`](pipeline.md#worker-eligibility-for-par-for)
+or a direct [`std.par.for_each` call](pipeline.md#worker-eligibility-for-for_each)
+reports the native route and reason. Each call has its own decision,
+including calls with the same iterator and callback types.
 
 ```sh
 ingot cost --fast --json crates/driver/tests/ir/chunk_loops.ingot
+ingot cost --fast --json --fn for_each.safe_same_instance crates/driver/tests/ir/for_each.ingot
 ```
 
 * `route=pool-eligible reason=compute` allows a worker batch. Empty

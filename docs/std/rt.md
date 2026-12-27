@@ -486,6 +486,7 @@ may use the scheduler stays on the calling task.
 ### Indexed worker batches
 
 For [eligible direct chunk loops](../impl/pipeline.md#worker-eligibility-for-par-for)
+and [specialized `for_each` calls](../impl/pipeline.md#worker-eligibility-for-for_each),
 the compiler uses the remaining slice and its positive width `w`. If
 the slice has `m` elements, the item count is zero for empty input and
 `1 + (m - 1) / w` otherwise. Each item index `i` starts at `p = i * w`
@@ -493,6 +494,8 @@ and covers `min(w, m - p)` elements. This avoids multiplying the exclusive
 end index by the width, which could overflow for a short final slice.
 A consumed prefix stays outside the batch. The [partition proof](../../proofs/core/kernel-pool.md#mutable-chunks)
 connects these indices to the original elements through splits and yields.
+The `for_each` wrapper uses the default grain and passes just the slice
+to the callback. Both paths use the same ticket ranges and barrier.
 
 The runtime checks for a current task even on an empty loop. A zero
 count returns without starting workers or freezing the configuration.
@@ -555,8 +558,8 @@ checks tree reconstruction and unique coverage at normal return.
 
 The [kernel pool](../../std/sys/workers.ingot) runs synchronous
 batches on the submitting thread and a team of native helpers. These
-helpers execute compiler-generated kernel chunks, eligible range, slice
-and chunk loops and eligible `map_reduce` subtrees. They have their own
+helpers execute compiler-generated kernel chunks, eligible loops,
+specialized `for_each` calls and eligible `map_reduce` subtrees. They have their own
 OS stacks and never run cooperative tasks.
 
 ```ingot

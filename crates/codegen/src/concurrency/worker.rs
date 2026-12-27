@@ -2,9 +2,9 @@
 //! Send/Sync and loan checks. Unsupported loops and reductions stay on
 //! the submitting task. Unsupported spawns use the cooperative scheduler.
 use super::*;
+use ingot_cfg::worker::named_function;
 use ingot_cfg::worker::{MAX_PARTS, SpawnEligibility, WorkerBodies, WorkerInstance};
 use ingot_sema::ty::GenericArg;
-use ingot_sema::typed::FnRef;
 
 #[derive(Default)]
 pub(crate) struct PoolPlan {
@@ -59,9 +59,9 @@ pub(crate) fn classify(cg: &mut Codegen<'_>, bodies: &[Body]) -> PoolPlan {
                     result.include(helpers);
                 }
             }
-            if matches!(block.term, Terminator::ParFor { split: Some(_), .. }) {
-                let (route, helpers) =
-                    workers.split(cg.program.decls, &caller.cfg, &block.term, &caller.subst);
+            if let Some((route, helpers)) =
+                workers.split(cg.program.decls, &caller.cfg, block, &caller.subst)
+            {
                 result
                     .splits
                     .entry(caller.symbol.clone())
@@ -131,41 +131,6 @@ pub(crate) fn classify(cg: &mut Codegen<'_>, bodies: &[Body]) -> PoolPlan {
         }
     }
     result
-}
-
-// A bare named function is materialized then snapshotted for the call.
-// Follow only whole compiler-temporary copies in this same block. Stop at
-// any other operation; in particular never reason about a mutable local,
-// a merged path or a function passed to us through a parameter.
-fn named_function<'a>(cfg: &Cfg, block: &'a BlockData, op: &'a Operand) -> Option<&'a FnRef> {
-    let mut before = block.stmts.iter().rev();
-    let mut value = op;
-    loop {
-        let p = match value {
-            Operand::Const(Const::Fn { fn_ref, .. }) => return Some(fn_ref),
-            Operand::Place(p, _) if p.proj.is_empty() => p,
-            _ => return None,
-        };
-        let target = p.root()?;
-        if cfg.local(target).kind != LocalKind::Temp {
-            return None;
-        }
-        loop {
-            match &before.next()?.kind {
-                StmtKind::StorageStart(_) | StmtKind::StorageEnd(_) => {}
-                StmtKind::Assign {
-                    place,
-                    value: Rvalue::Use(src),
-                } if place.proj.is_empty() && cfg.local(place.root()?).kind == LocalKind::Temp => {
-                    if place.root() == Some(target) {
-                        value = src;
-                        break;
-                    }
-                }
-                _ => return None,
-            }
-        }
-    }
 }
 
 fn reduction(

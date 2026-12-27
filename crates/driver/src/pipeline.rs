@@ -697,7 +697,7 @@ fn analyze_here(
         cost.extend(ingot_cfg::cost::instance_call_costs(
             &mut bodies.declarations,
             &output.sema,
-            &cfgs,
+            &removed_cfgs,
             &discovered,
             &workers,
         ));

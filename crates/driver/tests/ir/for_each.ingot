@@ -1,0 +1,142 @@
+import std.Env;
+import std.par.ChunksMut;
+import std.par.Split;
+import std.par.for_each as visit;
+import std.task;
+
+fn bump(x: i64) -> i64 {
+    return x + 2;
+}
+
+fn add(xs: []mut i64) {
+    for i in 0..xs.len {
+        xs[i] = bump(xs[i]) - 1;
+    }
+}
+
+fn twice(xs: []mut i64) {
+    for i in 0..xs.len {
+        xs[i] *= 2;
+    }
+}
+
+fn pause() {
+    task.yield();
+}
+
+fn suspends(xs: []mut i64) {
+    pause();
+    xs[0] += 7;
+}
+
+fn poll(xs: []mut i64) {
+    _ = task.canceled();
+    xs[0] += 11;
+}
+
+fn inspect(xs: []i64) {
+    _ = xs[xs[0]];
+}
+
+fn safe_same_instance(xs: []mut i64) {
+    visit(xs.chunks_mut(2), add);
+    visit(xs.chunks_mut(2), suspends);
+    visit(xs.chunks_mut(2), twice);
+    visit(xs.chunks_mut(2), poll);
+}
+
+fn suffix(chunks: ChunksMut[i64]) {
+    visit(chunks, add);
+}
+
+fn indirect(xs: []mut i64, f: fn([]mut i64)) {
+    visit(xs.chunks_mut(2), f);
+    let local = twice;
+    visit(xs.chunks_mut(2), local);
+}
+
+fn generic[T: Send](xs: []mut T, f: fn([]mut T)) {
+    visit(xs.chunks_mut(2), f);
+}
+
+fn unchecked(xs: []mut i64) {
+    unsafe("nonempty chunk") { @unchecked_index(xs, 0) += 1; }
+}
+
+fn shared(xs: []i64) {
+    visit(xs.chunks(3), inspect);
+}
+
+fn touch[T](xs: []mut T) {
+    _ = xs.len;
+}
+
+fn opaque(xs: []mut i64) {
+    visit(xs.chunks_mut(2), touch.[i64]);
+    visit(xs.chunks_mut(2), unchecked);
+    visit(xs.chunks_mut(2), fn [](part: []mut i64) { part[0] += 1; });
+}
+
+struct Chunks {}
+
+impl Iter for Chunks {
+    type Item = []i64;
+    fn next(self: &mut Chunks) -> ?[]i64 from self.* {
+        return .none;
+    }
+}
+
+impl Split for Chunks {
+    fn len(self: &Chunks) -> i64 {
+        return 0;
+    }
+
+    fn split_at(self: Chunks, mid: i64) -> (Chunks, Chunks) {
+        return (self, Chunks.{});
+    }
+}
+
+fn custom() {
+    visit(Chunks.{}, inspect);
+}
+
+// A local function with the same spelling must run its own body.
+fn for_each(parts: ChunksMut[i64], f: fn([]mut i64)) {
+    _ = parts;
+    _ = f;
+}
+
+pub fn main(env: &Env) {
+    var data: [12]i64 = @zero;
+    let xs = &mut data[1..10];
+    shared(xs.shared());
+    suffix(xs[..0].chunks_mut(1));
+    var chunks = xs.chunks_mut(2);
+    let head = chunks.next() orelse @panic("empty");
+    let (left, right) = chunks.split_at(1);
+    suffix(right);
+    suffix(left);
+    @assert(head[0] == 0 && head[1] == 0);
+    suffix(xs.chunks_mut(9223372036854775807));
+    for_each(xs.chunks_mut(1), twice);
+    safe_same_instance(xs);
+    indirect(xs, add);
+    generic(xs, add);
+    opaque(xs);
+    for i in 0..xs.len {
+        let initial: i64 = if i < 2 { 1 } else { 2 };
+        let extra: i64 = if i % 2 == 0 { 1 } else { 0 };
+        @assert(
+            xs[i]
+                == ((((initial + 1 + extra * 7) * 2 + extra * 11) + 1) * 2
+                    + 1
+                    + extra * 2),
+        );
+    }
+    @assert(data[0] == 0 && data[10] == 0 && data[11] == 0);
+    // Taking the address still exposes the original generic implementation.
+    let run = visit.[ChunksMut[i64], fn([]mut i64)];
+    run((&mut data[..]).chunks_mut(3), poll);
+    @assert(data[0] == 11);
+    custom();
+}

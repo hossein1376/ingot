@@ -5,7 +5,7 @@ import std.sys.rt;
 import std.sys.workers;
 
 /// Override INGOT_KERNEL_WORKERS before the first nonempty pool dispatch
-/// (exec.par, eligible par for or map_reduce). The caller counts as a worker.
+/// (exec.par, eligible par for, for_each or map_reduce). The caller counts as a worker.
 /// Returns false outside 1..=64 or after a dispatch freezes the count.
 pub fn set_kernel_workers(count: i64) -> bool {
     return workers.configure(count);

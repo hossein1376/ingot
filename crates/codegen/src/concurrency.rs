@@ -44,13 +44,13 @@ enum ParIter {
     },
 }
 
-/// Everything the chunk function needs, known at the `par for` terminator.
+/// A chunk callback for a loop body or a specialized for_each call.
 struct ChunkPlan {
     /// The capture record: a tuple of the capture tuple, then the range's start and step
     /// or the slice.
     rec_ty: TypeId,
-    /// The first parameter of the item body: a tuple of shared borrows.
-    tuple_ty: TypeId,
+    /// A loop body takes a capture tuple first, a named function takes only the item.
+    tuple_ty: Option<TypeId>,
     iter: ParIter,
     /// The types of the item and the index parameters, when the body takes them.
     item_ty: Option<TypeId>,
@@ -728,6 +728,64 @@ impl<'a, 'p> FnGen<'a, 'p> {
 
     // ---------------------------------------------------------------- par for
 
+    pub(super) fn split_route(&mut self, site: &str) -> Option<SplitRoute> {
+        let route = *self
+            .cg
+            .pool
+            .splits
+            .get(&self.body.symbol)?
+            .get(&self.block_index)?;
+        self.emit(format!(
+            "; {site}: {} reason={}",
+            route.route(),
+            route.reason().name()
+        ));
+        Some(route)
+    }
+
+    /// Keep the generic for_each implementation available for all other
+    /// callers. This block alone supplied a statically checked function.
+    pub(super) fn pool_for_each(
+        &mut self,
+        source: ChunkSource,
+        args: &[Operand],
+        next: Block,
+    ) -> Result<(), BuildError> {
+        let cfg = &self.body.cfg;
+        let callback =
+            ingot_cfg::worker::named_function(cfg, &cfg.blocks[self.block_index], &args[1])
+                .ok_or_else(|| BuildError::Internal("missing checked for_each callback".into()))?;
+        let (item_symbol, _, item_sig, _) = self.cg.resolve_fn(callback)?;
+
+        // Same record and partition as par for, with an empty environment.
+        let types = &mut self.cg.program.decls.types;
+        let empty = types.intern(TyKind::Tuple(Vec::new()));
+        let rec_ty = types.intern(TyKind::Tuple(vec![empty, source.slice, types.i64_]));
+        let layout = self.cg.layout(rec_ty)?;
+        let rec_ll = self.cg.llvm_ty(rec_ty)?;
+        let rec = self.alloca(&rec_ll, layout.align);
+        let dst = self.ptr_at(&rec, layout.fields[1].offset);
+        let width = self.ptr_at(&rec, layout.fields[2].offset);
+        let count = self.prepare_chunks(&args[0], source, &dst, &width)?;
+        let chunk = format!(
+            "{}.{{for_each {} chunk}}",
+            self.body.symbol, self.block_index
+        );
+        let plan = ChunkPlan {
+            rec_ty,
+            tuple_ty: None,
+            iter: ParIter::Chunks(source),
+            item_ty: Some(source.slice),
+            index_ty: None,
+            item_symbol,
+            item_sig,
+        };
+        self.emit_chunk(&plan, &chunk)?;
+        self.submit_chunks(&chunk, &count, "0", &rec)?;
+        self.emit(format!("br label %{}", self.label_of(next)));
+        Ok(())
+    }
+
     /// `par for`: builds the capture record, counts the iterations and hands the runtime
     /// the chunk function. The index space is `0..n`; the chunk function turns an index
     /// into the loop's item, so an inclusive end at the type's maximum needs no
@@ -759,20 +817,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let item_sig = item_body.sig.clone();
         let param_ty = |i: usize| item_sig.params[i].ty;
         let tuple_ty = self.cg.resolve_ty(param_ty(0));
-        let route = self
-            .cg
-            .pool
-            .splits
-            .get(&self.body.symbol)
-            .and_then(|sites| sites.get(&self.block_index))
-            .copied();
-        if let Some(d) = route {
-            self.emit(format!(
-                "; par_for: {} reason={}",
-                d.route(),
-                d.reason().name()
-            ));
-        }
+        let route = self.split_route("par_for");
         if let Some(f) = split
             && !matches!(route, Some(SplitRoute::Pool(_)))
         {
@@ -931,27 +976,14 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let chunk = mangle_key(self.cg.program.decls, self.cg.program.sema, &chunk_key);
         let plan = ChunkPlan {
             rec_ty,
-            tuple_ty,
+            tuple_ty: Some(tuple_ty),
             iter,
             item_ty: item_ty.map(|t| self.cg.resolve_ty(t)),
             index_ty: index_ty.map(|t| self.cg.resolve_ty(t)),
             item_symbol,
             item_sig,
         };
-        let rec_local_ty = self.cg.u8_ptr_ty();
-        let i64_ty = self.cg.program.decls.types.i64_;
-        let mut locals = vec![rec_local_ty, i64_ty, i64_ty, tuple_ty];
-        locals.extend(plan.item_ty);
-        locals.extend(plan.index_ty);
-        let cfg = self.cg.synthetic_cfg(
-            self.body.cfg.key.owner,
-            self.body.cfg.file,
-            chunk.clone(),
-            locals,
-            3,
-        );
-        self.cg
-            .emit_synthetic(chunk.clone(), cfg, |g| g.generate_chunk(&plan))?;
+        self.emit_chunk(&plan, &chunk)?;
 
         let pool = match route {
             Some(SplitRoute::Pool(_)) => true,
@@ -962,11 +994,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
             if split.is_none() {
                 self.emit("; par_for: pool-eligible");
             }
-            let pool = self.cg.runtime_helper("par_for_pool")?;
-            self.emit(format!(
-                "call void {pool}(i64 {count}, i64 {grain}, ptr {}, ptr {rec})",
-                global_ref(&chunk)
-            ));
+            self.submit_chunks(&chunk, &count, &grain, &rec)?;
         } else {
             self.emit("; par_for: inline");
             self.rt_call(
@@ -981,6 +1009,39 @@ impl<'a, 'p> FnGen<'a, 'p> {
             )?;
         }
         self.emit(format!("br label %{}", self.label_of(next)));
+        Ok(())
+    }
+
+    fn emit_chunk(&mut self, plan: &ChunkPlan, chunk: &str) -> Result<(), BuildError> {
+        let rec_local_ty = self.cg.u8_ptr_ty();
+        let i64_ty = self.cg.program.decls.types.i64_;
+        let mut locals = vec![rec_local_ty, i64_ty, i64_ty];
+        locals.extend(plan.tuple_ty);
+        locals.extend(plan.item_ty);
+        locals.extend(plan.index_ty);
+        let cfg = self.cg.synthetic_cfg(
+            self.body.cfg.key.owner,
+            self.body.cfg.file,
+            chunk.to_string(),
+            locals,
+            3,
+        );
+        self.cg
+            .emit_synthetic(chunk.to_string(), cfg, |g| g.generate_chunk(plan))
+    }
+
+    fn submit_chunks(
+        &mut self,
+        chunk: &str,
+        count: &str,
+        grain: &str,
+        rec: &str,
+    ) -> Result<(), BuildError> {
+        let pool = self.cg.runtime_helper("par_for_pool")?;
+        self.emit(format!(
+            "call void {pool}(i64 {count}, i64 {grain}, ptr {}, ptr {rec})",
+            global_ref(chunk)
+        ));
         Ok(())
     }
 
@@ -1095,19 +1156,20 @@ impl<'a, 'p> FnGen<'a, 'p> {
         n
     }
 
-    /// The chunk function: for each index in `lo..hi`, forms the item and the index the
-    /// body asked for, and calls the per-item body with the capture tuple.
+    /// Form the requested arguments for each index in `lo..hi`. Loop bodies
+    /// take a capture tuple first. A specialized for_each takes just the item.
     fn generate_chunk(&mut self, plan: &ChunkPlan) -> Result<(), BuildError> {
-        // Locals: 0 the record, 1 `lo`, 2 `hi`, 3 the capture tuple, then the item and
-        // the index when the body takes them.
+        // Locals 0..3 hold the record and bounds. Additional locals
+        // match the item function's parameters in order.
         const REC: usize = 0;
         const LO: usize = 1;
         const HI: usize = 2;
         const CAPTURES: usize = 3;
-        let item_local = plan.item_ty.map(|_| 4);
+        let start = CAPTURES + usize::from(plan.tuple_ty.is_some());
+        let item_local = plan.item_ty.map(|_| start);
         let index_local = plan
             .index_ty
-            .map(|_| 4 + usize::from(plan.item_ty.is_some()));
+            .map(|_| start + usize::from(plan.item_ty.is_some()));
 
         self.blocks = (0..5)
             .map(|i| OutBlock {
@@ -1121,11 +1183,13 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let rec = self.fresh_tmp();
         self.emit(format!("{rec} = load ptr, ptr %l{REC}"));
         let layout = self.cg.layout(plan.rec_ty)?;
-        let tuple_ll = self.cg.llvm_ty(plan.tuple_ty)?;
-        let at = self.ptr_at(&rec, layout.fields[0].offset);
-        let tuple = self.fresh_tmp();
-        self.emit(format!("{tuple} = load {tuple_ll}, ptr {at}"));
-        self.emit(format!("store {tuple_ll} {tuple}, ptr %l{CAPTURES}"));
+        if let Some(ty) = plan.tuple_ty {
+            let tuple_ll = self.cg.llvm_ty(ty)?;
+            let at = self.ptr_at(&rec, layout.fields[0].offset);
+            let tuple = self.fresh_tmp();
+            self.emit(format!("{tuple} = load {tuple_ll}, ptr {at}"));
+            self.emit(format!("store {tuple_ll} {tuple}, ptr %l{CAPTURES}"));
+        }
         // What the loop reads from the record, loaded once before it.
         let (first, second) = match &plan.iter {
             ParIter::Range { ty, .. } => {
@@ -1252,7 +1316,8 @@ impl<'a, 'p> FnGen<'a, 'p> {
             self.emit(format!("store i64 {k}, ptr %l{local}"));
         }
         let local = |i: usize| Operand::Place(Place::local(i as Local), PlaceUse::Copy);
-        let mut args = vec![local(CAPTURES)];
+        let mut args = Vec::new();
+        args.extend(plan.tuple_ty.map(|_| local(CAPTURES)));
         args.extend(item_local.map(local));
         args.extend(index_local.map(local));
         let subst = self.cg.subst.clone();

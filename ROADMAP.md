@@ -2,15 +2,10 @@
 
 ## Compiler and runtime priorities
 
-Work through these in order. Use [existing applications](README.md#examples)
-for regression tests and measurements.
-
-1. **Worker execution for `for_each`.** Extend [chunk loop eligibility](docs/impl/pipeline.md#worker-eligibility-for-par-for)
-   to direct `std.par.for_each` calls. Check eligible and ineligible
-   callbacks sharing a generic instance. Compare native routes with
-   `ingot cost` and verify overlap and inline fallback.
-2. **End-to-end measurement.** Build a complete program that uses disjoint
-   writes. Compare results and throughput against its sequential version.
+**End-to-end measurement.** Build a complete program that uses
+[`std.par.for_each`](docs/03-concurrency.md#192-visiting-each-item) for
+disjoint writes. Check its worker route with `ingot cost` and compare
+results and throughput against its sequential version.
 
 ## Further work
 

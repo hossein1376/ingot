@@ -130,22 +130,24 @@ pub struct WorkerBodies<'a> {
     sema: &'a Sema,
     checked: &'a [usize],
     bodies: BTreeMap<CfgKey, &'a Cfg>,
+    for_each: Option<DefId>,
     canceled: Option<DefId>,
     yield_task: Option<DefId>,
 }
 
 impl<'a> WorkerBodies<'a> {
     pub fn new(sema: &'a Sema, checked: &'a [usize], cfgs: impl Iterator<Item = &'a Cfg>) -> Self {
-        let task_fn = |name: &str| {
-            let m = *sema.module_paths.get("std.task")?;
+        let function = |module: &str, name: &str| {
+            let m = *sema.module_paths.get(module)?;
             sema.module(m).values.get(name).copied()
         };
         Self {
             sema,
             checked,
             bodies: cfgs.map(|cfg| (cfg.key, cfg)).collect(),
-            canceled: task_fn("canceled"),
-            yield_task: task_fn("yield"),
+            for_each: function("std.par", "for_each"),
+            canceled: function("std.task", "canceled"),
+            yield_task: function("std.task", "yield"),
         }
     }
 
@@ -165,73 +167,45 @@ impl<'a> WorkerBodies<'a> {
         }
     }
 
-    /// Shared by cost and lowering after Send/Sync and loan checks. A
-    /// package-local child CFG index is not stable across dependencies.
+    /// Only a direct call to the standard declaration can bypass the
+    /// generic body. Its function-pointer instantiation may also have
+    /// other callers supplying entirely different functions.
     pub fn split(
         &self,
         decls: &mut Declarations,
         caller: &Cfg,
-        term: &Terminator,
+        block: &BlockData,
         subst: &Subst,
-    ) -> (SplitRoute, BTreeSet<WorkerInstance>) {
-        use WorkerReason::*;
-        let inline = |reason| (SplitRoute::Inline(reason), BTreeSet::new());
-        let Terminator::ParFor {
-            stmt,
-            split: Some(f),
-            iterand: ParIterand::Value(Operand::Place(place, _)),
-            ..
-        } = term
-        else {
-            return inline(Unsupported);
-        };
-        let owner = caller.key.owner;
-        if !subst.is_empty() || !decls.generics_of(owner).is_empty() {
-            return inline(Generic);
-        }
-        if decls.fn_sig(owner).is_some_and(|s| s.mods.unsafe_) {
-            return inline(UnsafeOrForeign);
-        }
-        let key = CfgKey {
-            owner,
-            body: BodyKey::ParFor(*stmt),
-        };
-        let Some(body) = self.bodies.get(&key) else {
-            return inline(Unavailable);
+    ) -> Option<(SplitRoute, BTreeSet<WorkerInstance>)> {
+        let (f, operand, target) = match &block.term {
+            Terminator::ParFor {
+                stmt,
+                split: Some(f),
+                iterand: ParIterand::Value(op),
+                ..
+            } => (f.as_ref(), op, SplitTarget::Loop(*stmt)),
+            Terminator::Call {
+                target: CallTarget::Fn { fn_ref, .. },
+                args,
+                ..
+            } if self.for_each == Some(fn_ref.def) => {
+                let [input, callback] = args.as_slice() else {
+                    return None;
+                };
+                (
+                    fn_ref.as_ref(),
+                    input,
+                    SplitTarget::ForEach(named_function(caller, block, callback)),
+                )
+            }
+            _ => return None,
         };
         let mut check = self.check(decls);
-        if !check.user_code(owner) {
-            return inline(Unavailable);
-        }
-        let [GenericArg::Ty(iterator), GenericArg::Ty(captures)] = f.args.as_slice() else {
-            return inline(Abi);
-        };
-        if !place.proj.is_empty()
-            || place
-                .root()
-                .is_none_or(|id| caller.local(id).ty != *iterator)
-        {
-            return inline(Abi);
-        }
-        let source = match check.chunk_source(*iterator) {
-            Ok(s) => s,
-            Err(reason) => return inline(reason),
-        };
-        // The Split ABI includes the item and index even for omitted bindings.
-        if body.params.iter().map(|id| body.local(*id).ty).ne([
-            *captures,
-            source.slice,
-            check.decls.types.i64_,
-        ]) || body.ret != check.decls.types.void
-            || body.error.is_some()
-        {
-            return inline(Abi);
-        }
-        if !check.accepts_body(body) {
-            return inline(check.decision.reason);
-        }
-        check.helpers.insert((key, Subst::new()));
-        (SplitRoute::Pool(source), check.helpers)
+        let result = check.check_split(caller, subst, f, operand, target);
+        Some(match result {
+            Ok(source) => (SplitRoute::Pool(source), check.helpers),
+            Err(reason) => (SplitRoute::Inline(reason), BTreeSet::new()),
+        })
     }
 
     /// After Send/Sync and lifetime checks, admit only bounded thunk records.
@@ -261,6 +235,46 @@ impl<'a> WorkerBodies<'a> {
         }
         (check.decision, check.helpers)
     }
+}
+
+// A bare named function is materialized then snapshotted for the call.
+// Follow only whole compiler-temporary copies in this same block. Stop at
+// any other operation; in particular never reason about a mutable local,
+// a merged path or a function passed to us through a parameter.
+pub fn named_function<'a>(cfg: &Cfg, block: &'a BlockData, op: &'a Operand) -> Option<&'a FnRef> {
+    let mut before = block.stmts.iter().rev();
+    let mut value = op;
+    loop {
+        let p = match value {
+            Operand::Const(Const::Fn { fn_ref, .. }) => return Some(fn_ref),
+            Operand::Place(p, _) if p.proj.is_empty() => p,
+            _ => return None,
+        };
+        let target = p.root()?;
+        if cfg.local(target).kind != LocalKind::Temp {
+            return None;
+        }
+        loop {
+            match &before.next()?.kind {
+                StmtKind::StorageStart(_) | StmtKind::StorageEnd(_) => {}
+                StmtKind::Assign {
+                    place,
+                    value: Rvalue::Use(src),
+                } if place.proj.is_empty() && cfg.local(place.root()?).kind == LocalKind::Temp => {
+                    if place.root() == Some(target) {
+                        value = src;
+                        break;
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+enum SplitTarget<'a> {
+    Loop(ingot_sema::hir::StmtId),
+    ForEach(Option<&'a FnRef>),
 }
 
 pub struct CheckBody<'a> {
@@ -358,6 +372,88 @@ impl CheckBody<'_> {
             _ => return None,
         }
         Some(limit - left)
+    }
+
+    fn check_split(
+        &mut self,
+        caller: &Cfg,
+        subst: &Subst,
+        f: &FnRef,
+        operand: &Operand,
+        target: SplitTarget<'_>,
+    ) -> Result<ChunkSource, WorkerReason> {
+        use WorkerReason::*;
+        let owner = caller.key.owner;
+        if !subst.is_empty() || !self.decls.generics_of(owner).is_empty() {
+            return Err(Generic);
+        }
+        if self.decls.fn_sig(owner).is_some_and(|s| s.mods.unsafe_) {
+            return Err(UnsafeOrForeign);
+        }
+        if !self.user_code(owner) {
+            return Err(Unavailable);
+        }
+        let [GenericArg::Ty(iterator), GenericArg::Ty(arg)] = f.args.as_slice() else {
+            return Err(Abi);
+        };
+        let Operand::Place(place, _) = operand else {
+            return Err(Abi);
+        };
+        if !place.proj.is_empty() || caller.local(place.root().ok_or(Abi)?).ty != *iterator {
+            return Err(Abi);
+        }
+        let source = self.chunk_source(*iterator)?;
+        match target {
+            SplitTarget::Loop(stmt) => {
+                // A package-local child index is not stable across dependencies.
+                let key = CfgKey {
+                    owner,
+                    body: BodyKey::ParFor(stmt),
+                };
+                let body = *self.workers.bodies.get(&key).ok_or(Unavailable)?;
+                // The Split ABI includes the item and index even for omitted bindings.
+                if body.params.iter().map(|id| body.local(*id).ty).ne([
+                    *arg,
+                    source.slice,
+                    self.decls.types.i64_,
+                ]) || body.ret != self.decls.types.void
+                    || body.error.is_some()
+                {
+                    return Err(Abi);
+                }
+                self.helpers.insert((key, Subst::new()));
+                self.body(body);
+            }
+            SplitTarget::ForEach(callback) => {
+                let callback = callback.ok_or(Indirect)?;
+                if !callback.args.is_empty() {
+                    return Err(Generic);
+                }
+                let TyKind::FnPtr(ptr) = self.decls.types.kind(*arg) else {
+                    return Err(Indirect);
+                };
+                let sig = self.decls.fn_sig(callback.def).ok_or(Unavailable)?;
+                if ptr.ext
+                    || ptr.error.is_some()
+                    || ptr.params != [source.slice]
+                    || ptr.ret != self.decls.types.void
+                    || sig.error.is_some()
+                    || sig.ret != ptr.ret
+                    || sig
+                        .params
+                        .iter()
+                        .map(|p| p.ty)
+                        .ne(ptr.params.iter().copied())
+                {
+                    return Err(Abi);
+                }
+                self.callee(callback);
+            }
+        }
+        if self.decision.reason != Compute {
+            return Err(self.decision.reason);
+        }
+        Ok(source)
     }
 
     // Verify both nominal identity and the exact private record the native

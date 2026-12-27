@@ -398,11 +398,12 @@ pub fn instance_call_costs(
             continue;
         };
         for block in &cfg.blocks {
-            if term_park(decls, sema, cfg, &key.subst, &block.term) {
+            // Annotate direct for_each calls here before deduplicating the
+            // transitive park row for the same call edge below.
+            let split = workers.split(decls, cfg, block, &key.subst);
+            if split.is_some() || term_park(decls, sema, cfg, &key.subst, &block.term) {
                 let mut row = item(id, cfg, CostKind::ParkPoint, block.term_span);
-                if matches!(block.term, Terminator::ParFor { split: Some(_), .. }) {
-                    row.split = Some(workers.split(decls, cfg, &block.term, &key.subst).0);
-                }
+                row.split = split.map(|(route, _)| route);
                 items.push(row);
             }
         }

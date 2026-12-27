@@ -648,6 +648,7 @@ fn for_each_split_instances_run_inline_and_report_both_callers() {
 
         // Cost rows are per source use. The wrapper's single call to
         // for_each can park, as can each concrete call to the wrapper.
+        // Only the direct call has a route, shared by both instances.
         let run = Run::of(&cost.output().unwrap(), true);
         assert_eq!(run.code, 0, "{} {}", run.stdout, run.stderr);
         let mut parks = Vec::new();
@@ -655,6 +656,12 @@ fn for_each_split_instances_run_inline_and_report_both_callers() {
             let kind = text(row, "kind");
             assert_ne!(kind, "task_spawn");
             if kind == "park_point" {
+                if text(row, "fn") == "for_each.visit" {
+                    assert_eq!(text(row, "route"), "inline");
+                    assert_eq!(text(row, "reason"), "generic");
+                } else {
+                    assert!(row.get("route").is_none() && row.get("reason").is_none());
+                }
                 let call = covered(row.get("span").unwrap(), src);
                 parks.push((text(row, "fn"), call));
             }

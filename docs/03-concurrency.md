@@ -229,7 +229,28 @@ The iterator requires `S: Split + Send + Discard`, the item requires
 `S.Item: Send` and the shared callback requires `F: Sync + Fn(S.Item)`.
 An item may borrow from the source or be [linear](../conformance/concurrency/par_for_split.ingot).
 The callback takes it by value and must consume a linear item on every path.
-The library's generic `par for` currently [runs on the caller](std/rt.md#4-par-for).
+
+Direct calls over `chunks` and `chunks_mut` can use the
+[worker pool](std/rt.md#indexed-worker-batches) when the compiler can
+check a named callback and its callees. For example, each call to
+`invert` below writes only its own slice.
+
+```ingot
+import std.par.for_each;
+
+fn invert(part: []mut u8) {
+    for i in 0..part.len { part[i] = 255 - part[i]; }
+}
+
+fn invert_bytes(bytes: []mut u8) {
+    for_each(bytes.chunks_mut(4096), invert);
+}
+```
+
+The closure in `count_newlines` runs on the caller, as do callbacks that
+need the task scheduler. [`ingot cost`](impl/tools.md#split-loop-cost-details)
+shows the decision for each direct call. Both routes finish all callbacks
+before the caller can reuse the input.
 
 ## 20. `Send` and `Sync`
 

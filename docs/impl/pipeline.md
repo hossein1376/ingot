@@ -777,12 +777,33 @@ and code generation use the same classifier. Only the declarations of
 fields and item callback signature qualify. The compiler checks the
 remaining slice and width before submitting [indexed jobs](../std/rt.md#indexed-worker-batches).
 It uses the same index space for loops that omit the index or item.
-Generic loops, including the one in `std.par.for_each`, and user-defined
-`Split` implementations use `par_for_split` on the caller.
+Generic loops and user-defined `Split` implementations use
+`par_for_split` on the caller.
 
 The [test cases](../../crates/driver/tests/ir/par_for.ingot) include a
 large local array in a callee and a call that reaches `task.yield`
 through two helpers. Both must stay inline.
+
+### Worker eligibility for `for_each`
+
+The compiler classifies each direct call to `std.par.for_each` after
+type and borrow checking. Two calls can share the same generic instance
+even when one callback uses the scheduler. The [classifier](../../crates/cfg/src/worker.rs)
+checks the resolved library function, the standard chunk representation
+and the callback at the call site. Import aliases preserve this identity.
+
+An eligible callback is a named, nongeneric Ingot function taking exactly
+one chunk slice and returning `void`. Its body and callees must pass the
+[`par for` worker checks](#worker-eligibility-for-par-for). The compiler
+follows only whole compiler temporaries within the call's basic block.
+Closures, callback parameters and function values read from user locals
+take the generic path.
+
+At a `for_each: pool-eligible` site, the generated worker calls the
+selected function directly for each remaining chunk. A `for_each: inline`
+site calls the ordinary library function, whose generic loop stays on the
+current task. The [native tests](../../crates/driver/tests/test_cmd/chunk_workers.rs)
+check overlap, inline execution and trap reporting.
 
 ### Worker eligibility for `map_reduce`
 

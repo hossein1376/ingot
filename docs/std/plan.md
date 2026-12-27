@@ -292,7 +292,9 @@ applies to `push`, `insert` and `reserve`.
 
 **`std.par`.** Eligible direct loops over ranges, slices, `Chunks` and
 `ChunksMut` use the [native worker pool](rt.md#indexed-worker-batches).
-Other [`Split`](rt.md#4-par-for) loops, including `for_each(xs, f)`, run inline.
+Direct [`for_each(xs, f)`](../impl/pipeline.md#worker-eligibility-for-for_each)
+calls on the two standard chunk iterators can use the same workers.
+Other [`Split`](rt.md#4-par-for) loops run inline.
 For a generic `par for`, write
 [`S: Split + Send + Discard, S.Item: Send`](../01-core.md#8-generics).
 For `Chunks[T]`, `T: Sync` makes both the iterator and its shared slices
