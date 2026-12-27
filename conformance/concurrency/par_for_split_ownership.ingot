@@ -1,7 +1,8 @@
 //! expect: reject
-//! section: 11, 19, 19.3, 20
+//! section: 11, 19, 19.3, 19.4, 20
 
 import std.par.Split;
+import std.par.enumerate;
 import std.par.zip;
 
 linear struct Token {}
@@ -70,6 +71,25 @@ fn partial_move() {
     }
 }
 
+fn lost_numbered_payload() {
+    par for entry in enumerate(Source.{}) { //~ E1003
+        _ = entry.0;
+    }
+    // Consuming one half of the numbered pair leaves the other linear.
+    let pairs = zip(Source.{}, Source.{});
+    par for entry in enumerate(pairs) { //~ E1003
+        let Token.{} = entry.1.0;
+    }
+}
+
+fn discard_numbered() {
+    par for entry in enumerate(Source.{}) {
+        let (i, _) = entry; //~ E0414
+        _ = i;
+    }
+    par for _ in zip(enumerate(Source.{}), "b".chunks(1)) {} //~ E0414
+}
+
 fn not_send(xs: []*u8) {
     par for chunk in xs.chunks(1) { //~ E1401
         _ = chunk.len;
@@ -82,4 +102,5 @@ fn linear_state(it: Token) {
     }
     par for _ in zip(Token.{}, "b".chunks(1)) {} //~ E0414
     par for _ in zip("a".chunks(1), Token.{}) {} //~ E0414
+    par for _ in enumerate(Token.{}) {} //~ E0414
 }

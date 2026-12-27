@@ -1,7 +1,8 @@
 //! expect: reject
-//! section: 19, 19.3, 20
+//! section: 19, 19.3, 19.4, 20
 
 import std.par.Split;
+import std.par.enumerate;
 import std.par.for_each;
 import std.par.zip;
 
@@ -36,6 +37,9 @@ fn bad() {
 fn bad_item() {
     par for _ in zip(Pointers.{}, "b".chunks(1)) {} //~ E1401
     par for _ in zip("a".chunks(1), Pointers.{}) {} //~ E1401
+    par for _ in enumerate(Pointers.{}) {} //~ E1401
+    let pairs = zip("a".chunks(1), Pointers.{});
+    par for _ in enumerate(pairs) {} //~ E1401
 }
 
 fn bad_item_bound() {
@@ -43,6 +47,11 @@ fn bad_item_bound() {
     let right = fn [](pair: ([]u8, *mut u8)) {};
     for_each(zip(Pointers.{}, "b".chunks(1)), left); //~ E0801
     for_each(zip("a".chunks(1), Pointers.{}), right); //~ E0801
+    let numbered = fn [](pair: (i64, *mut u8)) {};
+    for_each(enumerate(Pointers.{}), numbered); //~ E0801
+    let nested = fn [](pair: ((i64, *mut u8), []u8)) {};
+    let pairs = zip(enumerate(Pointers.{}), "b".chunks(1));
+    for_each(pairs, nested); //~ E0801
 }
 
 // A Send item does not make a non-Send iterator safe to transfer.
@@ -71,4 +80,7 @@ impl Split for Local {
 fn bad_iterator(ptr: *u8) {
     par for _ in zip(Local.{ ptr: ptr }, "b".chunks(1)) {} //~ E1401
     par for _ in zip("a".chunks(1), Local.{ ptr: ptr }) {} //~ E1401
+    par for _ in enumerate(Local.{ ptr: ptr }) {} //~ E1401
+    let numbered = enumerate(Local.{ ptr: ptr });
+    par for _ in zip(numbered, "b".chunks(1)) {} //~ E1401
 }

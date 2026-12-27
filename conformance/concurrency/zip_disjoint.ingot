@@ -1,7 +1,8 @@
 //! expect: run
-//! section: 12, 13.1, 19, 19.2, 19.3
+//! section: 12, 13.1, 19, 19.2, 19.3, 19.4
 
 import std.Env;
+import std.par.enumerate;
 import std.par.for_each;
 import std.par.zip;
 
@@ -55,4 +56,31 @@ pub fn main(env: &Env) {
         output[0] = part.len;
     }
     @assert(sizes[0] == 2 && sizes[1] == 2 && sizes[2] == 1 && sizes[3] == 0);
+
+    numbered_subranges();
+}
+
+fn numbered_subranges() {
+    // Keep one pair live while its disjoint suffix is dispatched.
+    // Both sides are mutable subranges of the same allocation.
+    var buf: [12]i64 = @zero;
+    for round in 0..2 {
+        let (a, b) = (&mut buf[..]).split_at_mut(6);
+        let pairs = zip(a.chunks_mut(2), b.chunks_mut(2));
+        var numbered = enumerate(pairs);
+        let (i, (x, y)) = numbered.next() orelse @panic("empty");
+        for_each(
+            numbered,
+            fn [round](item: (i64, ([]mut i64, []mut i64))) {
+                let (j, (p, q)) = item;
+                p[0] += j + round;
+                q[1] += j + 2;
+            },
+        );
+        x[0] += i + 1;
+        y[1] += 3;
+        buf[1] += 2;
+    }
+    @assert(buf[0] == 2 && buf[1] == 4 && buf[2] == 3 && buf[4] == 5);
+    @assert(buf[7] == 6 && buf[9] == 6 && buf[11] == 8);
 }

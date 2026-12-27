@@ -214,6 +214,40 @@ element strides. Pairing and logical indices are independent of byte size.
 The model checks neither user implementations of `Split` nor compiler
 lowering or callback effects.
 
+## Numbering remaining items
+
+[ParEnumerate.v](ParEnumerate.v) models [`enumerate`](../../std/par.ingot)
+on a lawful `Split`. Its initial base is zero even when its input has
+already advanced. `ordered` and `ordinal` prove that the remaining items
+keep their order and each receives one distinct index `base + j`.
+`next` advances the base only on success. `split_at` preserves both
+numbered halves at every legal boundary, including empty halves. These
+laws apply again to either child or to the remainder after a successful
+pull. `bounds` proves that every base, emitted index and increment fits
+signed 64 bits. `final` checks the last possible index, `i64::MAX − 1`,
+and stable exhaustion at `i64::MAX`.
+
+For worker plans built from chunks, zip and enumerate, `alignment` checks
+direct construction at ordinal `j` against the generic remaining sequence.
+Each enumerate uses its own base. Each zip stops at the shorter child.
+`worker` checks the assigned ordinal and all computed indices. `joined`
+gives each ordinal one completed job and excludes further worker access.
+
+`unchanged` and `preservation` show that erasing every enumerate node
+preserves length, job count, ordered slice grants and worker permissions,
+including shared captures. `valid` checks each leaf's grants and requires
+disjoint mutable views across the two subtrees of every zip. `cross`
+and `distinct` lift the two-source compatibility proof to arbitrary
+nesting. `concurrent` covers different running workers and their shared
+captures. The checked example uses two mutable slices and one shared
+slice of the same allocation, with independent bases and a longer first
+input.
+
+The model assumes lawful inputs, checked lengths and bases, and the
+worker and callback restrictions above. As for zip, byte permissions
+cover nonempty views of positive stride. The proof does not verify
+recognition, lowering, callback behavior or arbitrary user iterators.
+
 ## Deterministic map_reduce
 
 [ParReduce.v](ParReduce.v) numbers the remaining items of a

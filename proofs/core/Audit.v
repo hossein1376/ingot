@@ -1492,3 +1492,39 @@ Check ParZip.joined.
 Print Assumptions ParZip.joined.
 Check ParZip.scheduled.
 Print Assumptions ParZip.scheduled.
+
+Require ParEnumerate.
+Check ParEnumerate.bounds.
+Print Assumptions ParEnumerate.bounds.
+Check ParEnumerate.ordered.
+Print Assumptions ParEnumerate.ordered.
+Check ParEnumerate.ordinal.
+Print Assumptions ParEnumerate.ordinal.
+Check ParEnumerate.next.
+Print Assumptions ParEnumerate.next.
+Check ParEnumerate.final.
+Print Assumptions ParEnumerate.final.
+Check ParEnumerate.split_at.
+Print Assumptions ParEnumerate.split_at.
+Check ParEnumerate.length_sequence.
+Print Assumptions ParEnumerate.length_sequence.
+Check ParEnumerate.alignment.
+Print Assumptions ParEnumerate.alignment.
+Check ParEnumerate.unchanged.
+Print Assumptions ParEnumerate.unchanged.
+Check ParEnumerate.preservation.
+Print Assumptions ParEnumerate.preservation.
+Check ParEnumerate.worker.
+Print Assumptions ParEnumerate.worker.
+Check ParEnumerate.joined.
+Print Assumptions ParEnumerate.joined.
+Check ParEnumerate.cross.
+Print Assumptions ParEnumerate.cross.
+Check ParEnumerate.distinct.
+Print Assumptions ParEnumerate.distinct.
+Check ParEnumerate.concurrent.
+Print Assumptions ParEnumerate.concurrent.
+Check ParEnumerate.Example.numbered.
+Print Assumptions ParEnumerate.Example.numbered.
+Check ParEnumerate.Example.neighboring.
+Print Assumptions ParEnumerate.Example.neighboring.
