@@ -1,18 +1,6 @@
 # Roadmap
 
-## Priority 1 — Compilation speed
-
-1. **Profile phase 6 declaration checking.** Separate constant evaluation,
-   signature checks and implementation lookup. Look for repeated work
-   within a check and verify that application implementations still affect
-   the right declarations. Compare against the [fresh check baseline](benchmarks/README.md#standard-library-reuse).
-2. **Measure dependency costs across edits.** Benchmark applications with
-   shared and transitive dependencies. If unchanged packages dominate,
-   try project-local reuse first. Compare with clean builds after changes
-   to the compiler, target, dependency graph, sources and editor overlays
-   before considering a shared package cache.
-
-## Priority 2 — Runtime performance
+## Priority 1 — Runtime performance
 
 1. **Close the long-key gap in `linefreq`.** Separate scanning, hashing,
    copying, allocation and output costs for 1,024-byte keys. Keep short,
@@ -25,6 +13,14 @@
 3. **Track regressions.** Keep raw samples and toolchain versions. Repeat
    on native Linux hardware and establish per-machine variability before
    setting budgets. Use local Linux containers for correctness checks.
+
+## Priority 2 — Compilation speed
+
+**Measure dependency costs across edits.** Use the [fresh check baseline](benchmarks/README.md#phase-6-declaration-checking)
+as a control. Benchmark applications with shared and transitive dependencies.
+If unchanged packages dominate, try project-local reuse first. Compare with
+clean builds after changes to the compiler, target, dependency graph, sources
+and editor overlays before considering a shared package cache.
 
 ## Next developer milestone — L7
 

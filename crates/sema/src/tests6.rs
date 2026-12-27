@@ -1314,6 +1314,27 @@ fn constants_feed_array_lengths_and_generic_arguments() {
 }
 
 #[test]
+fn repeated_concrete_types_report_each_invalid_use() {
+    let d = app("struct Sized[const n: i64] { a: [n + 1]u8 }\n\
+         struct Pair { a: Sized[0], b: Sized[0] }\n\
+         struct X {\n\
+             left: Sized[9223372036854775807],\n\
+             right: Sized[9223372036854775807],\n\
+             bad: Sized[-2],\n\
+             other: Sized[-2],\n\
+         }\n");
+    assert_eq!(
+        d.codes(),
+        vec![
+            ("E0521".to_string(), 6),
+            ("E0521".to_string(), 7),
+            ("E0806".to_string(), 4),
+            ("E0806".to_string(), 5),
+        ]
+    );
+}
+
+#[test]
 fn what_the_evaluator_does_not_cover_is_not_implemented_never_guessed() {
     let d = app("struct P { x: i64 }\n\
          const a: P = P.{ x: 1 };\n\
@@ -1767,6 +1788,32 @@ fn generic_interfaces_and_their_impls_are_matched_with_their_arguments() {
     assert!(got.contains(&("E0507".to_string(), 5)), "{got:?}");
     assert!(got.contains(&("E0509".to_string(), 7)), "{got:?}");
     assert!(!got.iter().any(|(c, l)| c == "E0507" && *l == 4), "{got:?}");
+}
+
+#[test]
+fn inherent_member_conflicts_follow_the_type_head_in_declaration_order() {
+    let d = app("struct A[T] { field: T }\n\
+         struct B { field: i64 }\n\
+         impl A[i32] { fn field() {} }\n\
+         impl B { fn same() {} }\n\
+         impl A[u8] { fn same() {} }\n\
+         impl A[i64] { fn same() {} }\n\
+         impl B { const field: i64 = 0; }\n");
+    let line = |offset| d.sources.get(0).position(offset).line;
+    let conflicts: Vec<_> = d
+        .decls
+        .diagnostics
+        .iter()
+        .map(|diag| {
+            let previous = &diag.related[0];
+            assert_eq!(previous.role, "previous");
+            (diag.code, line(diag.span.start), line(previous.span.start))
+        })
+        .collect();
+    assert_eq!(
+        conflicts,
+        [("E0308", 3, 1), ("E0308", 6, 5), ("E0308", 7, 2)]
+    );
 }
 
 #[test]

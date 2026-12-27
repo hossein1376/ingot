@@ -271,6 +271,15 @@ Constant expressions (spec §9) are evaluated where they are needed. Phase 6 nee
 lengths, enum tags, `align(...)`, constant generic arguments, and `const` and `static`
 initializers. Phase 7 needs the condition of an `@static_assert` in a body.
 
+Checking an initializer can also trigger [validation of concrete types](../../crates/sema/src/checks.rs)
+queued while reading signatures. Within one batch, the checker remembers
+which fully instantiated types passed both the array-length and size
+checks. It only reuses a result for the same root type. Nested walks can
+reach the recursion limit at different depths. If the type table contains
+a deferred layout query such as `@sizeof(T)`, the checker skips this reuse
+because more layouts can become available during the batch. Function
+pointer ABI checks and invalid uses still run at each source location.
+
 * **Two paths.** Some expressions are made only of literals, arithmetic, comparisons,
   `&& || !`, `as` between integers, `@sizeof`, `@alignof`, `@offsetof`, `@lanes`,
   `@target` and other such constants. Phase 6 evaluates those directly. Every

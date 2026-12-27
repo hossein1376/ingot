@@ -406,7 +406,7 @@ impl Cx<'_, '_> {
                 continue;
             }
             for &i in &registered[..n] {
-                let Some(si) = self.d.impl_sig(i).cloned() else {
+                let Some(si) = self.d.impl_sig(i) else {
                     continue;
                 };
                 if !same_interface(&si.of, &sj.of) {
@@ -426,6 +426,7 @@ impl Cx<'_, '_> {
                     b.extend(y.iter().cloned());
                 }
                 if self.d.unifiable_args(&a, &b, &vars) {
+                    let previous = si.header;
                     let name = self.impl_of_name(&sj.of);
                     let fj = self.file_of(j);
                     let path = self.path_of(self.file_of(i));
@@ -435,7 +436,7 @@ impl Cx<'_, '_> {
                         fj,
                         sj.header,
                     )
-                    .relate_in("previous", &path, si.header);
+                    .relate_in("previous", &path, previous);
                     break;
                 }
             }
@@ -497,66 +498,63 @@ impl Cx<'_, '_> {
     /// constants of one type share one namespace (section 4.4). A clash inside one
     /// `impl` is reported by the `impl` check, so only clashes across sources are here.
     fn check_member_namespaces(&mut self) {
-        let items: Vec<(DefId, ItemSig)> =
-            self.d.items.iter().map(|(d, s)| (*d, s.clone())).collect();
-        let impls: Vec<ImplSig> = self
-            .d
-            .impls
-            .all
-            .iter()
-            .filter_map(|d| self.d.impl_sig(*d).cloned())
-            .collect();
-        for (def, sig) in items {
-            let type_name = self.sema.def(def).name.clone();
+        let mut conflicts = Vec::new();
+        for (&def, sig) in &self.d.items {
             // (member, name, span, the impl it is in: `None` for a field or variant)
-            let mut members: Vec<(DefId, String, Span, Option<usize>)> = Vec::new();
+            let mut members: Vec<(DefId, &str, Span, Option<DefId>)> = Vec::new();
             match sig {
                 ItemSig::Struct(s) => {
                     for f in &s.fields {
-                        members.push((f.def, f.name.clone(), f.name_span, None));
+                        members.push((f.def, &f.name, f.name_span, None));
                     }
                 }
                 ItemSig::Enum(e) => {
                     for v in &e.variants {
-                        members.push((v.def, v.name.clone(), v.name_span, None));
+                        members.push((v.def, &v.name, v.name_span, None));
                     }
                 }
                 _ => continue,
             }
-            for (i, sig) in impls.iter().enumerate() {
-                if sig.of != ImplOf::Inherent || self.d.head_of(sig.target) != Head::Adt(def) {
+            for &i in self
+                .d
+                .impls
+                .inherent
+                .get(&Head::Adt(def))
+                .into_iter()
+                .flatten()
+            {
+                let Some(sig) = self.d.impl_sig(i) else {
                     continue;
-                }
+                };
                 for (name, &m) in &sig.methods {
-                    members.push((m, name.clone(), self.sema.def(m).span, Some(i)));
+                    members.push((m, name, self.sema.def(m).span, Some(i)));
                 }
                 for (name, &c) in &sig.consts {
-                    members.push((c, name.clone(), self.sema.def(c).span, Some(i)));
+                    members.push((c, name, self.sema.def(c).span, Some(i)));
                 }
             }
             members.sort_by_key(|(d, _, _, _)| *d);
-            let mut seen: BTreeMap<String, (DefId, Span)> = BTreeMap::new();
-            let mut in_impl: BTreeSet<(usize, String)> = BTreeSet::new();
+            let mut seen: BTreeMap<&str, (DefId, Span)> = BTreeMap::new();
+            let mut in_impl: BTreeSet<(DefId, &str)> = BTreeSet::new();
             for (d, name, span, origin) in members {
                 if let Some(i) = origin
-                    && !in_impl.insert((i, name.clone()))
+                    && !in_impl.insert((i, name))
                 {
                     continue;
                 }
-                if let Some((prev, prev_span)) = seen.get(&name).copied() {
-                    let file = self.file_of(d);
-                    let ppath = self.path_of(self.file_of(prev));
-                    self.error(
-                        "E0308",
-                        format!("`{name}` is already a member of `{type_name}`"),
-                        file,
-                        span,
-                    )
-                    .relate_in("previous", &ppath, prev_span);
+                if let Some((prev, prev_span)) = seen.get(name).copied() {
+                    let type_name = &self.sema.def(def).name;
+                    let message = format!("`{name}` is already a member of `{type_name}`");
+                    conflicts.push((message, d, span, prev, prev_span));
                 } else {
                     seen.insert(name, (d, span));
                 }
             }
+        }
+        for (message, d, span, prev, prev_span) in conflicts {
+            let ppath = self.path_of(self.file_of(prev));
+            self.error("E0308", message, self.file_of(d), span)
+                .relate_in("previous", &ppath, prev_span);
         }
     }
 
@@ -1135,7 +1133,7 @@ impl Cx<'_, '_> {
             .items
             .values()
             .filter_map(|s| match s {
-                ItemSig::Fn(f) => Some(f.clone()),
+                ItemSig::Fn(f) if f.mods.kernel || f.reduce.is_some() => Some(f.clone()),
                 _ => None,
             })
             .collect();
@@ -1301,61 +1299,47 @@ impl Cx<'_, '_> {
     /// E1510: `Idx` in a field, a non-kernel parameter or result, a `const`/`static`, or
     /// a type alias.
     fn check_index_type_uses(&mut self) {
-        let items: Vec<(DefId, ItemSig)> =
-            self.d.items.iter().map(|(d, s)| (*d, s.clone())).collect();
-        for (def, sig) in items {
-            let file = self.file_of(def);
+        let mut invalid = Vec::new();
+        for (&def, sig) in &self.d.items {
+            let mut check = |ty, span| {
+                if self.type_has_idx(ty) {
+                    invalid.push((ty, self.file_of(def), span));
+                }
+            };
             match sig {
                 ItemSig::Fn(f) if !f.mods.kernel => {
                     for p in &f.params {
-                        if self.type_has_idx(p.ty) {
-                            self.index_outside_kernel(p.ty, file, p.ty_span);
-                        }
+                        check(p.ty, p.ty_span);
                     }
-                    if self.type_has_idx(f.ret) {
-                        self.index_outside_kernel(f.ret, file, f.ret_span);
-                    }
-                    if let Some(e) = f.error
-                        && self.type_has_idx(e)
-                    {
-                        self.index_outside_kernel(e, file, f.error_span.unwrap_or(f.ret_span));
+                    check(f.ret, f.ret_span);
+                    if let Some(e) = f.error {
+                        check(e, f.error_span.unwrap_or(f.ret_span));
                     }
                 }
                 ItemSig::Struct(s) => {
                     for f in &s.fields {
-                        if self.type_has_idx(f.ty) {
-                            self.index_outside_kernel(f.ty, file, f.ty_span);
-                        }
+                        check(f.ty, f.ty_span);
                     }
                 }
                 ItemSig::Enum(e) => {
                     for v in &e.variants {
-                        if let Some(t) = v.payload
-                            && self.type_has_idx(t)
-                        {
-                            self.index_outside_kernel(t, file, v.payload_span.unwrap_or(v.span));
+                        if let Some(t) = v.payload {
+                            check(t, v.payload_span.unwrap_or(v.span));
                         }
                     }
                 }
-                ItemSig::Const(c) => {
-                    if self.type_has_idx(c.ty) {
-                        self.index_outside_kernel(c.ty, file, c.span);
-                    }
-                }
-                ItemSig::Static(s) => {
-                    if self.type_has_idx(s.ty) {
-                        self.index_outside_kernel(s.ty, file, s.span);
-                    }
-                }
+                ItemSig::Const(c) => check(c.ty, c.span),
+                ItemSig::Static(s) => check(s.ty, s.span),
                 ItemSig::Alias(a) => {
-                    if let Some(t) = a.ty
-                        && self.type_has_idx(t)
-                    {
-                        self.index_outside_kernel(t, file, a.span);
+                    if let Some(t) = a.ty {
+                        check(t, a.span);
                     }
                 }
                 _ => {}
             }
+        }
+        for (ty, file, span) in invalid {
+            self.index_outside_kernel(ty, file, span);
         }
     }
 
@@ -1392,9 +1376,9 @@ impl Cx<'_, '_> {
                     .sema
                     .packages
                     .get(pkg)
-                    .map(|p| p.name.clone())
+                    .map(|p| p.name.as_str())
                     .unwrap_or_default();
-                let module = self.sema.module(self.sema.def(f.def).module).path.clone();
+                let module = self.sema.module(self.sema.def(f.def).module).path.as_str();
                 (package, module, f.span.start)
             };
             key(a).cmp(&key(b))
@@ -1808,7 +1792,18 @@ impl Cx<'_, '_> {
     // ------------------------------------------------------- types
 
     fn check_types(&mut self) {
-        let defs: Vec<DefId> = self.d.items.keys().copied().collect();
+        let defs: Vec<_> = self
+            .d
+            .items
+            .iter()
+            .filter_map(|(&def, sig)| {
+                matches!(
+                    sig,
+                    ItemSig::Struct(_) | ItemSig::Enum(_) | ItemSig::Static(_)
+                )
+                .then_some(def)
+            })
+            .collect();
         // E0516 first: the other checks must not run into a type of infinite size.
         for &d in &defs {
             if matches!(
@@ -2123,8 +2118,14 @@ impl Cx<'_, '_> {
         let mut concrete = std::mem::take(&mut self.d.concrete_types);
         concrete.sort_by_key(|c| (c.file, c.span.start, c.span.end, c.ty.0));
         concrete.dedup_by_key(|c| (c.file, c.span.start, c.span.end, c.ty.0));
+        // Within this drain the declarations are fixed. A successful check of
+        // the same instantiated root repeats the same depth-limited walk. Do
+        // not reuse subtrees (different depth/visited set), failures (different
+        // spans), or deferred layout queries (nested layouts can become cached).
+        let mut valid =
+            (concrete.len() > 1 && !self.d.types.has_layout_queries()).then(BTreeSet::new);
         for c in concrete {
-            self.check_concrete_type(&c);
+            self.check_concrete_type(&c, valid.as_mut());
         }
         let mut obligations = std::mem::take(&mut self.d.obligations);
         obligations.sort_by_key(|o| (o.file, o.span.start, o.span.end));
@@ -2140,10 +2141,13 @@ impl Cx<'_, '_> {
 
     /// E0521 for a concrete type: a length from a constant generic argument that is
     /// negative or above 2^62, or a size above 2^62 bytes (01-core §3, the catalog).
-    fn check_concrete_type(&mut self, c: &ConcreteType) {
+    fn check_concrete_type(&mut self, c: &ConcreteType, valid: Option<&mut BTreeSet<TypeId>>) {
         let ty = self.d.instantiate(c.ty, &Subst::new());
         if matches!(self.d.types.kind(ty), TyKind::FnPtr(_)) {
             self.check_ffi_type(ty, false, c.file, c.span);
+            return;
+        }
+        if valid.as_ref().is_some_and(|set| set.contains(&ty)) {
             return;
         }
         if let Some(trap) = self.concrete_expr_trap(ty, &mut BTreeSet::new(), 0) {
@@ -2168,6 +2172,8 @@ impl Cx<'_, '_> {
                         c.file,
                         c.span,
                     );
+                } else if let Some(set) = valid {
+                    set.insert(ty);
                 }
             }
             Err(LayoutError::Unspecified(m)) if m.contains("larger than 2^64") => {

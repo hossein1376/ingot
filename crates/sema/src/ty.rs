@@ -352,6 +352,7 @@ pub struct TypeTable {
     pub i64_: TypeId,
     const_exprs: Vec<ConstExpr>,
     const_expr_ids: BTreeMap<ConstExpr, ConstExprId>,
+    has_layout_queries: bool,
 }
 
 impl Default for TypeTable {
@@ -372,6 +373,7 @@ impl TypeTable {
             i64_: TypeId(0),
             const_exprs: Vec::new(),
             const_expr_ids: BTreeMap::new(),
+            has_layout_queries: false,
         };
         t.poison = t.intern(TyKind::Poison);
         t.bool_ = t.intern(TyKind::Bool);
@@ -395,6 +397,7 @@ impl TypeTable {
             return id;
         }
         let id = ConstExprId(self.const_exprs.len() as u32);
+        self.has_layout_queries |= matches!(expr, ConstExpr::Layout { .. });
         self.const_exprs.push(expr.clone());
         self.const_expr_ids.insert(expr, id);
         id
@@ -402,6 +405,11 @@ impl TypeTable {
 
     pub fn const_expr(&self, id: ConstExprId) -> &ConstExpr {
         &self.const_exprs[id.0 as usize]
+    }
+
+    /// Whether the append-only expression table contains any deferred layout query.
+    pub(crate) fn has_layout_queries(&self) -> bool {
+        self.has_layout_queries
     }
 
     /// The value of a constant argument, when it has one (an expression tree with a

@@ -51,6 +51,76 @@ After the first check, each sample changes one exit code inside `linefreq`'s
 `main` with an overlay. The timer starts after the overlay acknowledgement
 and covers the subsequent check request through its summary.
 
+### Phase 6 declaration checking
+
+We compared release builds of `af788e2` and the updated
+[declaration checker](../crates/sema/src/checks.rs) on Apple M4 Pro,
+macOS 27.3.1, Rust 1.101.0 and LLVM 22.1.8. Save the earlier compiler as
+`target/before` and build the current compiler as in [Reproduce](#reproduce).
+
+```sh
+python3 scripts/bench_phases.py --check-examples --compare-ingot target/before \
+    --rounds 16 --output target/checks.json
+python3 scripts/bench_baseline.py --ingot-only --compare-ingot target/before \
+    --build-rounds 12 --rounds 12 --output target/builds.json
+```
+
+We first instrumented the empty program, `ipack`, `ipalette`, `linefreq`,
+`mandel` and an explicit check of `std`. The [samples](apple-m4-pro-declarations.json)
+include seven alternating pairs after one warm-up in `profile`. Those
+timers include nested work. In the empty program, constant evaluation
+took 2.35 ms, including 1.95 ms spent validating pending declarations
+when the checker finished typing initializers.
+
+Reusing successful [concrete type checks](../docs/impl/pipeline.md#46-constant-evaluation)
+within a batch reduced recursive visits for array-length traps from
+14,877 to 1,754. The walk took 1.41 → 0.22 ms. Implementation overlap
+checking still considered 2,782 pairs and tried to unify 88, with no
+need to copy the earlier signature for each pair. Building implementation
+tables took 0.39 → 0.17 ms. Looking up inherent implementations by type
+and borrowing member names cut namespace checking from 0.30 to 0.07 ms.
+
+With the extra timers removed, all 23 examples improved over 16 paired
+rounds. The table shows medians in milliseconds. Taking the percentage
+change for each package first, the median reduction was **36.7% in
+phase 6** and **4.6% in check time**. Both figures held for the 19
+examples outside the profiling set. Fresh checks saved a median 1.93 ms.
+
+| Input | Declarations (ms) | Check wall time (ms) |
+|---|---:|---:|
+| 23 examples | 5.71 → 3.62 | 40.02 → 38.12 |
+| Empty | 5.61 → 3.56 | 14.34 → 12.52 |
+| bytehist | 5.53 → 3.50 | 23.22 → 21.07 |
+| ipalette | 5.80 → 3.69 | 159.93 → 155.98 |
+| jsonlcheck | 5.88 → 3.73 | 92.63 → 90.65 |
+| Explicit std | 5.51 → 3.51 | 551.75 → 548.38 |
+| linefreq, one edit | 5.55 → 3.49 | 28.90 → 26.87 |
+
+We also checked six generated inputs with 192 declarations or groups
+each for 12 paired rounds. The `stress` samples include the source
+templates. Append `repeat` to `prefix` for each index from 0 through 191,
+replacing `{i}` and `{i+2}` with their decimal values. Phase 6 saved
+31–42% across these inputs. A [generic layout query](../conformance/generics/length_expression_sizeof.ingot)
+that disables reuse still benefited from the other changes (5.85 → 4.98 ms).
+
+The full phase 6 results matched in all 496 cases that reached declaration
+checking out of 509 input and target combinations. The comparison covered
+interned types, signatures, implementation tables, layouts, constant values,
+bodies checked early and diagnostics. We checked the new layout-query flag
+separately against the expression table.
+
+Without phase timers, optimized builds of `linefreq`, `bytehist` and
+`mandel` took 0.6–1.4% less time. The empty build took 1.0% longer.
+Each difference was smaller than the median absolute deviation of at
+least one of the two samples. All 12 execution rounds passed output
+checks. Separate builds of all 23 examples produced identical IR,
+executables, debug files and cost reports in fast and optimized modes.
+
+We stopped here because the remaining signature lowering took about
+1.1 ms in the empty program. For scale, the entire remaining declaration
+phase measured during checks took less than 1% of the time of an
+optimized build on each of the three native applications.
+
 ### Standard-library reuse
 
 We compared release builds of `acdff3e` and the compiler with
