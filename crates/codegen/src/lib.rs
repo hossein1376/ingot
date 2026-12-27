@@ -22,6 +22,7 @@ use ingot_cfg::model::{
     Terminator, Trap, ValueKind,
 };
 use ingot_diag::source::{Sources, Span};
+use ingot_diag::timings::{Phase, Timings};
 use ingot_sema::defs::{DefId, DefKind, ModuleId, Sema};
 use ingot_sema::sigs::{Declarations, FnSig, ItemSig, Layout, LayoutKind, ParamSig};
 use ingot_sema::ty::{
@@ -162,6 +163,15 @@ fn lower(
     task_stack: Option<u64>,
     output: OutputKind,
 ) -> Result<Codegen<'_>, BuildError> {
+    lower_timed(program, task_stack, output, &mut Timings::default())
+}
+
+fn lower_timed<'a>(
+    program: Program<'a>,
+    task_stack: Option<u64>,
+    output: OutputKind,
+    timings: &mut Timings,
+) -> Result<Codegen<'a>, BuildError> {
     let target = match output {
         OutputKind::Object => {
             if program.test_build {
@@ -196,7 +206,7 @@ fn lower(
         ));
     }
     let mut cg = Codegen::new(program, target, output, task_stack.unwrap_or(1 << 20));
-    cg.run()?;
+    cg.run(timings)?;
     Ok(cg)
 }
 
@@ -207,15 +217,34 @@ pub fn build_object(
     output: PathBuf,
     fast: bool,
 ) -> Result<Artifact, BuildError> {
-    let cg = lower(program, None, OutputKind::Object)?;
+    build_object_timed(program, output, fast, &mut Timings::default())
+}
+
+pub fn build_object_timed(
+    program: Program<'_>,
+    output: PathBuf,
+    fast: bool,
+    timings: &mut Timings,
+) -> Result<Artifact, BuildError> {
+    timings.enter(Phase::Ir);
+    let cg = lower_timed(program, None, OutputKind::Object, timings)?;
     let target = cg.target;
     let ir = cg.finish()?;
-    llvm::emit_object(ir.as_bytes(), &output, fast, target)?;
+    llvm::emit_object(ir.as_bytes(), &output, fast, target, timings)?;
     Ok(Artifact { ir, path: output })
 }
 
 /// Emit, write the IR next to the artifact, and link it with the pinned `clang`.
 pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, BuildError> {
+    build_timed(program, options, &mut Timings::default())
+}
+
+pub fn build_timed(
+    program: Program<'_>,
+    options: &BuildOptions,
+    timings: &mut Timings,
+) -> Result<Artifact, BuildError> {
+    timings.enter(Phase::Ir);
     if program.target != options.target {
         return Err(BuildError::Internal(
             "link target differs from the checked program".into(),
@@ -231,7 +260,7 @@ pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, B
     } else {
         OutputKind::Executable
     };
-    let cg = lower(program, options.task_stack, output)?;
+    let cg = lower_timed(program, options.task_stack, output, timings)?;
     let target = cg.target;
     // Only stack-switch assembly depends on reachability. Manifest libraries
     // and frameworks apply even when no scheduler code is linked.
@@ -252,6 +281,7 @@ pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, B
             frameworks: &options.frameworks,
         },
         true,
+        timings,
     )?;
     Ok(Artifact {
         ir,
@@ -511,7 +541,8 @@ impl<'p> Codegen<'p> {
         matches!(self.program.decls.types.kind(ty), TyKind::Int(IntTy::U8))
     }
 
-    fn run(&mut self) -> Result<(), BuildError> {
+    fn run(&mut self, timings: &mut Timings) -> Result<(), BuildError> {
+        timings.enter(Phase::Specialization);
         let library = match self.output {
             OutputKind::Object => true,
             OutputKind::Report => !self.program.test_build && self.main_def().is_err(),
@@ -544,6 +575,7 @@ impl<'p> Codegen<'p> {
         if !self.program.test_build && !library {
             self.find_main()?;
         }
+        timings.enter(Phase::Ir);
         self.emit_bodies(bodies)?;
         if self.program.test_build {
             self.emit_test_entry()?;
@@ -563,11 +595,13 @@ impl<'p> Codegen<'p> {
             if self.runtime_helpers.is_empty() {
                 break;
             }
+            timings.enter(Phase::Specialization);
             let queue = std::mem::take(&mut self.runtime_helpers)
                 .into_iter()
                 .collect();
             let seen = self.symbols.keys().cloned().collect();
             let helpers = self.collect_queue(queue, seen)?;
+            timings.enter(Phase::Ir);
             self.emit_bodies(helpers)?;
         }
         self.emit_tables()?;

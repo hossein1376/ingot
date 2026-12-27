@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "cli/profile.rs"]
 mod profile;
+#[path = "cli/timings.rs"]
+mod timings;
 
 fn scratch(label: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);

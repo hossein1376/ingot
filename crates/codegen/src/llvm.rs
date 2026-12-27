@@ -1,6 +1,7 @@
 //! The pinned upstream LLVM 22: found by path, checked by major version, and used
 //! as the driver for one IR text file.
 
+use ingot_diag::timings::{Phase, Timings};
 use ingot_sema::target::{Abi, CpuFlag, DebugFormat, HOST, LAYOUT, Linker, Object, Target};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -289,7 +290,15 @@ pub fn link(
         objects,
         ..LinkInputs::default()
     };
-    link_module(&std::fs::read(ir)?, output, fast, target, inputs, false)
+    link_module(
+        &std::fs::read(ir)?,
+        output,
+        fast,
+        target,
+        inputs,
+        false,
+        &mut Timings::default(),
+    )
 }
 
 pub(super) fn emit_object(
@@ -297,12 +306,17 @@ pub(super) fn emit_object(
     output: &Path,
     fast: bool,
     target: NativeTarget,
+    timings: &mut Timings,
 ) -> Result<(), LinkError> {
     let parent = artifact_parent(output);
+    timings.enter(Phase::Toolchain);
     let clang = find().map_err(LinkError::Toolchain)?;
+    timings.enter(Phase::Other);
     std::fs::create_dir_all(parent)?;
     let work = Work::new(parent)?;
+    timings.enter(Phase::Llvm);
     work.compile(&clang, ir, fast, target, false)?;
+    timings.enter(Phase::Other);
     let lock = std::fs::File::open(parent)?;
     lock.lock()?;
     publish_ir(&work, output)?;
@@ -331,12 +345,14 @@ pub(super) fn link_module(
     target: NativeTarget,
     inputs: LinkInputs<'_>,
     save_ir: bool,
+    timings: &mut Timings,
 ) -> Result<(), LinkError> {
     use std::fs;
     let parent = artifact_parent(output);
     let name = output
         .file_name()
         .ok_or_else(|| LinkError::Link("missing executable name".into()))?;
+    timings.enter(Phase::Toolchain);
     let clang = find().map_err(LinkError::Toolchain)?;
     // Check the cross toolchain before creating the output directory.
     enum LinkPlan {
@@ -347,19 +363,24 @@ pub(super) fn link_module(
         NativeTarget::DarwinArm64(_) => LinkPlan::Darwin,
         NativeTarget::LinuxAmd64(_) => LinkPlan::Linux(linux::prepare(&inputs)?),
     };
+    timings.enter(Phase::Other);
     fs::create_dir_all(parent)?;
     let work = Work::new(parent)?;
+    timings.enter(Phase::Llvm);
     work.compile(&clang, ir, fast, target, false)?;
+    timings.enter(Phase::Other);
     fs::create_dir(work.0.join("bin"))?;
     let result = Path::new("bin").join(name);
+    timings.enter(Phase::Link);
     let debug = match plan {
-        LinkPlan::Darwin => darwin::link(&clang, &work, target, &result, inputs)?,
+        LinkPlan::Darwin => darwin::link(&clang, &work, target, &result, inputs, timings)?,
         LinkPlan::Linux(tools) => {
             linux::link(tools, &clang, &work, target, &result, inputs)?;
             None
         }
     };
 
+    timings.enter(Phase::Other);
     // Serialize only publication. Never link from another writer's .ll or
     // delete a pre-existing directory to replace the debug bundle.
     let lock = fs::File::open(parent)?;

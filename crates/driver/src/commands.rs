@@ -12,7 +12,9 @@ use crate::session::Session;
 use ingot_codegen::OptimizedKind;
 use ingot_diag::diagnostic::{Diagnostic, json_string};
 use ingot_diag::source::{Sources, Span};
+use ingot_diag::timings::{Phase, Timings};
 use ingot_sema::Target;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
@@ -28,15 +30,52 @@ pub struct Output {
     pub exit: u8,
 }
 
+/// Optional fields at the end of an ordinary summary. Timings are never
+/// printed as separate protocol records or associated with diagnostics.
+pub fn timing_field(timings: &Timings) -> String {
+    let mut out = String::new();
+    for (name, ns) in timings.rows() {
+        if out.is_empty() {
+            out.push_str(",\"timings_ns\":{");
+        } else {
+            out.push(',');
+        }
+        write!(out, "\"{name}\":{ns}").unwrap();
+    }
+    if !out.is_empty() {
+        out.push('}');
+    }
+    out
+}
+
+pub fn add_timings(lines: &mut [String], timings: &Timings) {
+    let field = timing_field(timings);
+    if !field.is_empty() {
+        let summary = lines.last_mut().expect("command summary");
+        summary.insert_str(summary.len() - 1, &field);
+    }
+}
+
 /// `ingot check PATH [--target T | --all-targets]` as lines and a status, with
 /// overlays (tools.md §2).
 pub fn check(path: &Path, target: Option<&str>, all_targets: bool, overlays: &Overlays) -> Output {
+    check_timed(path, target, all_targets, overlays, &mut Timings::default())
+}
+
+pub fn check_timed(
+    path: &Path,
+    target: Option<&str>,
+    all_targets: bool,
+    overlays: &Overlays,
+    timings: &mut Timings,
+) -> Output {
     check_in(
         &mut Session::Once(None),
         path,
         target,
         all_targets,
         overlays,
+        timings,
     )
 }
 
@@ -46,8 +85,10 @@ pub(crate) fn check_in(
     target: Option<&str>,
     all_targets: bool,
     overlays: &Overlays,
+    timings: &mut Timings,
 ) -> Output {
     let started = Instant::now();
+    timings.enter(Phase::Load);
     let files = Files::new(overlays.clone());
     if !files.is_dir(path) && !files.exists(path) {
         return failure(
@@ -66,7 +107,7 @@ pub(crate) fn check_in(
             }
             options.target = name.to_string();
         }
-        let analysis = match session.analyze(path, &options) {
+        let analysis = match session.analyze_timed(path, &options, timings) {
             Ok(analysis) => analysis,
             Err(error) => return failure("check", error.to_string(), started),
         };
@@ -86,7 +127,7 @@ pub(crate) fn check_in(
         options.load.overlays = overlays.clone();
         options.load.cache = crate::cache::default_cache();
         options.target = name.clone();
-        let analysis = match session.analyze(path, &options) {
+        let analysis = match session.analyze_timed(path, &options, timings) {
             Ok(analysis) => analysis,
             Err(error) => return failure("check", error.to_string(), started),
         };

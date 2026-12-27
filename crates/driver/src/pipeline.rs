@@ -22,6 +22,7 @@ use crate::loader::{self, LoadOptions, LoadedGraph, LoadedPackage};
 use ingot_cfg::instances::Roots;
 use ingot_diag::diagnostic::{DEFAULT_TARGET, Diagnostic, sort_diagnostics};
 use ingot_diag::source::{Source, Sources};
+use ingot_diag::timings::{Phase, Timings};
 use ingot_sema::{ModuleInput, PackageInput, Target};
 use ingot_syntax::lexer::lex;
 use ingot_syntax::parser::{check_operator_mixing, parse};
@@ -207,7 +208,7 @@ pub const PIPELINE_STACK: usize = 256 * 1024 * 1024;
 /// the language server) gets the stack the evaluation limits assume.
 pub fn analyze_graph_with(graph: LoadedGraph, options: &Options) -> io::Result<Analysis> {
     let std = load_std_for_graph(&graph, options)?;
-    run_pipeline(graph, std, options, None, None)
+    run_pipeline(graph, std, options, None, None, &mut Timings::default())
 }
 
 pub(crate) fn load_std_for_graph(
@@ -230,8 +231,9 @@ pub(crate) fn analyze_graph_incremental(
     options: &Options,
     cache: &mut BodyCache,
     parses: &mut ParseCache,
+    timings: &mut Timings,
 ) -> io::Result<Analysis> {
-    run_pipeline(graph, std, options, Some(cache), Some(parses))
+    run_pipeline(graph, std, options, Some(cache), Some(parses), timings)
 }
 
 fn run_pipeline(
@@ -240,12 +242,16 @@ fn run_pipeline(
     options: &Options,
     cache: Option<&mut BodyCache>,
     parses: Option<&mut ParseCache>,
+    timings: &mut Timings,
 ) -> io::Result<Analysis> {
+    timings.enter(Phase::Other);
     std::thread::scope(|s| {
         let worker = std::thread::Builder::new()
             .name("ingot-pipeline".to_string())
             .stack_size(PIPELINE_STACK)
-            .spawn_scoped(s, || analyze_here(graph, std, options, cache, parses))?;
+            .spawn_scoped(s, || {
+                analyze_here(graph, std, options, cache, parses, timings)
+            })?;
         worker
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -286,6 +292,7 @@ fn analyze_here(
     options: &Options,
     cache: Option<&mut BodyCache>,
     mut parses: Option<&mut ParseCache>,
+    timings: &mut Timings,
 ) -> io::Result<Analysis> {
     let target = Target::by_name(&options.target)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unknown target"))?;
@@ -360,6 +367,7 @@ fn analyze_here(
     }
 
     if let Some(cache) = parses.as_deref_mut() {
+        timings.enter(Phase::Cache);
         cache
             .files
             .retain(|&i, (source, _)| all.files.get(i) == Some(source));
@@ -368,6 +376,7 @@ fn analyze_here(
             cache.parsed = 0;
         }
     }
+    timings.enter(Phase::Parse);
     // Parse std first, as the pipeline always feeds it first.
     if let (Some(std), Some(base)) = (&std, std_base) {
         diagnostics.extend(std.diagnostics.iter().cloned());
@@ -399,6 +408,7 @@ fn analyze_here(
             modules: parsed.modules,
         });
     }
+    timings.enter(Phase::Other);
     let offset = first;
     // Every package of the graph but std is checked (05 §33.2).
     let checked_feed: Vec<usize> = (offset..inputs.len()).collect();
@@ -415,9 +425,11 @@ fn analyze_here(
     let mut front_end = None;
     let mut instances = Vec::new();
     if !load_failed && !inputs.is_empty() {
+        timings.enter(Phase::Resolve);
         let output = ingot_sema::resolve(&mut all, inputs, &target);
         // Phase 6 finishes for every item of every package (std included) before
         // anything later; nothing in a body is looked at.
+        timings.enter(Phase::Declarations);
         let evaluator = ingot_cfg::eval::EvaluatorFactory::default();
         let mut declarations =
             ingot_sema::check_declarations(&all, &output, &target, &checked_feed, Some(&evaluator));
@@ -425,6 +437,7 @@ fn analyze_here(
         let mut reuse = cache
             .as_deref_mut()
             .map(|cache| {
+                timings.enter(Phase::Cache);
                 cache.begin(
                     &all,
                     &output,
@@ -436,6 +449,7 @@ fn analyze_here(
             .unwrap_or_default();
         // Phase 7 checks the bodies of every checked package against those
         // signatures.
+        timings.enter(Phase::Typecheck);
         let mut bodies = ingot_sema::check_bodies_reusing(
             &all,
             &output,
@@ -448,6 +462,7 @@ fn analyze_here(
         // Reused owners have no nested CFGs. Keep their indices occupied
         // until ownership and check removal finish on the other bodies.
         reuse.reserve(&bodies);
+        timings.enter(Phase::Cfg);
         let lowered = ingot_cfg::lower_package_reusing(
             &all,
             &output.sema,
@@ -465,6 +480,7 @@ fn analyze_here(
         if options.roots != Roots::Check
             && let Some(std_feed) = std_feed
         {
+            timings.enter(Phase::StdTypecheck);
             let std_checked = ingot_sema::check_bodies(
                 &all,
                 &output,
@@ -476,6 +492,7 @@ fn analyze_here(
             bodies.declarations = std_checked.declarations;
             diagnostics.extend(std_checked.diagnostics);
             not_implemented.extend(std_checked.not_implemented);
+            timings.enter(Phase::StdCfg);
             let mut extra_set = ingot_cfg::Cfgs::default();
             for typed in std_checked.bodies.bodies.values() {
                 if typed.failed {
@@ -497,6 +514,7 @@ fn analyze_here(
                 }
             }
             if !extra_set.is_empty() {
+                timings.enter(Phase::StdRemoval);
                 let removal =
                     ingot_cfg::removal::remove_checks(&bodies.declarations, &all, &extra_set);
                 diagnostics.extend(removal.diagnostics);
@@ -504,6 +522,7 @@ fn analyze_here(
                 extra_cfgs.extend(removal.cfgs.into_vec());
             }
         }
+        timings.enter(Phase::Other);
         diagnostics.extend(output.diagnostics.iter().cloned());
         diagnostics.extend(bodies.declarations.diagnostics.iter().cloned());
         diagnostics.extend(bodies.diagnostics.iter().cloned());
@@ -533,6 +552,7 @@ fn analyze_here(
         // Phase 9, analyses A, B and C, plus the task rules. Constant-evaluation
         // CFGs are not in `cfgs`.
         // E1201 was copied out of the declarations above; attach the clause here.
+        timings.enter(Phase::Ownership);
         let owned =
             ingot_cfg::check::check_ownership(&output.sema, &mut bodies.declarations, &all, &cfgs);
         ingot_cfg::check::attach_from_fixes(&mut diagnostics, &owned.from_fixes);
@@ -541,8 +561,10 @@ fn analyze_here(
         not_implemented.extend(owned.not_implemented);
         // Phase 10: the guaranteed removals, E0806 for a folded operation that traps,
         // and the surviving checks `ingot cost` reports.
+        timings.enter(Phase::Removal);
         let mut removal = ingot_cfg::removal::remove_checks(&bodies.declarations, &all, &cfgs);
         if let Some(cache) = cache {
+            timings.enter(Phase::Cache);
             reuse.restore(&mut cfgs, &mut removal);
             if not_implemented.is_empty() && removal.not_implemented.is_empty() {
                 cache.finish(
@@ -555,6 +577,7 @@ fn analyze_here(
                 );
             }
         }
+        timings.enter(Phase::Other);
         diagnostics.extend(removal.diagnostics);
         not_implemented.extend(removal.not_implemented);
         removed_cfgs = removal.cfgs;
@@ -576,6 +599,7 @@ fn analyze_here(
         // A generic std function can call back into a checked package. For
         // check, reuse the interpreter's on-demand typing and body cache
         // instead of eagerly lowering the whole library.
+        timings.enter(Phase::Specialization);
         let mut load_body = |owner: ingot_sema::DefId, decls: &mut ingot_sema::Declarations| {
             use ingot_sema::interp::Host;
             let std = std_feed?;
@@ -586,6 +610,7 @@ fn analyze_here(
             {
                 return None;
             }
+            timings.enter(Phase::StdTypecheck);
             let mut cx = ingot_sema::lowering::Cx::resume(
                 std::mem::take(decls),
                 &output.sema,
@@ -601,6 +626,7 @@ fn analyze_here(
             diagnostics.extend(cx.d.diagnostics.drain(first_diag..));
             not_implemented.extend(cx.d.not_implemented.drain(first_gap..));
             *decls = cx.d;
+            timings.enter(Phase::Specialization);
             body.filter(|b| !b.failed)
         };
         // Phase 11a: instance discovery, depth (E0809) and mangled names. Later
@@ -701,6 +727,7 @@ fn analyze_here(
             &discovered,
             &workers,
         ));
+        timings.enter(Phase::Other);
         cost.sort_by(|a, b| {
             (a.fn_name.clone(), a.file, a.span.start, a.span.end, a.kind).cmp(&(
                 b.fn_name.clone(),
@@ -770,6 +797,15 @@ pub fn analyze_path(path: &Path) -> io::Result<Analysis> {
 }
 
 pub fn analyze_path_with(path: &Path, options: &Options) -> io::Result<Analysis> {
+    analyze_path_timed(path, options, &mut Timings::default())
+}
+
+pub fn analyze_path_timed(
+    path: &Path,
+    options: &Options,
+    timings: &mut Timings,
+) -> io::Result<Analysis> {
+    timings.enter(Phase::Load);
     let (graph, only) = load_path(path, options)?;
     let mut scoped;
     let options = if only.is_some() && matches!(options.roots, Roots::Test | Roots::Bench) {
@@ -779,7 +815,8 @@ pub fn analyze_path_with(path: &Path, options: &Options) -> io::Result<Analysis>
     } else {
         options
     };
-    let mut analysis = analyze_graph_with(graph, options)?;
+    let std = load_std_for_graph(&graph, options)?;
+    let mut analysis = run_pipeline(graph, std, options, None, None, timings)?;
     select_file(&mut analysis, options, only);
     Ok(analysis)
 }

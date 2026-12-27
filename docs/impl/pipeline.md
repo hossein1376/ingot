@@ -36,6 +36,12 @@ code generation. "Must" marks a requirement. Everything else is advice.
 `ingot check` runs phases 1 to 10 and phase 11a (section 6a), and nothing else of
 phase 11. It needs no `main` and no linker.
 
+Use [compiler timings](tools.md#compiler-timings) to measure these phases.
+The `specialization` measurement includes discovery and instance checks
+in phase 11a, plus native instance collection in builds. Work done on
+standard-library bodies has its own measurements, including on-demand
+type checking during discovery.
+
 ### Requirements on the order
 
 * **Phases 2 and 3 are per file. A file with an E01xx or E02xx error contributes no

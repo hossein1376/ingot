@@ -1,6 +1,7 @@
 //! Apple arm64 link driver, SDK discovery and Mach-O debug bundle.
 
 use super::{HOST, LinkError, LinkInputs, NativeTarget, Target, Work, run};
+use ingot_diag::timings::{Phase, Timings};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,6 +41,7 @@ pub(super) fn link(
     target: NativeTarget,
     result: &Path,
     inputs: LinkInputs<'_>,
+    timings: &mut Timings,
 ) -> Result<Option<OsString>, LinkError> {
     // A one-step clang link would record a random temporary object name
     // and its modification time in the Mach-O OSO debug map. Keep just
@@ -63,6 +65,7 @@ pub(super) fn link(
         link.arg("-framework").arg(framework);
     }
     run(&mut link, "clang")?;
+    timings.enter(Phase::Debug);
     run(
         Command::new(clang.with_file_name("dsymutil"))
             .current_dir(&work.0)

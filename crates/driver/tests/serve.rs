@@ -948,3 +948,45 @@ fn incremental_checks_follow_dependencies_sources_and_manifest_changes() {
     editor.overlay(&extra, None);
     assert_eq!(editor.check(&app).len(), 1);
 }
+
+#[test]
+fn check_timings_are_local_to_one_request_even_on_cache_hits() {
+    let dir = package(
+        "timings",
+        "name = \"app\"\n",
+        "fn a() -> i64 { return 1; }\nfn b() {}\n",
+    );
+    let script = r#"{"id":1,"command":"check","args":{"timings":true}}
+{"id":2,"command":"check","args":{"timings":true}}
+{"id":3,"command":"overlay","args":{"file":"main.ingot","text":"fn a() -> i64 { return 23; }\nfn b() {}\n"}}
+{"id":4,"command":"check","args":{"timings":true}}
+{"id":5,"command":"check","args":{}}
+{"id":6,"command":"check","args":{"timings":false}}
+{"id":7,"command":"check","args":{"timings":1}}
+"#;
+    let out = stdout(&serve_in(script, Some(&dir)));
+    let summary = |id| {
+        out.lines()
+            .map(|line| json::parse(line).unwrap())
+            .find(|line| {
+                line.get("id").and_then(Json::as_i64) == Some(id)
+                    && line.get("type").and_then(Json::as_str) == Some("summary")
+            })
+            .unwrap()
+    };
+    for id in [1, 2, 4] {
+        let row = summary(id);
+        assert_eq!(row.get("exit").and_then(Json::as_i64), Some(0), "{out}");
+        let times = row.get("timings_ns").unwrap();
+        let ran = |key| times.get(key).and_then(Json::as_i64).unwrap() > 0;
+        assert!(ran("load") && ran("cache"));
+        for key in ["parse", "resolve", "typecheck", "cfg", "ownership"] {
+            assert_eq!(ran(key), id != 2, "{out}");
+        }
+    }
+    for id in [5, 6, 7] {
+        assert!(summary(id).get("timings_ns").is_none());
+    }
+    assert_eq!(summary(7).get("exit").and_then(Json::as_i64), Some(2));
+    fs::remove_dir_all(dir).unwrap();
+}

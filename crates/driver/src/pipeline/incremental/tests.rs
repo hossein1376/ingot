@@ -11,9 +11,15 @@ fn check(cache: &mut BodyCache, source: &str, checked: usize, reused: usize) -> 
     let (graph, _) = pipeline::load_path(&path, &options).unwrap();
     let std = pipeline::load_std_for_graph(&graph, &options).unwrap();
     let fresh = pipeline::analyze_graph_with(graph.clone(), &options).unwrap();
-    let hit =
-        pipeline::analyze_graph_incremental(graph, std, &options, cache, &mut Default::default())
-            .unwrap();
+    let hit = pipeline::analyze_graph_incremental(
+        graph,
+        std,
+        &options,
+        cache,
+        &mut Default::default(),
+        &mut Default::default(),
+    )
+    .unwrap();
     assert_eq!(fresh.diagnostics, hit.diagnostics);
     assert_eq!(fresh.not_implemented, hit.not_implemented);
     assert_eq!(

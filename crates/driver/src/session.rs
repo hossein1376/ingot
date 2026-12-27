@@ -5,6 +5,7 @@
 use crate::files;
 use crate::loader::{LoadedGraph, LoadedPackage};
 use crate::pipeline::{self, Analysis, BodyCache, Options};
+use ingot_diag::timings::{Phase, Timings};
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -46,12 +47,23 @@ impl Default for Session {
 
 impl Session {
     pub(crate) fn analyze(&mut self, path: &Path, options: &Options) -> io::Result<&mut Analysis> {
+        self.analyze_timed(path, options, &mut Timings::default())
+    }
+
+    pub(crate) fn analyze_timed(
+        &mut self,
+        path: &Path,
+        options: &Options,
+        timings: &mut Timings,
+    ) -> io::Result<&mut Analysis> {
         match self {
             Self::Once(slot) => {
                 *slot = None;
-                Ok(slot.insert(Box::new(pipeline::analyze_path_with(path, options)?)))
+                Ok(slot.insert(Box::new(pipeline::analyze_path_timed(
+                    path, options, timings,
+                )?)))
             }
-            Self::Editor(cache) => cache.analyze(path, options),
+            Self::Editor(cache) => cache.analyze(path, options, timings),
         }
     }
 }
@@ -59,10 +71,17 @@ impl Session {
 impl Cache {
     /// A query may populate the declaration table's memoized type properties.
     /// Its speculative edits must use a separate, one-shot analysis.
-    fn analyze(&mut self, path: &Path, options: &Options) -> io::Result<&mut Analysis> {
+    fn analyze(
+        &mut self,
+        path: &Path,
+        options: &Options,
+        timings: &mut Timings,
+    ) -> io::Result<&mut Analysis> {
         debug_assert_eq!(options.roots, ingot_cfg::instances::Roots::Check);
+        timings.enter(Phase::Load);
         let (graph, only) = pipeline::load_path(path, options)?;
         let std = pipeline::load_std_for_graph(&graph, options)?;
+        timings.enter(Phase::Cache);
         let path = files::normalize(path);
         let previous = self
             .entries
@@ -95,7 +114,9 @@ impl Cache {
                     options,
                     &mut bodies,
                     &mut self.parses,
+                    timings,
                 )?;
+                timings.enter(Phase::Cache);
                 pipeline::select_file(&mut analysis, options, only);
                 // Queries read the front end. BodyCache already owns the
                 // graphs needed for the next revision.
@@ -115,6 +136,7 @@ impl Cache {
         };
         self.entries.truncate(CAPACITY - 1);
         self.entries.push_front(entry);
+        timings.enter(Phase::Other);
         Ok(&mut self.entries.front_mut().unwrap().analysis)
     }
 }
@@ -190,7 +212,15 @@ mod tests {
         let mut session = Session::default();
         let mut overlays = Overlays::default();
         let check = |session: &mut Session, overlays: &Overlays| {
-            commands::check_in(session, &dir, None, false, overlays).exit
+            commands::check_in(
+                session,
+                &dir,
+                None,
+                false,
+                overlays,
+                &mut Timings::default(),
+            )
+            .exit
         };
         assert_eq!(check(&mut session, &overlays), 0);
         assert!(cache(&session).parses.parsed >= 2);
@@ -247,7 +277,16 @@ mod tests {
         let dir = fixture("eviction");
         let mut session = Session::default();
         let overlays = Overlays::default();
-        let all = |session: &mut Session| commands::check_in(session, &dir, None, true, &overlays);
+        let all = |session: &mut Session| {
+            commands::check_in(
+                session,
+                &dir,
+                None,
+                true,
+                &overlays,
+                &mut Timings::default(),
+            )
+        };
         assert_eq!(all(&mut session).exit, 0);
         assert_eq!(all(&mut session).exit, 0);
         let count = ingot_sema::target::TARGETS.len();
@@ -257,7 +296,15 @@ mod tests {
         );
         for name in ["main.ingot", "other.ingot"] {
             assert_eq!(
-                commands::check_in(&mut session, &dir.join(name), None, false, &overlays).exit,
+                commands::check_in(
+                    &mut session,
+                    &dir.join(name),
+                    None,
+                    false,
+                    &overlays,
+                    &mut Timings::default()
+                )
+                .exit,
                 0
             );
         }

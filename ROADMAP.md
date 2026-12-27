@@ -2,22 +2,22 @@
 
 ## Priority 1 — Compilation speed
 
-Use the [performance baseline](benchmarks/README.md) to compare compiler
-versions on identical sources. Track checking, fast builds and optimized
-builds separately.
+Use the [phase benchmark](benchmarks/README.md#compiler-phases) to compare
+fresh checks, fast and optimized builds, and single-body editor changes
+on identical sources.
 
-1. **Explain the fixed cost of a fast build.** Add opt-in timings for loading, type
-   checking, CFG construction, ownership, check removal, specialization,
-   LLVM, linking and debug output. Include an empty program to isolate
-   fixed costs. Measure one-body edits through `ingot serve` separately.
-2. **Reduce repeated standard-library work.** Count bodies processed during
-   executable builds but unreachable from the entry point. Evaluate
-   demand-driven lowering and reuse across builds. Test changes to signatures,
-   constants, targets, compiler versions and the standard library before
-   introducing a persistent cache.
-3. **Shorten the native build cycle.** Use the phase timings to target
-   tool startup, IR generation and linking. Preserve diagnostics, required
-   checks, reproducibility and debugger support in both build modes.
+1. **Count unused standard-library work.** Compare the bodies typed, lowered
+   and processed by check removal with those needed for each build. Include
+   runtime entry points, generated helpers and generic callbacks. Start with
+   the empty executable and repeat on the three baseline applications.
+2. **Lower standard-library bodies on demand.** Use those counts to reduce
+   repeated CFG construction and check removal. Compare diagnostics, surviving
+   checks and native output with eager builds. Verify that checking the
+   standard library itself still covers every body. Evaluate persistent
+   caching only after measuring the remaining cost.
+3. **Shorten the native build cycle.** Measure toolchain discovery, LLVM
+   compilation, linking and debug output separately. Preserve reproducible
+   artifacts and debugger support in both build modes.
 
 ## Priority 2 — Runtime performance
 

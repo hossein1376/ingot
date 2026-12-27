@@ -13,6 +13,7 @@ use crate::query;
 use crate::session::Session;
 use ingot_diag::diagnostic::json_string;
 use ingot_diag::json::Json;
+use ingot_diag::timings::Timings;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
@@ -130,39 +131,33 @@ impl Server {
     }
 
     fn check(&mut self, id: &Json, args: &[(String, Json)], started: Instant) -> Vec<String> {
-        if let Err(message) = only_args(args, "check", &["path", "target", "all_targets"]) {
-            return error_response(id, "check", &message, started);
-        }
-        let path = match optional_string(args, "path") {
-            Ok(path) => path.unwrap_or_else(|| ".".to_string()),
-            Err(message) => return error_response(id, "check", &message, started),
+        let flag = |key| match member(args, key) {
+            None => Ok(false),
+            Some(Json::Bool(value)) => Ok(*value),
+            Some(_) => Err(format!("`{key}` is not a boolean")),
         };
-        let target = match optional_string(args, "target") {
-            Ok(target) => target,
-            Err(message) => return error_response(id, "check", &message, started),
-        };
-        let all_targets = match member(args, "all_targets") {
-            None => false,
-            Some(Json::Bool(value)) => *value,
-            Some(_) => {
-                return error_response(id, "check", "`all_targets` is not a boolean", started);
+        let mut timings = Timings::new(matches!(member(args, "timings"), Some(Json::Bool(true))));
+        let mut check = || {
+            only_args(args, "check", &["path", "target", "all_targets", "timings"])?;
+            let path = optional_string(args, "path")?.unwrap_or_else(|| ".".to_string());
+            let target = optional_string(args, "target")?;
+            let all_targets = flag("all_targets")?;
+            flag("timings")?;
+            if all_targets && target.is_some() {
+                return Err("use either `target` or `all_targets`, not both".to_string());
             }
+            Ok(commands::check_in(
+                &mut self.session,
+                Path::new(&path),
+                target.as_deref(),
+                all_targets,
+                &self.overlays,
+                &mut timings,
+            ))
         };
-        if all_targets && target.is_some() {
-            return error_response(
-                id,
-                "check",
-                "use either `target` or `all_targets`, not both",
-                started,
-            );
-        }
-        let output = commands::check_in(
-            &mut self.session,
-            Path::new(&path),
-            target.as_deref(),
-            all_targets,
-            &self.overlays,
-        );
+        let mut output =
+            check().unwrap_or_else(|message| commands::failure("check", message, started));
+        commands::add_timings(&mut output.lines, &timings);
         respond(output.lines, id, output.exit)
     }
 

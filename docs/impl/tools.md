@@ -48,12 +48,45 @@ Section 33 of the specification lists the commands. This file fixes their output
 * Without `--json` a command prints text meant for a person. That text is not specified
   and must not be parsed.
 * **Determinism.** The same inputs give the same lines in the same order, except for
-  measurements (`ms`, `ns_per_iter`, `cycles_per_iter` and `instructions_per_iter`)
+  measurements (`ms`, `timings_ns`, `ns_per_iter`, `cycles_per_iter` and `instructions_per_iter`)
   and the `seed` that `ingot test` draws when `--seed` is not given.
+
+### Compiler timings
+
+Use `ingot check --timings` or `ingot build --timings` to see where the
+compiler spends time. The table on stderr uses milliseconds. With `--json`
+the final summary instead gains one `timings_ns` object whose values are
+integer nanoseconds. The usual `ms` field keeps its existing meaning. The
+option works with `--fast`, `--emit=obj` and executable `--profile` builds.
+Only [execution profiles](#execution-profiles) instrument the program.
+
+The compiler measures elapsed wall time with a monotonic clock. Each
+interval belongs to one phase, including time waiting for subprocesses.
+Repeated visits add to the same key, including all targets in a single
+`check --all-targets` command. Skipped phases report zero. If the command
+fails, its summary includes work so far, including the incomplete phase.
+
+| Key | Work measured |
+|---|---|
+| `load` | Read package graphs, manifests, dependencies and standard library sources, including revalidation for an editor request |
+| `cache` | Editor snapshot lookup and retention, parse cache invalidation, preparation, restoration and saving of reusable bodies and graphs |
+| `parse` | Lexing, parsing and preparing parser output for resolution, including cloning cached trees |
+| `resolve` | Target conditions, names and imports |
+| `declarations` | Signatures, properties, layouts and declaration checks across the graph |
+| `typecheck`, `cfg`, `ownership`, `removal` | Body checking, control-flow lowering, ownership analysis and guaranteed check removal on the checked packages, including their dependencies |
+| `std_typecheck`, `std_cfg`, `std_removal` | Corresponding separate work on the implicit standard library. A check can type library bodies on demand during specialization. A build also lowers them and removes checks. When checking std itself the ordinary package keys apply. |
+| `specialization` | Instance discovery and checking, worker classification and native instance collection, including generated helper dependencies |
+| `ir` | Native lowering and LLVM IR generation, including source debug metadata |
+| `toolchain` | Locating and checking the pinned compiler and preparing the Linux link toolchain when needed |
+| `llvm` | Writing the LLVM input and compiling it to an object |
+| `link` | Linking the executable, including any SDK lookup performed by the link driver |
+| `debug` | Running `dsymutil` for the macOS debug bundle. Embedded ELF debug information needs no separate step. |
+| `other` | Remaining time through the timing snapshot, including compiler setup, diagnostic processing and artifact publication |
+| `total` | Sum of the preceding intervals for this command or request |
 
 ## 2. Checking and fixing
 
-### `ingot check [PATH] [--target T | --all-targets]`
+### `ingot check [PATH] [--target T | --all-targets] [--timings]`
 
 Runs the front end, ownership checker and [instance discovery](pipeline.md#6a-instance-discovery-phase-11a)
 (phases 1 to 10 and 11a). `PATH` is a package directory or a single file.
@@ -129,7 +162,7 @@ conformance suite.
 
 ## 3. Building and running
 
-### `ingot build [--fast] [--target T] [--emit=obj | --profile] [-o PATH]`
+### `ingot build [--fast] [--target T] [--emit=obj | --profile] [--timings] [-o PATH]`
 
 Prints diagnostics as `check` does, then a summary with `artifact` (the path written)
 and `target`.
@@ -893,6 +926,11 @@ adapters that need unsaved text.
 * `args` are the command's flags with the leading dashes removed and `-` written `_`,
   and `path` for the positional argument. A path in a request is absolute or relative
   to the server's working directory, as on the command line.
+* A `check` request can set `"timings":true` in `args` to include
+  [compiler timings](#compiler-timings) in that response. Send it again
+  after an overlay edit to measure the recheck. An exact cache hit reports
+  zero for skipped phases. Omitting the flag or setting it to false leaves
+  the field out, including on a hit from a previously timed request.
 * **A server is a cache, not a second implementation.** For the same file contents it
   must print exactly what the one-shot command prints, except for the `id` field and,
   in each summary, an `exit` field: the status the one-shot command would have exited

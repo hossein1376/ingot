@@ -3,3 +3,4 @@
 pub mod diagnostic;
 pub mod json;
 pub mod source;
+pub mod timings;

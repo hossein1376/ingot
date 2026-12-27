@@ -100,6 +100,10 @@ with interior mutability.
 Generic functions can have several native instances. The [tool protocol](impl/tools.md#ingot-asm-file---fn-name)
 describes how to select an instance and how inlining affects the result.
 
+`ingot check --timings` and `ingot build --timings` report elapsed time
+per [compiler phase](impl/tools.md#compiler-timings). They leave generated
+code unchanged.
+
 `ingot build --profile` instruments a native executable. On normal return
 it writes an [execution profile](impl/tools.md#execution-profiles).
 `ingot profile FILE --json` reports execution counts for that run. A

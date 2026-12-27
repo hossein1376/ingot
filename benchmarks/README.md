@@ -28,6 +28,66 @@ python3 scripts/bench_baseline.py --build-rounds 9 --rounds 15 --output target/b
 - For a quick local comparison, add `--ingot-only --build-rounds 1 --rounds 3`.
   Use more rounds before drawing conclusions.
 
+## Compiler phases
+
+Use [the phase benchmark](../scripts/bench_phases.py) to compare `check`,
+`build --fast` and `build` on the same source snapshot as the language
+comparison. Run it after building the release compiler.
+
+```sh
+python3 scripts/bench_phases.py --rounds 9 --output target/phases.json
+```
+
+The harness rotates ordinary and `--timings` commands and compares the
+resulting executable, LLVM IR and debug files byte for byte. Add
+`--compare-ingot PATH` to include an earlier release compiler without
+profiling. Each command gets one discarded warm-up. The output file records
+wall time in milliseconds and the compiler's phase times in nanoseconds.
+Process startup, final teardown and output can fall outside the compiler timer.
+
+For the editor measurement, each variant keeps its own `ingot serve` process.
+After the first check, each sample changes one exit code inside `linefreq`'s
+`main` with an overlay. The timer starts after the overlay acknowledgement
+and covers the subsequent check request through its summary.
+
+### Phase results on Apple M4 Pro
+
+[Nine rounds](apple-m4-pro-phases.json) on macOS 27.3.1 with LLVM 22.1.8,
+using the same sources as the language comparison below. Each row shows
+median milliseconds. Plain and timed are wall times. The remaining columns
+show selected [compiler phases](../docs/impl/tools.md#compiler-timings) from
+the timed runs. The two standard-library columns cover body checking plus
+CFG construction, then check removal. Medians need not add up.
+
+| Build | Plain | Timed | Std types + CFG | Std removal | Toolchain | LLVM | Link | Debug |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Empty fast | 427.6 | 423.7 | 39.3 | 152.4 | 31.9 | 45.6 | 73.3 | 25.4 |
+| linefreq fast | 538.2 | 538.0 | 38.2 | 150.6 | 31.5 | 102.9 | 74.2 | 26.9 |
+| bytehist fast | 625.0 | 627.0 | 39.3 | 151.5 | 32.4 | 145.5 | 141.1 | 27.6 |
+| mandel fast | 568.9 | 555.6 | 38.3 | 153.6 | 32.5 | 126.1 | 72.4 | 26.9 |
+| Empty optimized | 437.8 | 446.8 | 39.0 | 153.9 | 32.6 | 61.7 | 74.9 | 26.0 |
+| linefreq optimized | 670.7 | 673.8 | 39.0 | 153.3 | 32.8 | 234.3 | 73.7 | 26.7 |
+| bytehist optimized | 824.4 | 821.9 | 39.1 | 151.7 | 32.2 | 341.2 | 142.0 | 27.8 |
+| mandel optimized | 699.1 | 697.7 | 38.0 | 147.8 | 31.5 | 277.6 | 72.6 | 25.9 |
+
+- **Fixed costs.** The three standard-library phases together took
+  192.0 ms of the empty fast build's 412.8 ms inside the compiler.
+  Measuring how much of this work is reachable is the next step. Some
+  library code is necessary even for an empty program.
+- **Native tools.** LLVM compilation led the optimized application builds.
+  Linking `bytehist` took about twice as long as linking the other programs.
+  It also links stack-switch assembly. A controlled comparison would be
+  needed to isolate that cost.
+- **Editing.** A plain `linefreq` check took 94.7 ms from a fresh process
+  and 56.1 ms after a one-body edit in `serve`. In the timed edit,
+  resolution took 13.6 ms and ownership analysis took 12.8 ms.
+- **Overhead.** Across four checks, eight builds and one editor case, the
+  change in median wall time with `--timings` ranged from −2.3% to +2.1%.
+  The median of those changes was −0.03%. The equivalent comparison of
+  ordinary commands with the previous compiler (`c7f4d93`) was +0.01%.
+  This run shows no consistent slowdown. All 80 paired builds, including
+  warm-ups, produced identical files.
+
 ## Measurements
 
 Apple M4 Pro, macOS 27.3.1 arm64. Both Ingot compilers were release builds

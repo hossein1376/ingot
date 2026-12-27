@@ -1,3 +1,4 @@
+use ingot_diag::timings::Timings;
 use ingot_driver::build;
 use ingot_driver::commands;
 use ingot_driver::conformance;
@@ -15,13 +16,19 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let json = has_flag(driver_args(&args), "--json");
     let started = Instant::now();
-    let code = match run(&args) {
+    let mut timings = Timings::new(
+        matches!(args.first().map(String::as_str), Some("check" | "build"))
+            && has_flag(&args, "--timings"),
+    );
+    let code = match run(&args, &mut timings) {
         Ok(code) => code,
         Err(message) => {
             // tools.md §1 "Failures": with --json a named failure writes an `error` line
             // and its summary, with the command word as given (none: the empty string).
             if json {
-                for line in commands::failure_lines(&command_word(&args), &message, started) {
+                let mut lines = commands::failure_lines(&command_word(&args), &message, started);
+                commands::add_timings(&mut lines, &timings);
+                for line in lines {
                     println!("{line}");
                 }
             } else {
@@ -30,14 +37,23 @@ fn main() -> ExitCode {
             2
         }
     };
+    if !json {
+        let rows = timings.rows();
+        if !rows.is_empty() {
+            eprintln!("Compiler timings (ms)");
+            for (name, ns) in rows {
+                eprintln!("  {name:<16} {:>12.3}", ns as f64 / 1_000_000.0);
+            }
+        }
+    }
     ExitCode::from(code)
 }
 
 const USAGE: &str = "usage: ingot <check|fix|fmt|query|rename|api|cost|asm|audit|explain|layout|targets|deps|build|profile|run|test|bench|serve|conformance> [options] [path]";
 const RENAME: &str = "ingot rename FILE:LINE:COL NEW [--dry-run] [--json]";
 const REFS: &str = "ingot query refs FILE:LINE:COL [--json]";
-const BUILD: &str =
-    "ingot build [--target NAME] [--emit=obj|--profile] [--fast] [-o OUTPUT] [PATH]";
+const CHECK: &str = "ingot check [--target NAME | --all-targets] [--timings] [--json] [PATH]";
+const BUILD: &str = "ingot build [--target NAME] [--emit=obj|--profile] [--fast] [--timings] [--json] [-o OUTPUT] [PATH]";
 const PROFILE: &str = "ingot profile FILE [--json]";
 const CONFORMANCE: &str = "ingot conformance [--list] [PATH]";
 const ASM: &str = "ingot asm FILE --fn NAME";
@@ -54,17 +70,20 @@ fn driver_args(args: &[String]) -> &[String] {
     args
 }
 
-fn run(args: &[String]) -> Result<u8, String> {
+fn run(args: &[String], timings: &mut Timings) -> Result<u8, String> {
     let Some(command) = args.first().map(String::as_str) else {
         return Err(USAGE.into());
     };
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "{USAGE}\n  {BUILD}\n  {PROFILE}\n  {ASM}\n  {BENCH}\n  {REFS}\n  {RENAME}\n  {CONFORMANCE}"
+            "{USAGE}\n  {CHECK}\n  {BUILD}\n  {PROFILE}\n  {ASM}\n  {BENCH}\n  {REFS}\n  {RENAME}\n  {CONFORMANCE}"
         );
         return Ok(0);
     }
     let options = driver_args(args);
+    if !matches!(command, "check" | "build") && has_flag(options, "--timings") {
+        return Err("`--timings` is only supported by `ingot check` and `ingot build`".into());
+    }
     if command != "build" && has_flag(options, "--profile") {
         return Err("`--profile` is only supported by `ingot build`".into());
     }
@@ -84,9 +103,15 @@ fn run(args: &[String]) -> Result<u8, String> {
             }
             let path = positional(args, &["--target"]).unwrap_or_else(|| PathBuf::from("."));
             let target = flag_value(args, "--target")?;
-            let output =
-                commands::check(&path, target.as_deref(), all_targets, &Overlays::default());
+            let mut output = commands::check_timed(
+                &path,
+                target.as_deref(),
+                all_targets,
+                &Overlays::default(),
+                timings,
+            );
             if json {
+                commands::add_timings(&mut output.lines, timings);
                 for line in &output.lines {
                     println!("{line}");
                 }
@@ -377,7 +402,7 @@ fn run(args: &[String]) -> Result<u8, String> {
             validate_options(
                 args,
                 &["--target", "-o"],
-                &["--fast", "--emit=obj", "--profile", "--json"],
+                &["--fast", "--emit=obj", "--profile", "--timings", "--json"],
             )?;
             if has_flag(args, "--profile") && has_flag(args, "--emit=obj") {
                 return Err(
@@ -388,14 +413,21 @@ fn run(args: &[String]) -> Result<u8, String> {
             let output = flag_value(args, "-o")?;
             let fast = has_flag(args, "--fast");
             let path = path_arg(args, &["--target", "-o"])?;
+            let kind = if has_flag(args, "--emit=obj") {
+                build::Kind::Object
+            } else if has_flag(args, "--profile") {
+                build::Kind::Profile
+            } else {
+                build::Kind::Executable
+            };
             build_command(
                 &path,
                 target.as_deref(),
                 output.map(PathBuf::from),
-                has_flag(args, "--emit=obj"),
-                has_flag(args, "--profile"),
+                kind,
                 fast,
                 json,
+                timings,
             )
         }
         "run" => {
@@ -429,7 +461,7 @@ fn run(args: &[String]) -> Result<u8, String> {
             let built = match build::build_analysis(&mut analysis, &root, None, fast) {
                 Ok(built) => built,
                 Err(ingot_codegen::BuildError::NoEntryPoint) => {
-                    print_no_entry(&analysis, false);
+                    print_no_entry(&analysis, false, timings);
                     return Ok(1);
                 }
                 Err(e) => {
@@ -630,7 +662,7 @@ fn package_root(path: &std::path::Path) -> PathBuf {
     build::package_root(path)
 }
 
-fn print_no_entry(analysis: &pipeline::Analysis, json: bool) {
+fn print_no_entry(analysis: &pipeline::Analysis, json: bool, timings: &Timings) {
     let file = analysis
         .front_end
         .as_ref()
@@ -655,8 +687,10 @@ fn print_no_entry(analysis: &pipeline::Analysis, json: bool) {
             diagnostic.to_json_for(&analysis.sources, &analysis.target)
         );
         println!(
-            "{{\"type\":\"summary\",\"command\":\"build\",\"ok\":false,\"protocol\":1,\"errors\":1,\"files\":{},\"target\":\"{}\",\"ms\":0}}",
-            analysis.files, analysis.target
+            "{{\"type\":\"summary\",\"command\":\"build\",\"ok\":false,\"protocol\":1,\"errors\":1,\"files\":{},\"target\":\"{}\",\"ms\":0{}}}",
+            analysis.files,
+            analysis.target,
+            commands::timing_field(timings)
         );
     } else {
         print!("{}", diagnostic.to_human(&analysis.sources));
@@ -713,10 +747,10 @@ fn build_command(
     path: &std::path::Path,
     target: Option<&str>,
     output: Option<PathBuf>,
-    object: bool,
-    profile: bool,
+    kind: build::Kind,
     fast: bool,
     json: bool,
+    timings: &mut Timings,
 ) -> Result<u8, String> {
     let started = Instant::now();
     let mut options = pipeline::Options {
@@ -730,37 +764,21 @@ fn build_command(
         }
         options.target = name.to_string();
     }
-    let mut analysis = match pipeline::analyze_path_with(path, &options) {
-        Ok(a) => a,
-        Err(e) => {
-            if json {
-                for line in commands::failure_lines("build", &e.to_string(), started) {
-                    println!("{line}");
-                }
-            }
-            return Err(e.to_string());
-        }
-    };
+    let mut analysis =
+        pipeline::analyze_path_timed(path, &options, timings).map_err(|e| e.to_string())?;
     print_analysis(&analysis, json);
     if analysis.workspace_root_without_package {
-        let message = "this workspace root is not a package; build one of its members".to_string();
-        if json {
-            for line in commands::failure_lines("build", &message, started) {
-                println!("{line}");
-            }
-        } else {
-            eprintln!("ingot: {message}");
-        }
-        return Ok(2);
+        return Err("this workspace root is not a package; build one of its members".to_string());
     }
     if !analysis.diagnostics.is_empty() {
         if json {
             println!(
-                "{{\"type\":\"summary\",\"command\":\"build\",\"ok\":false,\"protocol\":1,\"errors\":{},\"files\":{},\"target\":\"{}\",\"ms\":{}}}",
+                "{{\"type\":\"summary\",\"command\":\"build\",\"ok\":false,\"protocol\":1,\"errors\":{},\"files\":{},\"target\":\"{}\",\"ms\":{}{}}}",
                 analysis.diagnostics.len(),
                 analysis.files,
                 analysis.target,
-                started.elapsed().as_millis()
+                started.elapsed().as_millis(),
+                commands::timing_field(timings)
             );
         }
         return Ok(1);
@@ -771,42 +789,28 @@ fn build_command(
         }
         if json {
             println!(
-                "{{\"type\":\"summary\",\"command\":\"build\",\"ok\":false,\"protocol\":1,\"errors\":0,\"files\":{},\"target\":\"{}\",\"ms\":{}}}",
+                "{{\"type\":\"summary\",\"command\":\"build\",\"ok\":false,\"protocol\":1,\"errors\":0,\"files\":{},\"target\":\"{}\",\"ms\":{}{}}}",
                 analysis.files,
                 analysis.target,
-                started.elapsed().as_millis()
+                started.elapsed().as_millis(),
+                commands::timing_field(timings)
             );
         }
         return Ok(2);
     }
     let root = package_root(path);
-    let result = if object {
-        build::build_object(&mut analysis, &root, output.as_deref(), fast)
-    } else if profile {
-        build::build_profile(&mut analysis, &root, output.as_deref(), fast)
-    } else {
-        build::build_analysis(&mut analysis, &root, output.as_deref(), fast)
-    };
+    let result = build::build_timed(&mut analysis, &root, output.as_deref(), fast, kind, timings);
     let built = match result {
         Ok(built) => built,
         Err(ingot_codegen::BuildError::NoEntryPoint) => {
-            print_no_entry(&analysis, json);
+            print_no_entry(&analysis, json, timings);
             return Ok(1);
         }
-        Err(e) => {
-            if json {
-                for line in commands::failure_lines("build", &e.to_string(), started) {
-                    println!("{line}");
-                }
-            } else {
-                eprintln!("ingot: {e}");
-            }
-            return Ok(2);
-        }
+        Err(e) => return Err(e.to_string()),
     };
     if json {
         println!(
-            "{{\"type\":\"summary\",\"command\":\"build\",\"ok\":true,\"protocol\":1,\"errors\":0,\"files\":{},\"target\":\"{}\",\"artifact\":{},\"link\":{},\"ms\":{}}}",
+            "{{\"type\":\"summary\",\"command\":\"build\",\"ok\":true,\"protocol\":1,\"errors\":0,\"files\":{},\"target\":\"{}\",\"artifact\":{},\"link\":{},\"ms\":{}{}}}",
             analysis.files,
             analysis.target,
             {
@@ -815,7 +819,8 @@ fn build_command(
                 s
             },
             link_json(&analysis),
-            started.elapsed().as_millis()
+            started.elapsed().as_millis(),
+            commands::timing_field(timings)
         );
     } else {
         println!("built {}", built.artifact.display());

@@ -2,6 +2,7 @@
 
 use crate::pipeline::Analysis;
 use ingot_codegen::{BuildError, BuildOptions};
+use ingot_diag::timings::Timings;
 use std::path::{Path, PathBuf};
 
 /// An object or linked executable and the IR text it came from.
@@ -51,15 +52,14 @@ pub fn build_object(
     output: Option<&Path>,
     fast: bool,
 ) -> Result<Built, BuildError> {
-    let package = package_name(analysis)?;
-    let path = output
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| default_artifact(root, &format!("{package}.o")));
-    let result = ingot_codegen::build_object(program(analysis, false)?, path, fast)?;
-    Ok(Built {
-        artifact: result.path,
-        ir: result.ir,
-    })
+    build_timed(
+        analysis,
+        root,
+        output,
+        fast,
+        Kind::Object,
+        &mut Timings::default(),
+    )
 }
 
 /// The default artifact of `ingot test`: next to the program's, under a name the
@@ -77,7 +77,8 @@ pub fn build_analysis_as(
     fast: bool,
     tests: bool,
 ) -> Result<Built, BuildError> {
-    executable(analysis, root, output, fast, tests, false)
+    let kind = if tests { Kind::Test } else { Kind::Executable };
+    build_timed(analysis, root, output, fast, kind, &mut Timings::default())
 }
 
 /// Build a normal application with execution counters and an exit snapshot.
@@ -87,25 +88,46 @@ pub fn build_profile(
     output: Option<&Path>,
     fast: bool,
 ) -> Result<Built, BuildError> {
-    executable(analysis, root, output, fast, false, true)
+    build_timed(
+        analysis,
+        root,
+        output,
+        fast,
+        Kind::Profile,
+        &mut Timings::default(),
+    )
 }
 
-fn executable(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Executable,
+    Profile,
+    Object,
+    Test,
+}
+
+pub fn build_timed(
     analysis: &mut Analysis,
     root: &Path,
     output: Option<&Path>,
     fast: bool,
-    tests: bool,
-    profile: bool,
+    kind: Kind,
+    timings: &mut Timings,
 ) -> Result<Built, BuildError> {
     let package = package_name(analysis)?;
-    let path = output.map(Path::to_path_buf).unwrap_or_else(|| {
-        if tests {
-            default_test_artifact(root, &package)
-        } else {
-            default_artifact(root, &package)
-        }
+    let path = output.map(Path::to_path_buf).unwrap_or_else(|| match kind {
+        Kind::Test => default_test_artifact(root, &package),
+        Kind::Object => default_artifact(root, &format!("{package}.o")),
+        Kind::Executable | Kind::Profile => default_artifact(root, &package),
     });
+    if kind == Kind::Object {
+        let result =
+            ingot_codegen::build_object_timed(program(analysis, false)?, path, fast, timings)?;
+        return Ok(Built {
+            artifact: result.path,
+            ir: result.ir,
+        });
+    }
     // Only std may name assembly sources. Resolve its manifest entries
     // relative to std even when the build runs in another package.
     let link = analysis
@@ -122,14 +144,15 @@ fn executable(
     let options = BuildOptions {
         target: analysis.target.clone(),
         fast,
-        profile,
+        profile: kind == Kind::Profile,
         output: path,
         std_asm,
         libs: link.libs,
         frameworks: link.frameworks,
         task_stack: analysis.task_stack,
     };
-    let result = ingot_codegen::build(program(analysis, tests)?, &options)?;
+    let result =
+        ingot_codegen::build_timed(program(analysis, kind == Kind::Test)?, &options, timings)?;
     Ok(Built {
         artifact: result.path,
         ir: result.ir,

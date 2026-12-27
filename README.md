@@ -48,6 +48,14 @@ target/release/ingot asm packages/isudoku/main.ingot --fn isudoku.solve
 target/release/ingot bench packages/isudoku --filter backtracking --iterations 100 --json
 ```
 
+To find where the compiler spends time, add
+[`--timings`](docs/impl/tools.md#compiler-timings) to `check` or `build`.
+The table goes to stderr. With `--json`, read `timings_ns` in the summary.
+
+```sh
+target/release/ingot build --fast --timings examples/linefreq -o target/linefreq
+```
+
 Count calls made while sorting three lines. Use a fresh output path for
 each run you want to keep.
 
