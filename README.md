@@ -48,6 +48,15 @@ target/release/ingot asm packages/isudoku/main.ingot --fn isudoku.solve
 target/release/ingot bench packages/isudoku --filter backtracking --iterations 100 --json
 ```
 
+Count calls made while sorting three lines. Use a fresh output path for
+each run you want to keep.
+
+```sh
+target/release/ingot build --profile examples/isort -o target/isort
+printf 'pear\nkiwi\npear\n' | INGOT_PROFILE=target/lines.igprof target/isort
+target/release/ingot profile target/lines.igprof --json
+```
+
 Find the solver's calls to `available` and preview a rename. Positions
 use one-based lines and byte columns. Omit `--dry-run` to apply the
 checked edits to the package.
@@ -147,7 +156,9 @@ features under development.
   inlining, loop vectorization and stack frames. Inspect optimized code with
   [`asm`](docs/impl/tools.md#ingot-asm-file---fn-name) and measure
   [`bench` blocks](docs/impl/tools.md#ingot-bench-path---filter-text---iterations-n)
-  with per-iteration timings and available hardware counters. M4 builds include
+  with per-iteration timings and available hardware counters.
+  [Execution profiles](docs/impl/tools.md#execution-profiles) show which
+  concrete functions ran and how often. M4 builds include
   source locations in a matching `.dSYM` bundle.
 
 ## Examples

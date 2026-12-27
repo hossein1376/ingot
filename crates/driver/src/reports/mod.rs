@@ -6,6 +6,7 @@ pub mod api;
 pub mod audit;
 pub mod explain;
 pub mod layout;
+pub mod profile;
 pub mod targets;
 
 use crate::pipeline::Analysis;

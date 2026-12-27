@@ -3143,3 +3143,23 @@ unsafe fn pool_map_reduce[T: Sync, A: Owned + Send + Copy](
     }
     return slots[0] orelse @unreachable();
 }
+
+// Called by the profiled entry wrapper only, after the application has
+// returned and its scopes have joined. Preserve its exit status on failure.
+pub(pkg) unsafe fn profile_write(
+    env: &Env,
+    metadata: *u8,
+    size: i64,
+    counts: *mut u64,
+    sites: i64,
+) -> void {
+    unsafe("the compiler supplies a constant size-byte header and sites aligned atomic counters for the process lifetime") {
+        let program = if env.args.len == 0 { "" } else { env.args[0] };
+        posix.os_profile(
+            program,
+            @slice_from_raw(metadata, size),
+            counts,
+            sites,
+        );
+    }
+}

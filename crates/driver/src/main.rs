@@ -33,10 +33,12 @@ fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
-const USAGE: &str = "usage: ingot <check|fix|fmt|query|rename|api|cost|asm|audit|explain|layout|targets|deps|build|run|test|bench|serve|conformance> [options] [path]";
+const USAGE: &str = "usage: ingot <check|fix|fmt|query|rename|api|cost|asm|audit|explain|layout|targets|deps|build|profile|run|test|bench|serve|conformance> [options] [path]";
 const RENAME: &str = "ingot rename FILE:LINE:COL NEW [--dry-run] [--json]";
 const REFS: &str = "ingot query refs FILE:LINE:COL [--json]";
-const BUILD: &str = "ingot build [--target NAME] [--emit=obj] [--fast] [-o OUTPUT] [PATH]";
+const BUILD: &str =
+    "ingot build [--target NAME] [--emit=obj|--profile] [--fast] [-o OUTPUT] [PATH]";
+const PROFILE: &str = "ingot profile FILE [--json]";
 const CONFORMANCE: &str = "ingot conformance [--list] [PATH]";
 const ASM: &str = "ingot asm FILE --fn NAME";
 const BENCH: &str = "ingot bench [PATH] [--filter TEXT] [--iterations N] [--json]";
@@ -57,10 +59,15 @@ fn run(args: &[String]) -> Result<u8, String> {
         return Err(USAGE.into());
     };
     if matches!(command, "help" | "--help" | "-h") {
-        println!("{USAGE}\n  {BUILD}\n  {ASM}\n  {BENCH}\n  {REFS}\n  {RENAME}\n  {CONFORMANCE}");
+        println!(
+            "{USAGE}\n  {BUILD}\n  {PROFILE}\n  {ASM}\n  {BENCH}\n  {REFS}\n  {RENAME}\n  {CONFORMANCE}"
+        );
         return Ok(0);
     }
     let options = driver_args(args);
+    if command != "build" && has_flag(options, "--profile") {
+        return Err("`--profile` is only supported by `ingot build`".into());
+    }
     if command != "build"
         && options
             .iter()
@@ -359,12 +366,24 @@ fn run(args: &[String]) -> Result<u8, String> {
             }
             Ok(output.exit)
         }
+        "profile" => {
+            validate_options(args, &[], &["--json"])?;
+            let file = positional(args, &[]).ok_or(PROFILE)?;
+            let stdout = std::io::stdout();
+            ingot_driver::reports::profile::report(&file, json, &mut stdout.lock())?;
+            Ok(0)
+        }
         "build" => {
             validate_options(
                 args,
                 &["--target", "-o"],
-                &["--fast", "--emit=obj", "--json"],
+                &["--fast", "--emit=obj", "--profile", "--json"],
             )?;
+            if has_flag(args, "--profile") && has_flag(args, "--emit=obj") {
+                return Err(
+                    "`--profile` requires an executable, incompatible with `--emit=obj`".into(),
+                );
+            }
             let target = flag_value(args, "--target")?;
             let output = flag_value(args, "-o")?;
             let fast = has_flag(args, "--fast");
@@ -374,6 +393,7 @@ fn run(args: &[String]) -> Result<u8, String> {
                 target.as_deref(),
                 output.map(PathBuf::from),
                 has_flag(args, "--emit=obj"),
+                has_flag(args, "--profile"),
                 fast,
                 json,
             )
@@ -694,6 +714,7 @@ fn build_command(
     target: Option<&str>,
     output: Option<PathBuf>,
     object: bool,
+    profile: bool,
     fast: bool,
     json: bool,
 ) -> Result<u8, String> {
@@ -761,6 +782,8 @@ fn build_command(
     let root = package_root(path);
     let result = if object {
         build::build_object(&mut analysis, &root, output.as_deref(), fast)
+    } else if profile {
+        build::build_profile(&mut analysis, &root, output.as_deref(), fast)
     } else {
         build::build_analysis(&mut analysis, &root, output.as_deref(), fast)
     };

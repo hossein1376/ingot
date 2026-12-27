@@ -44,6 +44,7 @@ mod format;
 mod hash;
 mod kernel;
 pub mod llvm;
+pub mod profile;
 mod show;
 mod simd;
 
@@ -121,6 +122,8 @@ pub struct BuildOptions {
     pub target: String,
     /// `--fast`: the same IR at `-O0`.
     pub fast: bool,
+    /// Insert counters before optimization and publish them on ordinary return.
+    pub profile: bool,
     /// The artifact path; the caller supplies the default.
     pub output: PathBuf,
     /// Target-specific assembly paths resolved against std's manifest.
@@ -149,6 +152,7 @@ pub fn emit(program: Program<'_>) -> Result<String, BuildError> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OutputKind {
     Executable,
+    Profiled { fast: bool },
     Report,
     Object,
 }
@@ -169,10 +173,11 @@ fn lower(
                 BuildError::NotImplemented(format!("emitting an object for {}", program.target))
             })?
         }
-        OutputKind::Executable | OutputKind::Report => llvm::NativeTarget::resolve(program.target)
-            .ok_or_else(|| {
+        OutputKind::Executable | OutputKind::Profiled { .. } | OutputKind::Report => {
+            llvm::NativeTarget::resolve(program.target).ok_or_else(|| {
                 BuildError::NotImplemented(format!("building for {} (T-steps)", program.target))
-            })?,
+            })?
+        }
     };
     if program.decls.target.name != program.target {
         return Err(BuildError::Internal(
@@ -216,7 +221,17 @@ pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, B
             "link target differs from the checked program".into(),
         ));
     }
-    let cg = lower(program, options.task_stack, OutputKind::Executable)?;
+    let output = if options.profile {
+        if program.test_build {
+            return Err(BuildError::NotImplemented(
+                "profiling a test harness".into(),
+            ));
+        }
+        OutputKind::Profiled { fast: options.fast }
+    } else {
+        OutputKind::Executable
+    };
+    let cg = lower(program, options.task_stack, output)?;
     let target = cg.target;
     // Only stack-switch assembly depends on reachability. Manifest libraries
     // and frameworks apply even when no scheduler code is linked.
@@ -374,6 +389,7 @@ struct Codegen<'p> {
     program: Program<'p>,
     target: llvm::NativeTarget,
     output: OutputKind,
+    profile: profile::Encoder,
     /// The substitution of the body being emitted (concrete `Self` for a method).
     subst: Subst,
     bodies: BTreeMap<String, Body>,
@@ -445,6 +461,7 @@ impl<'p> Codegen<'p> {
             task_stack,
             target,
             output,
+            profile: profile::Encoder::default(),
             subst: Subst::new(),
             program,
             bodies: BTreeMap::new(),
@@ -498,7 +515,7 @@ impl<'p> Codegen<'p> {
         let library = match self.output {
             OutputKind::Object => true,
             OutputKind::Report => !self.program.test_build && self.main_def().is_err(),
-            OutputKind::Executable => false,
+            OutputKind::Executable | OutputKind::Profiled { .. } => false,
         };
         let bodies = self.collect_instances()?;
         if self.output == OutputKind::Object {
@@ -532,6 +549,9 @@ impl<'p> Codegen<'p> {
             self.emit_test_entry()?;
         } else if !library {
             self.emit_entry()?;
+            if matches!(self.output, OutputKind::Profiled { .. }) {
+                self.runtime_helper("profile_write")?;
+            }
         }
         // Printers, hash methods and runtime callbacks discover dependencies
         // as they are generated. Only emit helpers each program uses.
@@ -2376,6 +2396,9 @@ impl<'a, 'p> FnGen<'a, 'p> {
         // Mark the first source instruction as the prologue end so a name
         // breakpoint cannot stop halfway through unpacking the arguments.
         self.debug.prologue = true;
+        if matches!(self.cg.output, OutputKind::Profiled { .. }) {
+            self.profile_call()?;
+        }
         self.emit_locals()?;
         self.emit_params()?;
         self.debug.prologue = false;
@@ -9378,10 +9401,16 @@ impl<'p> Codegen<'p> {
             String::new()
         };
         let mut out = String::new();
+        let entry = if let OutputKind::Profiled { fast } = self.output {
+            self.emit_profile_entry(fast)?;
+            "@_I.profile.entry"
+        } else {
+            "@_I.entry"
+        };
         out.push_str("define i32 @main(i32 %argc, ptr %argv, ptr %envp) nounwind #0 {\n");
         out.push_str("entry:\n");
         out.push_str(&format!(
-            "  call void {start}(i32 %argc, ptr %argv, ptr %envp, ptr @_I.entry{stack})\n"
+            "  call void {start}(i32 %argc, ptr %argv, ptr %envp, ptr {entry}{stack})\n"
         ));
         out.push_str("  unreachable\n");
         out.push_str("}\n");

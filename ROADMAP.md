@@ -2,9 +2,8 @@
 
 ## Compiler and runtime priorities
 
-**Execution profiles.** Add [execution counters and profile reports](docs/impl/pipeline.md#10-profiling-planned-not-specified)
-for functions, loops, surviving checks and allocations. Attribute counts
-to source locations and concrete generic instances. Check counts across
+**Execution profiles.** Extend the [execution counters and profile reports](docs/impl/pipeline.md#10-execution-profiles)
+to loops, surviving checks and allocations. Check counts across
 worker threads and compare reports with `ingot cost` on existing programs
 before using profiles to guide optimization.
 

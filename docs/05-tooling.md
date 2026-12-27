@@ -52,7 +52,7 @@ that is visible in its source. One object per item:
 | `loop` | one entry per loop: vectorized or not, the vector width, the reason if not |
 | `task_spawn` | a `spawn` with [worker eligibility and reason](impl/tools.md#spawn-cost-details), reported separately for each concrete instance of a generic caller |
 | `lock` | a call of a function that pipeline.md section 8 lists as a lock (`Mutex.lock`, `RwLock.read`, `RwLock.write` and their `try_` forms) |
-| `park_point` | an operation or call that may park, including indirect calls. Direct `Split` loops, `std.par.for_each` and `std.par.try_each` calls report the [execution route and reason](impl/tools.md#split-loop-cost-details). For traversal calls in a generic caller, `symbol` identifies the caller instance |
+| `park_point` | an operation or call that may park, including indirect calls. Direct `Split` loops, traversals and parallel sorts report the [execution route and reason](impl/tools.md#split-loop-cost-details). For calls in a generic caller, `symbol` identifies the caller instance |
 | `frame` | stack frame size |
 
 `@narrow`, `@assert` and `@panic` are not cost items: they are written in the source.
@@ -99,6 +99,13 @@ with interior mutability.
 `ingot asm FILE --fn NAME` prints optimized assembly for one source function.
 Generic functions can have several native instances. The [tool protocol](impl/tools.md#ingot-asm-file---fn-name)
 describes how to select an instance and how inlining affects the result.
+
+`ingot build --profile` instruments a native executable. On normal return
+it writes an [execution profile](impl/tools.md#execution-profiles).
+`ingot profile FILE --json` reports execution counts for that run. A
+generic function can have separate counts for the same source span.
+Use the concrete symbol to distinguish its instances. Measure elapsed
+time on an ordinary build because instrumentation adds work.
 
 ## 32. Tests
 
@@ -183,7 +190,7 @@ libs = ["vulkan-1"]
   uses the `--fast` pipeline unless given `--opt`. Both have identical semantics, traps
   included. There is no build mode that removes checks.
 * Commands: `build`, `run`, `check`, `fix`, `test`, `bench`, `fmt`, `explain`, `api`,
-  `cost`, `audit`, `layout`, `asm`, `targets`, `deps` (section 33.2), `query` (definition, references, type,
+  `cost`, `profile`, `audit`, `layout`, `asm`, `targets`, `deps` (section 33.2), `query` (definition, references, type,
   live borrows, symbols), `rename` and `serve` (one long-running process that answers
   the same commands). Every command that reports something accepts `--json`, and
   [impl/tools.md](impl/tools.md) defines what each prints.

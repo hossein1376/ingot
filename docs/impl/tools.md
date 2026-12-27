@@ -129,10 +129,13 @@ conformance suite.
 
 ## 3. Building and running
 
-### `ingot build [--fast] [--target T] [--emit=obj] [-o PATH]`
+### `ingot build [--fast] [--target T] [--emit=obj | --profile] [-o PATH]`
 
 Prints diagnostics as `check` does, then a summary with `artifact` (the path written)
 and `target`.
+
+Use `--profile` to collect [execution counts](#execution-profiles) in a
+native executable. It works with both pipelines.
 
 On M4, both modes of `ingot build -o dir/prog` write the executable,
 the compiler's LLVM input `dir/prog.ll` and a matching `dir/prog.dSYM`.
@@ -319,6 +322,50 @@ inside the package, with `"pub(pkg)"` in `modifiers`:
 * `properties`, `size`, `align` and offsets are absent for a generic type, whose
   properties and layout depend on its arguments.
 * An `unsafe fn` has its safety preconditions in `doc`, and `"unsafe"` in `modifiers`.
+
+### Execution profiles
+
+```sh
+ingot build --profile examples/isort -o target/isort
+printf 'kiwi\npear\nkiwi\n' | INGOT_PROFILE=target/fruit.igprof target/isort
+ingot profile target/fruit.igprof
+ingot profile target/fruit.igprof --json
+```
+
+An instrumented executable writes a binary profile on normal return,
+including a nonzero return status. Set `INGOT_PROFILE` to a nonempty
+file path to choose where it goes. The default appends `.igprof` to
+the invocation name in `argv[0]`. Relative paths use the process working
+directory. A bare command found via `PATH` can therefore write in the
+current directory.
+
+Use an existing writable directory and a dedicated file name. A
+successful write replaces the destination. Use distinct paths for
+concurrent runs. A trap, an interrupted run or a failed write can leave
+an older file in place. The writer preserves the program's status and
+streams even when it cannot save the profile. When scripting a run,
+choose a fresh path and check that a new file appeared.
+
+`ingot profile FILE` reads that file without rebuilding the program or
+loading a package. Rows include sites that ran zero times, in descending
+count order with ties broken by site ID. The ID is local to the build.
+Use `symbol` to distinguish concrete generic instances at the same source
+location. A `function` count records entries to the source body, including
+recursive invocations and calls that LLVM inlines. The initial coverage
+includes the application and its dependencies, excluding `std`.
+
+With `--json`, a typical report contains a row per site followed by a
+summary. The file format version and CLI protocol version are independent.
+
+```json
+{"type":"profile","kind":"function","id":0,"fn":"app.main","symbol":"...","span":{...},"count":1}
+{"type":"summary","command":"profile","ok":true,"protocol":1,"errors":0,"version":1,"target":"aarch64-macos-m4","pipeline":"opt","sites":1,"ms":1}
+```
+
+Malformed or unsupported files produce an error and exit status 2.
+Counters are unsigned 64-bit values and wrap modulo 2⁶⁴. Use
+[`ingot bench`](#ingot-bench-path---filter-text---iterations-n)
+or a separate uninstrumented executable to measure elapsed time.
 
 ### `ingot cost [PATH] [--fn NAME] [--fast]`
 

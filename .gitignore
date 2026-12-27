@@ -1,6 +1,9 @@
 # Cargo build output, and `ingot build`/`ingot test` output under each package root
 target/
 
+# Execution counts from profiled Ingot programs
+*.igprof
+
 # Local scratch folder for trying the compiler by hand
 /ingot/
 

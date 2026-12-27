@@ -77,6 +77,27 @@ pub fn build_analysis_as(
     fast: bool,
     tests: bool,
 ) -> Result<Built, BuildError> {
+    executable(analysis, root, output, fast, tests, false)
+}
+
+/// Build a normal application with execution counters and an exit snapshot.
+pub fn build_profile(
+    analysis: &mut Analysis,
+    root: &Path,
+    output: Option<&Path>,
+    fast: bool,
+) -> Result<Built, BuildError> {
+    executable(analysis, root, output, fast, false, true)
+}
+
+fn executable(
+    analysis: &mut Analysis,
+    root: &Path,
+    output: Option<&Path>,
+    fast: bool,
+    tests: bool,
+    profile: bool,
+) -> Result<Built, BuildError> {
     let package = package_name(analysis)?;
     let path = output.map(Path::to_path_buf).unwrap_or_else(|| {
         if tests {
@@ -101,6 +122,7 @@ pub fn build_analysis_as(
     let options = BuildOptions {
         target: analysis.target.clone(),
         fast,
+        profile,
         output: path,
         std_asm,
         libs: link.libs,

@@ -2022,3 +2022,97 @@ when @target.os == .linux {
         @assert(os_poll_close(q));
     }
 }
+
+// A profile is either published in full by a single same-directory rename
+// or abandoned. Never open the destination for writing (it may be a link
+// or a pipe), and never report failures through the program's streams.
+extern "c" {
+    fn mkstemp(name: *mut u8) -> i32;
+    fn rename(old: *u8, new: *u8) -> i32;
+    fn unlink(name: *u8) -> i32;
+}
+
+fn profile_path(program: []u8, path: []mut u8) -> ?i64 {
+    let key = "INGOT_PROFILE\0";
+    unsafe("getenv returns null or a NUL-terminated value; the runtime never modifies the environment") {
+        let value = getenv(key.ptr);
+        if value as u64 != 0 && value.* != 0 {
+            for i in 0..path.len {
+                let b = @offset(value, i).*;
+                path[i] = b;
+                if b == 0 {
+                    return .some(i);
+                }
+            }
+            return .none;
+        }
+    }
+    let ext = ".igprof";
+    if program.len == 0 || program.len >= path.len - ext.len {
+        return .none;
+    }
+    for i in 0..program.len {
+        path[i] = program[i];
+    }
+    for i in 0..ext.len {
+        path[program.len + i] = ext[i];
+    }
+    let end = program.len + ext.len;
+    path[end] = 0;
+    return .some(end);
+}
+
+fn profile_bytes(fd: i32, bytes: []u8) -> bool {
+    var at: i64 = 0;
+    while at < bytes.len {
+        let n = os_write_bytes(fd, bytes[at..]);
+        if n <= 0 {
+            return false;
+        }
+        at += n;
+    }
+    return true;
+}
+
+pub(pkg) unsafe fn os_profile(
+    program: []u8,
+    metadata: []u8,
+    counts: *mut u64,
+    sites: i64,
+) -> void {
+    var path: [4096]u8 = @zero;
+    let n = profile_path(program, &mut path[..]) orelse { return; };
+    let suffix = ".XXXXXX\0";
+    var tmp: [4104]u8 = @zero;
+    for i in 0..n {
+        tmp[i] = path[i];
+    }
+    for i in 0..suffix.len {
+        tmp[n + i] = suffix[i];
+    }
+    unsafe("both paths are terminated, tmp has room for the six replaced bytes, and mkstemp creates an exclusive file") {
+        let fd = mkstemp((&mut tmp[..]).ptr);
+        if fd < 0 {
+            return;
+        }
+        var ok = profile_bytes(fd, metadata);
+        var block: [128]u64 = @zero;
+        var at: i64 = 0;
+        while ok && at < sites {
+            let len = @min(sites - at, block.len);
+            for i in 0..len {
+                // The compiler supplies sites aligned static u64 counters.
+                block[i] = @atomic_load(@offset(counts, at + i), .relaxed);
+            }
+            // Both native targets store u64 little endian.
+            let bytes: []u8 = @slice_from_raw((&block[..]).ptr as *u8, len * 8);
+            ok = profile_bytes(fd, bytes);
+            at += len;
+        }
+        if !os_close(fd)
+            || !ok
+            || rename((&tmp[..]).ptr, (&path[..]).ptr) != 0 {
+            _ = unlink((&tmp[..]).ptr);
+        }
+    }
+}

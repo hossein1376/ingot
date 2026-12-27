@@ -1023,32 +1023,34 @@ The compiler is a library with a query interface ("the diagnostics of this packa
   declarations, `@forget`, `@debug`, `unsafe impl`, and statics with interior
   mutability.
 
-## 10. Profiling (planned, not specified)
+## 10. Execution profiles
 
-Nothing here is to be built before the first target runs real programs. It is recorded
-so that earlier work does not rule it out.
+[`ingot build --profile`](tools.md#execution-profiles) instruments a native
+executable. Site IDs index the metadata and counters of one build. Emit
+sites in deterministic order with package-relative source locations and
+concrete symbols. Count source body entries before LLVM inlining. Keep
+the runtime writer and generated entry wrapper outside the measured code.
 
-* **One mechanism, two consumers.** `ingot build --profile` inserts counters. Running
-  the program writes a profile file. `ingot profile --json` reports it to the author:
-  hot functions and loops, and how often each surviving check and each allocation site
-  ran. The same file can be given back to the optimizer.
-* **The author comes first.** A change the author makes from the report is visible in
-  the source and holds for every later build. A profile fed only to the optimizer is
-  invisible and goes stale.
-* **Instrumentation, not sampling.** Compiler-inserted counters are exact and work the
-  same across supported operating systems. Hardware sampling does not.
-* **Requirements, whenever this is built:**
-  1. a profile is an explicit build input, named in `ingot.toml` and hashed, so that
-     section 2 (determinism) still holds;
-  2. a profile must not change the meaning of a program, the removals of section 6, or
-     the rows of `ingot cost` that are the same in both pipelines. It may change
-     inlining, block layout and branch weights only;
-  3. a profile that no longer matches the source is ignored function by function, with
-     a line in the build summary, never an error.
-* **Post-link layout optimization is deferred.** The whole program is already compiled
-  together, the existing tools are believed to handle only one of the three object
-  formats, and the usual gain is on binaries far larger than these. Revisit if a
-  measured program loses time in the processor's front end.
+A normal return from the application, after scoped work has joined, runs
+the writer once. It publishes the build metadata and one little-endian
+`u64` per site in ID order. Counts wrap modulo 2⁶⁴. The report needs
+neither debug information nor access to the original build. Use a separate
+plain build for timing because instrumentation can affect optimization.
+
+The v1 file starts with `IGPROF`, a `u16` version, a target string,
+a pipeline byte (0 optimized, 1 fast) and a `u32` site count. The site
+table precedes the counters. Each entry has a one-byte event tag
+(1 for a function), then the function name, symbol, file and two source
+positions. Each position stores line, byte column and offset as three
+`u32` values. Strings are UTF-8 with a `u32` byte length. All integers
+are little-endian. Both producer and reader limit the file to 64 MiB.
+
+**Future optimizer input.** If profiles guide optimization, name the input
+explicitly in `ingot.toml` and hash it for reproducibility (§2). Ignore
+stale data per function and report that decision in the build summary.
+Limit the effects to inlining, block layout and branch weights. Preserve
+program semantics, the check removals of §6 and the shared `ingot cost`
+rows. Defer post-link layout work until measurements justify it.
 
 ## 11. Known gaps in this document
 
