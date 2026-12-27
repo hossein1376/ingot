@@ -49,7 +49,18 @@ const PHASES: &[(Phase, &str)] = &[
     (Phase::Other, "other"),
 ];
 
+/// Counts for implicit std. A source owner is counted once even when it
+/// contributes several nested graphs or concrete instances.
+#[derive(Default)]
+pub struct StdBodies {
+    pub typed: usize,
+    pub lowered: usize,
+    pub removal: usize,
+    pub needed: usize,
+}
+
 struct Clock {
+    std: StdBodies,
     last: Instant,
     phase: Phase,
     ns: [u128; PHASES.len()],
@@ -67,8 +78,17 @@ impl Timings {
                 last: Instant::now(),
                 phase: Phase::Other,
                 ns: [0; PHASES.len()],
+                std: StdBodies::default(),
             })
         }))
+    }
+
+    pub fn std_bodies(&self) -> Option<&StdBodies> {
+        self.0.as_ref().map(|c| &c.std).filter(|b| b.typed > 0)
+    }
+
+    pub fn std_bodies_mut(&mut self) -> Option<&mut StdBodies> {
+        self.0.as_mut().map(|c| &mut c.std)
     }
 
     pub fn enter(&mut self, phase: Phase) {

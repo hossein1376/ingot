@@ -45,6 +45,14 @@ pub fn timing_field(timings: &Timings) -> String {
     if !out.is_empty() {
         out.push('}');
     }
+    if let Some(b) = timings.std_bodies() {
+        write!(
+            out,
+            ",\"std_bodies\":{{\"typed\":{},\"lowered\":{},\"removal\":{},\"needed\":{}}}",
+            b.typed, b.lowered, b.removal, b.needed
+        )
+        .unwrap();
+    }
     out
 }
 

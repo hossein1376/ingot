@@ -604,6 +604,22 @@ impl<'p> Codegen<'p> {
             timings.enter(Phase::Ir);
             self.emit_bodies(helpers)?;
         }
+        // Include all late roots (e.g. generated printers, worker and
+        // runtime helpers). Synthetic functions without a CFG have no owner.
+        if let Some(counts) = timings.std_bodies_mut() {
+            counts.needed = self
+                .bodies
+                .values()
+                .map(|body| body.cfg.key.owner)
+                .filter(|&owner| {
+                    !self
+                        .program
+                        .checked_packages
+                        .contains(&self.def_package(owner))
+                })
+                .collect::<BTreeSet<_>>()
+                .len();
+        }
         self.emit_tables()?;
         if !library {
             self.emit_process_main()?;

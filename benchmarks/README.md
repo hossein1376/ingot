@@ -50,6 +50,23 @@ After the first check, each sample changes one exit code inside `linefreq`'s
 `main` with an overlay. The timer starts after the overlay acknowledgement
 and covers the subsequent check request through its summary.
 
+### Standard-library body counts
+
+The harness also records [`std_bodies`](../docs/impl/tools.md#compiler-timings)
+and checks that the counts stay fixed across rounds. To inspect a single
+program, run `target/release/ingot build --timings --fast examples/linefreq`.
+
+On the M4 target, eager builds typed, lowered and processed 1,013 implicit
+standard-library bodies for check removal. Native collection needed only a
+subset, including the runtime and callbacks from generic code.
+
+| Program | Needed | Unused with eager lowering |
+|---|---:|---:|
+| Empty | 33 | 980 |
+| linefreq | 114 | 899 |
+| bytehist | 170 | 843 |
+| mandel | 119 | 894 |
+
 ### Phase results on Apple M4 Pro
 
 [Nine rounds](apple-m4-pro-phases.json) on macOS 27.3.1 with LLVM 22.1.8,

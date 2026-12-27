@@ -489,6 +489,9 @@ fn analyze_here(
                 &[std_feed],
                 Some(&evaluator),
             );
+            if let Some(counts) = timings.std_bodies_mut() {
+                counts.typed = std_checked.bodies.bodies.len();
+            }
             bodies.declarations = std_checked.declarations;
             diagnostics.extend(std_checked.diagnostics);
             not_implemented.extend(std_checked.not_implemented);
@@ -506,6 +509,9 @@ fn analyze_here(
                     typed,
                 ) {
                     Ok(found) => {
+                        if let Some(counts) = timings.std_bodies_mut() {
+                            counts.lowered += 1;
+                        }
                         for cfg in found.into_vec() {
                             extra_set.push(cfg);
                         }
@@ -517,6 +523,13 @@ fn analyze_here(
                 timings.enter(Phase::StdRemoval);
                 let removal =
                     ingot_cfg::removal::remove_checks(&bodies.declarations, &all, &extra_set);
+                if let Some(counts) = timings.std_bodies_mut() {
+                    counts.removal = removal
+                        .cfgs
+                        .iter()
+                        .filter(|(_, cfg)| cfg.key.body == ingot_cfg::model::BodyKey::Item)
+                        .count();
+                }
                 diagnostics.extend(removal.diagnostics);
                 not_implemented.extend(removal.not_implemented);
                 extra_cfgs.extend(removal.cfgs.into_vec());

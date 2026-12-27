@@ -99,6 +99,7 @@ fn build_timings_cover_native_phases_without_changing_artifacts() {
     let dir = package("build-timings", "name = \"app\"\n", MAIN);
     let exe = dir.join("prog");
     let path = exe.to_str().unwrap();
+    let mut previous = None;
     for fast in [true, false] {
         let mut args = vec!["build", "--json", "-o", path];
         if fast {
@@ -107,10 +108,22 @@ fn build_timings_cover_native_phases_without_changing_artifacts() {
         let ordinary = ingot(&args, &dir);
         assert!(ordinary.status.success(), "{}", stdout(&ordinary));
         assert!(!stdout(&ordinary).contains("timings_ns"));
+        assert!(!stdout(&ordinary).contains("std_bodies"));
         let bytes = fs::read(&exe).unwrap();
         let ir = fs::read(exe.with_extension("ll")).unwrap();
         args.push("--timings");
-        let values = phases(&ingot(&args, &dir), 0);
+        let timed = ingot(&args, &dir);
+        let values = phases(&timed, 0);
+        let summary = json::parse(stdout(&timed).lines().last().unwrap()).unwrap();
+        let counts = summary.get("std_bodies").unwrap();
+        let count = |name| counts.get(name).and_then(Json::as_i64).unwrap();
+        // Even an empty main needs runtime code, but only part of std.
+        assert!(0 < count("needed") && count("needed") < count("typed"));
+        assert!(count("needed") <= count("lowered") && count("lowered") <= count("typed"));
+        assert_eq!(count("lowered"), count("removal"));
+        if let Some(first) = previous.replace(counts.clone()) {
+            assert_eq!(&first, counts);
+        }
         for key in [
             "std_typecheck",
             "std_cfg",

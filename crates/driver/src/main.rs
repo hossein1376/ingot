@@ -45,6 +45,12 @@ fn main() -> ExitCode {
                 eprintln!("  {name:<16} {:>12.3}", ns as f64 / 1_000_000.0);
             }
         }
+        if let Some(b) = timings.std_bodies() {
+            eprintln!(
+                "Implicit std bodies: {} typed, {} lowered, {} processed for check removal, {} needed by native code",
+                b.typed, b.lowered, b.removal, b.needed
+            );
+        }
     }
     ExitCode::from(code)
 }

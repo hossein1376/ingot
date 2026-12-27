@@ -84,6 +84,23 @@ fails, its summary includes work so far, including the incomplete phase.
 | `other` | Remaining time through the timing snapshot, including compiler setup, diagnostic processing and artifact publication |
 | `total` | Sum of the preceding intervals for this command or request |
 
+When a build checks the implicit standard library, `--timings` also reports
+body counts. With `--json` these are in a separate `std_bodies` object on
+the summary. Each source definition counts once per stage. Nested closure
+and parallel-loop graphs count with their containing body. Different
+generic instantiations of the same definition share one count.
+
+| Key | Bodies counted |
+|---|---|
+| `typed` | Bodies visited by standard-library type checking |
+| `lowered` | Bodies successfully lowered to control-flow graphs |
+| `removal` | Bodies processed by the check-removal pass |
+| `needed` | Bodies collected for native code, including callbacks, runtime functions and dependencies of generated helpers |
+
+Compare counts on successful builds. A failed build reports only completed
+work, and `needed` stays zero until native collection finishes. The count
+precedes LLVM optimization, which may inline or eliminate functions.
+
 ## 2. Checking and fixing
 
 ### `ingot check [PATH] [--target T | --all-targets] [--timings]`

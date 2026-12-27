@@ -18,13 +18,22 @@ from bench_baseline import PROGRAMS, ROOT, measure, snapshot
 
 def profile(label, compilers, rounds, invoke):
     phases = {}
+    counts = None
 
     def run(name, i):
+        nonlocal counts
         wall, summary = invoke(name, i)
         timed = name == "timed"
         if not summary.get("ok") or ("timings_ns" in summary) != timed:
             raise SystemExit(f"unexpected {label} summary: {summary}")
         if timed:
+            bodies = summary.get("std_bodies")
+            if not i:
+                counts = bodies
+            elif counts != bodies:
+                raise SystemExit(
+                    f"standard-library work changed across runs of {label}"
+                )
             row = summary["timings_ns"]
             if not all(type(n) is int and n >= 0 for n in row.values()) or (
                 row["total"] <= 0
@@ -44,7 +53,11 @@ def profile(label, compilers, rounds, invoke):
         reverse=True,
     )
     print(" " * 4 + " ".join(f"{k} {totals[k]:.2f}" for k in biggest[:5]))
-    return {"wall_ms": wall, "timings_ns": phases}
+    result = {"wall_ms": wall, "timings_ns": phases}
+    if counts is not None:
+        result["std_bodies"] = counts
+        print("    std bodies " + " ".join(f"{k} {v}" for k, v in counts.items()))
+    return result
 
 
 def cli(root, program, mode, compilers, rounds, env):
