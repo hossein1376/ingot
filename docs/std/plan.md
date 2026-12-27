@@ -18,7 +18,7 @@ for the compiler's entry points and [the scheduler](sched.md) for blocking behav
 | [map](map.md) | Scalar open addressing, linear keys and values, fallible insertion and borrowed lookup |
 | [sync](../../std/sync.ingot) | `Cell`, `Atomic`, `Mutex`, `Guard`, [channels](sync.md#6-chant-a) and [selectable receives](sched.md#selecting-on-channels) |
 | [task](../../std/task.ingot) | `Scope`, cancellation, [`Task.wait`](sched.md#selecting-on-task-completion) and `Task.join` on the dispatcher, optional [CPU helpers](sched.md#spawn-workers) |
-| [par](../../std/par.ingot) | `Split`, [`chunks` and `chunks_mut`](../03-concurrency.md#19-par-for), [`zip`](../03-concurrency.md#193-pairing-iterators), [`enumerate`](../03-concurrency.md#194-numbering-remaining-items), [`for_each`](../03-concurrency.md#192-visiting-each-item), [`try_each`](../03-concurrency.md#195-fallible-traversal) and deterministic `map_reduce` |
+| [par](../../std/par.ingot) | `Split`, [`chunks` and `chunks_mut`](../03-concurrency.md#19-par-for), [`zip`](../03-concurrency.md#193-pairing-iterators), [`enumerate`](../03-concurrency.md#194-numbering-remaining-items), [`for_each`](../03-concurrency.md#192-visiting-each-item), [`try_each`](../03-concurrency.md#195-fallible-traversal), deterministic `map_reduce` and [`sort` and `sort_by`](../03-concurrency.md#196-sorting-mutable-slices) |
 | [simd](../../std/simd.ingot) and [exec](../../std/exec.ingot) | Native-width aliases and [CPU kernel executors](../impl/kernels.md) |
 | [fmt](../../std/fmt.ingot) | [Checked format strings](#standard-output-and-formatting), structural output and user-defined printers |
 | [io](../../std/io.ingot) | [Task-aware streams](sched.md#file-and-stream-io), [copying](#stream-copy), [buffered line reading](#buffered-line-reading) and [buffered output](#buffered-output) |
@@ -313,7 +313,12 @@ over `Chunks[T]` distribute subtrees among workers and keep the same grouping.
 fallible callback. Its stop signal belongs to one traversal. All admitted
 callbacks finish before the caller gets the first claimed error.
 
-Remaining work includes `sum`, `sort` and `Arenas`.
+[`sort` and `sort_by`](../03-concurrency.md#196-sorting-mutable-slices)
+order mutable slices of `Send` elements in place. Both currently run
+on the caller using three-way introsort with [heapsort](#sorting) as
+the depth fallback. A custom comparator must support shared calls.
+
+Remaining work includes `sum` and `Arenas`.
 
 **`std.simd`.** The [native-width aliases](../../std/simd.ingot) cover all
 ten numeric lane types. The selected profile's `@target.simd_bits` sets

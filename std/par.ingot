@@ -1,4 +1,7 @@
 // Parallel iteration (section 19).
+import std.sort.Compare;
+import std.sort.Order;
+import std.sort.heap_sort;
 import std.sync.Atomic;
 import std.sys.posix;
 import std.sys.rt;
@@ -232,6 +235,105 @@ pub fn try_each[
 ](xs: S, f: F) -> void ! E {
     for item in xs {
         try f(item);
+    }
+}
+
+/// Sort in place by Ord. Elements that compare equal may change order.
+pub fn sort[T: Ord + Send](xs: []mut T) {
+    sort_by(xs, fn [](a: &T, b: &T) -> Ordering { return a.cmp(b); });
+}
+
+/// Sort in place by a shared total order. The sort is unstable and
+/// uses O(n log n) comparisons, O(log n) stack and no allocations.
+/// Swaps preserve every element, including linear values.
+pub fn sort_by[T: Send, F: Sync + Fn(&T, &T) -> Ordering](
+    xs: []mut T,
+    compare: F,
+) {
+    var order = Order[T, &F].{ compare: &compare };
+    intro_sort(xs, sort_depth(xs.len), &mut order);
+}
+
+// Twice floor(log2(n)), at most 124 for a nonnegative i64 length.
+fn sort_depth(n: i64) -> i64 {
+    var size = n;
+    var depth: i64 = 0;
+    while size > 1 {
+        size /= 2;
+        depth += 2;
+    }
+    return depth;
+}
+
+// Return the nonempty equal band [lt, end) relative to this slice.
+fn partition[T, F: Compare[T]](xs: []mut T, compare: &mut F) -> (i64, i64) {
+    let last = xs.len - 1;
+    let mid = xs.len / 2;
+    // Park the median of the first, middle and last elements in the
+    // final slot. The pivot stays in the slice throughout the scan.
+    let (a, b) = if compare.order(&xs[0], &xs[mid]) == .greater {
+        (mid, 0)
+    } else {
+        (0, mid)
+    };
+    let pivot = if compare.order(&xs[b], &xs[last]) != .greater {
+        b
+    } else if compare.order(&xs[a], &xs[last]) == .greater { a } else { last };
+    xs.swap(pivot, last);
+
+    // [0, lt) < pivot, [lt, i) equal, [i, gt) unknown, [gt, last) greater.
+    // Each step shrinks the unknown band even for inconsistent comparisons.
+    var lt: i64 = 0;
+    var i: i64 = 0;
+    var gt = last;
+    while i < gt {
+        match compare.order(&xs[i], &xs[last]) {
+            .less => {
+                xs.swap(lt, i);
+                lt += 1;
+                i += 1;
+            }
+            .equal => { i += 1; }
+            .greater => {
+                gt -= 1;
+                xs.swap(i, gt);
+            }
+        }
+    }
+    xs.swap(gt, last);
+    return (lt, gt + 1);
+}
+
+fn intro_sort[T, F: Compare[T]](xs: []mut T, depth: i64, compare: &mut F) {
+    var lo: i64 = 0;
+    var hi = xs.len;
+    var remaining = depth;
+    while hi - lo > 16 {
+        if remaining == 0 {
+            heap_sort(xs[lo..hi], compare);
+            return;
+        }
+        remaining -= 1;
+        let (lt, end) = partition(xs[lo..hi], compare);
+        let left = lo + lt;
+        let right = lo + end;
+        // Only recurse on the smaller side, at most (n - 1) / 2 items.
+        if lt < hi - right {
+            intro_sort(xs[lo..left], remaining, compare);
+            lo = right;
+        } else {
+            intro_sort(xs[right..hi], remaining, compare);
+            hi = left;
+        }
+    }
+    // Adjacent-swap insertion sort for a small remaining range.
+    let tail = xs[lo..hi];
+    for i in 1..tail.len {
+        var j = i;
+        while j > 0 && compare.order(&tail[j - 1], &tail[j]) == .greater {
+            tail.swap(j - 1, j);
+            j -= 1;
+        }
     }
 }
 
@@ -532,6 +634,70 @@ test "try_each returns the original split index and releases mutable chunks" {
     @assert(out[0] == 0 && out[2] == 'b' && out[4] == 'c' && out[6] == '!');
     out[6] = 0;
     @assert(out[6] == 0);
+}
+
+test "sort handles empty and short ranges and preserves duplicate counts" {
+    var xs: [67]i64 = @zero;
+    xs[0] = 99;
+    for n in 0..66 {
+        var counts: [13]i64 = @zero;
+        for i in 0..n {
+            let k = (i * 37 + n) % 13;
+            xs[i + 1] = k - 6;
+            counts[k] += 1;
+        }
+        xs[n + 1] = -99;
+        sort(&mut xs[1..n + 1]);
+        @assert(xs[0] == 99 && xs[n + 1] == -99);
+        var i: i64 = 1;
+        for k, count in counts {
+            for _ in 0..count {
+                @assert(xs[i] == k - 6);
+                i += 1;
+            }
+        }
+    }
+}
+
+test "sort_by finishes an all-equal slice in one partition" {
+    var xs: [257]i64 = @zero;
+    let calls = Atomic[i64].init(0);
+    sort_by(
+        &mut xs[..],
+        fn [&calls](a: &i64, b: &i64) -> Ordering {
+            _ = calls.add(1, .relaxed);
+            return a.cmp(b);
+        },
+    );
+    @assert(calls.load(.relaxed) <= xs.len + 2);
+}
+
+test "sort_by preserves a permutation when a bad order exhausts the depth budget" {
+    @assert(sort_depth(9223372036854775807) == 124);
+    var xs: [257]i64 = @zero;
+    for i in 0..xs.len {
+        xs[i] = i;
+    }
+    // Each partition leaves one side empty and the other just one shorter.
+    sort_by(
+        &mut xs[..],
+        fn [](a: &i64, b: &i64) -> Ordering { return .greater; },
+    );
+    sort(&mut xs[..]);
+    for i, x in xs {
+        @assert(x == i);
+    }
+}
+
+test "sort_by orders borrowed views and releases the slice" {
+    let a = [2]u8.{ 0, 255 };
+    var xs = [4][]u8.{ "z", &a[..], "", "ab" };
+    sort_by(
+        &mut xs[..],
+        fn [](a: &[]u8, b: &[]u8) -> Ordering { return b.cmp(a); },
+    );
+    let expected = [4][]u8.{ "z", "ab", &a[..], "" };
+    @assert(xs.eq(&expected));
 }
 
 test "map_reduce returns the identity for empty input and only maps a singleton" {

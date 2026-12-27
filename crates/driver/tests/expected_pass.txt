@@ -143,6 +143,8 @@ concurrency/par_for_split_ownership.ingot
 concurrency/par_for_split_send.ingot
 concurrency/par_for_sync_captures.ingot
 concurrency/par_for_workers.ingot
+concurrency/par_sort_bounds.ingot
+concurrency/par_sort_linear.ingot
 concurrency/raw_pointer_to_view_is_owned.ingot
 concurrency/read_at_file.ingot
 concurrency/scope_handle_escapes.ingot

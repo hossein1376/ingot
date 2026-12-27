@@ -9,6 +9,27 @@ pub fn unstable[T: Ord](xs: []mut T) {
 /// relative to one another. Uses O(n log n) comparisons, constant extra
 /// space, and no allocations. Only swaps elements, even for linear T.
 pub fn unstable_by[T, F: FnMut(&T, &T) -> Ordering](xs: []mut T, compare: F) {
+    var order = Order[T, F].{ compare: compare };
+    heap_sort(xs, &mut order);
+}
+
+// A comparator observes T through shared references. The helpers do not
+// transfer values between its captures and the sorted slice.
+pub(pkg) interface Compare[T] {
+    fn order(self: &mut Self, a: &T, b: &T) -> Ordering;
+}
+
+pub(pkg) struct Order[T, F] {
+    pub(pkg) compare: F,
+}
+
+impl[T, F: FnMut(&T, &T) -> Ordering] Compare[T] for Order[T, F] {
+    fn order(self: &mut Order[T, F], a: &T, b: &T) -> Ordering {
+        return (self.compare)(a, b);
+    }
+}
+
+pub(pkg) fn heap_sort[T, F: Compare[T]](xs: []mut T, compare: &mut F) {
     // Build a max-heap bottom-up, then move each maximum into the
     // sorted suffix. In both phases only the root at start needs repair.
     var start = xs.len / 2;
@@ -26,10 +47,11 @@ pub fn unstable_by[T, F: FnMut(&T, &T) -> Ordering](xs: []mut T, compare: F) {
         var parent = start;
         while parent < end / 2 {
             var child = parent * 2 + 1;
-            if child + 1 < end && compare(&xs[child], &xs[child + 1]) == .less {
+            if child + 1 < end
+                && compare.order(&xs[child], &xs[child + 1]) == .less {
                 child += 1;
             }
-            if compare(&xs[parent], &xs[child]) != .less {
+            if compare.order(&xs[parent], &xs[child]) != .less {
                 break;
             }
             xs.swap(parent, child);

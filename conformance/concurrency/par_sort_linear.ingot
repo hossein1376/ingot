@@ -1,0 +1,56 @@
+//! expect: run
+//! section: 11, 19.6, 20
+
+import std.Env;
+import std.par.sort_by;
+import std.sync.Cell;
+
+// Each linear ticket can move between tasks, but its Cell cannot be shared.
+linear struct Ticket {
+    key: i64,
+    id: Cell[i64],
+}
+
+fn ticket(id: i64) -> Ticket {
+    return Ticket.{ key: id % 4, id: Cell[i64].init(id) };
+}
+
+pub fn main(env: &Env) {
+    var tickets = [19]Ticket.{
+        ticket(0),
+        ticket(1),
+        ticket(2),
+        ticket(3),
+        ticket(4),
+        ticket(5),
+        ticket(6),
+        ticket(7),
+        ticket(8),
+        ticket(9),
+        ticket(10),
+        ticket(11),
+        ticket(12),
+        ticket(13),
+        ticket(14),
+        ticket(15),
+        ticket(16),
+        ticket(17),
+        ticket(18),
+    };
+    sort_by(
+        &mut tickets[..],
+        fn [](a: &Ticket, b: &Ticket) -> Ordering { return b.key.cmp(&a.key); },
+    );
+    var previous: i64 = 4;
+    var seen: u64 = 0;
+    for t in tickets {
+        let Ticket.{ key, id } = t;
+        let k = id.into_inner();
+        @assert(key <= previous && key == k % 4);
+        previous = key;
+        let bit: u64 = 1 << k;
+        @assert((seen & bit) == 0);
+        seen |= bit;
+    }
+    @assert(seen == (1 << 19) - 1);
+}

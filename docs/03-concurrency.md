@@ -373,6 +373,45 @@ can use the worker pool. The generic implementation visits items on the
 caller in iterator order. It returns immediately on failure without
 another call to `next`.
 
+### 19.6 Sorting mutable slices
+
+[`std.par.sort`](../std/par.ingot) uses the element's `Ord` implementation.
+`std.par.sort_by` accepts a shared comparator. Both reorder the slice in
+place and finish all comparisons and moves before returning.
+
+```ingot
+pub fn sort[T: Ord + Send](xs: []mut T)
+pub fn sort_by[T: Send, F: Sync + Fn(&T, &T) -> Ordering](xs: []mut T, compare: F)
+```
+
+For example, to put the largest values first, reverse the comparison.
+
+```ingot
+import std.par.sort_by;
+
+fn descending(xs: []mut i64) {
+    sort_by(xs, fn [](a: &i64, b: &i64) -> Ordering { return b.cmp(a); });
+}
+```
+
+The comparator must define a consistent total order. Equal elements
+may change relative order. Do not depend on the number or order of
+comparator calls. Even an inconsistent comparator that returns normally
+leaves a permutation of the input and the sort terminates.
+
+The [element bounds](../conformance/concurrency/par_sort_bounds.ingot)
+allow [linear values](../conformance/concurrency/par_sort_linear.ingot).
+Each comparison borrows two elements of one exclusively held range.
+Moving elements requires `Send`, with no `Sync`, `Copy` or `Discard`
+requirement on the elements. The comparator itself must be `Sync`.
+
+The current implementation runs on the caller. It partitions around a
+median-of-three pivot, skips the equal band and recurses only on the
+smaller side. After twice the initial floor of log₂(length) partitions
+on a path it uses [heapsort](std/plan.md#sorting). Ranges of at most
+16 elements use insertion sort. This bounds worst-case comparisons by
+O(n log n) and stack use by O(log n). The sort makes no allocations.
+
 ## 20. `Send` and `Sync`
 
 | Property | Meaning |

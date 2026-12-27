@@ -1,0 +1,20 @@
+//! expect: reject
+//! section: 8, 19.6, 20
+
+import std.par.sort;
+import std.par.sort_by;
+
+// A partition may move to a worker even when the caller supplies the order.
+fn missing_send[T: Ord](xs: []mut T) {
+    sort(xs); //~ E0801
+    sort_by(xs, fn [](a: &T, b: &T) -> Ordering { return a.cmp(b); }); //~ E0801
+}
+
+// All workers share the same comparator.
+fn missing_sync[F: Fn(&i64, &i64) -> Ordering](xs: []mut i64, compare: F) {
+    sort_by(xs, compare); //~ E0801
+}
+
+fn mutable[F: Sync + FnMut(&i64, &i64) -> Ordering](xs: []mut i64, compare: F) {
+    sort_by(xs, compare); //~ E0801
+}
