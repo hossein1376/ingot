@@ -2401,7 +2401,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         // Mark the first source instruction as the prologue end so a name
         // breakpoint cannot stop halfway through unpacking the arguments.
         self.debug.prologue = true;
-        if self.profiling() {
+        if self.profiling() && !self.body.sig.mods.kernel {
             self.profile_call()?;
         }
         self.emit_locals()?;
@@ -2753,7 +2753,11 @@ impl<'a, 'p> FnGen<'a, 'p> {
 
     fn emit_block(&mut self, block: &BlockData) -> Result<(), BuildError> {
         self.known_variants.clear();
-        let profile = self.profiling();
+        let enabled = self.profiling();
+        let profile = enabled && !self.body.sig.mods.kernel;
+        if enabled && self.body.sig.mods.kernel {
+            self.profile_kernel_block(&self.body.cfg, self.block_index as Block, None)?;
+        }
         if profile {
             self.profile_loops()?;
         }

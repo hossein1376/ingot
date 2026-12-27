@@ -554,6 +554,9 @@ impl Batch<'_, '_, '_> {
             let latch = region.filter(|r| r.latch == Some(b));
             let block = cfg.block(b);
             let mask = frame.masks[b as usize].take().unwrap();
+            if self.f.profiling() {
+                self.f.profile_kernel_block(cfg, b, Some((n, &mask)))?;
+            }
             for stmt in &block.stmts {
                 match &stmt.kind {
                     StmtKind::StorageStart(_)

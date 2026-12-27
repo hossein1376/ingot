@@ -2,10 +2,11 @@
 
 ## Compiler and runtime priorities
 
-**Execution profiles.** Count active SIMD lanes and validate
-[execution profiles](docs/impl/pipeline.md#10-execution-profiles)
-against existing applications and `ingot cost`. Measure collection
-overhead and replace hand-instrumented library copies.
+**Map insertion.** Investigate the [second hash and probe on a miss](packages/linefreq/README.md#lookup-cost)
+in `linefreq`. Test whether a borrowed-key insertion path can reuse the
+first lookup while preserving allocation-free hits, key ownership on
+failure and insertion order. Compare ordinary builds on duplicate-heavy
+and all-distinct inputs before changing the API.
 
 ## Further work
 

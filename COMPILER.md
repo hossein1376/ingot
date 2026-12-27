@@ -37,6 +37,7 @@ where the observed result differs from the specification.
 | Ownership and concurrency | [Checker](crates/cfg/src/check/), [worker eligibility](crates/cfg/src/worker.rs) | [Loans](crates/driver/tests/ownership_loans.rs), [tasks](crates/driver/tests/ownership_tasks.rs), [worker execution](crates/driver/tests/test_cmd/task_workers.rs) |
 | Specialization, LLVM IR and linking | [Instances](crates/cfg/src/instances.rs), [code generation](crates/codegen/src/lib.rs), [LLVM driver](crates/codegen/src/llvm.rs) | [Instances](crates/driver/tests/instances.rs), [IR and C interop](crates/driver/tests/codegen_ir.rs), [reproducibility](crates/driver/tests/reproducible.rs) |
 | Commands and editor requests | [CLI](crates/driver/src/main.rs), [server](crates/driver/src/serve.rs), [incremental checks](docs/impl/pipeline.md#incremental-editor-checks), [LSP adapter](crates/lsp/src/) | [CLI](crates/driver/tests/cli.rs), [server](crates/driver/tests/serve.rs), [reuse across edits](crates/driver/src/pipeline/incremental/tests.rs) |
+| Execution profiles | [Counters and file format](crates/codegen/src/profile.rs), [report](crates/driver/src/reports/profile.rs), [aggregation proof](proofs/core/profile-counts.md) | [Profile CLI and worker tests](crates/driver/tests/cli/profile.rs), [example workloads](scripts/profile_examples.py) |
 
 ## Front end and constant evaluation
 

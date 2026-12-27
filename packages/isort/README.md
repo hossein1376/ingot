@@ -229,10 +229,10 @@ Both used 5,696 KiB for random keys, 4,400 KiB with a common prefix and
 7,248 KiB for binary data. The small differences in timing for the
 common suffix and binary workloads are sensitive to run-to-run variation.
 
-A separate untimed build counts `Str.cmp` calls and nonzero `Heap.alloc`
-requests in a temporary copy of `std`. The random input took 1,894,776
-comparisons and 65,553 allocations. Both long-line cases took 85,706
-comparisons and 4,109 allocations. The
+A separate [profiled build](../../docs/impl/tools.md#execution-profiles)
+counts `Str.cmp` calls and nonzero `Heap.alloc` requests outside the timed
+runs. The random input took 1,894,776 comparisons and 65,553 heap requests.
+Both long-line cases took 85,706 comparisons and 4,109 heap requests. The
 [native comparison](../../docs/impl/pipeline.md#7-code-generation-requirements)
 can resolve differences in the first four bytes inline. When those
 bytes match, a bounded `memcmp` handles long common prefixes. The

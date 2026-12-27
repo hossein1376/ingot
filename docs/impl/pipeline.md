@@ -1040,8 +1040,8 @@ plain build for timing because instrumentation can affect optimization.
 The v1 file starts with `IGPROF`, a `u16` version, a target string,
 a pipeline byte (0 optimized, 1 fast) and a `u32` site count. The site
 table precedes the counters. Each entry has a one-byte event tag,
-then the function name, symbol, file and two source
-positions. Each position stores line, byte column and offset as three
+then the function name, symbol, file and two source positions.
+Each position stores line, byte column and offset as three
 `u32` values. Strings are UTF-8 with a `u32` byte length. All integers
 are little-endian. Both producer and reader limit the file to 64 MiB.
 
@@ -1061,12 +1061,19 @@ and the static cost classification for potential allocations. Count
 actual requests at the system allocation calls in `Heap.alloc`, after
 validation and the zero-size case. Each tag has its own site and counter.
 
+Kernel entry, loop points and surviving checks use one site per point
+in the checked kernel body. Scalar code adds one. Masked code adds the
+population count of the block's active mask, including in nested helper
+calls, divergent loops and tail batches. Reuse those IDs across dispatch
+sites, executor choices and vector widths. Distinct checks in the same
+expression retain distinct IDs even if they share a span.
+
 ### Concurrent counters
 
 Each native thread reserves a counter row on its first active event.
 Rows start on 128-byte boundaries. The table reserves at most 64 MiB
-for up to 256 private rows plus one shared row. A bounded compare-and-exchange hands
-out rows 1 through K once per process. Thread-local index zero means
+for up to 256 private rows plus one shared row. A bounded compare-and-exchange
+hands out rows 1 through K once per process. Thread-local index zero means
 unassigned. After the last reservation, new threads cache K+1 and use
 shared row zero. Each hit performs a relaxed atomic add, including on
 the shared row. A thread that exits leaves its counts in place.
@@ -1083,6 +1090,40 @@ reservation modulo 2⁶⁴, skipping unused rows and padding. The
 layout and aggregation for completed events. It assumes that all counted
 updates are visible at the snapshot. Probe placement, thread lifetimes
 and synchronization are implementation obligations.
+
+### Checking execution profiles
+
+Run the [application checks](../../scripts/profile_examples.py) from the
+repository root. They compare program output, diagnostics and status,
+match selected loop and check spans against `ingot cost`, and verify
+counts against the inputs or outputs. At a limit of 256, for example,
+each `mandel` pixel contributes `256 - gray` kernel iterations.
+
+```sh
+cargo build --locked --release --bin ingot
+python3 scripts/profile_examples.py --rounds 6
+```
+
+The following medians are from an Apple M4 Pro with macOS 27.3.1 and
+LLVM 22.1.8. Each workload has one warm-up and six alternating runs per
+build. Times include startup, I/O and profile publication. Compilation,
+decoding and validation are outside the timed interval.
+
+| Workload | Plain ms | Profiled ms | Observed work |
+|---|---:|---:|---|
+| `isort`, 1 worker | 4.36 | 9.87 | 255,754 comparisons, one direct sort |
+| `isort`, 4 workers | 3.39 | 6.70 | 255,754 comparisons, six shared batches |
+| `jsonlcheck`, 4 files | 2.96 | 3.44 | 512 parses, four scheduler spawns |
+| `linefreq`, 257 keys | 2.93 | 3.42 | 4,096 increments, 4,353 probes, eight index rebuilds |
+| `ipalette`, 4 workers | 3.64 | 5.62 | 128 chunks, 32,768 pixels |
+| `ipalette`, invalid first pixel, 1 worker | 2.73 | 4.22 | One chunk admitted |
+| `ipalette`, invalid first pixel, 4 workers | 2.92 | 4.19 | One or two chunks admitted |
+| `mandel`, SIMD | 3.56 | 4.28 | 19,879 pixels, 953,472 iterations |
+| `mandel`, parallel | 2.63 | 2.82 | 19,879 pixels, 953,472 iterations |
+
+Use counts to choose what to investigate. Confirm any speedup on a
+plain build. Instrumentation and file writes affect short runs, and
+the number of chunks admitted before cancellation depends on scheduling.
 
 **Future optimizer input.** If profiles guide optimization, name the input
 explicitly in `ingot.toml` and hash it for reproducibility (§2). Ignore

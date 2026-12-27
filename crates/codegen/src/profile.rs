@@ -3,13 +3,15 @@
 //! order, so a report needs neither the sources nor the corresponding binary.
 
 use super::{
-    BuildError, Codegen, Const, FnGen, Operand, OutputKind, find_module_item, llvm_string,
+    Block, Body, BuildError, Cfg, Codegen, Const, FnGen, InstanceBody, InstanceKey, Operand,
+    OutputKind, Subst, find_module_item, llvm_string,
 };
 use ingot_cfg::removal::CostKind;
 use ingot_cfg::{BodyKey, CallTarget, LoopPoint, Rvalue, Stmt, StmtKind, Terminator};
 use ingot_diag::source::Span;
 use ingot_sema::defs::DefId;
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 const MAGIC: &[u8] = b"IGPROF";
 pub const VERSION: u16 = 1;
@@ -43,6 +45,24 @@ pub enum Event {
 }
 
 impl Event {
+    fn loop_point(point: LoopPoint) -> Self {
+        match point {
+            LoopPoint::Entry => Self::LoopEntry,
+            LoopPoint::Iteration => Self::LoopIteration,
+        }
+    }
+
+    fn check(cost: CostKind) -> Result<Self, BuildError> {
+        Ok(match cost {
+            CostKind::BoundsCheck => Self::Bounds,
+            CostKind::OverflowCheck => Self::Overflow,
+            CostKind::DivCheck => Self::Div,
+            CostKind::ShiftCheck => Self::Shift,
+            CostKind::ScatterCheck => Self::Scatter,
+            _ => return Err(BuildError::Internal("unexpected check cost".into())),
+        })
+    }
+
     fn decode(tag: u8) -> Parsed<Self> {
         use Event::*;
         [
@@ -101,6 +121,9 @@ impl Event {
 #[derive(Default)]
 pub(super) struct Encoder {
     sites: u32,
+    /// One contiguous run of events per monomorphic kernel CFG block.
+    /// Check identity includes its position, even for same-span checks.
+    kernels: BTreeMap<(DefId, Block), Range<u32>>,
     table: Vec<u8>,
     /// A per-item CFG is part of the containing source function, even
     /// when a child is emitted before its caller or runs on a worker.
@@ -141,14 +164,38 @@ impl FnGen<'_, '_> {
         self.hit(Event::Function, span, "1")
     }
 
+    /// Each lane reaching the block executes every event in it. Kernel
+    /// bodies cannot allocate or trap. The remaining checks (e.g. shifts)
+    /// still have the same sites as in a scalar dispatch.
+    pub(super) fn profile_kernel_block(
+        &mut self,
+        cfg: &Cfg,
+        block: Block,
+        mask: Option<(u32, &str)>,
+    ) -> Result<(), BuildError> {
+        let ids = self.cg.kernel_sites(cfg, block)?;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let amount = if let Some((n, active)) = mask {
+            let bits = self.fresh_tmp();
+            self.emit(format!("{bits} = bitcast <{n} x i1> {active} to i{n}"));
+            let wide = self.fresh_tmp();
+            self.emit(format!("{wide} = zext i{n} {bits} to i64"));
+            self.numeric_intrinsic("llvm.ctpop.i64", "i64", "i64", &[&wide])
+        } else {
+            "1".into()
+        };
+        for id in ids {
+            self.emit(format!("call void @_I.profile.add(i64 {id}, i64 {amount})"));
+        }
+        Ok(())
+    }
+
     pub(super) fn profile_loops(&mut self) -> Result<(), BuildError> {
         for &(block, point, span) in &self.body.cfg.loop_points {
             if block as usize == self.block_index {
-                let event = match point {
-                    LoopPoint::Entry => Event::LoopEntry,
-                    LoopPoint::Iteration => Event::LoopIteration,
-                };
-                self.hit(event, span, "1")?;
+                self.hit(Event::loop_point(point), span, "1")?;
             }
         }
         Ok(())
@@ -160,15 +207,7 @@ impl FnGen<'_, '_> {
                 let Some(cost) = check.kind.cost() else {
                     return Ok(());
                 };
-                let event = match cost {
-                    CostKind::BoundsCheck => Event::Bounds,
-                    CostKind::OverflowCheck => Event::Overflow,
-                    CostKind::DivCheck => Event::Div,
-                    CostKind::ShiftCheck => Event::Shift,
-                    CostKind::ScatterCheck => Event::Scatter,
-                    _ => return Err(BuildError::Internal("unexpected check cost".into())),
-                };
-                self.hit(event, check.span, "1")?;
+                self.hit(Event::check(cost)?, check.span, "1")?;
             }
             StmtKind::Assign {
                 value: Rvalue::Builtin { name, args, .. },
@@ -328,8 +367,25 @@ impl FnGen<'_, '_> {
         while let Some(parent) = self.cg.profile.parents.get(&body.symbol) {
             body = &self.cg.bodies[parent];
         }
-        let source = self.cg.program.sources.get(body.cfg.file);
-        let Encoder { sites, table, .. } = &mut self.cg.profile;
+        let id = self
+            .cg
+            .profile
+            .site(self.cg.program.sources, body, event, span)?;
+        self.emit(format!("call void @_I.profile.add(i64 {id}, i64 {amount})"));
+        Ok(())
+    }
+}
+
+impl Encoder {
+    fn site(
+        &mut self,
+        sources: &super::Sources,
+        body: &Body,
+        event: Event,
+        span: Span,
+    ) -> Result<u32, BuildError> {
+        let source = sources.get(body.cfg.file);
+        let Encoder { sites, table, .. } = self;
         let id = *sites;
         table.push(event as u8);
         string(table, &body.cfg.name)?;
@@ -349,8 +405,7 @@ impl FnGen<'_, '_> {
             return Err(too_large());
         }
         *sites += 1;
-        self.emit(format!("call void @_I.profile.add(i64 {id}, i64 {amount})"));
-        Ok(())
+        Ok(id)
     }
 }
 
@@ -375,6 +430,51 @@ impl CounterLayout {
 }
 
 impl Codegen<'_> {
+    // Use the original kernel, never the caller or synthetic par callback,
+    // for all executors, inlined helper calls and full/masked SIMD variants.
+    fn kernel_sites(&mut self, cfg: &Cfg, block: Block) -> Result<Range<u32>, BuildError> {
+        let owner = cfg.key.owner;
+        if let Some(ids) = self.profile.kernels.get(&(owner, block)) {
+            return Ok(ids.clone());
+        }
+        let symbol = self.symbol_for_key(&InstanceKey {
+            owner,
+            body: InstanceBody::Item,
+            subst: Subst::new(),
+        });
+        let body = self
+            .bodies
+            .get(&symbol)
+            .ok_or_else(|| BuildError::Internal("missing kernel profile body".into()))?;
+        let start = self.profile.sites;
+        let sources = self.program.sources;
+        if block == cfg.entry {
+            self.profile.site(
+                sources,
+                body,
+                Event::Function,
+                body.decl_span(self.program.sema),
+            )?;
+        }
+        for &(b, point, span) in &cfg.loop_points {
+            if b == block {
+                self.profile
+                    .site(sources, body, Event::loop_point(point), span)?;
+            }
+        }
+        for stmt in &cfg.block(block).stmts {
+            if let StmtKind::Check(check) = &stmt.kind
+                && let Some(cost) = check.kind.cost()
+            {
+                self.profile
+                    .site(sources, body, Event::check(cost)?, check.span)?;
+            }
+        }
+        let ids = start..self.profile.sites;
+        self.profile.kernels.insert((owner, block), ids.clone());
+        Ok(ids)
+    }
+
     fn emit_counters(&mut self, layout: &CounterLayout) {
         let stride = layout.stride;
         let limit = layout.private;

@@ -371,15 +371,21 @@ in the static report. Compare `loop_entry` and `loop_iteration` with optimized
 `loop` rows at the loop span. The profile counts source events before LLVM
 optimization. LLVM can subsequently fold a check or unroll a loop.
 Application profiles also include standard library internals that the
-application's cost report omits. Masked SIMD kernel bodies have separate
-lowering and currently lack per-lane counters.
+application's cost report omits.
+
+For CPU kernels the unit is one active lane. A dispatch over 19 indices
+contributes 19 function entries on each of `exec.seq`, `exec.simd` and
+`exec.par`. A loop adds only the lanes entering its body on that pass.
+Padding lanes and lanes that already exited contribute zero. Dispatches
+of the same kernel through different executors accumulate at the same
+source sites. Use separate runs to compare them.
 
 An `alloc` site can reuse storage or issue multiple requests. For total
 heap traffic, sum `heap_request` and `heap_bytes` separately. These exclude
 in-place resizes, invalid requests and zero-sized blocks. They do not
 measure live memory or peak RSS.
 
-#### Worker dispatch
+**Worker dispatch**
 
 Use [static routes](#split-loop-cost-details) to find calls eligible for
 worker execution. The following events describe decisions made during
@@ -408,18 +414,23 @@ Counts include work on all threads during application execution. Join
 any foreign threads calling Ingot before returning from `main`. The
 profile is published once on the normal shutdown path.
 
-With `--json`, a typical report contains a row per site followed by a
-summary. The file format version and CLI protocol version are independent.
+**Reading a report**
+
+With `--json`, a report contains a row per site followed by a summary.
+The file format version and CLI protocol version are independent. This
+excerpt shows two of the 48 sites and the summary.
 
 ```json
-{"type":"profile","kind":"function","id":0,"fn":"app.main","symbol":"...","span":{...},"count":1}
-{"type":"summary","command":"profile","ok":true,"protocol":1,"errors":0,"version":1,"target":"aarch64-macos-m4","pipeline":"opt","sites":1,"ms":1}
+{"type":"profile","kind":"function","id":18,"fn":"main.fib","symbol":"_I4:main4:main8:main.fib","span":{"file":"main.ingot","start":{"line":6,"col":4,"offset":90},"end":{"line":6,"col":7,"offset":93}},"count":177}
+{"type":"profile","kind":"overflow_check","id":19,"fn":"main.fib","symbol":"_I4:main4:main8:main.fib","span":{"file":"main.ingot","start":{"line":8,"col":12,"offset":149},"end":{"line":8,"col":31,"offset":168}},"count":88}
+{"type":"summary","command":"profile","ok":true,"protocol":1,"errors":0,"version":1,"target":"aarch64-macos-m4","pipeline":"opt","sites":48,"ms":1}
 ```
 
 Malformed or unsupported files produce an error and exit status 2.
 Counters are unsigned 64-bit values and wrap modulo 2⁶⁴. Use
 [`ingot bench`](#ingot-bench-path---filter-text---iterations-n)
 or a separate uninstrumented executable to measure elapsed time.
+See the [application checks and measured overhead](pipeline.md#checking-execution-profiles).
 
 ### `ingot cost [PATH] [--fn NAME] [--fast]`
 

@@ -15,7 +15,6 @@ import json
 import os
 import random
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,53 +48,37 @@ def fixtures(count):
     ]
 
 
-def counter_std(directory):
-    # Count complete record comparisons and nonzero Heap.alloc requests.
-    # An in-place resize uses existing storage and does not count.
-    std = directory / "std"
-    shutil.copytree(ROOT / "std", std, ignore=shutil.ignore_patterns("target"))
-
-    def patch(file, anchor, replacement, extra=""):
-        path = std / file
-        source = path.read_text()
-        if source.count(anchor) != 1:
-            raise SystemExit(f"update instrumentation for {path.name}")
-        path.write_text(extra + source.replace(anchor, replacement))
-
-    exit_fn = "pub(pkg) fn os_exit(status: i32) -> never {"
-    counters = """static comparisons: Atomic[i64] = Atomic[i64].init(0);
-static allocations: Atomic[i64] = Atomic[i64].init(0);
-pub(pkg) fn count_cmp() { _ = comparisons.add(1, .relaxed); }
-pub(pkg) fn count_alloc() { _ = allocations.add(1, .relaxed); }
-"""
-    patch(
-        "sys/posix.ingot", exit_fn,
-        counters + exit_fn + '\n@debug("comparisons={} allocations={}\\n", '
-        'comparisons.load(.relaxed), allocations.load(.relaxed));',
-        "import std.sync.Atomic;\n",
-    )
-    cmp_fn = "fn cmp(self: &Str[A], other: &Str[A]) -> Ordering {"
-    patch("str.ingot", cmp_fn, cmp_fn + "\ncount_cmp();", "import std.sys.posix.count_cmp;\n")
-    alloc = "if align <= 16 {"
-    patch("mem.ingot", alloc, "count_alloc();\n" + alloc, "import std.sys.posix.count_alloc;\n")
-    return std
-
-
-def build(exe, std):
+def build(exe, *flags):
     subprocess.run(
-        [INGOT, "build", CLI, "-o", exe],
+        [INGOT, "build", CLI, *flags, "-o", exe],
         cwd=ROOT,
-        env={**os.environ, "INGOT_STD": str(std)},
+        env={**os.environ, "INGOT_STD": str(ROOT / "std")},
         check=True,
     )
     return exe
 
 
-def run(exe, source, expected, probe=False, args=()):
+def counters(path):
+    report = subprocess.check_output([INGOT, "profile", "--json", path], cwd=ROOT)
+    rows = [json.loads(line) for line in report.splitlines()]
+    # Complete Str comparisons and validated nonzero Heap requests.
+    # In-place resizes reuse storage, so they are not heap requests.
+    comparisons = sum(
+        r["count"] for r in rows
+        if r.get("fn") == "std.str.impl.cmp" and r["kind"] == "function"
+    )
+    allocations = sum(r["count"] for r in rows if r.get("kind") == "heap_request")
+    return comparisons, allocations
+
+
+def run(exe, source, expected, probe=False, args=(), profile=None):
     out = source.parent / "output"
     log = source.parent / "stderr"
     program = str(exe)
     env = {**os.environ, "LC_ALL": "C"}
+    if profile is not None:
+        profile.unlink(missing_ok=True)
+        env["INGOT_PROFILE"] = str(profile)
     with source.open("rb") as src, out.open("xb") as dst, log.open("wb") as err:
         actions = [
             (os.POSIX_SPAWN_DUP2, f.fileno(), fd)
@@ -120,13 +103,14 @@ def run(exe, source, expected, probe=False, args=()):
 def compare(label, rows, source, commands, probe, rounds):
     size = source.write_bytes(b"\n".join(rows) + b"\n")
     expected = b"\n".join(sorted(rows)) + b"\n"
-    _, _, log = run(probe, source, expected, probe=True)
-    counts = re.fullmatch(rb"comparisons=(\d+) allocations=(\d+)\n", log)
-    if not counts or not int(counts[2]) or (len(rows) > 1 and not int(counts[1])):
-        raise SystemExit(f"unexpected counter output: {log!r}")
+    profile = probe.with_suffix(".igprof")
+    run(probe, source, expected, profile=profile)
+    comparisons, allocations = counters(profile)
+    if not allocations or (len(rows) > 1 and not comparisons):
+        raise SystemExit(f"missing profile counters for {label}")
     print(
         f"{label}: {len(rows)} lines, {size} bytes, "
-        f"isort {int(counts[1])} comparisons, {int(counts[2])} allocations"
+        f"isort {comparisons} comparisons, {allocations} allocations"
     )
     peak = {name: run(exe, source, expected)[1] for name, exe in commands.items()}
     times = {name: [] for name in commands}
@@ -226,11 +210,11 @@ def main():
         parser.error("--baseline must name an executable")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp).resolve()
-        exe = build(directory / "isort", ROOT / "std")
+        exe = build(directory / "isort")
         if args.workers:
             compare_strategies(exe, directory / "input", args)
             return
-        probe = build(directory / "instrumented", counter_std(directory))
+        probe = build(directory / "instrumented", "--profile")
         commands = {"sort": SORT, "isort": exe}
         if args.baseline:
             commands["baseline"] = args.baseline.resolve()

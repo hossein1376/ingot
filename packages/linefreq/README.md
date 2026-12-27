@@ -144,6 +144,22 @@ to the table, which releases it. On `CountErr.alloc(e)` all prior keys,
 counts and positions are intact. A bump allocator can still retain space
 until reset.
 
+## Lookup cost
+
+An [execution profile](../../docs/impl/tools.md#execution-profiles) can
+separate work on hits and misses. Generate 32,768 newline-terminated
+keys by writing `i % n` as eight lowercase hexadecimal digits for
+`i` from 0 through 32,767. Sum `function` counts across specializations.
+
+| Distinct keys (`n`) | `Table.increment` | `digest` | `Map.probe_by` | `reindex` |
+|---:|---:|---:|---:|---:|
+| 64 | 32,768 | 32,832 | 32,832 | 5 |
+| 32,768 | 32,768 | 65,536 | 65,536 | 14 |
+
+Every line goes through `get_bytes_mut`. On a miss,
+`insert_or_return` hashes and probes again with the newly owned key.
+This second lookup occurs even when the map has room to grow.
+
 ## Map migration benchmark
 
 The [comparison script](../../scripts/bench_linefreq.py) takes paths to

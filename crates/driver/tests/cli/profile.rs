@@ -497,3 +497,64 @@ pub fn main(env: &Env) -> void ! AllocErr {
         assert_eq!(counts(&rows, "std.time.impl.init", "function"), [0]);
     }
 }
+
+#[test]
+fn profile_kernel_sites_count_active_lanes_across_executors_and_helpers() {
+    let dir = package(
+        "profile-kernels",
+        "name = \"app\"\n",
+        r#"import std.Env;
+import std.exec;
+kernel fn advance(n: i32) -> i32 {
+    var k: i32 = 0;
+    while k < n { k = k +% 1; }
+    return k;
+}
+kernel fn selected(i: Idx, dst: []mut i32) {
+    let x = i.pos();
+    if (x & 1) != 0 { dst[i] = advance(x & 7); }
+}
+kernel fn twice(x: i64) -> i64 { return x << 1; }
+kernel fn full(i: Idx, src: []mut i64) { src[i] = twice(twice(src[i])); }
+pub fn main(env: &Env) {
+    var dst: [524]i32 = @zero;
+    var src: [524]i64 = @zero;
+    dispatch selected(&mut dst[..]) over 2..523 on exec.seq;
+    dispatch selected(&mut dst[..]) over 2..523 on exec.simd;
+    dispatch selected(&mut dst[..]) over 2..523 on exec.par;
+    dispatch selected(&mut dst[..]) over 5..5 on exec.simd;
+    dispatch selected(&mut dst[..]) over 5..5 on exec.par;
+    dispatch full(&mut src[..]) over 2..523 on exec.simd;
+    dispatch full(&mut src[..]) over 2..523 on exec.par;
+}
+"#,
+    );
+    for (mode, flags) in [
+        ("fast", &["--profile", "--fast"][..]),
+        ("opt", &["--profile"][..]),
+    ] {
+        let exe = build(&dir, mode, flags);
+        let run = Command::new(&exe)
+            .env_remove("INGOT_PROFILE")
+            .env("INGOT_KERNEL_WORKERS", "4")
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", stderr(&run));
+        let rows = rows(&exe.with_extension("igprof"), mode);
+        // All executors share one set of sites. Odd positions alone call
+        // advance, and the retired lanes stop contributing iterations.
+        let odd = (2_i64..523).filter(|i| i % 2 == 1);
+        let calls = odd.clone().count() as i64 * 3;
+        let steps = odd.map(|i| i & 7).sum::<i64>() * 3;
+        assert_eq!(counts(&rows, "app.selected", "function"), [521 * 3]);
+        assert_eq!(counts(&rows, "app.advance", "function"), [calls]);
+        assert_eq!(counts(&rows, "app.advance", "loop_entry"), [calls]);
+        assert_eq!(counts(&rows, "app.advance", "loop_iteration"), [steps]);
+        // Two lanes per batch and one tail lane. The helper appears twice
+        // in both the full-width path and the masked version.
+        assert_eq!(counts(&rows, "app.full", "function"), [521 * 2]);
+        assert_eq!(counts(&rows, "app.twice", "function"), [521 * 4]);
+        assert_eq!(counts(&rows, "app.twice", "shift_check"), [521 * 4]);
+        assert_eq!(total(&rows, "kernel_submission"), 2);
+    }
+}
