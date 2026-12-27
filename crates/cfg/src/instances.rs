@@ -9,6 +9,7 @@
 use crate::model::{BodyKey, CallTarget, Cfg, Cfgs, Operand, PlaceBase, Terminator, ValueKind};
 use ingot_diag::diagnostic::Diagnostic;
 use ingot_diag::source::{Sources, Span};
+use ingot_diag::timings::Timings;
 use ingot_sema::defs::{DefId, DefKind, ModuleId, Sema};
 use ingot_sema::sigs::{Bound, Declarations, ImplOf, ItemSig};
 use ingot_sema::ty::{ConstArg, ConstValue, GenericArg, Subst, TyKind, TypeId};
@@ -80,7 +81,7 @@ pub struct InstanceKey {
 }
 
 impl InstanceKey {
-    pub(crate) fn cfg_key(&self) -> Option<crate::model::CfgKey> {
+    pub fn cfg_key(&self) -> Option<crate::model::CfgKey> {
         let body = match self.body {
             InstanceBody::Item => BodyKey::Item,
             InstanceBody::Closure(e) => BodyKey::Closure(e),
@@ -122,7 +123,7 @@ pub struct Instances {
     pub not_implemented: Vec<String>,
 }
 
-type LoadBody<'a> = dyn FnMut(DefId, &mut Declarations) -> Option<TypedBody> + 'a;
+type LoadBody<'a> = dyn FnMut(DefId, &mut Declarations, &mut Timings) -> Option<TypedBody> + 'a;
 
 /// Discover the instances of the checked packages. Follow reachable library
 /// calls using the linked CFGs or, on check, bodies supplied on demand.
@@ -134,7 +135,8 @@ pub fn discover(
     bodies: &Bodies,
     packages: &[ingot_sema::hir::Package],
     cfgs: &Cfgs,
-    linked: &[Cfg],
+    linked: &mut crate::LibraryCfgs,
+    timings: &mut Timings,
     load_body: &mut LoadBody<'_>,
     roots: Roots,
     root: Option<usize>,
@@ -152,13 +154,10 @@ pub fn discover(
         root,
         test_module,
         // A generic library call may reach an impl in a checked package.
-        // Index linked bodies for traversal, but never add them as roots.
-        index: cfgs
-            .iter()
-            .map(|(_, cfg)| cfg)
-            .chain(linked)
-            .map(|cfg| (cfg.key, cfg))
-            .collect(),
+        // Follow linked bodies on demand, but never add them as roots.
+        linked,
+        timings,
+        index: cfgs.iter().map(|(_, cfg)| (cfg.key, cfg)).collect(),
         depth: BTreeMap::new(),
         parent: BTreeMap::new(),
         overflow: BTreeMap::new(),
@@ -193,6 +192,8 @@ struct Discovery<'a> {
     root: Option<usize>,
     /// `Roots::Test`: only the tests of this module.
     test_module: Option<ModuleId>,
+    linked: &'a mut crate::LibraryCfgs,
+    timings: &'a mut Timings,
     index: BTreeMap<crate::model::CfgKey, &'a Cfg>,
     depth: BTreeMap<InstanceKey, usize>,
     /// The use that gave an instance its depth: (parent, span in the parent).
@@ -492,6 +493,7 @@ impl<'a> Discovery<'a> {
         self.index
             .get(&k)
             .copied()
+            .or_else(|| self.linked.get(k))
             .or_else(|| self.extra_cfgs.get(&k))
     }
 
@@ -511,8 +513,18 @@ impl<'a> Discovery<'a> {
             self.edge_cache.insert(key.clone(), edges.clone());
             return edges;
         }
-        if self.cfg_of(key).is_none() {
-            self.lower_extra(key.owner);
+        if key.cfg_key().is_some() && self.cfg_of(key).is_none() {
+            self.linked.require(
+                key.owner,
+                self.sources,
+                self.sema,
+                self.packages,
+                self.decls,
+                self.timings,
+            );
+            if self.cfg_of(key).is_none() {
+                self.lower_extra(key.owner);
+            }
         }
         let Some(cfg) = self.cfg_of(key).cloned() else {
             return edges;
@@ -737,7 +749,7 @@ impl<'a> Discovery<'a> {
         let body = match self.bodies.bodies.get(&owner) {
             Some(b) if matches!(b.kind, BodyKind::Const | BodyKind::Static) => Some(b.clone()),
             Some(_) => None,
-            None => (self.load_body)(owner, self.decls),
+            None => (self.load_body)(owner, self.decls, self.timings),
         };
         let Some(body) = body else { return };
         match crate::lower_for_eval(self.sources, self.sema, self.packages, self.decls, &body) {

@@ -216,8 +216,17 @@ fn build_test_and_check_have_their_own_roots() {
             has_main,
             "{roots:?}: {names:?}"
         );
+        // Test symbols use a source position. A quoted title need not be
+        // an identifier, so look up the actual root in the front end.
+        let sema = &analysis.front_end.as_ref().unwrap().resolved.sema;
         assert_eq!(
-            names.iter().any(|n| n.ends_with(".t")),
+            analysis.instances.iter().any(|i| {
+                i.key.body == ingot_cfg::instances::InstanceBody::Item
+                    && matches!(
+                        sema.def(i.key.owner).kind,
+                        ingot_sema::DefKind::Test { bench: false }
+                    )
+            }),
             has_test,
             "{roots:?}: {names:?}"
         );

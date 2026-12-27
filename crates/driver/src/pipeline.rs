@@ -103,11 +103,9 @@ pub struct Analysis {
     pub front_end: Option<FrontEnd>,
     /// Phase 11a: the instances of the checked packages, sorted by mangled name.
     pub instances: Vec<ingot_cfg::instances::Instance>,
-    /// Bodies of `std` the back end links but the checked packages do not own.
-    /// They are lowered by `lower_for_eval` and are not part of `cfgs`, so phase 9,
-    /// phase 10 for checked packages do not see them. Discovery can follow calls
-    /// through them to an impl or closure in a checked package.
-    pub extra_cfgs: Vec<ingot_cfg::Cfg>,
+    /// Uninstantiated bodies of the implicit standard library. Shared
+    /// between discovery and the back end's runtime/helper queues.
+    pub library: ingot_cfg::LibraryCfgs,
     /// The `[link]` tables of the build's packages, unioned in package order.
     pub link: BTreeMap<String, crate::manifest::Link>,
     /// Unlike link inputs, this is set only by the executable's own package.
@@ -419,7 +417,7 @@ fn analyze_here(
         .unwrap_or(offset);
 
     let mut cfgs = ingot_cfg::Cfgs::default();
-    let mut extra_cfgs = Vec::new();
+    let mut library = ingot_cfg::LibraryCfgs::default();
     let mut removed_cfgs = ingot_cfg::Cfgs::default();
     let mut cost = Vec::new();
     let mut front_end = None;
@@ -473,10 +471,9 @@ fn analyze_here(
         );
         let lowered_not_implemented = lowered.not_implemented;
         cfgs = lowered.cfgs;
-        // A build links the runtime core, whose bodies are `std`'s and are not a
-        // checked package's. Type them here and lower every body phase 7 accepted
-        // for the back end; reachability picks what is emitted. `ingot check`
-        // types just the library bodies reached by instance discovery below.
+        // Type the entire implicit library for native builds. Only a
+        // verified copy can defer phases 8 and 10 to instance collection.
+        // Check keeps the interpreter's on-demand typing path below.
         if options.roots != Roots::Check
             && let Some(std_feed) = std_feed
         {
@@ -495,44 +492,20 @@ fn analyze_here(
             bodies.declarations = std_checked.declarations;
             diagnostics.extend(std_checked.diagnostics);
             not_implemented.extend(std_checked.not_implemented);
-            timings.enter(Phase::StdCfg);
-            let mut extra_set = ingot_cfg::Cfgs::default();
-            for typed in std_checked.bodies.bodies.values() {
-                if typed.failed {
-                    continue;
-                }
-                match ingot_cfg::lower_for_eval(
+            library = ingot_cfg::LibraryCfgs::new(std_checked.bodies);
+            timings.enter(Phase::Load);
+            if std.as_ref().and_then(LoadedPackage::std_digest).as_deref()
+                != Some(loader::VERIFIED_STD)
+            {
+                library.lower_all(
                     &all,
                     &output.sema,
                     &output.packages,
                     &mut bodies.declarations,
-                    typed,
-                ) {
-                    Ok(found) => {
-                        if let Some(counts) = timings.std_bodies_mut() {
-                            counts.lowered += 1;
-                        }
-                        for cfg in found.into_vec() {
-                            extra_set.push(cfg);
-                        }
-                    }
-                    Err(what) => not_implemented.push(format!("lowering: {what}")),
-                }
-            }
-            if !extra_set.is_empty() {
-                timings.enter(Phase::StdRemoval);
-                let removal =
-                    ingot_cfg::removal::remove_checks(&bodies.declarations, &all, &extra_set);
-                if let Some(counts) = timings.std_bodies_mut() {
-                    counts.removal = removal
-                        .cfgs
-                        .iter()
-                        .filter(|(_, cfg)| cfg.key.body == ingot_cfg::model::BodyKey::Item)
-                        .count();
-                }
-                diagnostics.extend(removal.diagnostics);
-                not_implemented.extend(removal.not_implemented);
-                extra_cfgs.extend(removal.cfgs.into_vec());
+                    timings,
+                );
+                diagnostics.append(&mut library.diagnostics);
+                not_implemented.append(&mut library.not_implemented);
             }
         }
         timings.enter(Phase::Other);
@@ -613,7 +586,9 @@ fn analyze_here(
         // check, reuse the interpreter's on-demand typing and body cache
         // instead of eagerly lowering the whole library.
         timings.enter(Phase::Specialization);
-        let mut load_body = |owner: ingot_sema::DefId, decls: &mut ingot_sema::Declarations| {
+        let mut load_body = |owner: ingot_sema::DefId,
+                             decls: &mut ingot_sema::Declarations,
+                             timings: &mut Timings| {
             use ingot_sema::interp::Host;
             let std = std_feed?;
             let def = output.sema.def(owner);
@@ -653,7 +628,8 @@ fn analyze_here(
                 &bodies.bodies,
                 &output.packages,
                 &cfgs,
-                &extra_cfgs,
+                &mut library,
+                timings,
                 &mut load_body,
                 roots,
                 root,
@@ -682,6 +658,8 @@ fn analyze_here(
         } else {
             (discover(options.roots), None)
         };
+        diagnostics.append(&mut library.diagnostics);
+        not_implemented.append(&mut library.not_implemented);
         for d in &discovered.diagnostics {
             let duplicate = diagnostics.iter().any(|e| {
                 e.code == d.code && e.file == d.file && e.span == d.span && e.message == d.message
@@ -781,7 +759,7 @@ fn analyze_here(
         only_file: None,
         front_end,
         instances,
-        extra_cfgs,
+        library,
         link,
         task_stack: graph
             .root

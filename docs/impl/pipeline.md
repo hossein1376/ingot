@@ -563,6 +563,46 @@ temporary. A size that depends on a type parameter is skipped in the generic bod
   which stay syntactic. An author who wants the error at the call site writes
   `@static_assert` at the top of the body.
 
+### Implicit standard library
+
+For native builds, phase 7 type-checks every body in the implicit `std`.
+The [driver](../../crates/driver/src/pipeline.rs) keeps those typed bodies
+separate from the checked packages. When phase 11a follows a call into
+`std`, it requests the owner's graphs from a
+[per-analysis table](../../crates/cfg/src/library.rs). The first request
+removes the owner from the pending set, lowers it with any closures and
+`par for` bodies, and runs the ordinary phase 10 analysis. The table
+indexes the resulting graphs by owner and body before substitution. All
+concrete instances share them, including instances discovered by a second
+walk for optimized `cost`.
+
+Native instance collection uses the same table. It adds entry points,
+task support, test and benchmark harnesses, and dependencies discovered
+while emitting generated code such as printers. Only the reached bodies
+need graphs. A lowering failure at this stage stops the build. See
+[compiler timings](tools.md#compiler-timings) for counts by source owner.
+
+Skipping phase 10 on an unused body could hide a constant trap. The driver
+therefore enables this optimization only for a verified set of library
+sources. It compares [`VERIFIED_STD`](../../crates/driver/src/loader.rs)
+against the framed SHA-256 digest of the loaded `ingot.toml` and all loaded
+`.ingot` files, using package-relative paths and the exact bytes after
+overlays. This comparison precedes any use of the optimization and covers
+all target branches. A mismatch or ambiguous input forces eager lowering
+and check removal for every successfully typed implicit library body.
+
+`ingot check` keeps its existing on-demand library lookup. Checking
+`std` itself runs the full checked-package pipeline, including ownership
+and check removal, regardless of the digest. After editing the library, run
+
+```sh
+cargo test --locked --release -p ingot-driver --test std_package -- std_resolves_for_every_target
+```
+
+The test checks all target profiles before reporting a stale digest. Copy
+the verified digest from the assertion's left side to `VERIFIED_STD` and
+rerun the test. No compiled graph is saved across builds.
+
 ## 7. Code generation requirements
 
 These hold for any back end. With LLVM they translate as noted.

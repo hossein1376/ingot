@@ -3,6 +3,8 @@
 //! have no public field (section 4.2).
 
 use ingot_diag::source::Source;
+use ingot_diag::timings::Timings;
+use ingot_driver::loader;
 use ingot_driver::pipeline::{self, UNCHECKED};
 use ingot_syntax::ast::{Item, StructDecl, Ty};
 use ingot_syntax::lexer::lex;
@@ -63,8 +65,20 @@ fn std_resolves_for_every_target() {
             ..pipeline::Options::default()
         };
         let analysis = pipeline::analyze_path_with(&std_dir(), &options).expect("std loads");
-        assert!(analysis.diagnostics.is_empty(), "{target}");
+        assert!(
+            analysis.accepted(),
+            "{target}: {:?} {:?}",
+            analysis.diagnostics,
+            analysis.not_implemented
+        );
     }
+    // Only print an updated digest after all target profiles have passed.
+    let package = loader::load(&std_dir()).unwrap();
+    assert_eq!(
+        package.std_digest().unwrap(),
+        loader::VERIFIED_STD,
+        "Update VERIFIED_STD in crates/driver/src/loader.rs to the verified digest on the left"
+    );
 }
 
 #[test]
@@ -272,6 +286,59 @@ fn capability_constructors_are_package_private() {
         assert!(
             bodies.into_iter().all(allowed),
             "{file}: unexpected capability method or visibility"
+        );
+    }
+}
+
+#[test]
+fn implicit_std_checks_even_unused_bodies_after_source_or_manifest_edits() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ir/small.ingot");
+    let root = loader::std_root().unwrap();
+    for (file, addition, expected) in [
+        ("ingot.toml", "\n", vec![]),
+        (
+            "main.ingot",
+            "\nfn dead[T]() -> i64 { if false { return 7 / 0; } return 2; }\n",
+            vec![],
+        ),
+        (
+            "main.ingot",
+            "\nfn broken[T]() -> i64 { return 7 / 0; }\n",
+            vec!["E0806"],
+        ),
+        (
+            "main.ingot",
+            "\nfn bad() -> i64 { return false; }\n",
+            vec!["E0401"],
+        ),
+    ] {
+        let path = root.join(file);
+        let mut options = pipeline::Options {
+            roots: ingot_cfg::instances::Roots::Build,
+            ..Default::default()
+        };
+        options
+            .load
+            .overlays
+            .insert(&path, std::fs::read_to_string(&path).unwrap() + addition);
+        let mut timings = Timings::new(true);
+        let analysis = pipeline::analyze_path_timed(&app, &options, &mut timings).unwrap();
+        assert_eq!(
+            analysis
+                .diagnostics
+                .iter()
+                .map(|d| d.code)
+                .collect::<Vec<_>>(),
+            expected,
+            "{file}: {:?}",
+            analysis.diagnostics
+        );
+        let counts = timings.std_bodies().unwrap();
+        assert_eq!(counts.lowered, counts.removal);
+        // The type error prevents lowering that one body.
+        assert_eq!(
+            counts.lowered + usize::from(expected.contains(&"E0401")),
+            counts.typed
         );
     }
 }

@@ -68,7 +68,7 @@ fails, its summary includes work so far, including the incomplete phase.
 
 | Key | Work measured |
 |---|---|
-| `load` | Read package graphs, manifests, dependencies and standard library sources, including revalidation for an editor request |
+| `load` | Read package graphs, manifests, dependencies and standard library sources, verify the implicit library digest during builds and revalidate inputs for editor requests |
 | `cache` | Editor snapshot lookup and retention, parse cache invalidation, preparation, restoration and saving of reusable bodies and graphs |
 | `parse` | Lexing, parsing and preparing parser output for resolution, including cloning cached trees |
 | `resolve` | Target conditions, names and imports |
@@ -97,9 +97,14 @@ generic instantiations of the same definition share one count.
 | `removal` | Bodies processed by the check-removal pass |
 | `needed` | Bodies collected for native code, including callbacks, runtime functions and dependencies of generated helpers |
 
-Compare counts on successful builds. A failed build reports only completed
-work, and `needed` stays zero until native collection finishes. The count
-precedes LLVM optimization, which may inline or eliminate functions.
+Compare counts on successful builds. With the [verified implicit library](pipeline.md#implicit-standard-library),
+the compiler types all bodies and lowers them on first use. A change to
+the library sources or manifest restores eager lowering so unused bodies
+still get diagnostics.
+
+A failed build reports only completed work. The `needed` count stays zero
+until native collection finishes. It precedes LLVM optimization, which may
+inline or eliminate functions.
 
 ## 2. Checking and fixing
 

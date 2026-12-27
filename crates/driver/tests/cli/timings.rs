@@ -117,9 +117,10 @@ fn build_timings_cover_native_phases_without_changing_artifacts() {
         let summary = json::parse(stdout(&timed).lines().last().unwrap()).unwrap();
         let counts = summary.get("std_bodies").unwrap();
         let count = |name| counts.get(name).and_then(Json::as_i64).unwrap();
-        // Even an empty main needs runtime code, but only part of std.
+        // Include runtime dependencies discovered during native collection.
+        // For an empty main, every lowered library body should be used.
         assert!(0 < count("needed") && count("needed") < count("typed"));
-        assert!(count("needed") <= count("lowered") && count("lowered") <= count("typed"));
+        assert_eq!(count("needed"), count("lowered"));
         assert_eq!(count("lowered"), count("removal"));
         if let Some(first) = previous.replace(counts.clone()) {
             assert_eq!(&first, counts);

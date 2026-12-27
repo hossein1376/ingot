@@ -159,8 +159,8 @@ impl FnGen<'_, '_> {
             subst: Subst::new(),
         };
         let p = &self.cg.program;
-        let cfg = find_cfg(p.cfgs, p.extra_cfgs, &key)
-            .ok_or_else(|| unsupported("missing kernel body"))?;
+        let cfg =
+            find_cfg(p.cfgs, p.library, &key).ok_or_else(|| unsupported("missing kernel body"))?;
         for ty in cfg.locals.iter().map(|l| l.ty).chain([cfg.ret]) {
             self.batch_width(ty, n)?;
         }

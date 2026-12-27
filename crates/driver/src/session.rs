@@ -122,7 +122,7 @@ impl Cache {
                 // graphs needed for the next revision.
                 analysis.cfgs = Default::default();
                 analysis.removed_cfgs = Default::default();
-                analysis.extra_cfgs = Vec::new();
+                analysis.library = Default::default();
                 analysis.cost = Vec::new();
                 analysis.instances = Vec::new();
                 Entry {

@@ -104,8 +104,9 @@ pub struct Program<'a> {
     pub cfgs: &'a Cfgs,
     /// Phase 11a's instances, sorted by mangled name.
     pub instances: &'a [Instance],
-    /// Lowered bodies that are not in `cfgs`: the `std.sys` runtime core.
-    pub extra_cfgs: &'a [Cfg],
+    /// HIR and pending or previously lowered implicit library bodies.
+    pub packages: &'a [ingot_sema::hir::Package],
+    pub library: &'a mut ingot_cfg::LibraryCfgs,
     /// Index of the root package among `sema.packages`.
     pub checked: usize,
     /// The checked packages among `sema.packages` (every package but `std`).
@@ -361,32 +362,13 @@ enum CeVal {
     Bool(bool),
 }
 
-fn body_key(key: &InstanceKey) -> Option<ingot_cfg::BodyKey> {
-    match key.body {
-        InstanceBody::Item => Some(ingot_cfg::BodyKey::Item),
-        InstanceBody::Closure(e) => Some(ingot_cfg::BodyKey::Closure(e)),
-        InstanceBody::ParFor(s) => Some(ingot_cfg::BodyKey::ParFor(s)),
-        // The table bodies are emitted as globals in `emit_tables`. A spawn thunk and a
-        // `par for` chunk function have no CFG: `concurrency.rs` writes them where it
-        // emits the terminator that needs them.
-        InstanceBody::MethodTable { .. }
-        | InstanceBody::DynFnTable { .. }
-        | InstanceBody::SpawnThunk { .. }
-        | InstanceBody::ParForChunk(_) => None,
-    }
-}
-
-fn find_cfg(cfgs: &Cfgs, extra: &[Cfg], key: &InstanceKey) -> Option<Cfg> {
-    let body = body_key(key)?;
+fn find_cfg(cfgs: &Cfgs, library: &ingot_cfg::LibraryCfgs, key: &InstanceKey) -> Option<Cfg> {
+    let k = key.cfg_key()?;
     cfgs.iter()
-        .find(|(_, cfg)| cfg.key.owner == key.owner && cfg.key.body == body)
-        .map(|(_, cfg)| cfg.clone())
-        .or_else(|| {
-            extra
-                .iter()
-                .find(|cfg| cfg.key.owner == key.owner && cfg.key.body == body)
-                .cloned()
-        })
+        .find(|(_, cfg)| cfg.key == k)
+        .map(|(_, cfg)| cfg)
+        .or_else(|| library.get(k))
+        .cloned()
 }
 
 /// The `test` or `bench` blocks of a harness build, in the order of the executable's table: modules
@@ -548,7 +530,7 @@ impl<'p> Codegen<'p> {
             OutputKind::Report => !self.program.test_build && self.main_def().is_err(),
             OutputKind::Executable | OutputKind::Profiled { .. } => false,
         };
-        let bodies = self.collect_instances()?;
+        let bodies = self.collect_instances(timings)?;
         if self.output == OutputKind::Object {
             // Emit only actual roots. An ordinary main retains its Ingot ABI;
             // no Linux process entry is synthesized by the object backend.
@@ -600,7 +582,7 @@ impl<'p> Codegen<'p> {
                 .into_iter()
                 .collect();
             let seen = self.symbols.keys().cloned().collect();
-            let helpers = self.collect_queue(queue, seen)?;
+            let helpers = self.collect_queue(queue, seen, timings)?;
             timings.enter(Phase::Ir);
             self.emit_bodies(helpers)?;
         }
@@ -720,7 +702,7 @@ impl<'p> Codegen<'p> {
         Ok(())
     }
 
-    fn collect_instances(&mut self) -> Result<Vec<Body>, BuildError> {
+    fn collect_instances(&mut self, timings: &mut Timings) -> Result<Vec<Body>, BuildError> {
         let mut queue: Vec<InstanceKey> = Vec::new();
         let mut seen: BTreeSet<InstanceKey> = BTreeSet::new();
         for instance in self.program.instances {
@@ -777,13 +759,14 @@ impl<'p> Codegen<'p> {
                 }
             }
         }
-        self.collect_queue(queue, seen)
+        self.collect_queue(queue, seen, timings)
     }
 
     fn collect_queue(
         &mut self,
         mut queue: Vec<InstanceKey>,
         mut seen: BTreeSet<InstanceKey>,
+        timings: &mut Timings,
     ) -> Result<Vec<Body>, BuildError> {
         // A direct blocking call can park the root task even if the program
         // has no scope or spawn. Match the runtime definition, not its spelling
@@ -809,7 +792,20 @@ impl<'p> Codegen<'p> {
                     return self.ni(format!("Linux runtime ({module})"));
                 }
             }
-            let Some(cfg) = find_cfg(self.program.cfgs, self.program.extra_cfgs, &key) else {
+            let p = &mut self.program;
+            if key.cfg_key().is_some() {
+                p.library
+                    .require(key.owner, p.sources, p.sema, p.packages, p.decls, timings);
+                // Only a previously verified library can still be pending.
+                // A late failure must never produce an unchecked executable.
+                if let Some(issue) = p.library.not_implemented.first() {
+                    return Err(BuildError::NotImplemented(issue.clone()));
+                }
+                if let Some(d) = p.library.diagnostics.first() {
+                    return Err(BuildError::Internal(d.to_human(p.sources)));
+                }
+            }
+            let Some(cfg) = find_cfg(p.cfgs, p.library, &key) else {
                 if matches!(
                     key.body,
                     InstanceBody::MethodTable { .. } | InstanceBody::DynFnTable { .. }

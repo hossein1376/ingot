@@ -6,18 +6,17 @@ Use the [phase benchmark](benchmarks/README.md#compiler-phases) to compare
 fresh checks, fast and optimized builds, and single-body editor changes
 on identical sources.
 
-1. **Count unused standard-library work.** Compare the bodies typed, lowered
-   and processed by check removal with those needed for each build. Include
-   runtime entry points, generated helpers and generic callbacks. Start with
-   the empty executable and repeat on the three baseline applications.
-2. **Lower standard-library bodies on demand.** Use those counts to reduce
-   repeated CFG construction and check removal. Compare diagnostics, surviving
-   checks and native output with eager builds. Verify that checking the
-   standard library itself still covers every body. Evaluate persistent
-   caching only after measuring the remaining cost.
-3. **Shorten the native build cycle.** Measure toolchain discovery, LLVM
-   compilation, linking and debug output separately. Preserve reproducible
-   artifacts and debugger support in both build modes.
+1. **Shorten native startup and linking.** Isolate the cost of Clang version
+   checks, SDK lookup and linking an empty executable. Compare linking
+   `bytehist` with stack-switch assembly supplied as source and as a prebuilt
+   object. Preserve toolchain validation, reproducible artifacts and debugging.
+2. **Reduce LLVM compile time.** Profile optimized builds of `linefreq`,
+   `bytehist` and `mandel`. Identify expensive emitted functions and passes.
+   Check executable size and runtime against the same inputs after each change.
+3. **Speed up fresh checks.** Measure parsing and name resolution for the
+   implicit library separately from application code. Use editor checks as
+   a control. Evaluate caching against the measured cost and verify invalidation
+   for source edits, overlays and target changes.
 
 ## Priority 2 — Runtime performance
 

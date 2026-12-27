@@ -22,6 +22,8 @@ pub mod cost;
 pub mod dump;
 pub mod eval;
 pub mod instances;
+mod library;
+pub use library::LibraryCfgs;
 mod lower;
 pub mod model;
 pub mod removal;

@@ -27,20 +27,7 @@ fn small_program_has_pinned_ir() {
         "{:?}",
         analysis.not_implemented
     );
-    let front = analysis.front_end.as_mut().expect("front end");
-    let program = Program {
-        sources: &analysis.sources,
-        sema: &front.resolved.sema,
-        decls: &mut front.declarations,
-        cfgs: &analysis.removed_cfgs,
-        extra_cfgs: &analysis.extra_cfgs,
-        instances: &analysis.instances,
-        checked: front.checked,
-        checked_packages: &front.checked_packages,
-        target: &analysis.target,
-        test_build: false,
-    };
-    let ir = ingot_codegen::emit(program).expect("emit IR");
+    let ir = emit(&mut analysis);
     let expected = dir().join("small.ll");
     if std::env::var_os("INGOT_BLESS").is_some() {
         std::fs::write(&expected, &ir).expect("write golden");
@@ -60,39 +47,49 @@ fn the_same_program_gives_byte_identical_ir() {
     };
     let mut first = pipeline::analyze_path_with(&path, &options).expect("analyze");
     let mut second = pipeline::analyze_path_with(&path, &options).expect("analyze");
-    let a = {
-        let front = first.front_end.as_mut().expect("front end");
-        ingot_codegen::emit(Program {
-            sources: &first.sources,
-            sema: &front.resolved.sema,
-            decls: &mut front.declarations,
-            cfgs: &first.removed_cfgs,
-            extra_cfgs: &first.extra_cfgs,
-            instances: &first.instances,
-            checked: front.checked,
-            checked_packages: &front.checked_packages,
-            target: &first.target,
-            test_build: false,
-        })
-        .expect("emit IR")
+    assert_eq!(emit(&mut first), emit(&mut second));
+}
+
+#[test]
+fn implicit_std_eager_and_demand_lowering_agree_through_late_helpers() {
+    use ingot_diag::timings::Timings;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let path = root.join("examples/linefreq");
+    let mut options = pipeline::Options {
+        roots: ingot_cfg::instances::Roots::Build,
+        ..Default::default()
     };
-    let b = {
-        let front = second.front_end.as_mut().expect("front end");
-        ingot_codegen::emit(Program {
-            sources: &second.sources,
-            sema: &front.resolved.sema,
-            decls: &mut front.declarations,
-            cfgs: &second.removed_cfgs,
-            extra_cfgs: &second.extra_cfgs,
-            instances: &second.instances,
-            checked: front.checked,
-            checked_packages: &front.checked_packages,
-            target: &second.target,
-            test_build: false,
-        })
-        .expect("emit IR")
+    let mut timings = Timings::new(true);
+    let mut lazy = pipeline::analyze_path_timed(&path, &options, &mut timings).unwrap();
+    assert!(lazy.accepted());
+    let counts = timings.std_bodies().unwrap();
+    assert!(0 < counts.lowered && counts.lowered < counts.typed);
+    let front = lazy.front_end.as_ref().unwrap();
+    let sema = &front.resolved.sema;
+    let rt = sema.module_paths["std.sys.rt"];
+    let key = ingot_cfg::CfgKey {
+        owner: sema.module(rt).values["format_bytes"],
+        body: ingot_cfg::BodyKey::Item,
     };
-    assert_eq!(a, b);
+    assert!(lazy.library.get(key).is_none());
+    let ir = emit(&mut lazy);
+    assert!(lazy.library.get(key).is_some());
+    assert!(ir.contains("std.sys.rt.format_bytes"));
+
+    // A semantically inert manifest edit takes the eager path. Compare
+    // exact output after instance discovery, check removal and IR generation.
+    let manifest = ingot_driver::loader::std_root().unwrap().join("ingot.toml");
+    options.load.overlays.insert(
+        &manifest,
+        std::fs::read_to_string(&manifest).unwrap() + "\n",
+    );
+    let mut timings = Timings::new(true);
+    let mut eager = pipeline::analyze_path_timed(&path, &options, &mut timings).unwrap();
+    assert!(eager.accepted());
+    let counts = timings.std_bodies().unwrap();
+    assert_eq!(counts.typed, counts.removal);
+    assert!(eager.library.get(key).is_some());
+    assert!(ir == emit(&mut eager));
 }
 
 /// The IR of one of `tests/ir/*.ingot`.
@@ -116,13 +113,18 @@ fn ir_for(path: &Path, target: String) -> String {
         "{:?}",
         analysis.diagnostics
     );
+    emit(&mut analysis)
+}
+
+fn emit(analysis: &mut pipeline::Analysis) -> String {
     let front = analysis.front_end.as_mut().expect("front end");
     ingot_codegen::emit(Program {
         sources: &analysis.sources,
         sema: &front.resolved.sema,
         decls: &mut front.declarations,
         cfgs: &analysis.removed_cfgs,
-        extra_cfgs: &analysis.extra_cfgs,
+        packages: &front.resolved.packages,
+        library: &mut analysis.library,
         instances: &analysis.instances,
         checked: front.checked,
         checked_packages: &front.checked_packages,

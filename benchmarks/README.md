@@ -56,18 +56,45 @@ The harness also records [`std_bodies`](../docs/impl/tools.md#compiler-timings)
 and checks that the counts stay fixed across rounds. To inspect a single
 program, run `target/release/ingot build --timings --fast examples/linefreq`.
 
-On the M4 target, eager builds typed, lowered and processed 1,013 implicit
-standard-library bodies for check removal. Native collection needed only a
-subset, including the runtime and callbacks from generic code.
+On the M4 target, the eager compiler with counters (`d74e63f`) typed, lowered
+and processed all 1,013 implicit library bodies for check removal. With
+[demand-driven lowering](../docs/impl/pipeline.md#implicit-standard-library)
+it still types all 1,013. In both build modes, the number of bodies lowered
+and processed for check removal matched native demand, including the runtime
+and callbacks from generic code.
 
-| Program | Needed | Unused with eager lowering |
+| Program | Needed and lowered | Bodies skipped |
 |---|---:|---:|
 | Empty | 33 | 980 |
 | linefreq | 114 | 899 |
 | bytehist | 170 | 843 |
 | mandel | 119 | 894 |
 
-### Phase results on Apple M4 Pro
+[Nine rounds on Apple M4 Pro](apple-m4-pro-demand.json) compared the release
+compiler at `bad551a` with demand-driven lowering on the same sources,
+macOS 27.3.1 and LLVM 22.1.8. Each pair shows median wall time in ms for
+ordinary builds, with one warm-up discarded per command. Percentages give
+the reduction in elapsed time. Compare within a row, since machine speed
+varied between experiments.
+
+| Program | Fast, eager → demand | Saved | Optimized, eager → demand | Saved |
+|---|---:|---:|---:|---:|
+| Empty | 396.6 → 231.6 | 41.6% | 382.3 → 232.7 | 39.1% |
+| linefreq | 475.2 → 328.2 | 30.9% | 582.0 → 434.4 | 25.4% |
+| bytehist | 543.7 → 404.1 | 25.7% | 740.5 → 588.6 | 20.5% |
+| mandel | 518.7 → 363.3 | 30.0% | 632.7 → 491.1 | 22.4% |
+
+In the timed builds, library CFG construction and check removal together
+took 1.3–12.7 ms. Checking library bodies still took about 18 ms. Fresh
+checks and the editor request changed by at most 1.1 ms in either direction.
+Separate comparisons with the eager compiler produced byte-identical IR,
+executables and debug files for all four programs in both modes.
+
+Toolchain discovery, linking and debug output took about 119 ms of the
+empty fast build. LLVM compilation alone took 198–302 ms for the three
+optimized applications. These costs now dominate their respective builds.
+
+### Eager compiler phases on Apple M4 Pro
 
 [Nine rounds](apple-m4-pro-phases.json) on macOS 27.3.1 with LLVM 22.1.8,
 using the same sources as the language comparison below. Each row shows
@@ -89,8 +116,7 @@ CFG construction, then check removal. Medians need not add up.
 
 - **Fixed costs.** The three standard-library phases together took
   192.0 ms of the empty fast build's 412.8 ms inside the compiler.
-  Measuring how much of this work is reachable is the next step. Some
-  library code is necessary even for an empty program.
+  Check removal alone took 152.4 ms.
 - **Native tools.** LLVM compilation led the optimized application builds.
   Linking `bytehist` took about twice as long as linking the other programs.
   It also links stack-switch assembly. A controlled comparison would be
@@ -129,8 +155,8 @@ The [check-removal pass](../docs/impl/pipeline.md#6-check-removal-phase-10)
 now intersects incoming facts directly and decides checks once after
 convergence. The old and new compilers emitted byte-identical LLVM IR for
 all four programs in both modes. This saved 474–486 ms per optimized build.
-An empty fast build still took 420 ms. The first place to investigate is
-work shared across builds, particularly processing standard-library bodies.
+For the subsequent change to standard-library processing, see the
+[body counts and build times](#standard-library-body-counts) above.
 
 ### Optimized executables
 

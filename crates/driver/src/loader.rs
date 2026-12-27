@@ -68,7 +68,37 @@ pub struct LoadedPackage {
     pub not_implemented: Vec<String>,
 }
 
+/// Exact package sources verified by the all-target std_package test.
+/// Refresh only after that test checks every body successfully.
+pub const VERIFIED_STD: &str =
+    "sha256:726873819fbdb3fe083d6ba0b3a7e70b8ddb03b776991446d7e1fa536461142b";
+
 impl LoadedPackage {
+    /// Hash the bytes actually loaded, including overlays and the manifest.
+    /// The loader derives module names from these package-relative paths.
+    pub fn std_digest(&self) -> Option<String> {
+        if self.package_name != "std"
+            || self.manifest_failed
+            || !self.diagnostics.is_empty()
+            || self.sources.files.len() != self.modules.len() + 1
+        {
+            return None;
+        }
+        let mut files = Vec::with_capacity(self.sources.files.len());
+        for file in self.sources.iter() {
+            files.push(sha256::FramedFile {
+                path: relative_path(file.absolute.strip_prefix(&self.root).ok()?),
+                bytes: file.text.as_bytes().to_vec(),
+            });
+        }
+        // hash_files deliberately deduplicates paths for dependency hashing.
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        if files.windows(2).any(|pair| pair[0].path == pair[1].path) {
+            return None;
+        }
+        Some(sha256::hash_files(&files))
+    }
+
     /// The dotted path of a module of this package.
     pub fn module_path(&self, module: &LoadedModule) -> String {
         if module.rel.is_empty() {

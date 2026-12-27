@@ -168,6 +168,15 @@ baseline programs exercise traps, task switching, workers, memory, file
 and stream I/O and TCP cancellation. The [test helper](crates/driver/examples/linux_tests.rs)
 cross-builds selected test tables for isolated execution in the VM.
 
+## Changing the standard library
+
+Native builds type-check the implicit standard library and lower bodies
+on demand for the verified revision. Edited libraries take the eager path
+so unused bodies still get diagnostics. After changing library sources or
+the manifest, [verify every target and refresh the source digest](docs/impl/pipeline.md#implicit-standard-library).
+Use [compiler timings](docs/impl/tools.md#compiler-timings) to check the
+number of bodies lowered.
+
 ## The back end
 
 [Instance discovery](docs/impl/pipeline.md#6a-instance-discovery-phase-11a)
