@@ -251,7 +251,9 @@ pub fn sort_by[T: Send, F: Sync + Fn(&T, &T) -> Ordering](
     compare: F,
 ) {
     var order = SharedOrder[T, F].{ compare: &compare };
-    intro_sort(xs, sort_depth(xs.len), &mut order);
+    if !already_ordered(xs, &mut order) {
+        intro_sort(xs, sort_depth(xs.len), &mut order);
+    }
 }
 
 // Compiler-only entries. Only direct sites with checked nonblocking,
@@ -267,8 +269,14 @@ unsafe fn pool_sort_by[T: Send, F: Sync + Fn(&T, &T) -> Ordering](
     compare: F,
 ) {
     var order = SharedOrder[T, F].{ compare: &compare };
+    let pool = xs.len >= 16384
+        && posix.os_main_thread()
+        && rt.kernel_workers() > 1;
+    if already_ordered(xs, &mut order) {
+        return;
+    }
     let depth = sort_depth(xs.len);
-    if xs.len < 16384 || !posix.os_main_thread() || rt.kernel_workers() == 1 {
+    if !pool {
         intro_sort(xs, depth, &mut order);
         return;
     }
@@ -289,6 +297,33 @@ impl[T, F: Fn(&T, &T) -> Ordering] Compare[T] for SharedOrder[T, F] {
 }
 
 const sort_leaf: i64 = 1024;
+
+// Large sorted, reversed and constant inputs finish with one linear scan.
+// A mixed input usually rules out both directions after just a few pairs.
+fn already_ordered[T, C: Compare[T]](xs: []mut T, order: &mut C) -> bool {
+    if xs.len < sort_leaf {
+        return false;
+    }
+    var ascending = true;
+    var descending = true;
+    for i in 1..xs.len {
+        match order.order(&xs[i - 1], &xs[i]) {
+            .less => { descending = false; }
+            .greater => { ascending = false; }
+            .equal => {}
+        }
+        if !ascending && !descending {
+            return false;
+        }
+    }
+    if !ascending {
+        let n = xs.len;
+        for i in 0..n / 2 {
+            xs.swap(i, n - 1 - i);
+        }
+    }
+    return true;
+}
 
 // A job owns [lo, hi) in the original slice. Its result is the retired
 // band [lt, end) relative to that range, or the entire range for a leaf.
@@ -315,18 +350,17 @@ unsafe fn schedule_sort[T: Send, C: Compare[T] + Copy + Sync](
     // Only children of a partition survive. They all inherit the same
     // depth budget. At most six splits on a path give at most 64 leaves.
     for round in 0..7 {
-        let split = round < 6 && remaining > 0;
-        check_ranges(&jobs[..count], xs.len);
-        if count == 1 {
-            let job = jobs[0];
-            let (lt, end) = sort_part(
-                xs[job.lo..job.hi],
-                remaining,
-                split,
-                compare,
-            );
-            jobs[0].lt = lt;
-            jobs[0].end = end;
+        let active = check_ranges(&jobs[..count], xs.len);
+        let small = active <= 4096;
+        let split = !small && round < 6 && remaining > 0;
+        if count == 1 || small {
+            for i in 0..count {
+                let job = jobs[i];
+                let part = xs[job.lo..job.hi];
+                let (lt, end) = sort_part(part, remaining, split, compare);
+                jobs[i].lt = lt;
+                jobs[i].end = end;
+            }
         } else {
             let batch = SortBatch[T, C].{
                 base: xs.ptr,
@@ -354,14 +388,18 @@ unsafe fn schedule_sort[T: Send, C: Compare[T] + Copy + Sync](
     }
 }
 
-fn check_ranges(jobs: []SortJob, n: i64) {
+fn check_ranges(jobs: []SortJob, n: i64) -> i64 {
     @assert(jobs.len > 0 && jobs.len <= 64);
     var prev: i64 = 0;
+    var active: i64 = 0;
     for job in jobs {
         @assert(prev <= job.lo && job.lo < job.hi && job.hi <= n);
         @assert(job.hi - job.lo >= 2);
+        // Disjoint ranges in [0,n) give active <= job.hi <= n.
+        active += job.hi - job.lo;
         prev = job.hi;
     }
+    return active;
 }
 
 struct SortBatch[T, C] {
@@ -831,22 +869,31 @@ test "sort handles empty and short ranges and preserves duplicate counts" {
     }
 }
 
-test "sort_by finishes an all-equal slice in one partition" {
+test "sort_by checks increasing, decreasing and equal runs once" {
     var xs: [1025]i64 = @zero;
-    let calls = Atomic[i64].init(0);
-    sort_by(
-        &mut xs[..],
-        fn [&calls](a: &i64, b: &i64) -> Ordering {
-            _ = calls.add(1, .relaxed);
-            return a.cmp(b);
-        },
-    );
-    @assert(calls.load(.relaxed) <= xs.len + 2);
+    for direction in [3]i64.{ 1, -1, 0 } {
+        for i in 0..xs.len {
+            xs[i] = direction * (i / 2);
+        }
+        let calls = Atomic[i64].init(0);
+        sort_by(
+            &mut xs[..],
+            fn [&calls](a: &i64, b: &i64) -> Ordering {
+                _ = calls.add(1, .relaxed);
+                return a.cmp(b);
+            },
+        );
+        @assert(calls.load(.relaxed) == xs.len - 1);
+        for i in 0..xs.len {
+            let j = if direction < 0 { xs.len - 1 - i } else { i };
+            @assert(xs[i] == direction * (j / 2));
+        }
+    }
 }
 
 test "sort_by preserves a permutation when a bad order exhausts the depth budget" {
     @assert(sort_depth(9223372036854775807) == 124);
-    var xs: [1051]i64 = @zero;
+    var xs: [257]i64 = @zero;
     for i in 0..xs.len {
         xs[i] = i;
     }
@@ -907,7 +954,7 @@ test "sort schedule expands to capacity and retires completed bands and singleto
         jobs[i] = SortJob.{ lo: 10 * i, hi: 10 * i + 9, lt: 4, end: 6 };
     }
     @assert(next_ranges(&mut jobs[..], 32) == 64);
-    check_ranges(&jobs[..], 320);
+    @assert(check_ranges(&jobs[..], 320) == 32 * 7);
     for i in 0..32 {
         let left = jobs[2 * i];
         let right = jobs[2 * i + 1];

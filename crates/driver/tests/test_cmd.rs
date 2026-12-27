@@ -1846,7 +1846,7 @@ fn itee_runs_its_transfer_and_cli_tests_in_both_pipelines() {
 
 #[test]
 fn isort_runs_its_line_and_cli_tests_in_both_pipelines() {
-    check_package_tests(&[("packages/isort", 5), ("examples/isort", 2)]);
+    check_package_tests(&[("packages/isort", 6), ("examples/isort", 3)]);
 }
 
 #[test]
@@ -3885,7 +3885,7 @@ fn scripted_read(fd: i32, buf: *mut u8, len: i64) -> i64 {
     unsafe("the caller provides a writable buffer and errno belongs to this thread") {
         // Replace EOF with an error after a successful stdin read.
         if fd == 0 && reads.add(1, .relaxed) > 0 {
-            let errno = __error() as *mut i32;
+            let errno = errno_ptr() as *mut i32;
             errno.* = 5;
             return -1;
         }

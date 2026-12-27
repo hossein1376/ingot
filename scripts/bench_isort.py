@@ -6,14 +6,18 @@ Include process startup and cached regular-file I/O, without fsync.
 Prepare files and verify every exit code and output outside timed regions.
 Collect peak RSS on warm-up, and isort counters on a separate build.
 Pass --baseline PATH to include a previously built isort executable.
+Use --workers 1 2 4 8 instead to compare the three Ingot strategies,
+including sort-only timings and a sweep over smaller random inputs.
 """
 
 import argparse
+import json
 import os
 import random
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from itertools import permutations
@@ -87,7 +91,7 @@ def build(exe, std):
     return exe
 
 
-def run(exe, source, expected, probe=False):
+def run(exe, source, expected, probe=False, args=()):
     out = source.parent / "output"
     log = source.parent / "stderr"
     program = str(exe)
@@ -98,7 +102,7 @@ def run(exe, source, expected, probe=False):
             for fd, f in enumerate((src, dst, err))
         ]
         start = time.perf_counter()
-        pid = os.posix_spawn(program, [program], env, file_actions=actions)
+        pid = os.posix_spawn(program, [program, *args], env, file_actions=actions)
         _, status, usage = os.wait4(pid, 0)
         elapsed = time.perf_counter() - start
     code = os.waitstatus_to_exitcode(status)
@@ -108,8 +112,9 @@ def run(exe, source, expected, probe=False):
     if out.read_bytes() != expected:
         raise SystemExit(f"{exe} output differs from Python sorted(bytes)")
     out.unlink()
-    # Darwin reports peak resident size in bytes.
-    return elapsed, usage.ru_maxrss / 1024, stderr
+    # Darwin reports bytes, Linux reports KiB.
+    rss = usage.ru_maxrss / 1024 if sys.platform == "darwin" else usage.ru_maxrss
+    return elapsed, rss, stderr
 
 
 def compare(label, rows, source, commands, probe, rounds):
@@ -144,21 +149,87 @@ def compare(label, rows, source, commands, probe, rounds):
             print(f"  paired median {name}/isort {median(a / b for a, b in paired):.2f}x")
 
 
+def parallel_fixtures(count):
+    for name, rows in fixtures(count):
+        yield name, rows
+        if name == "random":
+            # Use prefixes of one random sample for the crossover measurements.
+            for n in (512, 2048, 8192, 16384, 32768, 65536, 131072):
+                if n < count:
+                    yield f"random {n}", rows[:n]
+            # Leave small groups on both sides of the common key.
+            yield "skewed", [r if i % 100 == 0 else b"8" * 16 for i, r in enumerate(rows)]
+
+
+def compare_strategies(exe, source, args):
+    # Verify compiler eligibility separately. A small or already ordered input
+    # can bypass dispatch even at an eligible site.
+    report = subprocess.check_output([INGOT, "cost", "--json", CLI], cwd=ROOT)
+    rows = (json.loads(line) for line in report.splitlines())
+    routes = [
+        r["route"] for r in rows
+        if r.get("fn") == "isort.impl.sort_parallel" and "route" in r
+    ]
+    ir = exe.with_suffix(".ll").read_text()
+    if routes != ["pool-eligible"] or ir.count("; sort: pool-eligible") != 1:
+        raise SystemExit("expected pool-eligible isort in both ingot cost and LLVM IR")
+
+    modes = {"heap": ["--mode", "heap"], "intro": ["--mode", "intro"]}
+    for n in args.workers:
+        modes[f"par-{n}"] = ["--mode", "parallel", "--workers", str(n)]
+    names = list(modes)
+    print(f"{args.rounds} rounds, fresh processes, median sort and command times")
+    print("case            rows     mode    sort us     CLI ms  peak KiB")
+    for label, rows in parallel_fixtures(args.lines):
+        source.write_bytes(b"\n".join(rows) + b"\n")
+        expected = b"\n".join(sorted(rows)) + b"\n"
+        sort_us = {k: [] for k in names}
+        cli_ms = {k: [] for k in names}
+        peak = dict.fromkeys(names, 0)
+        # Rotate modes, discard the warm-up and keep timing output out of
+        # end-to-end measurements. run verifies every byte in both passes.
+        for i in range(args.rounds + 1):
+            start = i % len(names)
+            for k in names[start:] + names[:start]:
+                flags = modes[k]
+                wall, rss, _ = run(exe, source, expected, args=flags)
+                _, _, log = run(exe, source, expected, probe=True, args=[*flags, "--timing"])
+                result = re.fullmatch(rb"sort_ns=(\d+)\n", log)
+                if not result:
+                    raise SystemExit(f"unexpected {k} timing output: {log!r}")
+                if i:
+                    sort_us[k].append(int(result[1]) / 1000)
+                    cli_ms[k].append(wall * 1000)
+                    peak[k] = max(peak[k], rss)
+        for k in names:
+            print(f"{label:14} {len(rows):6} {k:8} {median(sort_us[k]):9.1f} "
+                  f"{median(cli_ms[k]):10.3f} {peak[k]:9.0f}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rounds", type=int, default=6, help="timed rounds per fixture")
-    parser.add_argument("--baseline", type=Path, help="previously built isort executable")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--workers", type=int, nargs="+", help="compare parallel sorting at these counts")
+    mode.add_argument("--baseline", type=Path, help="previously built isort executable")
     parser.add_argument("--lines", type=int, default=65536, help="rows (1/16 for long keys)")
     args = parser.parse_args()
     if args.rounds < 1 or args.lines < 1:
         parser.error("use positive rounds and lines")
-    if not INGOT.is_file() or not SORT.is_file():
-        parser.error("requires the release compiler and /usr/bin/sort")
+    if args.workers and any(not 1 <= n <= 64 for n in args.workers):
+        parser.error("use worker counts from 1 to 64")
+    if not INGOT.is_file():
+        parser.error("requires the release compiler")
+    if not args.workers and not SORT.is_file():
+        parser.error("requires /usr/bin/sort")
     if args.baseline and not (args.baseline.is_file() and os.access(args.baseline, os.X_OK)):
         parser.error("--baseline must name an executable")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp).resolve()
         exe = build(directory / "isort", ROOT / "std")
+        if args.workers:
+            compare_strategies(exe, directory / "input", args)
+            return
         probe = build(directory / "instrumented", counter_std(directory))
         commands = {"sort": SORT, "isort": exe}
         if args.baseline:

@@ -35,6 +35,10 @@ fn expect[A: Allocator](
         @panic("write");
     };
     out.close() catch _ => { @panic("close writer"); };
+    check_output(fs, expected);
+}
+
+fn check_output(fs: &Fs, expected: []u8) {
     let file = fs.open("out") catch _ => { @panic("open"); };
     defer {
         file.close() catch _ => { @panic("close reader"); };
@@ -50,6 +54,25 @@ fn expect[A: Allocator](
         at += n;
     }
     @assert(at == expected.len);
+}
+
+test "sorting and output can be separated and repeated" {
+    let env = @test_env().env;
+    var lines = Lines[Heap].init(env.heap);
+    defer { lines.deinit(); }
+    try append(&mut lines, env.fs, "b\n\xff\nb\na");
+    lines.sort_parallel();
+    let out = try env.fs.create("out");
+    defer {
+        out.close() catch _ => { @panic("close"); };
+    }
+    try lines.write(out.writer(), true, true);
+    check_output(env.fs, "\xff\nb\na\n");
+    try append(&mut lines, env.fs, "\na");
+    lines.sort_heap();
+    @assert(lines.len() == 6);
+    try lines.write(out.writer(), false, false);
+    check_output(env.fs, "\xff\nb\na\n\na\na\nb\nb\n\xff\n");
 }
 
 test "global binary order, blank lines and duplicate runs across independent inputs" {

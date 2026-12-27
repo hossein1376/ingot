@@ -6,16 +6,31 @@ import std.io.LineErr;
 import std.io.WriteErr;
 import std.mem.Heap;
 import std.mem.eq;
+import std.par.set_kernel_workers;
+import std.text.parse_i64;
+import std.time.Instant;
+
+copy enum Mode {
+    heap,
+    intro,
+    parallel,
+}
 
 copy struct Options {
     reverse: bool,
     unique: bool,
+    mode: Mode,
+    workers: ?i64,
+    timing: bool,
     start: i64,
 }
 
 fn options(args: [][]u8) -> ?Options {
     var reverse = false;
     var unique = false;
+    var mode: ?Mode = .none;
+    var workers: ?i64 = .none;
+    var timing = false;
     var i: i64 = 1;
     while i < args.len {
         let arg = args[i];
@@ -26,6 +41,46 @@ fn options(args: [][]u8) -> ?Options {
         if arg.len <= 1 || arg[0] != '-' {
             break;
         }
+        i += 1;
+        if eq(arg, "--timing") && !timing {
+            timing = true;
+            continue;
+        }
+        if eq(arg, "--mode") && i < args.len {
+            if let .some(_) = mode {
+                return .none;
+            }
+            let value = args[i];
+            if eq(value, "heap") {
+                mode = .some(.heap);
+            } else if eq(value, "intro") {
+                mode = .some(.intro);
+            } else if eq(value, "parallel") {
+                mode = .some(.parallel);
+            } else {
+                return .none;
+            }
+            i += 1;
+            continue;
+        }
+        if eq(arg, "--workers") && i < args.len {
+            if let .some(_) = workers {
+                return .none;
+            }
+            let value = args[i];
+            for c in value {
+                if c < '0' || c > '9' {
+                    return .none;
+                }
+            }
+            let n = parse_i64(value) catch _ => { return .none; };
+            if n < 1 || n > 64 {
+                return .none;
+            }
+            workers = .some(n);
+            i += 1;
+            continue;
+        }
         for flag in arg[1..] {
             if flag == 'r' {
                 reverse = true;
@@ -35,9 +90,21 @@ fn options(args: [][]u8) -> ?Options {
                 return .none;
             }
         }
-        i += 1;
     }
-    return .some(Options.{ reverse: reverse, unique: unique, start: i });
+    let selected = mode orelse .heap;
+    if let .some(_) = workers {
+        if selected != .parallel {
+            return .none;
+        }
+    }
+    return .some(Options.{
+        reverse: reverse,
+        unique: unique,
+        mode: selected,
+        workers: workers,
+        timing: timing,
+        start: i,
+    });
 }
 
 fn open_error(e: OpenErr) -> []u8 from static {
@@ -86,12 +153,12 @@ fn collect(env: &Env, lines: &mut Lines[Heap], path: []u8) -> u8 {
     return status;
 }
 
-fn emit(env: &Env, lines: &mut Lines[Heap], opts: Options) -> void ! WriteErr {
+fn emit(env: &Env, lines: &Lines[Heap], opts: Options) -> void ! WriteErr {
     var scratch: [65536]u8 = @zero;
     let output = BufferedWriter.init(env.stdout, &mut scratch[..]);
     {
         errdefer { output.discard(); }
-        try lines.write_sorted(output.writer(), opts.reverse, opts.unique);
+        try lines.write(output.writer(), opts.reverse, opts.unique);
     }
     try output.finish();
 }
@@ -99,10 +166,23 @@ fn emit(env: &Env, lines: &mut Lines[Heap], opts: Options) -> void ! WriteErr {
 pub fn main(env: &Env) -> u8 {
     let opts = options(env.args) orelse {
         env.stderr.write_all(
-            "usage: isort [-ru] [--] [FILE ...]\n",
+            "usage: isort [-ru] [--mode heap|intro|parallel] [--workers N] [--timing] [--] [FILE ...]\n",
         ) catch _ => {};
         return 4;
     };
+    let workers: ?i64 = if opts.mode == .intro {
+        .some(1)
+    } else {
+        opts.workers
+    };
+    if let .some(n) = workers {
+        if !set_kernel_workers(n) {
+            env.stderr.write_all(
+                "isort: failed to configure workers\n",
+            ) catch _ => {};
+            return 4;
+        }
+    }
     var lines = Lines[Heap].init(env.heap);
     defer { lines.deinit(); }
     let paths = env.args[opts.start..];
@@ -114,10 +194,27 @@ pub fn main(env: &Env) -> u8 {
             return status;
         }
     }
-    emit(env, &mut lines, opts) catch _ => {
+    let start: ?Instant = if opts.timing {
+        .some(env.clock.monotonic())
+    } else {
+        .none
+    };
+    if opts.mode == .heap {
+        lines.sort_heap();
+    } else {
+        lines.sort_parallel();
+    }
+    let elapsed = match start {
+        .some(t) => env.clock.monotonic().duration_since(t).as_nanos(),
+        .none => 0,
+    };
+    emit(env, &lines, opts) catch _ => {
         env.stderr.write_all("isort: failed to write stdout\n") catch _ => {};
         return 5;
     };
+    if opts.timing {
+        @format(env.stderr, "sort_ns={}\n", elapsed) catch _ => { return 5; };
+    }
     return 0;
 }
 
@@ -142,6 +239,38 @@ test "separator protects dash paths and invalid flags are rejected" {
         let bad = [2][]u8.{ "isort", invalid };
         if let .some(_) = options(&bad[..]) {
             @panic("invalid flags");
+        }
+    }
+}
+
+test "sort mode, worker count and timing precede file operands" {
+    let args = [8][]u8.{
+        "isort",
+        "--workers",
+        "64",
+        "-ur",
+        "--mode",
+        "parallel",
+        "--timing",
+        "-",
+    };
+    let opts = options(&args[..]) orelse @panic("parallel");
+    @assert(opts.mode == .parallel && opts.start == 7);
+    @assert(
+        opts.reverse && opts.unique && opts.timing && (opts.workers orelse 0)
+            == 64,
+    );
+    for bad in [6][]u8.{ "0", "65", "+1", "-1", "", "9223372036854775808" } {
+        let input = [5][]u8.{ "isort", "--mode", "parallel", "--workers", bad };
+        if let .some(_) = options(&input[..]) {
+            @panic("invalid worker count");
+        }
+    }
+    for mode in [2][]u8.{ "heap", "intro" } {
+        let input = [5][]u8.{ "isort", "--mode", mode, "--workers", "1" };
+        _ = options(&input[..3]) orelse @panic("valid mode");
+        if let .some(_) = options(&input[..]) {
+            @panic("unexpected workers");
         }
     }
 }

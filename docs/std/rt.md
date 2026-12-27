@@ -603,11 +603,14 @@ checks tree reconstruction and unique coverage at normal return.
 
 An [eligible sort](../impl/pipeline.md#worker-eligibility-for-sort)
 on the main thread freezes the kernel worker count at 16,384 elements
-or more, even if a single partition finishes the sort. One configured
-worker takes the direct sequential path. Otherwise the caller runs
-the first partition and any subsequent single-job batch itself.
+or more, even if the initial order check or a single partition finishes
+the sort. One configured worker takes the direct sequential path.
+Otherwise the caller runs the first partition and any subsequent
+single-job batch itself. It also finishes the remaining ranges directly
+when their combined length is at most 4,096. In the ordered range check
+each running sum is bounded by the latest end offset.
 
-For a batch with several jobs, [the caller](../../std/par.ingot)
+For a batch sent to workers, [the caller](../../std/par.ingot)
 validates every range before deriving raw pointers to the slice and
 descriptor table. Each ticket reborrows just its own nonempty sub-slice
 and one descriptor. It reads the shared comparator, partitions once

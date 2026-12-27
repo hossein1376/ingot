@@ -2,10 +2,11 @@
 
 ## Compiler and runtime priorities
 
-**Parallel sorting.** Define the ordering and scratch space contract
-for `std.par.sort`. Check that workers operate on disjoint slices and
-return every element exactly once. Compare with the sequential sort
-on small, skewed and duplicate-heavy inputs.
+**Execution profiles.** Add [execution counters and profile reports](docs/impl/pipeline.md#10-profiling-planned-not-specified)
+for functions, loops, surviving checks and allocations. Attribute counts
+to source locations and concrete generic instances. Check counts across
+worker threads and compare reports with `ingot cost` on existing programs
+before using profiles to guide optimization.
 
 ## Further work
 
@@ -20,5 +21,3 @@ on small, skewed and duplicate-heavy inputs.
   on a physical Zen 4 processor. Add Windows x64 (T3) with PE/COFF, the Microsoft ABI and
   I/O completion ports. Define structured kernel lowering for Metal and Vulkan
   (G1) and compare results against the CPU executors.
-- **Profiling.** Add [execution counts and profile reports](docs/impl/pipeline.md#10-profiling-planned-not-specified)
-  before using profiles to guide optimization.

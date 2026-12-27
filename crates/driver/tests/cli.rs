@@ -1433,6 +1433,20 @@ fn isort_orders_bytes_across_files_and_stdin_in_both_pipelines() {
     let mut long = vec![b'x'; 65537];
     long.extend_from_slice(b"\nA");
     fs::write(dir.join("long"), &long).unwrap();
+    // Reach the first parallel partition with unsorted binary lines.
+    let mut rows: Vec<_> = (0..16_385)
+        .map(|i| {
+            [
+                b"\xff\0".as_slice(),
+                format!("{:04}\n", i * 37 % 8192).as_bytes(),
+            ]
+            .concat()
+        })
+        .collect();
+    fs::write(dir.join("many"), rows.concat()).unwrap();
+    rows.sort_unstable();
+    rows.dedup();
+    let sorted = rows.concat();
     let run = |args: &[&str]| {
         let mut cmd = Command::new(&exe);
         cmd.current_dir(&dir)
@@ -1457,14 +1471,45 @@ fn isort_orders_bytes_across_files_and_stdin_in_both_pipelines() {
         expect_filter(run(&["--", "-r"]).output().unwrap(), 0, b"\0\nz\n", "");
         let expected = [b"A\n".as_slice(), &long[..long.len() - 1]].concat();
         expect_filter(run(&["long"]).output().unwrap(), 0, &expected, "");
+        for mode in ["heap", "intro", "parallel"] {
+            let mut cmd = run(&["--mode", mode, "-u", "--timing"]);
+            if mode == "parallel" {
+                cmd.args(["--workers", "4"]);
+            }
+            let out = cmd.arg("many").output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(out.stdout, sorted);
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            let ns = stderr
+                .strip_prefix("sort_ns=")
+                .unwrap()
+                .strip_suffix('\n')
+                .unwrap();
+            assert!(
+                !ns.is_empty() && ns.bytes().all(|b| b.is_ascii_digit()),
+                "{stderr}"
+            );
+        }
+        for flags in [
+            &["-rx", "missing"][..],
+            &["--mode"],
+            &["--mode", "unknown"],
+            &["--mode", "heap", "--mode", "intro"],
+            &["--mode", "parallel", "--workers"],
+            &["--mode", "parallel", "--workers", "2", "--workers", "3"],
+            &["--timing", "--timing"],
+        ] {
+            expect_filter(
+                run(flags).output().unwrap(),
+                4,
+                b"",
+                "usage: isort [-ru] [--mode heap|intro|parallel] [--workers N] [--timing] [--] [FILE ...]\n",
+            );
+        }
         expect_filter(
-            run(&["-rx", "missing"]).output().unwrap(),
-            4,
-            b"",
-            "usage: isort [-ru] [--] [FILE ...]\n",
-        );
-        expect_filter(
-            run(&["first file", "missing", "."]).output().unwrap(),
+            run(&["--timing", "first file", "missing", "."])
+                .output()
+                .unwrap(),
             6,
             b"",
             "isort: missing: file not found\n",
@@ -1480,7 +1525,7 @@ fn isort_orders_bytes_across_files_and_stdin_in_both_pipelines() {
         for path in ["first file", "long"] {
             let (reader, writer) = std::io::pipe().unwrap();
             drop(reader);
-            let out = run(&[path]).stdout(writer).output().unwrap();
+            let out = run(&["--timing", path]).stdout(writer).output().unwrap();
             expect_filter(out, 5, b"", "isort: failed to write stdout\n");
         }
     }

@@ -405,8 +405,13 @@ Each comparison borrows two elements of one exclusively held range.
 Moving elements requires `Send`, with no `Sync`, `Copy` or `Discard`
 requirement on the elements. The comparator itself must be `Sync`.
 
-Both functions partition around a median-of-three pivot and skip the equal
-band. [Eligible direct calls](impl/pipeline.md#worker-eligibility-for-sort)
+For 1,024 or more elements, both functions first check adjacent pairs.
+They return early for nondecreasing input and reverse nonincreasing
+input in place. The scan stops as soon as it sees both an increase
+and a decrease.
+
+Mixed inputs are partitioned around a median-of-three pivot, skipping
+the equal band. [Eligible direct calls](impl/pipeline.md#worker-eligibility-for-sort)
 on the main thread can use the [worker pool](std/rt.md#sorting-batches)
 from 16,384 elements. Smaller inputs, one configured worker and
 ineligible calls use direct introsort on the caller.
@@ -415,7 +420,9 @@ The parallel path groups disjoint ranges for up to six partition rounds.
 The caller checks that each batch is ordered, in bounds and nonoverlapping.
 It waits for the whole batch to finish before reusing the 64 stack slots
 for the next ranges. Empty and singleton children need no more work.
-Ranges of 1,024 elements or fewer finish within one job.
+Ranges of 1,024 elements or fewer finish within one job. When the
+remaining ranges together hold at most 4,096 elements, the caller
+finishes them directly.
 
 Each remaining range finishes by recursing only on the smaller side
 and iterating over the larger one. All partitions on a path, including

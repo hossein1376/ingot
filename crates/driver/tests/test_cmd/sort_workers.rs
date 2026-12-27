@@ -143,6 +143,16 @@ pub fn main(env: &Env) {
     });
     @assert(par.take_arrivals() >= 2);
     for i in 0..xs.len { @assert(xs[i] == 16383 - i); }
+    // A large equal band leaves just two tiny children. Both finish
+    // on the caller without another submission.
+    for i in 0..xs.len { xs[i] = 0; }
+    xs[1] = 2;
+    xs[2] = -1;
+    xs[3] = 1;
+    xs[4] = -2;
+    par.sort(xs);
+    @assert(par.take_arrivals() == 0);
+    @assert(xs[0] == -2 && xs[1] == -1 && xs[16382] == 1 && xs[16383] == 2);
     @assert(!par.set_kernel_workers(1));
 }
 "#,
@@ -162,8 +172,8 @@ pub fn main(env: &Env) {
 
 #[test]
 fn comparator_helpers_report_one_bounds_trap_across_workers() {
-    // The root always compares against 8192. Both child partitions
-    // omit that pivot and can hit the same guard concurrently.
+    // The order scan sees 0, 10, 5. Root partitioning then always compares
+    // against 8192. Both child partitions can hit the guard concurrently.
     check_concurrent_traps(
         "sort_by",
         "main.ingot:5:12",
@@ -177,10 +187,12 @@ fn bad(keys: []i64) -> i64 {
 pub fn main(env: &Env) {
     var data: [16384]i64 = @zero;
     for i in 0..data.len { data[i] = (5 * i) % 16384; }
+    data[1] = 10;
+    data[2] = 5;
     let one = [1]i64.{ 1 };
     let keys = &one[..];
     sort_by(&mut data[..], fn [keys](a: &i64, b: &i64) -> Ordering {
-        if a.* != 8192 && b.* != 8192 { _ = bad(keys); }
+        if a.* > 10 && b.* > 10 && a.* != 8192 && b.* != 8192 { _ = bad(keys); }
         return a.cmp(b);
     });
 }
