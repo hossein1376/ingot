@@ -1,14 +1,5 @@
 # Roadmap
 
-## Compiler and runtime priorities
-
-**Output costs.** Measure the cost of [writing a row per distinct key](examples/linefreq/main.ingot)
-in `linefreq`. Compare direct formatting with `std.io.BufferedWriter` on
-the [same inputs](packages/linefreq/README.md#hash-reuse-benchmark).
-Check exact output and write failures, including errors at the final flush.
-
-## Further work
-
 - **Language and libraries.** Extend [parallel iterators, synchronization,
   containers, text, filesystem and networking](docs/std/plan.md#module-notes),
   including IPv6 and UDP.

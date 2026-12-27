@@ -1,6 +1,11 @@
 import linefreq.StreamErr;
+import linefreq.Table;
 import linefreq.count_lines;
 import std.Env;
+import std.io.BufferedWriter;
+import std.io.WriteErr;
+import std.io.Writer;
+import std.mem.Heap;
 import std.mem.eq;
 
 fn diagnostic(error: StreamErr) -> (u8, []u8) from static {
@@ -21,6 +26,20 @@ fn report(env: &Env, status: u8, message: []u8) -> u8 {
     return status;
 }
 
+fn write_counts(out: &Writer, table: &Table[Heap]) -> void ! WriteErr {
+    var scratch: [65536]u8 = @zero;
+    let buffer = BufferedWriter.init(out, &mut scratch[..]);
+    {
+        errdefer { buffer.discard(); }
+        let writer = buffer.writer();
+        for i in 0..table.len() {
+            let (key, count) = table.entry(i);
+            try @format(writer, "{}\t{}\n", count, key);
+        }
+    }
+    try buffer.finish();
+}
+
 pub fn main(env: &Env) -> u8 {
     if env.args.len > 2 || (env.args.len == 2 && !eq(env.args[1], "-")) {
         return report(env, 4, "usage: linefreq [-]\n");
@@ -31,12 +50,9 @@ pub fn main(env: &Env) -> u8 {
         return report(env, status, message);
     };
     defer { table.deinit(); }
-    for i in 0..table.len() {
-        let (key, count) = table.entry(i);
-        @format(env.stdout, "{}\t{}\n", count, key) catch _ => {
-            return report(env, 5, "linefreq: failed to write stdout\n");
-        };
-    }
+    write_counts(env.stdout, &table) catch _ => {
+        return report(env, 5, "linefreq: failed to write stdout\n");
+    };
     return 0;
 }
 

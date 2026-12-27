@@ -1114,7 +1114,7 @@ decoding and validation are outside the timed interval.
 | `isort`, 1 worker | 4.36 | 9.87 | 255,754 comparisons, one direct sort |
 | `isort`, 4 workers | 3.39 | 6.70 | 255,754 comparisons, six shared batches |
 | `jsonlcheck`, 4 files | 2.96 | 3.44 | 512 parses, four scheduler spawns |
-| `linefreq`, 257 keys | 2.83 | 3.40 | 4,096 increments, 4,096 hashes and lookups, eight index rebuilds |
+| `linefreq`, 257 keys | 2.81 | 3.55 | 4,096 increments, 4,096 hashes and lookups, eight index rebuilds, one downstream write |
 | `ipalette`, 4 workers | 3.64 | 5.62 | 128 chunks, 32,768 pixels |
 | `ipalette`, invalid first pixel, 1 worker | 2.73 | 4.22 | One chunk admitted |
 | `ipalette`, invalid first pixel, 4 workers | 2.92 | 4.19 | One or two chunks admitted |

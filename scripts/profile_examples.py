@@ -105,7 +105,12 @@ def linefreq(run, _directory):
         growth = h["std.map.reindex", "function"]
         check(digests == probes == len(keys) and 0 < growth <= len(set(keys)).bit_length(),
               f"unexpected map totals: {digests} digests, {probes} probes, {growth} rebuilds")
-        return f"{len(keys)} increments, {digests} digests, {probes} probes, {growth} rebuilds"
+        # Only the direct Writer.submit path loops over downstream writes.
+        # The 257 rows fit in one drain, including all format fragments.
+        writes = h["std.io.impl.submit", "loop_iteration"]
+        check(writes == 1, f"expected one buffered write, got {writes}")
+        return (f"{len(keys)} increments, {digests} digests, {probes} probes, "
+                f"{growth} rebuilds, {writes} downstream write")
 
     run("repeated", [], data, expected, "linefreq.feed", verify)
 

@@ -25,18 +25,24 @@ Each row is the decimal count, a single tab, the original key bytes and LF.
 Split on the first tab when reading the output. Tabs inside a key, CR,
 NUL and non-UTF-8 bytes pass through unchanged. Empty input writes nothing.
 
+The CLI shares one [`BufferedWriter`](../../docs/std/plan.md#buffered-output)
+across all rows. Its 64 KiB scratch buffer lives on the stack. Keys can
+exceed the buffer size. The CLI calls `finish()` after the last row to
+write any remaining bytes.
+
 | Status | Meaning |
 |---|---|
 | 0 | Success |
 | 2 | A count would exceed the `u64` maximum |
 | 3 | Allocation failed |
 | 4 | Invalid arguments |
-| 5 | Standard output failed |
+| 5 | Standard output failed during a write or the final flush |
 | 6 | Standard input failed |
 
-Errors before the output loop leave stdout empty. A write error stops
-output immediately and can leave a partial row. Diagnostics go to stderr
-when available. A failed diagnostic write preserves the original status.
+Errors before the output loop leave stdout empty. A write error can leave
+a partial row. The CLI discards pending bytes without retrying a prefix
+that may already have been written. Diagnostics go to stderr when
+available. A failed diagnostic write preserves the original status.
 
 ## Using the package
 
@@ -53,6 +59,7 @@ linefreq = { path = "../../packages/linefreq" }
 import linefreq.StreamErr;
 import linefreq.count_lines;
 import std.Env;
+import std.io.BufferedWriter;
 import std.io.WriteErr;
 
 enum Err {
@@ -63,10 +70,17 @@ enum Err {
 pub fn main(env: &Env) -> void ! Err {
     let counts = try count_lines(env.stdin, env.heap);
     defer { counts.deinit(); }
-    for i in 0..counts.len() {
-        let (line, n) = counts.entry(i);
-        try @format(env.stdout, "{}\t{}\n", n, line);
+    var scratch: [65536]u8 = @zero;
+    let buffer = BufferedWriter.init(env.stdout, &mut scratch[..]);
+    {
+        errdefer { buffer.discard(); }
+        let writer = buffer.writer();
+        for i in 0..counts.len() {
+            let (line, n) = counts.entry(i);
+            try @format(writer, "{}\t{}\n", n, line);
+        }
     }
+    try buffer.finish();
 }
 ```
 
@@ -162,26 +176,32 @@ a new key repeated both operations. The all-distinct input took
 traffic and rebuilds unchanged. Placement still scans slot indices
 for a vacancy on a miss.
 
-## Hash reuse benchmark
+For 16,384 distinct 1,024-byte keys, hash reuse reduced the median
+time inside `count_lines` from 50.32 ms at `6bd6036` to 33.81 ms at
+`4291b96` on an Apple M4 Pro. That measurement excludes output.
+
+## Buffered output benchmark
 
 The [comparison script](../../scripts/bench_linefreq.py) feeds two
 optimized, unprofiled builds the same cached files. It checks status,
 stderr and exact output against Python's `Counter` outside the timer.
 These Apple M4 Pro medians include startup and output to a fresh regular
 file. After one warm-up per build, 18 rounds alternate which runs first.
-Short keys are 16 arbitrary bytes.
+Short keys are 16 arbitrary bytes. Both builds reuse the query hash.
 
-| Input | Lines | `6bd6036` | Hash reuse |
-|---|---:|---:|---:|
-| 64 repeated keys | 262,144 | 9.41 ms | 9.37 ms |
-| Distinct | 16,384 | 82.34 ms | 82.81 ms |
-| Mixed | 131,072 | 83.63 ms | 84.01 ms |
-| Distinct, 1,024 bytes each | 16,384 | 147.49 ms | 129.30 ms |
+| Input | Lines | Direct (`4291b96`) | 64 KiB buffer | Write attempts, direct → buffered |
+|---|---:|---:|---:|---:|
+| 64 repeated keys | 262,144 | 9.76 ms | 9.35 ms | 256 → 1 |
+| Distinct | 16,384 | 83.17 ms | 4.22 ms | 65,536 → 5 |
+| Mixed | 131,072 | 87.69 ms | 8.83 ms | 65,524 → 5 |
+| Distinct, 1,024 bytes each | 16,384 | 127.12 ms | 42.54 ms | 65,536 → 257 |
 
-For long distinct keys the CLI took 12% less time. Timing just
-`count_lines` with `env.clock.monotonic()` on the same input gave
-50.32 ms before and 33.81 ms after. All short-key CLI medians moved
-by less than 1%.
+Separate execution profiles count iterations of the direct write loop in
+[`Writer.submit`](../../std/io.ingot). Direct formatting sends the count,
+tab, nonempty key and newline separately. The buffer combines these
+fragments across rows. The repeated-key workload has only 64 output
+rows, so it benefits little. Heap requests and requested bytes stayed
+the same on all four inputs.
 
 ```sh
 python3 scripts/bench_linefreq.py /path/to/previous/linefreq target/linefreq --rounds 18
@@ -195,7 +215,8 @@ A [separate client](../../conformance/programs/linefreq_client/main.ingot)
 forces wraparound while growing the index with a borrowed allocator.
 The [stream client](../../crates/driver/tests/data/linefreq_stream/main.ingot)
 uses a 128 KiB allocator for a stream over 2 MiB. The [driver tests](../../crates/driver/tests/cli.rs)
-exercise pipes, redirected files, read errors and exhausted storage.
+exercise redirected files, read errors, exhausted storage and broken
+pipes both while filling the buffer and at the final flush.
 
 ```sh
 target/release/ingot check --all-targets packages/linefreq

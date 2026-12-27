@@ -2254,6 +2254,8 @@ fn linefreq_cli_preserves_bytes_and_reports_stream_failures() {
     assert!(check.status.success(), "{check:?}");
     let dir = scratch("linefreq");
     let exe = dir.join("linefreq");
+    let tiny = dir.join("tiny");
+    fs::write(&tiny, b"x\n").unwrap();
     let file = dir.join("lines");
     let long = "z".repeat(65537);
     fs::write(&file, format!("{long}\n{}end\n{long}", "a\n".repeat(12))).unwrap();
@@ -2278,7 +2280,25 @@ fn linefreq_cli_preserves_bytes_and_reports_stream_failures() {
             "",
         );
 
+        // End just before, at and after the 64 KiB flush boundary. The
+        // first key is repeated after the long key, so its count must be
+        // final even when the buffer fills before the last newline.
+        for size in [65535, 65536, 65537] {
+            let key = "x".repeat(size - b"2\ta\n1\t\n".len());
+            let input = format!("a\n{key}\na");
+            let expected = format!("2\ta\n1\t{key}\n");
+            expect_filter(
+                pipe_through(&exe, input.as_bytes()),
+                0,
+                expected.as_bytes(),
+                "",
+            );
+        }
+
+        // A long row fails while formatting. A tiny row can only hit
+        // the broken pipe when finish flushes the final partial buffer.
         check_filter_errors("linefreq", &exe, &dir, &file);
+        check_filter_broken_pipe("linefreq", &exe, &[], &tiny);
     }
     fs::remove_dir_all(dir).unwrap();
 }
