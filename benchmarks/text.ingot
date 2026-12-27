@@ -1,0 +1,55 @@
+import std.list.List;
+import std.mem.AllocErr;
+import std.mem.Heap;
+import std.str.Str;
+import std.text;
+
+// Time existing parse_i64 callers independently of JSON and delimiter search.
+// Build a row once per iteration and check every pass against the original sum.
+fn decimals(heap: Heap, max_digits: i64) -> void ! AllocErr {
+    var row = Str[Heap].init(heap);
+    defer { row.deinit(); }
+    var seed: i64 = 7;
+    var expected: i64 = 0;
+    for _ in 0..4096 {
+        seed = seed *% 6364136223846793005 +% 1;
+        let digits = 1 + ((seed >> 32) & 0xffff) % max_digits;
+        var limit: i64 = 1;
+        for _ in 0..digits {
+            limit *= 10;
+        }
+        let value = seed % limit;
+        expected +%= value;
+        try text.append_i64(&mut row, value);
+        try row.push(',');
+    }
+    let bytes = row.bytes();
+    var fields = List[[]u8, Heap].init(heap);
+    defer { fields.deinit(); }
+    var start: i64 = 0;
+    for i in 0..bytes.len {
+        if bytes[i] == ',' {
+            try fields.push(bytes[start..i]);
+            start = i + 1;
+        }
+    }
+    @assert(fields.len() == 4096);
+    for _ in 0..64 {
+        var sum: i64 = 0;
+        for field in fields.items() {
+            let value = text.parse_i64(field) catch _ => {
+                @panic("invalid decimal");
+            };
+            sum +%= value;
+        }
+        @assert(sum == expected);
+    }
+}
+
+bench "short decimals" {
+    try decimals(@test_env().env.heap, 4);
+}
+
+bench "mixed decimals" {
+    try decimals(@test_env().env.heap, 18);
+}

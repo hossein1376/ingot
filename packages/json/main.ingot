@@ -42,21 +42,24 @@ fn digits_end(src: []u8, start: i64) -> i64 {
 
 // JSON permits only a leading minus and no extra digits after an initial
 // zero. Stop at that zero so a second digit fails the separator check.
-fn integer_end(src: []u8, start: i64) -> i64 ! ParseErr {
-    var i = start;
-    if i < src.len && src[i] == '-' {
-        i += 1;
+fn integer(src: []u8, start: i64) -> (i64, i64) ! ParseErr {
+    if src[start] == '+' {
+        fail .syntax(start);
     }
-    if i == src.len || !digit(src[i]) {
-        fail .syntax(i);
+    let i = if src[start] == '-' { start + 1 } else { start };
+    if i < src.len && src[i] == '0' {
+        return (0, i + 1);
     }
-    if src[i] == '0' {
-        return i + 1;
-    }
-    return digits_end(src, i);
+    let (value, used) = text.parse_i64_prefix(src[start..]) catch e => {
+        fail number_error(e, start);
+    };
+    return (value, start + used);
 }
 
-// Find a fractional or exponential suffix before applying i64 limits.
+fn float_suffix(c: u8) -> bool {
+    return c == '.' || c == 'e' || c == 'E';
+}
+
 // The decimal converter checks for missing digits and reports their offsets.
 fn number_end(src: []u8, whole: i64) -> i64 {
     var i = whole;
@@ -78,12 +81,6 @@ fn number_error(e: text.NumberErr, start: i64) -> ParseErr {
         .syntax(i) => { return .syntax(start + i); }
         .range(i) => { return .range(start + i); }
     }
-}
-
-fn integer(src: []u8, start: i64, end: i64) -> i64 ! ParseErr {
-    return text.parse_i64(src[start..end]) catch e => {
-        fail number_error(e, start);
-    };
 }
 
 fn opening(src: []u8) -> i64 ! ParseErr {
@@ -128,8 +125,8 @@ pub fn parse[A: Allocator](src: []u8, a: A) -> List[i64, A] ! ParseErr from a {
     var values = List[i64, A].init(a);
     errdefer { values.deinit(); }
     while src[i] != ']' {
-        let end = try integer_end(src, i);
-        try values.push(try integer(src, i, end));
+        let (value, end) = try integer(src, i);
+        try values.push(value);
         i = try next_item(src, end, false, ']');
     }
     try finish(src, i + 1);
@@ -188,7 +185,7 @@ fn hex_quad(src: []u8, start: i64) -> i64 ! ParseErr {
             'A'..='F' => c - 'A' + 10,
             else => { fail .syntax(i); }
         };
-        value = value * 16 + (d as i64);
+        value = (value << 4) | (d as i64);
     }
     return value;
 }
@@ -227,6 +224,19 @@ fn read_string[A: Allocator](
     var i = start + 1;
     loop {
         let begin = i;
+        // Skip complete runs of ordinary ASCII. A signed byte below 32
+        // is either a control or non-ASCII. Leave the first mixed block
+        // to the scalar validator so error offsets stay exact.
+        while i <= src.len - @lanes(u8x16) {
+            let bytes = @load(u8x16, src, i);
+            let special = (@bits(i8x16, bytes) < @splat(i8x16, 0x20))
+                | (bytes == @splat(u8x16, '"'))
+                | (bytes == @splat(u8x16, '\\'));
+            if @any(special) {
+                break;
+            }
+            i += @lanes(u8x16);
+        }
         while i < src.len && src[i] != '"' && src[i] != '\\' {
             if src[i] < 0x20 {
                 fail .syntax(i);
@@ -412,18 +422,36 @@ fn element[A: Allocator](
             return try read_object(src, start, depth + 1, a);
         }
         else => {
-            let whole = try integer_end(src, start);
-            let end = number_end(src, whole);
-            if end == whole {
-                return (.int(try integer(src, start, end)), end);
-            }
-            let x = text.parse_f64(src[start..end]) catch e => {
-                fail number_error(e, start);
+            let (value, whole) = integer(src, start) catch e => {
+                // The whole part of a float need not fit i64. Only in
+                // this case must we scan past an overflowing digit.
+                if let .range(pos) = e {
+                    let end = digits_end(src, pos);
+                    if end < src.len && float_suffix(src[end]) {
+                        return try decimal.[A](src, start, end);
+                    }
+                }
+                fail e;
             };
-            let f = JsonFloat.from_f64(x) orelse { fail .range(start); };
-            return (.float(f), end);
+            if whole == src.len || !float_suffix(src[whole]) {
+                return (.int(value), whole);
+            }
+            return try decimal.[A](src, start, whole);
         }
     }
+}
+
+fn decimal[A: Allocator](
+    src: []u8,
+    start: i64,
+    whole: i64,
+) -> (Value[A], i64) ! ParseErr {
+    let end = number_end(src, whole);
+    let x = text.parse_f64(src[start..end]) catch e => {
+        fail number_error(e, start);
+    };
+    let f = JsonFloat.from_f64(x) orelse { fail .range(start); };
+    return (.float(f), end);
 }
 
 fn document[A: Allocator](

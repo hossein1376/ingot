@@ -76,3 +76,21 @@ length, including the scalar path below 4,096 bytes and repeated flushes.
 They assume stable input bytes and independent array cells. The proof
 covers counting one slice, excluding machine lowering and merges of
 separately supplied histograms.
+
+## Decimal prefixes
+
+[ParseI64.v](ParseI64.v) checks the arithmetic in
+[`std.text.parse_i64_prefix`](../../std/text.ingot). After `n` decimal
+digits, including leading zeroes, the accumulator lies in `[1 - 10^n, 0]`.
+For the first 18 digits, `step_safe` proves that both the product by ten
+and the subtraction fit signed 64 bits. `threshold` uses division toward
+zero to justify the checked guard for either sign.
+
+`prefix_exact` equates the wrapping and checked folds with ordinary
+negative decimal accumulation. `checked_suffix` shows that continuing
+with the checked loop preserves its result, including a range failure.
+`first_digit` checks the parser's specialization. Seeding with the first
+digit negated fits `i64` and permits up to 17 further wrapping steps
+before continuing with that same checked suffix.
+The proof assumes the parser supplies the same sign and digit sequence.
+It does not check scanning, error offsets or machine lowering.

@@ -1,17 +1,11 @@
 # Roadmap
 
-## Next — Profile parsing and sorting
+## Next — Profile byte sorting
 
-Use the [four-language comparisons](benchmarks/README.md#sorting-and-json-parsing)
-to identify costs shared by multiple programs.
-
-1. **JSON parsing.** Separate input, scanning, string decoding, tree
-   construction and traversal. Compare nested objects, integers and escaped
-   strings. Verify any improvement in both the parser benchmark and
-   `jsonlcheck`, including rejection of malformed input.
-2. **Byte sorting.** Separate reading and writing long rows from sorting
-   them in memory. Compare common prefixes with common suffixes to isolate
-   comparison cost. Check short, duplicate and binary keys for regressions.
+Use the [four-language comparison](benchmarks/README.md#sorting-and-json-parsing)
+to separate reading and writing long rows from sorting them in memory.
+Compare common prefixes with common suffixes to isolate comparison cost.
+Check short, duplicate and binary keys for regressions.
 
 Prefer compiler or library changes that also help an independent workload.
 Distinguish algorithm differences from code generation costs before

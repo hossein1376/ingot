@@ -1709,9 +1709,9 @@ fn the_json_package_runs_its_ownership_and_conversion_tests_in_both_pipelines() 
     for opt in BOTH {
         let run = ingot_test(&package, &[], opt);
         assert_eq!(run.code, 0, "opt={opt}: {}{}", run.stdout, run.stderr);
-        // The seven suites previously ran together in the example's main.
-        // An empty package or undiscovered test module also exits successfully.
-        assert!(int(run.summary(), "passed") >= 7, "{}", run.stdout);
+        // Include the decimal-prefix and ASCII block regressions. An
+        // undiscovered test module would also exit successfully.
+        assert!(int(run.summary(), "passed") >= 9, "{}", run.stdout);
         assert_eq!(int(run.summary(), "failed"), 0, "{}", run.stdout);
     }
 }

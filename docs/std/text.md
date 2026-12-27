@@ -32,6 +32,15 @@ integer = [+-]?[0-9]+
 decimal = [+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?
 ```
 
+`parse_i64_prefix(src)` returns `(i64, i64) ! NumberErr`. It uses the
+same integer grammar and stops at the first non-digit after the number.
+The pair holds the value and the byte count, including any sign.
+For example, `parse_i64_prefix("-007,42")` returns `(-7, 4)`. The caller
+can check the delimiter at byte 4. If the count equals `src.len`, the
+number ended at EOF. A sign alone fails at byte 1.
+Both integer parsers use the same
+[decimal arithmetic](../../proofs/core/slice-operations.md#decimal-prefixes).
+
 `NumberErr.syntax(i)` locates invalid input or a missing digit at EOF.
 `NumberErr.range(i)` locates the first overflowing integer digit, or
 offset zero for a decimal that rounds to infinity. Binary64 conversion
@@ -60,6 +69,7 @@ The runtime handles nonfinite spellings separately. The public
 `append_f64` contract still excludes nonfinite output.
 
 The [JSON package](../../packages/json/main.ingot) enforces its own number
-grammar before conversion. For example, `+007` is a valid decimal integer
-for `std.text` and invalid JSON. The package translates conversion errors
-back to offsets in the full document.
+grammar. For example, `+007` is a valid decimal integer for `std.text` and
+invalid JSON. A fraction or exponent selects `parse_f64` even when the
+integer prefix overflows. The package translates conversion errors back
+to offsets in the full document.

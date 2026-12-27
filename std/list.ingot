@@ -370,8 +370,11 @@ impl[T: Discard, A: Allocator] List[T, A] {
 impl[T: Copy, A: Allocator] List[T, A] {
     /// Appends a copy of every element of `items`.
     pub fn extend(self: &mut List[T, A], items: []T) -> void ! AllocErr {
+        if items.len == 0 {
+            return;
+        }
         try self.make_room(items.len);
-        if items.len > 0 && @sizeof(T) != 0 {
+        if @sizeof(T) != 0 {
             let dst = @offset(self.ptr, self.n);
             var i: i64 = 0;
             while i < items.len {

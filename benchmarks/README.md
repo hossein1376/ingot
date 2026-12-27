@@ -1069,7 +1069,9 @@ On the Apple M4 Pro, Rust led on random byte lines. Ingot took 1.67× as
 long there but came within 5% of Rust on sorted and reverse inputs. For
 nested JSON, Ingot used 34.2 MiB and finished in 17.27 ms, ahead of Rust
 and Go. Rust pulled ahead of Ingot on integers and escaped strings. C++
-with simdjson was fastest on all three documents.
+with simdjson was fastest on all three documents. See the
+[follow-up comparison](#json-parsing-and-decimal-fields) for the
+updated integer and string parsers.
 
 Each cell shows **wall time in ms / peak RSS in MiB**, medians of 16 runs
 after one warm-up. The [sorting samples](apple-m4-pro-sorting.json) and
@@ -1128,6 +1130,77 @@ a prebuilt static simdjson archive. When only a shared library is available,
 the harness uses `pkg-config` and records the link mode. Cargo prepares
 locked dependencies offline before timed `rustc` invocations. Go reuses
 its warmed library cache. These differences affect both time and file size.
+
+### JSON parsing and decimal fields
+
+The [new measurements](apple-m4-pro-json.json) compare optimized
+`jsonparse` from `84ac7b9` with the updated libraries and the same three
+references. Times are medians in ms over 20 runs on the M4 Pro.
+The harness discards one warm-up, rotates the five executables
+and checks every tree summary. Peak resident memory stayed within
+0.1 MiB of the previous Ingot version on each input. These figures
+include the libraries, tree representations and I/O of each program.
+
+| Document | Previous Ingot | Ingot | Time saved | C++ | Rust | Go |
+|---|---:|---:|---:|---:|---:|---:|
+| Nested events | 18.10 | 17.35 | 4.1% | 6.76 | 26.05 | 75.22 |
+| Integers | 11.40 | 8.89 | 22.0% | 7.00 | 8.95 | 40.22 |
+| Escaped strings | 15.26 | 13.27 | 13.1% | 7.72 | 10.62 | 23.62 |
+
+**Profile.** A separate build timed input, `parse_value`,
+tree traversal and destruction with `env.clock.monotonic()`. The timer
+for parsing includes tree construction. The two Ingot builds alternated
+over 20 rounds and checked the same summaries. Parsing alone fell
+from 7.83 to 5.50 ms on integers and from 11.79 to 9.28 ms on strings.
+Nested events gained less (10.41 to 10.04 ms). The original event
+profile counted 360,472 heap requests. The new parser still owns each
+string and builds the same tree.
+
+The original parser scanned each integer to find its end before converting
+it. [`std.text.parse_i64_prefix`](../docs/std/text.md#decimal-numbers)
+returns the value and byte count in one pass. The first 18 digits fit
+without per-digit overflow checks, as [verified in Rocq](../proofs/core/slice-operations.md#decimal-prefixes).
+The escaped fixture made 1,114,112 calls to `Str.append`, including
+empty spans between escapes. `List.extend` now returns immediately on
+empty slices. JSON also decodes hex digits with shifts and skips 16-byte
+runs of ordinary ASCII, validating mixed blocks byte by byte.
+
+**Other callers.** The [decimal benchmark](text.ingot) uses the existing
+`parse_i64` API. Each iteration generates and splits 4,096 signed fields,
+then checks 64 passes against their original sum. Over ten alternating
+rounds of 96 iterations each, time per iteration fell from 0.70 to
+0.60 ms for up to four digits and from 2.00 to 1.26 ms for up to 18.
+Retired instructions fell by 23% and 30% respectively.
+
+[JSON Lines validation](../scripts/bench_jsonlcheck.py) used one job
+and checked exit status, reports and diagnostics each time. Short runs
+varied with system load, so the recorded comparison alternates builds
+for 60 rounds after warm-up. The table gives medians in ms. CPU time
+includes user and system time for the child process.
+
+| `jsonlcheck` input | Wall before | Wall after | CPU before | CPU after |
+|---|---:|---:|---:|---:|
+| Events with floats | 29.58 | 29.22 | 29.02 | 28.65 |
+| Depth 64 | 17.62 | 17.80 | 17.11 | 17.26 |
+| Invalid records | 16.58 | 16.52 | 16.12 | 16.07 |
+| Uneven files with long ASCII strings | 27.55 | 19.59 | 27.09 | 19.12 |
+| Integer arrays | 18.61 | 17.65 | 18.17 | 17.20 |
+| Escaped string arrays | 36.12 | 31.58 | 35.43 | 31.07 |
+
+The two extra inputs group the integers and strings from
+`bench_jsonparse.fixtures(1024)` into compact arrays of eight per line.
+Each of 16 files repeats the integer input twice or the string input
+four times with ASCII escapes.
+
+Save the earlier optimized `jsonparse` under `target/before/` using the
+earlier package and standard library. Run the same decimal benchmark
+with each revision's compiler and standard library.
+
+```sh
+python3 scripts/bench_baseline.py --parsing --compare-apps target/before \
+  --build-rounds 6 --rounds 20 --output target/parsing.json
+target/release/ingot bench benchmarks/text.ingot --iterations 96 --json
+```
 
 ### SIMD and parallel execution
 

@@ -3,7 +3,7 @@
 The [library](main.ingot) parses byte slices into owned values and serializes
 borrowed trees. It depends only on the Ingot standard library. The separate
 [formatter](../../examples/jsonfmt/main.ingot) handles process arguments,
-standard streams and exit codes. The [cross-language comparison](../../benchmarks/README.md#sorting-and-json-parsing)
+standard streams and exit codes. The [cross-language comparison](../../benchmarks/README.md#json-parsing-and-decimal-fields)
 measures parsing and traversing a tree alongside simdjson, serde_json and Go's
 `encoding/json`.
 
@@ -115,7 +115,7 @@ the tree's storage before reading the output.
 
 ## Tests
 
-From the repository root, run the [seven suites](tests.ingot) under
+From the repository root, run the [package tests](tests.ingot) under
 both native compilation pipelines.
 
 ```sh

@@ -983,6 +983,18 @@ Print Assumptions ByteCounts.byte_counts_exact.
 Check ByteCounts.serial_equivalent.
 Print Assumptions ByteCounts.serial_equivalent.
 
+Require ParseI64.
+Check ParseI64.threshold.
+Print Assumptions ParseI64.threshold.
+Check ParseI64.step_safe.
+Print Assumptions ParseI64.step_safe.
+Check ParseI64.prefix_exact.
+Print Assumptions ParseI64.prefix_exact.
+Check ParseI64.checked_suffix.
+Print Assumptions ParseI64.checked_suffix.
+Check ParseI64.first_digit.
+Print Assumptions ParseI64.first_digit.
+
 (* Streaming byte feeds and length-framed map keys. *)
 Require HashStream.
 Check HashStream.pairs_exact.

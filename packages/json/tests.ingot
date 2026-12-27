@@ -398,6 +398,50 @@ fn float_round_trip(heap: Heap, bits: i64) {
     back.deinit();
 }
 
+test "ASCII blocks stop before every special byte and preserve UTF-8 offsets" {
+    let heap = @test_env().env.heap;
+    var row: [54]u8 = @zero;
+    fill(&mut row[..], 'x');
+    row[0] = '[';
+    row[1] = '"';
+    row[52] = '"';
+    row[53] = ']';
+    compact(heap, &row[..], &row[..]);
+    for i in 2..52 {
+        row[i] = 0x1f;
+        bad_string(heap, &row[..], i);
+        row[i] = 0x80;
+        bad_string(heap, &row[..], i);
+        if i < 51 {
+            row[i] = '\\';
+            bad_string(heap, &row[..], i + 1);
+            row[i] = '"';
+            bad_string(heap, &row[..], i + 1);
+        }
+        row[i] = 'x';
+    }
+    compact(
+        heap,
+        "\"123456789abcdef雪\\u00Af\\n\\t123456789abcdefg\"",
+        "\"123456789abcdef雪¯\\n\\t123456789abcdefg\"",
+    );
+    bad_string(heap, "[\"123456789abcdefg123456789abcdef\xe2\x82", 35);
+}
+
+test "overflowing integer prefixes defer to a following decimal suffix" {
+    let heap = @test_env().env.heap;
+    compact(heap, "[-100000000000000000000e-20,0.0]", "[-1.0,0.0]");
+    value_syntax(heap, "9223372036854775808e+", 21, 0);
+    value_syntax(heap, "-9223372036854775809.", 21, 0);
+    value_syntax(heap, "-01e99", 2, 0);
+    value_syntax(heap, "--1", 1, 0);
+    match nested_error(heap, " 92233720368547758080x", 0) {
+        .range(i) => { @assert(i == 19); }
+        _ => { @panic("expected first overflowing digit"); }
+    }
+    overflow("[9223372036854775808.1]", 19, heap);
+}
+
 test "finite floats, exact rounding and signed zero" {
     let heap = @test_env().env.heap;
     value_syntax(heap, ".1", 0, 0);
