@@ -2659,7 +2659,7 @@ fn ipalette_cli_filters_one_binary_image_in_both_pipelines() {
     .unwrap();
     let basic = b"P6\n5 1\n255\n\0\0\0\x80\0\0\xff\xff\xff\0\0\0\0\0\xff";
     let custom = b"P6\n5 1\n255\n\x80\0\0\x80\0\0\xff\xff\xff\0\0\0\0\0\0";
-    let usage = "usage: ipalette [--mode scalar|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]\n";
+    let usage = "usage: ipalette [--indices] [--mode scalar|zip|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]\n";
     for fast in [true, false] {
         build_native(&source, &exe, fast);
         let run = |args: &[&str]| {
@@ -2671,12 +2671,31 @@ fn ipalette_cli_filters_one_binary_image_in_both_pipelines() {
         let par = ["--mode", "parallel", "--workers", "2", "--chunk", "2"];
         for options in [&[][..], &par] {
             expect_filter(run(options).arg("-").output().unwrap(), 0, basic, "");
+        }
+        let zip = ["--mode", "zip", "--chunk", "2"];
+        for options in [&[][..], &zip, &par] {
+            // One raw byte per pixel. Black wins the default tie at index 0.
+            expect_filter(
+                run(options).args(["--indices", "-"]).output().unwrap(),
+                0,
+                &[0, 1, 15, 0, 12],
+                "",
+            );
+        }
+        let indices: &[u8] = &[0, 0, 2, 1, 1];
+        for (options, expected) in [
+            (&[][..], &custom[..]),
+            (&par, custom),
+            (&["--indices"], indices),
+            (&["--indices", "--mode", "zip"], indices),
+            (&["--indices", "--mode", "parallel"], indices),
+        ] {
             let timed = run(options)
                 .args(["--palette", "800000,000000,fFffFF", "--timing", "-"])
                 .output()
                 .unwrap();
             assert!(timed.status.success(), "{timed:?}");
-            assert_eq!(timed.stdout, custom);
+            assert_eq!(timed.stdout, expected);
             let ns = stderr(&timed);
             let digits = ns
                 .strip_prefix("quantize_ns=")
@@ -2688,6 +2707,16 @@ fn ipalette_cli_filters_one_binary_image_in_both_pipelines() {
                 "{ns:?}"
             );
         }
+        let full = "000000,".repeat(255) + "ffffff";
+        expect_filter(
+            run(&par)
+                .args(["--indices", "--palette", &full])
+                .output()
+                .unwrap(),
+            0,
+            &[0, 0, 255, 0, 0],
+            "",
+        );
         for (input, code, message) in [
             (&b"P5 1 1 255\nx"[..], 1, "invalid P6 header"),
             (b"P6 1 1 255\nxy", 1, "truncated raster"),
@@ -2715,6 +2744,10 @@ fn ipalette_cli_filters_one_binary_image_in_both_pipelines() {
             &["--mode", "scalar", "--chunk", "1"],
             &["--mode", "parallel", "--workers", "65"],
             &["--mode", "parallel", "--chunk", "0"],
+            &["--indices", "--indices"],
+            &["--mode", "zip"],
+            &["--indices", "--mode", "zip", "--workers", "2"],
+            &["--indices", "--mode", "zip", "--chunk", "0"],
         ] {
             let output = run(args)
                 .stdin(fs::File::create(dir.join("write-only")).unwrap())
@@ -2723,6 +2756,13 @@ fn ipalette_cli_filters_one_binary_image_in_both_pipelines() {
             expect_filter(output, 4, b"", usage);
         }
         check_filter_stream_errors("ipalette", &exe, &["--timing"], &dir, &file);
+        check_filter_stream_errors(
+            "ipalette",
+            &exe,
+            &["--indices", "--mode", "zip"],
+            &dir,
+            &file,
+        );
         let bad_timing = run(&["--timing"])
             .stderr(fs::File::open(&file).unwrap())
             .output()

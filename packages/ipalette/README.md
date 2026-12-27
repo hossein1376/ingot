@@ -15,10 +15,11 @@ target/release/ingot build examples/ipalette -o target/ipalette
 target/ipalette < photo.ppm > basic.ppm
 target/ipalette --mode parallel --workers 4 --timing < photo.ppm > parallel.ppm
 target/ipalette --palette 000000,ffffff < photo.ppm > monochrome.ppm
+target/ipalette --indices --mode parallel --workers 4 < photo.ppm > photo.idx
 ```
 
 ```text
-ipalette [--mode scalar|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]
+ipalette [--indices] [--mode scalar|zip|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]
 ```
 
 The command reads stdin with or without the dash and writes the image
@@ -26,9 +27,10 @@ to stdout. Use separate input and output files. Options may appear once.
 
 | Option | Behavior |
 |---|---|
-| `--mode` | `scalar` by default. `parallel` distributes pixel chunks among native workers. |
+| `--indices` | Write one zero-based palette index per pixel in row order. The output has no header or trailing newline. |
+| `--mode` | `scalar` by default. `zip` visits paired chunks sequentially and requires `--indices`. `parallel` distributes chunks among native workers. |
 | `--workers` | Parallel only. Use 1–64 workers including the caller. Defaults to the [runtime setting](../../docs/std/sched.md#kernel-worker-count). |
-| `--chunk` | Parallel only. Positive pixel count, default 1,024. |
+| `--chunk` | For `zip` and `parallel`. Positive pixel count, default 1,024. |
 | `--palette` | Supply 1–256 colors using six hexadecimal digits per entry, separated by commas. Order breaks ties. Omit for the 16 basic colors below. |
 | `--timing` | Print `quantize_ns=N` and LF to stderr on success. This sums the pixel processing intervals across all batches, including worker startup and joins. |
 
@@ -138,6 +140,53 @@ palette entry while writing [disjoint pixel ranges](../../proofs/core/kernel-poo
 `ingot cost --fast --json --fn ipalette.apply packages/ipalette`
 shows the selected route and the concrete caller symbol.
 
+## Indexed output
+
+Use `--indices` when the consumer already knows the image dimensions
+and palette. For example, with `--palette 000000,ffffff`, black maps to
+byte 0 and white to byte 1. Reordering those colors reverses the indices
+and changes which color wins a tie.
+
+`indices(pixels, dst, palette, mode)` reads a shared `[]Rgb` and writes a
+separate `[]mut u8`. It requires equally long slices and 1–256 colors.
+It checks the options and lengths before changing any output and
+returns `.length` for mismatched slices. The conversion uses the storage
+supplied by the caller.
+
+| `IndexMode` | Traversal |
+|---|---|
+| `.scalar` | Index both slices directly in a single loop. |
+| `.zip(n)` | Iterate over [paired chunks](../../docs/03-concurrency.md#193-pairing-iterators) of up to `n` pixels on the caller. |
+| `.parallel(n)` | Give the same pairs to `for_each` with a shared palette capture. |
+
+Checking the lengths matters because `zip` ends at the shorter input.
+With equal lengths and the same chunk width, the final pair covers the
+same number of pixels on both sides, including a short tail.
+
+For a stream, use `convert_to` and choose `.indices(mode)` or `.rgb(mode)`.
+Passing `.none` for the palette selects the 16 basic colors. The stream
+converter decodes a batch of `n` pixels into its RGB buffer, then writes
+the indices into the first `n` bytes of the input buffer.
+The reader can refill that buffer after the workers join and the writer
+finishes the batch.
+
+```ingot
+import ipalette.PaletteErr;
+import ipalette.convert_to;
+import std.Env;
+
+pub fn main(env: &Env) -> void ! PaletteErr {
+    _ = try convert_to(
+        env.stdin,
+        env.stdout,
+        env.heap,
+        .none,
+        .indices(.parallel(1024)),
+        .none,
+    );
+}
+```
+
 ## Stream contract
 
 The input starts with `P6`, positive decimal width and height, and
@@ -146,7 +195,7 @@ The input starts with `P6`, positive decimal width and height, and
 fields. The first whitespace byte after the maximum value ends the
 header. A comment in that position ends at its first CR or LF.
 Every subsequent byte, including a space, LF or `#`, is raster data.
-The output starts with `P6\nWIDTH HEIGHT\n255\n`, then RGB triples in
+The default output starts with `P6\nWIDTH HEIGHT\n255\n`, then RGB triples in
 row order, with no trailing bytes.
 
 The converter holds at most 65,536 pixels per batch, independent of
@@ -163,44 +212,74 @@ and `target/release/ingot test --opt packages/ipalette`.
 ```sh
 python3 scripts/bench_ipalette.py --rounds 5
 python3 scripts/bench_ipalette.py --size 1920x1080 --chunk 4096 --workers 1 2 4
+python3 scripts/bench_ipalette.py --indices --rounds 5
 ```
 
 The [benchmark](../../scripts/bench_ipalette.py) builds one optimized CLI
-and checks that `ingot cost` reports both callbacks as eligible for the
-worker pool. It exercises the named callback with the default colors and the closure
-with the same colors passed explicitly. It checks the header and sampled
-pixels against a separate calculation, then compares every output byte
-against the scalar result. One warm-up per case precedes the timed
-rounds, which alternate order.
+and checks that `ingot cost` reports all three callbacks as eligible for the
+worker pool. The P6 benchmark exercises the named callback with the
+default colors and the closure with the same colors passed explicitly.
+`--indices` compares a direct scalar loop, sequential `zip` and parallel
+`zip` with the same explicit palette. Numeric rows give the worker count.
+The script checks sampled pixels against a separate calculation and
+compares every output byte against the scalar result. It also translates
+the indices back to colors and compares all channels with the P6 output.
+One warm-up per case precedes the timed rounds, which alternate order.
 
 The command time covers process launch through exit using cached files.
 The pixel time comes from `--timing` and excludes allocation, parsing,
 packing RGB triples and stream I/O. Throughput uses command time.
 
-### Results
+### Indexed results
 
 Median command time in milliseconds on an Apple M4 Pro running macOS,
 with five measured runs per case and 1,024 pixels per chunk. The worker
-count includes the caller. Each output matched the scalar image byte for byte.
+count includes the caller. Each output matched the scalar indices byte for byte.
+
+| Image | Scalar | Sequential zip | 1 worker | 2 workers | 4 workers | 8 workers | 8 vs scalar |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 64×64 | 2.025 | 2.047 | 1.898 | 2.072 | 2.066 | 2.207 | 0.92× |
+| 257×257 | 2.802 | 2.814 | 2.740 | 2.554 | 2.551 | 2.495 | 1.12× |
+| 1920×1080 | 20.511 | 20.468 | 20.666 | 12.335 | 7.906 | 6.535 | 3.14× |
+| 4097×2160 | 81.204 | 80.894 | 80.746 | 45.406 | 26.836 | 20.793 | 3.91× |
+
+At 1920×1080, the direct loop spent 17.464 ms mapping pixels and
+sequential `zip` took 17.416 ms. At 4097×2160 they took 74.472 and
+74.515 ms respectively. The difference was below 0.3% for both images.
+Eight workers reduced mapping time to 3.186 and 13.635 ms respectively.
+At 64×64 the overhead of starting helpers outweighed the savings.
+
+The [workspace test](tests.ingot) supplies a fixed 393,216-byte allocator
+for a 65,537-pixel image. All three modes fit the two reusable buffers,
+including the final one-pixel batch. This measures conversion storage,
+excluding caller-owned streams and worker stacks.
+
+### P6 results
+
+The same setup produced these median command times in milliseconds
+when emitting P6 images. Each output matched the scalar image byte for byte.
 
 | Image | Palette | Scalar | 1 worker | 2 workers | 4 workers | 8 workers |
 |---|---|---:|---:|---:|---:|---:|
-| 64×64 | Built-in | 2.655 | 2.649 | 2.930 | 2.681 | 2.715 |
-| 64×64 | Captured | 2.788 | 2.811 | 2.920 | 2.894 | 2.930 |
-| 257×257 | Built-in | 3.770 | 3.715 | 3.240 | 3.153 | 3.205 |
-| 257×257 | Captured | 3.653 | 3.864 | 3.403 | 3.363 | 3.637 |
-| 1920×1080 | Built-in | 24.645 | 24.308 | 14.883 | 10.412 | 8.805 |
-| 1920×1080 | Captured | 26.257 | 26.377 | 16.015 | 10.884 | 9.814 |
-| 4097×2160 | Built-in | 95.547 | 93.772 | 52.989 | 32.551 | 26.931 |
-| 4097×2160 | Captured | 101.052 | 101.430 | 56.945 | 34.137 | 26.941 |
+| 64×64 | Built-in | 2.515 | 2.521 | 2.430 | 2.474 | 2.655 |
+| 64×64 | Captured | 2.528 | 2.744 | 2.610 | 2.540 | 2.667 |
+| 257×257 | Built-in | 3.493 | 3.236 | 2.978 | 3.019 | 2.845 |
+| 257×257 | Captured | 3.233 | 3.327 | 2.932 | 2.939 | 3.092 |
+| 1920×1080 | Built-in | 23.420 | 23.268 | 14.055 | 9.608 | 7.889 |
+| 1920×1080 | Captured | 22.409 | 22.250 | 13.838 | 9.441 | 7.837 |
+| 4097×2160 | Built-in | 92.270 | 91.667 | 52.415 | 32.201 | 23.618 |
+| 4097×2160 | Captured | 85.175 | 85.060 | 48.414 | 29.289 | 22.746 |
 
-At 64×64 the scalar kernel took just 0.040 ms with the built-in palette.
-Launching helpers cost more than they saved. At 1920×1080, eight workers
-cut pixel time from 20.168 to 4.120 ms and sped up the whole command by
-2.80×. With the same colors captured, the command sped up by 2.68×.
+### Local Linux results
 
-We also timed the same 1920×1080 image in a local four-vCPU Linux
-container running the x86-64 baseline build through Rosetta. Over five
-runs the median command time fell from 47.799 to 30.586 ms with four
-workers for the built-in palette and from 72.945 to 36.629 ms for the
-captured palette. These measurements include translation overhead.
+The local four-vCPU Linux container ran the x86-64 baseline build
+through Rosetta. These 1920×1080 command times in milliseconds include
+translation overhead. We used the same input and chunk width, timed
+five runs with Bash after a warm-up and compared each output with the
+macOS scalar result.
+
+| Output | Scalar | Sequential zip | 4 workers |
+|---|---:|---:|---:|
+| Indices | 38.086 | 38.082 | 25.062 |
+| P6, built-in | 45.316 | — | 28.978 |
+| P6, captured | 44.138 | — | 29.625 |

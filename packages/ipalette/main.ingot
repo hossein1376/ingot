@@ -9,9 +9,11 @@ import std.mem.Allocator;
 import std.mem.FixedBuf;
 import std.mem.copy;
 import std.par.for_each;
+import std.par.zip;
 import std.str.Str;
 import std.text.append_i64;
 import std.time.Clock;
+import std.time.Instant;
 
 pub copy struct Rgb {
     pub r: u8,
@@ -31,17 +33,17 @@ fn distance(p: Rgb, q: Rgb) -> i32 {
 /// First entry minimizing squared RGB distance. An empty palette traps T08.
 pub fn nearest(pixel: Rgb, palette: []Rgb) -> Rgb {
     @assert(palette.len > 0);
-    return closest(pixel, palette);
+    return palette[closest_index(pixel, palette)];
 }
 
 // Each entry point checks for a nonempty palette once before dispatch.
-fn closest(pixel: Rgb, palette: []Rgb) -> Rgb {
-    var best = palette[0];
-    var score = distance(pixel, best);
+fn closest_index(pixel: Rgb, palette: []Rgb) -> i64 {
+    var best: i64 = 0;
+    var score = distance(pixel, palette[0]);
     for i in 1..palette.len {
         let d = distance(pixel, palette[i]);
         if d < score {
-            best = palette[i];
+            best = i;
             score = d;
         }
     }
@@ -99,6 +101,19 @@ pub copy enum Mode {
     parallel: i64,
 }
 
+/// Both chunked index modes count pixels and require a positive width.
+pub copy enum IndexMode {
+    scalar,
+    zip: i64,
+    parallel: i64,
+}
+
+/// A canonical P6 image or one raw palette index per pixel.
+pub copy enum Output {
+    rgb: Mode,
+    indices: IndexMode,
+}
+
 pub copy enum PaletteErr {
     chunk,
     palette,
@@ -110,13 +125,18 @@ pub copy enum PaletteErr {
     read: from ReadErr,
     write: from WriteErr,
     alloc: from AllocErr,
+    length,
 }
 
-fn validate(mode: Mode, palette: ?[]Rgb) -> void ! PaletteErr {
-    if let .parallel(width) = mode {
-        if width <= 0 {
-            fail .chunk;
-        }
+fn validate(output: Output, palette: ?[]Rgb) -> void ! PaletteErr {
+    let width: i64 = match output {
+        .rgb(.parallel(n)) => n,
+        .indices(.parallel(n)) => n,
+        .indices(.zip(n)) => n,
+        .rgb(.scalar) | .indices(.scalar) => 1,
+    };
+    if width <= 0 {
+        fail .chunk;
     }
     if let .some(colors) = palette {
         if colors.len == 0 || colors.len > 256 {
@@ -128,7 +148,7 @@ fn validate(mode: Mode, palette: ?[]Rgb) -> void ! PaletteErr {
 /// Process disjoint chunks in place, returning after all pixels are ready.
 /// Invalid chunk sizes leave the slice unchanged.
 pub fn quantize_mode(pixels: []mut Rgb, mode: Mode) -> void ! PaletteErr {
-    try validate(mode, .none);
+    try validate(.rgb(mode), .none);
     match mode {
         .scalar => { quantize(pixels); }
         .parallel(width) => { for_each(pixels.chunks_mut(width), quantize); }
@@ -150,16 +170,56 @@ pub fn quantize_palette(
     palette: []Rgb,
     mode: Mode,
 ) -> void ! PaletteErr {
-    try validate(mode, .some(palette));
+    try validate(.rgb(mode), .some(palette));
     apply(
         pixels,
         mode,
         fn [palette](part: []mut Rgb) {
             for i in 0..part.len {
-                part[i] = closest(part[i], palette);
+                part[i] = palette[closest_index(part[i], palette)];
             }
         },
     );
+}
+
+/// Write one index per pixel for a palette of 1..=256 colors. First ties win.
+/// Invalid settings or unequal slice lengths leave the destination unchanged.
+pub fn indices(
+    pixels: []Rgb,
+    dst: []mut u8,
+    palette: []Rgb,
+    mode: IndexMode,
+) -> void ! PaletteErr {
+    try validate(.indices(mode), .some(palette));
+    if pixels.len != dst.len {
+        fail .length;
+    }
+    map_indices(pixels, dst, palette, mode);
+}
+
+fn index_pixels(pixels: []Rgb, dst: []mut u8, palette: []Rgb) {
+    for i in 0..pixels.len {
+        // Palette validation bounds the winning ordinal to 0..=255.
+        dst[i] = @wrap(u8, closest_index(pixels[i], palette));
+    }
+}
+
+fn map_indices(pixels: []Rgb, dst: []mut u8, palette: []Rgb, mode: IndexMode) {
+    let visit = fn [palette](pair: ([]Rgb, []mut u8)) {
+        let (src, out) = pair;
+        index_pixels(src, out, palette);
+    };
+    match mode {
+        .scalar => { index_pixels(pixels, dst, palette); }
+        .zip(width) => {
+            for pair in zip(pixels.chunks(width), dst.chunks_mut(width)) {
+                visit(pair);
+            }
+        }
+        .parallel(width) => {
+            for_each(zip(pixels.chunks(width), dst.chunks_mut(width)), visit);
+        }
+    }
 }
 
 /// Convert exactly one P6 image through EOF, writing a canonical header
@@ -205,13 +265,26 @@ pub fn convert_stream[A: Allocator](
     mode: Mode,
     clock: ?&Clock,
 ) -> i64 ! PaletteErr {
+    return try convert_to(reader, writer, alloc, palette, .rgb(mode), clock);
+}
+
+/// As convert_stream, with a choice of P6 or headerless index output.
+/// Without a palette the sixteen basic colors are used in their usual order.
+pub fn convert_to[A: Allocator](
+    reader: &Reader,
+    writer: &Writer,
+    alloc: A,
+    palette: ?[]Rgb,
+    output: Output,
+    clock: ?&Clock,
+) -> i64 ! PaletteErr {
     let read = fn [reader](dst: []mut u8) -> i64 ! ReadErr {
         return try reader.read(dst);
     };
     let write = fn [writer](src: []u8) -> void ! WriteErr {
         try writer.write_all(src);
     };
-    return try convert_with(read, write, alloc, palette, mode, clock);
+    return try convert_with(read, write, alloc, palette, output, clock);
 }
 
 fn space(c: u8) -> bool {
@@ -335,17 +408,6 @@ fn workspace[T: Copy, A: Allocator](
 
 const batch: i64 = 65536;
 
-fn transform(
-    pixels: []mut Rgb,
-    palette: ?[]Rgb,
-    mode: Mode,
-) -> void ! PaletteErr {
-    match palette {
-        .some(colors) => { try quantize_palette(pixels, colors, mode); }
-        .none => { try quantize_mode(pixels, mode); }
-    }
-}
-
 // Reader.read and Writer.write_all semantics, with injectable short reads.
 pub(pkg) fn convert_with[
     A: Allocator,
@@ -356,10 +418,22 @@ pub(pkg) fn convert_with[
     write: W,
     alloc: A,
     palette: ?[]Rgb,
-    mode: Mode,
+    output: Output,
     clock: ?&Clock,
 ) -> i64 ! PaletteErr {
-    try validate(mode, palette);
+    try validate(output, palette);
+    let rgb = match output {
+        .rgb(_) => true,
+        .indices(_) => false,
+    };
+    var basic: [16]Rgb = @zero;
+    if !rgb {
+        if let .none = palette {
+            for i in 0..basic.len {
+                basic[i] = unpack(basic_colors[i]);
+            }
+        }
+    }
     var input = Input[R].{ read: read, buf: @zero, at: 0, end: 0 };
     let (width, height) = try input.header();
     let count = width * height;
@@ -380,7 +454,7 @@ pub(pkg) fn convert_with[
         if left == n && try input.available() {
             fail .trailing;
         }
-        if left == count {
+        if rgb && left == count {
             // Even two 19-digit dimensions fit in 64 bytes.
             var buf: [64]u8 = @zero;
             let arena = FixedBuf.init(&mut buf[..]);
@@ -399,20 +473,39 @@ pub(pkg) fn convert_with[
             let j = i * 3;
             active[i] = Rgb.{ r: bytes[j], g: bytes[j + 1], b: bytes[j + 2] };
         }
-        if let .some(c) = clock {
-            let start = c.monotonic();
-            try transform(active, palette, mode);
+        let timer: ?(&Clock, Instant) = match clock {
+            .some(c) => .some((c, c.monotonic())),
+            .none => .none,
+        };
+        match output {
+            .rgb(mode) => {
+                match palette {
+                    .some(colors) => {
+                        try quantize_palette(active, colors, mode);
+                    }
+                    .none => { try quantize_mode(active, mode); }
+                }
+            }
+            .indices(mode) => {
+                // The original bytes are no longer needed after decoding.
+                let colors = palette orelse &basic[..];
+                map_indices(active.shared(), bytes[..n], colors, mode);
+            }
+        }
+        if let .some((c, start)) = timer {
             elapsed = elapsed +| c.monotonic().duration_since(start).as_nanos();
+        }
+        if rgb {
+            for i in 0..n {
+                let j = i * 3;
+                bytes[j] = active[i].r;
+                bytes[j + 1] = active[i].g;
+                bytes[j + 2] = active[i].b;
+            }
+            try write(bytes.shared());
         } else {
-            try transform(active, palette, mode);
+            try write(bytes.shared()[..n]);
         }
-        for i in 0..n {
-            let j = i * 3;
-            bytes[j] = active[i].r;
-            bytes[j + 1] = active[i].g;
-            bytes[j + 2] = active[i].b;
-        }
-        try write(bytes.shared());
         left -= n;
     }
     return elapsed;

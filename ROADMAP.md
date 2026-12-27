@@ -2,12 +2,13 @@
 
 ## Compiler and runtime priorities
 
-**Parallel iterator composition.** Start with `zip` over
-[`Split` iterators](docs/03-concurrency.md#19-par-for). Specify how
-unequal lengths and partially consumed inputs behave. Check that splitting
-preserves pairing and exclusive access to each mutable item. Compare
-worker routes and output with a sequential loop before adding `enumerate`
-and fallible traversal.
+**Parallel iterator composition.** Add `enumerate` to
+[`Split` iterators](docs/03-concurrency.md#19-par-for). Define where
+numbering starts for a partially consumed input and preserve those indices
+through subsequent calls to `next` and `split_at`. Check composition with
+[`zip`](docs/03-concurrency.md#193-pairing-iterators) and compare sequential
+and worker results. Then define error selection, cancellation and cleanup
+for fallible traversal with `try_each`.
 
 ## Further work
 

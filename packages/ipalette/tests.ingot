@@ -1,7 +1,10 @@
+import ipalette.IndexMode;
 import ipalette.Mode;
+import ipalette.Output;
 import ipalette.PaletteErr;
 import ipalette.Rgb;
 import ipalette.convert_with;
+import ipalette.indices;
 import ipalette.nearest;
 import ipalette.quantize;
 import ipalette.quantize_mode;
@@ -31,8 +34,6 @@ test "exact squared distance, first ties and empty pixel slices" {
     @assert(px[0].r == 0 && px[1].g == 192 && px[2].b == 255);
 }
 
-// Bound each read separately and optionally fail the final EOF probe.
-// A full output slice simulates a failed write.
 fn run[A: Allocator](
     alloc: A,
     input: []u8,
@@ -41,6 +42,28 @@ fn run[A: Allocator](
     output: []mut u8,
     palette: ?[]Rgb,
     mode: Mode,
+) -> i64 ! PaletteErr {
+    return try run_to(
+        alloc,
+        input,
+        step,
+        read_error,
+        output,
+        palette,
+        .rgb(mode),
+    );
+}
+
+// Bound each read separately and optionally fail the final EOF probe.
+// A full output slice simulates a failed write.
+fn run_to[A: Allocator](
+    alloc: A,
+    input: []u8,
+    step: i64,
+    read_error: bool,
+    output: []mut u8,
+    palette: ?[]Rgb,
+    format: Output,
 ) -> i64 ! PaletteErr {
     var at: i64 = 0;
     let read = fn [input, step, read_error, &mut at](
@@ -66,7 +89,9 @@ fn run[A: Allocator](
         copy(dst.*[used.*..], bytes);
         used.* += bytes.len;
     };
-    @assert((try convert_with(read, write, alloc, palette, mode, .none)) == 0);
+    @assert(
+        (try convert_with(read, write, alloc, palette, format, .none)) == 0,
+    );
     return used;
 }
 
@@ -208,7 +233,7 @@ test "failures preparing either workspace, probing EOF and writing header or ras
     }
 }
 
-fn no_io(heap: Heap, palette: ?[]Rgb, mode: Mode) -> void ! PaletteErr {
+fn no_io(heap: Heap, palette: ?[]Rgb, output: Output) -> void ! PaletteErr {
     let read = fn [](dst: []mut u8) -> i64 ! ReadErr {
         _ = dst;
         @panic("unexpected read");
@@ -217,7 +242,7 @@ fn no_io(heap: Heap, palette: ?[]Rgb, mode: Mode) -> void ! PaletteErr {
         _ = src;
         @panic("unexpected write");
     };
-    _ = try convert_with(read, write, heap, palette, mode, .none);
+    _ = try convert_with(read, write, heap, palette, output, .none);
 }
 
 test "invalid chunks fail before touching pixels or streams" {
@@ -229,7 +254,7 @@ test "invalid chunks fail before touching pixels or streams" {
             else => { @panic("expected invalid chunk size"); }
         }
         @assert(pixels[0].r == 1 && pixels[0].g == 2 && pixels[0].b == 3);
-        match no_io(@test_env().env.heap, .none, mode) {
+        match no_io(@test_env().env.heap, .none, .rgb(mode)) {
             .err(.chunk) => {}
             else => { @panic("expected invalid chunk size"); }
         }
@@ -318,7 +343,7 @@ test "invalid palettes fail before touching pixels or streams" {
                 else => { @panic("expected invalid palette length"); }
             }
             @assert(pixels[0].r == 1 && pixels[0].g == 2 && pixels[0].b == 3);
-            match no_io(@test_env().env.heap, .some(&table[..n]), mode) {
+            match no_io(@test_env().env.heap, .some(&table[..n]), .rgb(mode)) {
                 .err(.palette) => {}
                 else => { @panic("expected invalid palette length"); }
             }
@@ -375,11 +400,120 @@ test "kernel timing excludes all stream operations" {
         write,
         t.env.heap,
         .none,
-        .scalar,
+        .rgb(.scalar),
         .some(t.env.clock),
     );
     @assert(
         ns == 0 && t.env.clock.monotonic().duration_since(start).as_nanos()
             == 40,
     );
+}
+
+test "indices preserve the first tie and index 255 with a short final chunk" {
+    var table: [256]Rgb = @zero;
+    table[0] = Rgb.{ r: 128, g: 0, b: 0 };
+    let white = Rgb.{ r: 255, g: 255, b: 255 };
+    table[255] = white;
+    let halfway = Rgb.{ r: 64, g: 0, b: 0 };
+    let pixels = [3]Rgb.{ halfway, white, table[1] };
+    let huge: i64 = 9223372036854775807;
+    for mode in [5]IndexMode.{
+        .scalar,
+        .zip(2),
+        .parallel(2),
+        .zip(huge),
+        .parallel(huge),
+    } {
+        var dst = [5]u8.{ 5, 5, 5, 5, 5 };
+        try indices(&pixels[..0], &mut dst[..0], &table[..], mode);
+        try indices(&pixels[..], &mut dst[1..4], &table[..], mode);
+        @assert(eq(&dst[..], "\x05\0\xff\x01\x05"));
+        try indices(&pixels[..], &mut dst[1..4], &table[..1], mode);
+        @assert(eq(&dst[..], "\x05\0\0\0\x05"));
+    }
+}
+
+test "index settings and lengths are checked before mapping or reading" {
+    let heap = @test_env().env.heap;
+    let colors: [257]Rgb = @zero;
+    let src = &colors[..2];
+    var dst = [3]u8.{ 1, 2, 3 };
+    for mode in [3]IndexMode.{ .scalar, .zip(1), .parallel(1) } {
+        for n in [2]i64.{ 1, 3 } {
+            match indices(src, &mut dst[..n], src, mode) {
+                .err(.length) => {}
+                else => { @panic("expected length error"); }
+            }
+        }
+        for n in [2]i64.{ 0, 257 } {
+            match indices(src, &mut dst[..2], &colors[..n], mode) {
+                .err(.palette) => {}
+                else => { @panic("expected invalid palette"); }
+            }
+            match no_io(heap, .some(&colors[..n]), .indices(mode)) {
+                .err(.palette) => {}
+                else => { @panic("unexpected stream result"); }
+            }
+        }
+    }
+    for mode in [2]IndexMode.{ .zip(0), .parallel(-1) } {
+        match indices(src, &mut dst[..2], src, mode) {
+            .err(.chunk) => {}
+            else => { @panic("expected invalid chunk size"); }
+        }
+        match no_io(heap, .none, .indices(mode)) {
+            .err(.chunk) => {}
+            else => { @panic("unexpected stream result"); }
+        }
+    }
+    @assert(eq(&dst[..], "\x01\x02\x03"));
+}
+
+test "raw indices reuse two fixed workspaces across batches and propagate write failures" {
+    let header = "P6\n65537 1\n255\n";
+    let count: i64 = 65537;
+    let workspace: i64 = 6 * 65536;
+    let arena = try Arena.init(@test_env().env.vm, workspace + count * 4 + 64);
+    defer { arena.deinit(); }
+    let zero: u8 = 0;
+    let input = try arena.alloc_slice(header.len + count * 3, zero);
+    let output = try arena.alloc_slice(count, zero);
+    let scratch = try arena.alloc_slice(workspace, zero);
+    copy(input, header);
+    for i in 0..count {
+        if i % 2 == 0 {
+            input[header.len + i * 3] = 255;
+        }
+    }
+    let step: i64 = 4093;
+    for mode in [3]IndexMode.{ .scalar, .zip(509), .parallel(509) } {
+        let fixed = FixedBuf.init(scratch);
+        let n = try run_to(
+            &fixed,
+            input.shared(),
+            step,
+            false,
+            output,
+            .none,
+            .indices(mode),
+        );
+        @assert(n == count && fixed.used() == workspace);
+        for i in 0..n {
+            let expected: u8 = if i % 2 == 0 { 9 } else { 0 };
+            @assert(output[i] == expected);
+        }
+    }
+    let fixed = FixedBuf.init(scratch);
+    match run_to(
+        &fixed,
+        input.shared(),
+        step,
+        false,
+        output[..count - 1],
+        .none,
+        .indices(.zip(17)),
+    ) {
+        .err(.write(e)) => { @assert(e == .failed); }
+        else => { @panic("expected final write failure"); }
+    }
 }

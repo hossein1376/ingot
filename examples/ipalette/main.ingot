@@ -1,7 +1,7 @@
-import ipalette.Mode;
+import ipalette.Output;
 import ipalette.PaletteErr;
 import ipalette.Rgb;
-import ipalette.convert_stream;
+import ipalette.convert_to;
 import std.Env;
 import std.mem.eq;
 import std.par.set_kernel_workers;
@@ -9,7 +9,7 @@ import std.text.parse_i64;
 import std.time.Clock;
 
 copy struct Options {
-    mode: Mode,
+    output: Output,
     workers: i64,
     colors: i64,
     timing: bool,
@@ -64,6 +64,8 @@ fn palette(text: []u8, dst: []mut Rgb) -> ?i64 {
 
 fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
     var parallel = false;
+    var zipped = false;
+    var indices = false;
     var seen_mode = false;
     // Zero means unspecified for options that must be positive.
     var workers: i64 = 0;
@@ -77,6 +79,10 @@ fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
         if i == args.len && eq(flag, "-") {
             break;
         }
+        if eq(flag, "--indices") && !indices {
+            indices = true;
+            continue;
+        }
         if eq(flag, "--timing") && !timing {
             timing = true;
             continue;
@@ -89,7 +95,8 @@ fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
         if eq(flag, "--mode") && !seen_mode {
             seen_mode = true;
             parallel = eq(value, "parallel");
-            if !parallel && !eq(value, "scalar") {
+            zipped = eq(value, "zip");
+            if !parallel && !zipped && !eq(value, "scalar") {
                 return .none;
             }
         } else if eq(flag, "--workers") && workers == 0 {
@@ -105,16 +112,23 @@ fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
             return .none;
         }
     }
-    if !parallel && (workers != 0 || chunk != 0) {
+    if (!parallel && workers != 0)
+        || (!parallel && !zipped && chunk != 0)
+        || (zipped && !indices) {
         return .none;
     }
-    let mode: Mode = if parallel {
-        .parallel(if chunk == 0 { 1024 } else { chunk })
-    } else {
-        .scalar
-    };
+    let width = if chunk == 0 { 1024 } else { chunk };
+    let output: Output = if indices {
+        if zipped {
+            .indices(.zip(width))
+        } else if parallel {
+            .indices(.parallel(width))
+        } else {
+            .indices(.scalar)
+        }
+    } else if parallel { .rgb(.parallel(width)) } else { .rgb(.scalar) };
     return .some(Options.{
-        mode: mode,
+        output: output,
         workers: workers,
         colors: colors,
         timing: timing,
@@ -123,7 +137,7 @@ fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
 
 fn usage(env: &Env) -> u8 {
     env.stderr.write_all(
-        "usage: ipalette [--mode scalar|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]\n",
+        "usage: ipalette [--indices] [--mode scalar|zip|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]\n",
     ) catch _ => {};
     return 4;
 }
@@ -134,6 +148,7 @@ fn report(env: &Env, error: PaletteErr) -> u8 {
         .header => (1, "ipalette: invalid P6 header\n"),
         .truncated => (1, "ipalette: truncated raster\n"),
         .trailing => (1, "ipalette: trailing input\n"),
+        .length => (2, "ipalette: mismatched pixel and index lengths\n"),
         .dimensions => (2, "ipalette: invalid dimensions\n"),
         .maxval => (2, "ipalette: maxval must be 255\n"),
         .alloc(_) => (3, "ipalette: allocation failed\n"),
@@ -156,12 +171,12 @@ pub fn main(env: &Env) -> u8 {
         .some(&table[..opts.colors])
     };
     let clock: ?&Clock = if opts.timing { .some(env.clock) } else { .none };
-    let ns = convert_stream(
+    let ns = convert_to(
         env.stdin,
         env.stdout,
         env.heap,
         colors,
-        opts.mode,
+        opts.output,
         clock,
     ) catch e => { return report(env, e); };
     if opts.timing {
@@ -174,13 +189,13 @@ test "defaults, explicit parallel settings and optional stdin marker" {
     var dst: [256]Rgb = @zero;
     let args = [4][]u8.{ "ipalette", "--mode", "parallel", "-" };
     let defaults = options(&args[..1], &mut dst[..]) orelse @panic("default");
-    if let .scalar = defaults.mode {} else {
+    if let .rgb(.scalar) = defaults.output {} else {
         @panic("expected scalar");
     }
     @assert(defaults.workers == 0 && defaults.colors == 0 && !defaults.timing);
     let par = options(&args[..], &mut dst[..]) orelse @panic("parallel");
-    match par.mode {
-        .parallel(n) => { @assert(n == 1024); }
+    match par.output {
+        .rgb(.parallel(n)) => { @assert(n == 1024); }
         else => { @panic("expected parallel"); }
     }
     let all = [11][]u8.{
@@ -200,8 +215,8 @@ test "defaults, explicit parallel settings and optional stdin marker" {
     @assert(custom.workers == 64 && custom.colors == 2 && custom.timing);
     @assert(dst[0].r == 170 && dst[0].g == 1 && dst[0].b == 128);
     @assert(dst[1].r == 15 && dst[1].g == 255 && dst[1].b == 0);
-    match custom.mode {
-        .parallel(n) => { @assert(n == 9223372036854775807); }
+    match custom.output {
+        .rgb(.parallel(n)) => { @assert(n == 9223372036854775807); }
         else => { @panic("expected parallel"); }
     }
 }
@@ -257,6 +272,60 @@ test "only one of each option and positive decimal sizes" {
         };
         if let .some(_) = options(&args[..], &mut dst[..]) {
             @panic("duplicate accepted");
+        }
+    }
+}
+
+test "index modes accept chunks only for zip and parallel and workers only for parallel" {
+    var dst: [256]Rgb = @zero;
+    let args = [6][]u8.{
+        "ipalette",
+        "--indices",
+        "--mode",
+        "zip",
+        "--chunk",
+        "3",
+    };
+    let scalar = options(&args[..2], &mut dst[..]) orelse @panic("scalar");
+    if let .indices(.scalar) = scalar.output {} else {
+        @panic("expected scalar indices");
+    }
+    let zipped = options(&args[..], &mut dst[..]) orelse @panic("zip");
+    match zipped.output {
+        .indices(.zip(n)) => { @assert(n == 3); }
+        else => { @panic("expected chunked indices"); }
+    }
+    let par = [6][]u8.{
+        "ipalette",
+        "--workers",
+        "2",
+        "--mode",
+        "parallel",
+        "--indices",
+    };
+    let opts = options(&par[..], &mut dst[..]) orelse @panic("parallel");
+    match opts.output {
+        .indices(.parallel(n)) => { @assert(n == 1024 && opts.workers == 2); }
+        else => { @panic("expected parallel indices"); }
+    }
+    let illegal = [6][]u8.{
+        "ipalette",
+        "--mode",
+        "zip",
+        "--indices",
+        "--workers",
+        "2",
+    };
+    let twice = [3][]u8.{ "ipalette", "--indices", "--indices" };
+    let chunk = [4][]u8.{ "ipalette", "--indices", "--chunk", "1" };
+    for bad in [4][][]u8.{
+        &illegal[..3],
+        &illegal[..],
+        &twice[..],
+        &chunk[..],
+    } {
+        if let .some(_) = options(bad, &mut dst[..]) {
+            @panic("invalid mode combination accepted");
         }
     }
 }
