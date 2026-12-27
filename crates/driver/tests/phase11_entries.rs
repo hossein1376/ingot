@@ -101,6 +101,33 @@ fn a_generic_operation_that_traps_is_e0806_per_instance() {
 }
 
 #[test]
+fn only_the_reachable_constant_trap_is_reported_at_the_right_call() {
+    let source = "fn pick[const n: i64]() -> i64 {
+    if n > 0 {
+        let left = 10 / n;
+        let right = 10 / (n - 1);
+        return left +% right;
+    }
+    return 7;
+}
+fn run() -> i64 {
+    let first = pick.[0]();
+    let second = pick.[1]();
+    return first +% second +% pick.[2]();
+}
+";
+    let analysis = analyze("branch-trap", source);
+    let [trap] = analysis.diagnostics.as_slice() else {
+        panic!("{:?}", analysis.diagnostics);
+    };
+    assert_eq!(trap.code, "E0806");
+    assert_eq!(&source[trap.span.start..trap.span.end], "10 / (n - 1)");
+    let sites = labels(trap);
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].span.start, source.find("let second").unwrap());
+}
+
+#[test]
 fn a_chain_is_innermost_first_and_has_no_empty_span() {
     let analysis = analyze(
         "chain",

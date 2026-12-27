@@ -14,7 +14,7 @@ fn root() -> PathBuf {
 }
 
 fn analyze(name: &str) -> pipeline::Analysis {
-    pipeline::analyze_path(&root().join(format!("{name}.ingot"))).unwrap()
+    graph::analyze_fixture(&root().join(format!("{name}.ingot")))
 }
 
 fn replay(a: &mut pipeline::Analysis) -> Result<(Graph, trace::Trace)> {

@@ -438,7 +438,7 @@ Lowering must do the following, because the checker's rules are stated on the re
 
 ## 6. Check removal (phase 10)
 
-The six required removals of §31 are defined here as rules on the CFG. A compiler may
+The required removals of §31 are defined here as rules on the CFG. A compiler may
 remove more, but must remove at least these, and only checks that cannot fail.
 
 Facts the analysis tracks at each point, per local of integer type: a lower bound and an
@@ -494,12 +494,24 @@ intersects the bounds and available checks with that input in place.
 This works because the input already contains only facts common to all
 earlier arrivals. A transfer can reintroduce a type bound, but a back edge
 cannot restore a fact dropped from the block's input. After initialization
-each change drops a fact from the finite set above. Once the worklist
-converges, the compiler decides each check and emits diagnostics in block
-order. See the [join and loop cases](../../conformance/cost/join_and_back_edge.ingot).
+each change drops a fact from the finite set above.
 
-Generic bodies are analysed uninstantiated, with constant generic parameters
-as symbols, so `ingot cost` agrees for a generic and its instances.
+The [analysis](../../crates/cfg/src/removal.rs) shares a local's bounds
+between blocks until a transfer changes them. An index records every local
+whose lower or upper bounds mention a length. A write or exclusive borrow
+visits those locals and removes only the affected bounds. A local stays
+in the index while any length dependency remains. Intersections can only
+shrink this index. See the [join and loop cases](../../conformance/cost/join_and_back_edge.ingot).
+
+During propagation every reachable block executes its full transfer.
+Once the worklist converges, the compiler replays each reachable block
+through its last check to decide removals and emit diagnostics in block
+order. Blocks without checks need no replay.
+
+Generic bodies use symbolic constant parameters for `ingot cost`.
+Phase 11a also checks concrete constant arguments for traps that only
+become apparent after substitution. Those diagnostics identify the
+instantiating calls and leave the generic cost report unchanged.
 
 `ingot cost` reports each check statement that survives, with the span of the
 expression. Because phase 10 is the same in both pipelines, so is that part of the

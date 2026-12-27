@@ -7,11 +7,10 @@
 //! is assigned; a fact about `len(place)` dies when the place is assigned, exclusively
 //! borrowed through an overlapping path, or given by exclusive borrow to a call.
 //!
-//! The six removals of §6 are applied in [`remove_checks`]. A check that survives is
-//! reported as a [`CostItem`] for `ingot cost`; a folded operation whose constants trap
-//! is E0806 at the operation. The CFG that the function returns has the removed check
-//! statements gone and is still structurally valid; the phase-8 CFG is left alone, so
-//! the dump and its goldens are phase 8's output.
+//! Lowering handles §31 rule 1. [`remove_checks`] applies the remaining rules.
+//! Each surviving check produces a [`CostItem`] for `ingot cost`. A constant
+//! operation that traps produces E0806 at the operation. Check removal edits
+//! a copy of the CFG, preserving the phase 8 graph for the dump and its goldens.
 
 use crate::model::*;
 use ingot_diag::diagnostic::Diagnostic;
@@ -23,6 +22,7 @@ use ingot_sema::ty::{ConstArg, ConstValue, IntTy, Mutability, TyKind, TypeId};
 use ingot_sema::value::Value as SemValue;
 use ingot_syntax::ast::{BinOp, UnOp};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
 
 /// What `ingot cost` reports for a surviving check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -121,33 +121,28 @@ pub fn remove_checks(decls: &Declarations, sources: &Sources, cfgs: &Cfgs) -> Re
     let mut items = Vec::new();
     let mut diagnostics = Vec::new();
     let mut not_implemented = Vec::new();
-    for (id, cfg) in cfgs.iter() {
+    for (id, cfg) in out.iter_mut() {
         let one = engine.analyze_cfg(id, cfg);
         items.extend(one.items);
         diagnostics.extend(one.diagnostics);
         not_implemented.extend(one.not_implemented);
-        if let Some((_, target)) = out.iter_mut().find(|(i, _)| *i == id) {
-            for (block, removed) in one.removed {
-                for index in removed.into_iter().rev() {
-                    if index < target.blocks[block as usize].stmts.len() {
-                        target.blocks[block as usize].stmts.remove(index);
-                    }
-                }
+        for (block, removed) in one.removed {
+            for index in removed.into_iter().rev() {
+                cfg.blocks[block as usize].stmts.remove(index);
             }
         }
     }
     items.sort_by(|a, b| {
-        (a.fn_name.clone(), a.file, a.span.start, a.span.end, a.kind).cmp(&(
-            b.fn_name.clone(),
+        (&a.fn_name, a.file, a.span.start, a.span.end, a.kind).cmp(&(
+            &b.fn_name,
             b.file,
             b.span.start,
             b.span.end,
             b.kind,
         ))
     });
-    diagnostics.sort_by(|a, b| {
-        (a.file.clone(), a.span.start, a.code).cmp(&(b.file.clone(), b.span.start, b.code))
-    });
+    diagnostics
+        .sort_by(|a, b| (&a.file, a.span.start, a.code).cmp(&(&b.file, b.span.start, b.code)));
     not_implemented.sort();
     not_implemented.dedup();
     Removal {
@@ -181,6 +176,9 @@ pub fn check_instance(
     }
     diagnostics
 }
+
+/// Block-local definitions borrow the immutable source of each assignment.
+type Defs<'cfg> = BTreeMap<Local, &'cfg Rvalue>;
 
 struct Engine<'a> {
     decls: &'a Declarations,
@@ -316,9 +314,21 @@ impl Engine<'_> {
         report: bool,
     ) -> Step {
         let mut state = state;
-        let mut defs: BTreeMap<Local, Rvalue> = BTreeMap::new();
+        let mut defs: Defs<'_> = BTreeMap::new();
         let mut step = Step::default();
-        for (index, stmt) in cfg.blocks[block as usize].stmts.iter().enumerate() {
+        let mut stmts = &cfg.blocks[block as usize].stmts[..];
+        if report {
+            // The reporting pass only consumes the state at checks. No edge
+            // leaves it, so statements after the last check have no observer.
+            let Some(last) = stmts
+                .iter()
+                .rposition(|s| matches!(s.kind, StmtKind::Check(_)))
+            else {
+                return step;
+            };
+            stmts = &stmts[..=last];
+        }
+        for (index, stmt) in stmts.iter().enumerate() {
             match &stmt.kind {
                 StmtKind::Assign { place, value } => {
                     self.apply_assign(cfg, &mut state, &mut defs, place, value);
@@ -365,13 +375,13 @@ impl Engine<'_> {
     }
 
     /// The facts after `place = value`, and the exclusivity effects of a borrow.
-    fn apply_assign(
+    fn apply_assign<'cfg>(
         &self,
         cfg: &Cfg,
         state: &mut State,
-        defs: &mut BTreeMap<Local, Rvalue>,
+        defs: &mut Defs<'cfg>,
         place: &Place,
-        value: &Rvalue,
+        value: &'cfg Rvalue,
     ) {
         let target = if place.proj.is_empty() {
             place.root()
@@ -388,7 +398,7 @@ impl Engine<'_> {
             let range = state.type_bounds(cfg, self.decls, x);
             let new = self.value_bounds(cfg, value, x, state, defs);
             state.locals.insert(x, new.normalized(range));
-            defs.insert(x, value.clone());
+            defs.insert(x, value);
         }
         match value {
             // A vector write can change scalar lanes, never the borrowed
@@ -441,16 +451,16 @@ impl Engine<'_> {
         }
     }
 
-    /// The bounds a local gets when `value` is assigned to it.
+    /// Additional bounds inferred for an assignment. The destination's
+    /// type range is added once in `apply_assign`, including for copies.
     fn value_bounds(
         &self,
         cfg: &Cfg,
         value: &Rvalue,
         dest: Local,
         state: &State,
-        defs: &BTreeMap<Local, Rvalue>,
+        defs: &Defs<'_>,
     ) -> Bounds {
-        let range = state.type_bounds(cfg, self.decls, dest);
         match value {
             Rvalue::Use(Operand::Const(Const::Int { value, .. })) => {
                 Bounds::exact(Val::constant(*value))
@@ -460,7 +470,7 @@ impl Engine<'_> {
             }
             Rvalue::Use(Operand::Const(Const::Named { def, .. })) => match self.const_named(*def) {
                 Some(value) => Bounds::exact(Val::constant(value)),
-                None => range,
+                None => Bounds::default(),
             },
             Rvalue::Use(Operand::Place(src, _)) if src.proj.is_empty() => {
                 if let Some(source) = src.root() {
@@ -470,10 +480,10 @@ impl Engine<'_> {
                         return self.assigned_bounds(cfg, def, dest, state, defs, 0);
                     }
                     if let Some(bounds) = state.locals.get(&source) {
-                        return bounds.clone().normalized(range);
+                        return bounds.clone();
                     }
                 }
-                range
+                Bounds::default()
             }
             Rvalue::Cast {
                 kind: ingot_sema::typed::CastKind::IntWiden,
@@ -484,32 +494,31 @@ impl Engine<'_> {
                         lo: BTreeSet::from([Val::constant(IntTy::min(*int))]),
                         hi: BTreeSet::from([Val::constant(IntTy::max(*int))]),
                     },
-                    _ => range,
+                    _ => Bounds::default(),
                 },
-                None => range,
+                None => Bounds::default(),
             },
             Rvalue::SliceLen(place) => {
                 let key = place_key(place);
                 Bounds::exact(Val::symbol(Sym::Len(key), 0))
             }
-            _ => range,
+            _ => Bounds::default(),
         }
     }
 
     /// The bounds of a value produced by a nested assignment. Only a copy and the
-    /// compiler's `x += c` shape keep a bound; everything else is the type's range.
+    /// compiler's `x += c` shape keep a bound; everything else adds nothing.
     fn assigned_bounds(
         &self,
         cfg: &Cfg,
         value: &Rvalue,
         dest: Local,
         state: &State,
-        defs: &BTreeMap<Local, Rvalue>,
+        defs: &Defs<'_>,
         depth: u32,
     ) -> Bounds {
-        let range = state.type_bounds(cfg, self.decls, dest);
         if depth > 32 {
-            return range;
+            return Bounds::default();
         }
         match value {
             Rvalue::Use(Operand::Const(Const::Int { value, .. })) => {
@@ -520,7 +529,7 @@ impl Engine<'_> {
             }
             Rvalue::Use(Operand::Const(Const::Named { def, .. })) => match self.const_named(*def) {
                 Some(value) => Bounds::exact(Val::constant(value)),
-                None => range,
+                None => Bounds::default(),
             },
             Rvalue::Use(Operand::Place(src, _)) if src.proj.is_empty() => {
                 if let Some(source) = src.root() {
@@ -530,10 +539,10 @@ impl Engine<'_> {
                         return self.assigned_bounds(cfg, def, dest, state, defs, depth + 1);
                     }
                     if let Some(bounds) = state.locals.get(&source) {
-                        return bounds.clone().normalized(range);
+                        return bounds.clone();
                     }
                 }
-                range
+                Bounds::default()
             }
             Rvalue::SliceLen(place) => {
                 let key = place_key(place);
@@ -553,9 +562,9 @@ impl Engine<'_> {
                     && self.copies_local(cfg, other, dest, defs, 0)
                     && let Some(old) = state.locals.get(&dest)
                 {
-                    return self.compound_bounds(old, op, c).normalized(range);
+                    return self.compound_bounds(old, op, c);
                 }
-                range
+                Bounds::default()
             }
             Rvalue::Cast {
                 kind: ingot_sema::typed::CastKind::IntWiden,
@@ -566,11 +575,11 @@ impl Engine<'_> {
                         lo: BTreeSet::from([Val::constant(IntTy::min(*int))]),
                         hi: BTreeSet::from([Val::constant(IntTy::max(*int))]),
                     },
-                    _ => range,
+                    _ => Bounds::default(),
                 },
-                None => range,
+                None => Bounds::default(),
             },
-            _ => range,
+            _ => Bounds::default(),
         }
     }
 
@@ -580,7 +589,7 @@ impl Engine<'_> {
         cfg: &Cfg,
         op: &Operand,
         dest: Local,
-        defs: &BTreeMap<Local, Rvalue>,
+        defs: &Defs<'_>,
         depth: u32,
     ) -> bool {
         if depth > 32 {
@@ -742,7 +751,7 @@ impl Engine<'_> {
         block: Block,
         mut state: State,
         step: &mut Step,
-        defs: &BTreeMap<Local, Rvalue>,
+        defs: &Defs<'_>,
         two_phase: &BTreeMap<Local, Place>,
     ) {
         let term = &cfg.blocks[block as usize].term;
@@ -829,7 +838,7 @@ impl Engine<'_> {
     fn comparison_operands(
         &self,
         cond: &Operand,
-        defs: &BTreeMap<Local, Rvalue>,
+        defs: &Defs<'_>,
     ) -> Option<(BinOp, Operand, Operand)> {
         let Operand::Place(place, _) = cond else {
             return None;
@@ -861,12 +870,7 @@ impl Engine<'_> {
         Some((op, lhs, rhs))
     }
 
-    fn comparison(
-        &self,
-        cfg: &Cfg,
-        cond: &Operand,
-        defs: &BTreeMap<Local, Rvalue>,
-    ) -> Option<(BinOp, Lx, Lx)> {
+    fn comparison(&self, cfg: &Cfg, cond: &Operand, defs: &Defs<'_>) -> Option<(BinOp, Lx, Lx)> {
         let (op, lhs, rhs) = self.comparison_operands(cond, defs)?;
         let left = self.lin_expr(cfg, &lhs, defs, 0)?;
         let right = self.lin_expr(cfg, &rhs, defs, 0)?;
@@ -879,7 +883,7 @@ impl Engine<'_> {
         &self,
         cfg: &Cfg,
         cond: &Operand,
-        defs: &BTreeMap<Local, Rvalue>,
+        defs: &Defs<'_>,
     ) -> Option<(BinOp, i128, i128)> {
         let (op, lhs, rhs) = self.comparison_operands(cond, defs)?;
         Some((
@@ -890,12 +894,7 @@ impl Engine<'_> {
     }
 
     /// The value of a constant `bool` condition, through compiler temporaries.
-    fn bool_constant(
-        &self,
-        cfg: &Cfg,
-        cond: &Operand,
-        defs: &BTreeMap<Local, Rvalue>,
-    ) -> Option<bool> {
+    fn bool_constant(&self, cfg: &Cfg, cond: &Operand, defs: &Defs<'_>) -> Option<bool> {
         match cond {
             Operand::Const(Const::Bool(b)) => Some(*b),
             Operand::Const(Const::Named { def, .. }) => self.const_bool_named(*def),
@@ -919,13 +918,7 @@ impl Engine<'_> {
 
     /// A linear expression of the values the analysis tracks: a constant, a constant
     /// generic parameter, `len(place)`, or a local, each plus an offset.
-    fn lin_expr(
-        &self,
-        cfg: &Cfg,
-        op: &Operand,
-        defs: &BTreeMap<Local, Rvalue>,
-        depth: u32,
-    ) -> Option<Lx> {
+    fn lin_expr(&self, cfg: &Cfg, op: &Operand, defs: &Defs<'_>, depth: u32) -> Option<Lx> {
         if depth > 32 {
             return None;
         }
@@ -979,7 +972,7 @@ impl Engine<'_> {
         op: BinOp,
         lhs: &Operand,
         rhs: &Operand,
-        defs: &BTreeMap<Local, Rvalue>,
+        defs: &Defs<'_>,
         depth: u32,
     ) -> Option<Lx> {
         if depth > 32 {
@@ -1088,7 +1081,7 @@ impl Engine<'_> {
         cfg: &Cfg,
         check: &Check,
         state: &State,
-        defs: &BTreeMap<Local, Rvalue>,
+        defs: &Defs<'_>,
         first: bool,
     ) -> Decision {
         // Rule 5 for a bounds check: a constant index against a constant length is
@@ -1159,12 +1152,7 @@ impl Engine<'_> {
     }
 
     /// The index and length of a bounds check when both are constants.
-    fn constant_bounds(
-        &self,
-        cfg: &Cfg,
-        check: &Check,
-        defs: &BTreeMap<Local, Rvalue>,
-    ) -> Option<(i128, i128)> {
+    fn constant_bounds(&self, cfg: &Cfg, check: &Check, defs: &Defs<'_>) -> Option<(i128, i128)> {
         let index = self.const_int(cfg, check.lo.as_ref()?, defs, 0)?;
         let place = check.place.as_ref()?;
         let ty = self.place_ty(cfg, place)?;
@@ -1184,7 +1172,7 @@ impl Engine<'_> {
         &self,
         cfg: &Cfg,
         check: &Check,
-        defs: &BTreeMap<Local, Rvalue>,
+        defs: &Defs<'_>,
     ) -> Option<Result<(), ingot_sema::consteval::Trap>> {
         if !matches!(
             check.kind,
@@ -1221,13 +1209,7 @@ impl Engine<'_> {
         Some(result.map(|_| ()))
     }
 
-    fn const_int(
-        &self,
-        cfg: &Cfg,
-        op: &Operand,
-        defs: &BTreeMap<Local, Rvalue>,
-        depth: u32,
-    ) -> Option<i128> {
+    fn const_int(&self, cfg: &Cfg, op: &Operand, defs: &Defs<'_>, depth: u32) -> Option<i128> {
         if depth > 32 {
             return None;
         }
@@ -1287,7 +1269,7 @@ impl Engine<'_> {
         check: &Check,
         kind: BoundsKind,
         state: &State,
-        defs: &BTreeMap<Local, Rvalue>,
+        defs: &Defs<'_>,
     ) -> bool {
         let Some(place) = &check.place else {
             return false;
@@ -1341,13 +1323,7 @@ impl Engine<'_> {
         }
     }
 
-    fn prove_overflow(
-        &self,
-        cfg: &Cfg,
-        check: &Check,
-        state: &State,
-        defs: &BTreeMap<Local, Rvalue>,
-    ) -> bool {
+    fn prove_overflow(&self, cfg: &Cfg, check: &Check, state: &State, defs: &Defs<'_>) -> bool {
         let ty = match check.ty.and_then(|t| match self.decls.types.kind(t) {
             TyKind::Int(i) => Some(*i),
             _ => None,
@@ -1408,7 +1384,7 @@ impl Engine<'_> {
         cfg: &Cfg,
         op: &Operand,
         state: &State,
-        defs: &BTreeMap<Local, Rvalue>,
+        defs: &Defs<'_>,
     ) -> Option<(i128, i128)> {
         match op {
             Operand::Const(Const::Int { value, .. }) => Some((*value, *value)),
@@ -1633,12 +1609,7 @@ impl Engine<'_> {
         key_ty(&place_key(place), cfg, self.decls)
     }
 
-    fn check_key(
-        &self,
-        cfg: &Cfg,
-        check: &Check,
-        defs: &BTreeMap<Local, Rvalue>,
-    ) -> Option<CheckKey> {
+    fn check_key(&self, cfg: &Cfg, check: &Check, defs: &Defs<'_>) -> Option<CheckKey> {
         let key = CheckKey {
             tag: check_tag(check.kind)?,
             place: check.place.as_ref().map(|p| place_key(cfg.builtin_slot(p))),
@@ -1653,7 +1624,7 @@ impl Engine<'_> {
         key.stable().then_some(key)
     }
 
-    fn op_key(&self, cfg: &Cfg, op: &Operand, defs: &BTreeMap<Local, Rvalue>, depth: u32) -> OpKey {
+    fn op_key(&self, cfg: &Cfg, op: &Operand, defs: &Defs<'_>, depth: u32) -> OpKey {
         if depth > 32 {
             return OpKey::Unknown;
         }
@@ -1694,45 +1665,13 @@ impl Engine<'_> {
     /// borrow form: an exclusive borrow of an overlapping path may change the length.
     fn kill_len_facts_overlapping(&self, state: &mut State, written: &PlaceKey) {
         state.lens.retain(|place, _| !overlaps(place, written));
-        for bounds in state.locals.values_mut() {
-            bounds.lo.retain(|v| {
-                !v.sym
-                    .clone()
-                    .is_some_and(|s| len_overlaps_overlapping(s, written))
-            });
-            bounds.hi.retain(|v| {
-                !v.sym
-                    .clone()
-                    .is_some_and(|s| len_overlaps_overlapping(s, written))
-            });
-        }
+        state.locals.kill_lengths(|place| overlaps(place, written));
     }
 
-    /// Every `len(place)` fact whose place overlaps `written` dies.
+    /// A write can only change the length of the container or its descendants.
     fn kill_len_facts(&self, state: &mut State, written: &PlaceKey) {
         state.lens.retain(|place, _| !covers(written, place));
-        for bounds in state.locals.values_mut() {
-            bounds
-                .lo
-                .retain(|v| !v.sym.clone().is_some_and(|s| len_overlaps(s, written)));
-            bounds
-                .hi
-                .retain(|v| !v.sym.clone().is_some_and(|s| len_overlaps(s, written)));
-        }
-    }
-}
-
-fn len_overlaps(sym: Sym, written: &PlaceKey) -> bool {
-    match sym {
-        Sym::Len(key) => covers(written, &key),
-        _ => false,
-    }
-}
-
-fn len_overlaps_overlapping(sym: Sym, written: &PlaceKey) -> bool {
-    match sym {
-        Sym::Len(key) => overlaps(&key, written),
-        _ => false,
+        state.locals.kill_lengths(|place| covers(written, place));
     }
 }
 
@@ -1821,11 +1760,92 @@ impl Bounds {
         self.hi.extend(range.hi);
         self
     }
+
+    fn is_empty(&self) -> bool {
+        self.lo.is_empty() && self.hi.is_empty()
+    }
+
+    fn has_length(&self) -> bool {
+        self.lo
+            .iter()
+            .chain(&self.hi)
+            .any(|v| matches!(v.sym, Some(Sym::Len(_))))
+    }
+
+    fn intersect(&mut self, other: &Self) -> bool {
+        let before = (self.lo.len(), self.hi.len());
+        self.lo.retain(|v| other.lo.contains(v));
+        self.hi.retain(|v| other.hi.contains(v));
+        before != (self.lo.len(), self.hi.len())
+    }
+}
+
+/// Most locals keep identical bounds across many blocks. Cloning the
+/// state shares both sets until a transfer changes that local. Index
+/// just the locals mentioning a length so writes needn't scan them all.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct LocalBounds {
+    facts: BTreeMap<Local, Rc<Bounds>>,
+    lengths: BTreeSet<Local>,
+}
+
+impl LocalBounds {
+    fn get(&self, local: &Local) -> Option<&Bounds> {
+        self.facts.get(local).map(Rc::as_ref)
+    }
+
+    fn insert(&mut self, local: Local, bounds: Bounds) {
+        if bounds.has_length() {
+            self.lengths.insert(local);
+        } else {
+            self.lengths.remove(&local);
+        }
+        self.facts.insert(local, Rc::new(bounds));
+    }
+
+    fn kill_lengths(&mut self, kills: impl Fn(&PlaceKey) -> bool) {
+        let affected = |v: &Val| matches!(&v.sym, Some(Sym::Len(place)) if kills(place));
+        self.lengths.retain(|key| {
+            let b = self.facts.get_mut(key).expect("indexed local");
+            if !b.lo.iter().chain(&b.hi).any(affected) {
+                return true;
+            }
+            let b = Rc::make_mut(b);
+            b.lo.retain(|v| !affected(v));
+            b.hi.retain(|v| !affected(v));
+            b.has_length()
+        });
+    }
+
+    fn intersect(&mut self, other: &Self) -> bool {
+        let keys = self.facts.len();
+        let mut changed = false;
+        self.facts.retain(|key, a| {
+            let Some(b) = other.facts.get(key) else {
+                return false;
+            };
+            // A subset is unchanged by intersection. Keep it shared even
+            // if the same facts reached this join by different paths.
+            if !Rc::ptr_eq(a, b) && !(a.lo.is_subset(&b.lo) && a.hi.is_subset(&b.hi)) {
+                Rc::make_mut(a).intersect(b);
+                changed = true;
+            }
+            !a.is_empty()
+        });
+        // Intersection can drop a length or its whole local, never add one.
+        if changed || keys != self.facts.len() {
+            self.lengths
+                .retain(|key| self.facts.get(key).is_some_and(|b| b.has_length()));
+            true
+        } else {
+            false
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct State {
-    locals: BTreeMap<Local, Bounds>,
+    locals: LocalBounds,
     lens: BTreeMap<PlaceKey, Bounds>,
     avail: BTreeSet<CheckKey>,
 }
@@ -1865,13 +1885,15 @@ impl State {
     }
 
     fn add_lower(&mut self, local: Local, value: Val, range: Bounds) {
-        let entry = self.locals.entry(local).or_insert(range);
-        entry.lo.insert(value);
+        let mut bounds = self.locals.get(&local).cloned().unwrap_or(range);
+        bounds.lo.insert(value);
+        self.locals.insert(local, bounds);
     }
 
     fn add_upper(&mut self, local: Local, value: Val, range: Bounds) {
-        let entry = self.locals.entry(local).or_insert(range);
-        entry.hi.insert(value);
+        let mut bounds = self.locals.get(&local).cloned().unwrap_or(range);
+        bounds.hi.insert(value);
+        self.locals.insert(local, bounds);
     }
 
     fn set_exact(&mut self, local: Local, value: Val) {
@@ -1889,26 +1911,18 @@ impl State {
     /// Intersect in place. No component can gain a fact, so a lost fact
     /// or a removed key is sufficient to detect a change.
     fn intersect(&mut self, other: &State) -> bool {
-        fn bounds<K: Ord>(dst: &mut BTreeMap<K, Bounds>, src: &BTreeMap<K, Bounds>) -> bool {
-            let keys = dst.len();
-            let mut changed = false;
-            dst.retain(|key, a| {
-                let Some(b) = src.get(key) else {
-                    return false;
-                };
-                let before = (a.lo.len(), a.hi.len());
-                a.lo.retain(|v| b.lo.contains(v));
-                a.hi.retain(|v| b.hi.contains(v));
-                changed |= before != (a.lo.len(), a.hi.len());
-                !a.lo.is_empty() || !a.hi.is_empty()
-            });
-            changed || keys != dst.len()
-        }
-        let locals = bounds(&mut self.locals, &other.locals);
-        let lens = bounds(&mut self.lens, &other.lens);
+        let mut changed = self.locals.intersect(&other.locals);
+        let keys = self.lens.len();
+        self.lens.retain(|key, a| {
+            let Some(b) = other.lens.get(key) else {
+                return false;
+            };
+            changed |= a.intersect(b);
+            !a.is_empty()
+        });
         let before = self.avail.len();
         self.avail.retain(|key| other.avail.contains(key));
-        locals || lens || before != self.avail.len()
+        changed || keys != self.lens.len() || before != self.avail.len()
     }
 }
 
@@ -2036,7 +2050,7 @@ fn is_prefix(a: &[ProjKey], b: &[ProjKey]) -> bool {
 
 fn two_phase_borrows(cfg: &Cfg) -> BTreeMap<Local, Place> {
     let mut out = BTreeMap::new();
-    let mut assigned: BTreeMap<Local, Rvalue> = BTreeMap::new();
+    let mut assigned: Defs<'_> = BTreeMap::new();
     for block in &cfg.blocks {
         for stmt in &block.stmts {
             let StmtKind::Assign { place, value } = &stmt.kind else {
@@ -2048,7 +2062,7 @@ fn two_phase_borrows(cfg: &Cfg) -> BTreeMap<Local, Place> {
             let Some(local) = place.root() else {
                 continue;
             };
-            assigned.insert(local, value.clone());
+            assigned.insert(local, value);
             match value {
                 Rvalue::Borrow {
                     place,
@@ -2121,7 +2135,7 @@ fn resolve_borrow_place(place: &Place, known: &BTreeMap<Local, Place>) -> Place 
 
 fn two_phase_arg(
     op: &Operand,
-    defs: &BTreeMap<Local, Rvalue>,
+    defs: &Defs<'_>,
     two_phase: &BTreeMap<Local, Place>,
 ) -> Option<Place> {
     let Operand::Place(place, _) = op else {
@@ -2330,4 +2344,50 @@ enum Decision {
     Keep,
     Remove,
     Trap(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn length_index_follows_both_bounds_and_does_not_mutate_sibling_states() {
+        let root = PlaceKey {
+            base: BaseKey::Local(0),
+            proj: vec![],
+        };
+        let field = PlaceKey {
+            base: root.base,
+            proj: vec![ProjKey::Field(1)],
+        };
+        let length = |p: &PlaceKey| Val::symbol(Sym::Len(p.clone()), 0);
+        let mut state = State::default();
+        state.add_lower(1, length(&root), Bounds::default());
+        state.add_upper(1, length(&field), Bounds::default());
+        state.set_exact(2, length(&field));
+        state.set_exact(3, length(&root));
+        state.set_exact(3, Val::constant(7));
+        assert_eq!(state.locals.lengths, BTreeSet::from([1, 2]));
+
+        let mut write = state.clone();
+        write.locals.kill_lengths(|p| covers(&field, p));
+        assert_eq!(write.locals.lengths, BTreeSet::from([1]));
+        assert_eq!(
+            write.locals.get(&1).unwrap().lo,
+            BTreeSet::from([length(&root)])
+        );
+        assert!(write.locals.get(&1).unwrap().hi.is_empty());
+        assert!(write.locals.get(&2).unwrap().is_empty());
+
+        let mut join = state.clone();
+        assert!(join.intersect(&write));
+        assert!(join.locals.get(&2).is_none());
+        assert_eq!(join.locals.lengths, BTreeSet::from([1]));
+        assert!(!join.intersect(&state));
+        join.locals.kill_lengths(|p| overlaps(p, &field));
+        assert!(join.locals.lengths.is_empty());
+        assert!(join.locals.get(&1).unwrap().is_empty());
+        assert_eq!(state.locals.lengths, BTreeSet::from([1, 2]));
+        assert_eq!(state.locals.get(&2), Some(&Bounds::exact(length(&field))));
+    }
 }

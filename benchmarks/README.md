@@ -50,6 +50,85 @@ After the first check, each sample changes one exit code inside `linefreq`'s
 `main` with an overlay. The timer starts after the overlay acknowledgement
 and covers the subsequent check request through its summary.
 
+### Phase 10 check removal
+
+We compared the release compiler at `cba3648` with the updated
+[check removal pass](../docs/impl/pipeline.md#6-check-removal-phase-10)
+on Apple M4 Pro, macOS 27.3.1, Rust 1.101.0 and LLVM 22.1.8. Use the
+[example comparison](#ownership-analysis) to reproduce the phase and
+wall times. The [samples](apple-m4-pro-removal.json) include one edit,
+an empty program and an explicit check of the standard library as controls.
+
+We first instrumented seven examples (`bytehist`, `ipack`, `ipalette`,
+`isort`, `jsonlcheck`, `linefreq` and `mandel`), the edit and the library.
+For the library, copying the graphs took 7.1 ms. Copying local bounds
+at block entry took 26.8 ms and invalidating length facts took 16.9 ms.
+Only 1,087 of 14,972 blocks contained a check, yet reporting replayed
+every reachable block.
+
+The compiler now shares unchanged bounds, indexes locals with length
+dependencies, and stops replay at each block's last check. During the
+library check, length invalidation examined 67,443 local entries, down
+from 3,077,518. Its time fell to 1.5 ms and entry copies took 3.9 ms.
+Worklist visits and joins per function stayed the same.
+
+Constant-argument rechecks run during specialization. None ran on these
+inputs, so we also measured a generic function called with four
+distinct constants, including one that bypassed division by zero. The
+four rechecks together took 0.126 → 0.076 ms in the instrumented builds.
+
+The `profile_medians` section records seven instrumented rounds after one
+warm-up. Entry copies and joins are part of propagation. Length
+invalidation can run in both propagation and replay, so these timers
+overlap. The table uses separate release builds without that instrumentation.
+Each row compares medians in ms over ten rounds with `--timings`,
+alternating compiler order after one warm-up each.
+
+| Check | Phase 10 | Wall | Wall time saved |
+|---|---:|---:|---:|
+| bytehist | 2.92 → 1.34 | 41.01 → 39.33 | 4.1% |
+| b64 | 15.71 → 4.17 | 80.63 → 66.54 | 17.5% |
+| jsonfmt | 19.87 → 4.76 | 100.46 → 87.56 | 12.8% |
+| ipalette | 64.12 → 14.65 | 221.40 → 167.83 | 24.2% |
+| linefreq | 10.49 → 3.02 | 68.36 → 61.66 | 9.8% |
+| mandel | 8.03 → 2.78 | 58.99 → 58.79 | 0.3% |
+| Explicit std | 129.43 → 42.88 | 642.50 → 550.88 | 14.3% |
+| linefreq, one edit | 4.72 → 1.59 | 34.59 → 31.53 | 8.9% |
+
+Giving each of the 23 packages equal weight, the median reduction
+was 63.3% in phase 10 (range 53.3–77.1%) and 8.7% in total check time.
+For the 16 packages outside the profiling set, the medians were 62.5%
+and 8.2%. The wall-time difference on `mandel` was smaller than the
+variation between runs. The empty control stayed near 27 ms.
+
+Median peak memory over six separate checks with `wait4` fell in all
+five measured examples, from 86.1 to 74.5 MiB on `linefreq` and from
+214.6 to 147.2 MiB on `ipalette`. The library fell from 261.7 to
+230.2 MiB. The empty control rose from 53.6 to 54.0 MiB.
+
+The [native baseline](#reproduce) used 12 rounds without phase timers
+and 20 rounds of execution. Fast builds took 2.6–3.9% less time and
+optimized builds took 2.1–4.7% less. All runtime outputs matched.
+
+| Program | Check (ms) | Fast build (ms) | Optimized build (ms) |
+|---|---:|---:|---:|
+| bytehist | 37.42 → 35.21 | 285.44 → 277.88 | 466.27 → 444.46 |
+| linefreq | 58.95 → 50.80 | 268.32 → 257.78 | 383.34 → 366.33 |
+| mandel | 55.34 → 50.54 | 299.85 → 288.30 | 447.79 → 438.28 |
+
+A differential run covered 320 inputs, including 62 generated cases
+with wide blocks, loops, changing lengths, guard variations and generic
+instances. Block-entry facts, reachability, graphs before and after
+removal, diagnostics and cost items matched. Of 6,661 checks, both
+compilers kept 3,149.
+Every example produced identical cost reports, IR, executables and
+debug files in both build modes. Runtime differences reflect run-to-run
+variation with identical code.
+
+Parsing, resolution and declarations together took a median 22.34 ms
+across the examples, compared with 2.68 ms for check removal. The
+`parse_resolve_declarations_ns` samples sum those three phases per run.
+
 ### Ownership analysis
 
 To compare the checker across applications, save the earlier release
@@ -105,8 +184,8 @@ All 23 example packages checked faster. Giving each package equal weight,
 the median reduction was 44.6% for ownership and 16.3% for wall time.
 Excluding the two profiled examples gives the same medians to one decimal
 place, with reductions of 36.3–56.1% and 6.9–38.7% respectively. The empty
-control stayed near 27.4 ms. Check removal now takes a median 7.93 ms
-across examples and reaches 65.82 ms on `ipalette`.
+control stayed near 27.4 ms. At this revision, [check removal](#phase-10-check-removal)
+took a median 7.93 ms across examples and reached 65.82 ms on `ipalette`.
 
 The [native baseline](#reproduce) used 12 rounds without phase timers
 and 20 rounds of execution. For `linefreq`, `bytehist` and `mandel`,

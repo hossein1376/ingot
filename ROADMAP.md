@@ -2,14 +2,14 @@
 
 ## Priority 1 — Compilation speed
 
-1. **Profile [check removal](docs/impl/pipeline.md#6-check-removal-phase-10).**
-   Measure time spent copying control-flow graphs, propagating bounds and
-   rechecking generic instances. Use the [example suite](benchmarks/README.md#ownership-analysis)
-   to find costs shared by many programs and costs that grow with graph size.
-2. **Reduce repeated work in phase 10.** Compare removed checks, constant
-   trap diagnostics and `ingot cost` with the baseline. Report per-package
-   savings, the editor edit, peak memory and [native build and execution
-   times](benchmarks/README.md#reproduce).
+1. **Measure repeated standard-library work in fresh checks.** Break down
+   parsing, name resolution and declaration checking by package. Identify
+   which results can be reused across invocations and what depends on the
+   target, library sources or application.
+2. **Reduce the fixed cost of small compilations.** Test reuse against
+   clean checks after target switches, library edits and editor overlays.
+   Compare cold and warm runs on the [example suite](benchmarks/README.md#phase-10-check-removal),
+   including peak memory and [native build times](benchmarks/README.md#reproduce).
 
 ## Priority 2 — Runtime performance
 

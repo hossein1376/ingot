@@ -5,7 +5,7 @@ mod graph;
 
 use ingot_cfg::*;
 use ingot_diag::json::{self, Json};
-use ingot_driver::pipeline::{self, Analysis};
+use ingot_driver::pipeline::Analysis;
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
@@ -13,7 +13,7 @@ fn root() -> PathBuf {
 }
 
 fn analyze(name: &str) -> Analysis {
-    let a = pipeline::analyze_path(&root().join(format!("{name}.ingot"))).unwrap();
+    let a = graph::analyze_fixture(&root().join(format!("{name}.ingot")));
     assert!(a.accepted(), "{:?} {:?}", a.diagnostics, a.not_implemented);
     a
 }

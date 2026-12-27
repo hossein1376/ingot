@@ -2,12 +2,22 @@
 use ingot_cfg::*;
 use ingot_diag::json::Json;
 use ingot_diag::source::Span;
-use ingot_driver::{pipeline::Analysis, sha256};
+use ingot_driver::pipeline::{self, Analysis};
+use ingot_driver::sha256;
 use ingot_sema::sigs::Declarations;
 use ingot_sema::ty::{IntTy, TyKind, TypeId};
 use ingot_syntax::ast::BinOp;
 
 pub type Result<T> = std::result::Result<T, String>;
+
+/// Target identity is part of the committed Core evidence on every host.
+pub fn analyze_fixture(path: &std::path::Path) -> Analysis {
+    let options = pipeline::Options {
+        target: "aarch64-macos-m4".into(),
+        ..Default::default()
+    };
+    pipeline::analyze_path_with(path, &options).unwrap()
+}
 
 pub fn obj<const N: usize>(fields: [(&str, Json); N]) -> Json {
     Json::Object(

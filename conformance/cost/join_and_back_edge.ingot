@@ -22,6 +22,38 @@ fn both(xs: []i64, i: i64, flag: bool) -> i64 {
     return result +% xs[i];
 }
 
+// The join loses one of two upper bounds on i. The other must still
+// protect b[i] until b itself changes.
+fn across_join(left: []i64, right: []i64, other: []i64, i: i64, flag: bool) -> i64 {
+    var a = left;
+    var b = right;
+    @assert(i >= 0);
+    @assert(i < a.len);
+    @assert(i < b.len);
+    if flag {
+        a = other;
+    }
+    let u = a[i]; //~ bounds_check
+    let v = b[i];
+    b = other;
+    return u +% v +% b[i]; //~ bounds_check
+}
+
+fn touch(s: &mut []i64) {}
+
+// Copying an index also copies its length dependencies. A mutable
+// borrow invalidates the copied bound for s and leaves right intact.
+fn copied_index(left: []i64, right: []i64, i: i64) -> i64 {
+    var s = left;
+    @assert(i >= 0);
+    @assert(i < s.len);
+    @assert(i < right.len);
+    let j = i;
+    touch(&mut s);
+    let x = s[j]; //~ bounds_check
+    return x +% right[j];
+}
+
 // Initial length and index facts do not survive a back edge that can
 // replace either operand. A repeated read within one iteration still can.
 fn loop_read(xs: []i64, other: []i64, n: i64, change: bool) -> i64 {
