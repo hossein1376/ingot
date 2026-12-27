@@ -78,18 +78,79 @@ comparison. Run it after building the release compiler.
 python3 scripts/bench_phases.py --rounds 9 --output target/phases.json
 ```
 
-The harness rotates ordinary and `--timings` commands and compares the
+By default the harness rotates ordinary and `--timings` commands and compares the
 resulting executable, LLVM IR and debug files byte for byte. Add
-`--compare-ingot PATH` to include an earlier release compiler. Only
-`--check-examples` profiles both compilers. The output records the first
-invocation of each command separately in `first_wall_ms` and excludes it
+`--compare-ingot PATH` to include an earlier release compiler. Use
+`--check-examples` or `--dependencies` to profile both compilers. The output
+records each command's first invocation in `first_wall_ms` and excludes it
 from the medians. Wall times use milliseconds and phase times use nanoseconds.
 Process startup, final teardown and output can fall outside the compiler timer.
 
-For the editor measurement, each variant keeps its own `ingot serve` process.
+For the `linefreq` edit, each variant keeps its own `ingot serve` process.
 After the first check, each sample changes one exit code inside `linefreq`'s
 `main` with an overlay. The timer starts after the overlay acknowledgement
 and covers the subsequent check request through its summary.
+
+### Shared and transitive dependencies
+
+Save the previous release compiler as `target/ingot-before`, then rebuild
+the current release compiler. Run the [phase benchmark](../scripts/bench_phases.py)
+on a snapshot of the same packages and standard library for both compilers.
+
+```sh
+python3 scripts/bench_phases.py --dependencies --compare-ingot target/ingot-before \
+    --rounds 34 --build-rounds 6 --output target/dependencies.json
+```
+
+The [test application](dependencies) calls [jsonfmt](../examples/jsonfmt)
+for standard input and [jsonlcheck](../examples/jsonlcheck) for files.
+Both paths use [json](../packages/json). The second goes through
+[another library](../packages/jsonlcheck) first. The compiler loads one
+copy of the shared package. Every fast and optimized build runs both paths
+outside the timer and must produce the expected output.
+
+Each edit case starts a separate server per compiler. The initial check
+warms the session. We then alternate between two source versions, timing
+the check after each overlay acknowledgement. The unchanged control repeats
+identical text. Compiler order alternates each round. The [raw samples](apple-m4-pro-dependencies.json)
+compare release builds of `b785884` and the updated compiler on Apple M4 Pro.
+Times are medians in milliseconds across 34 checks per compiler.
+
+| Edit | Check wall time | Change | Ownership |
+|---|---:|---:|---:|
+| Same text | 2.30 → 2.33 | +1.6% | 0.00 → 0.00 |
+| Application body | 79.35 → 43.57 | −45.1% | 35.39 → 0.06 |
+| `jsonfmt` body | 80.50 → 50.84 | −36.8% | 36.37 → 6.86 |
+| `jsonlcheck` library body | 81.89 → 52.21 | −36.2% | 37.44 → 7.88 |
+| Shared `json` body | 80.01 → 80.05 | +0.1% | 35.66 → 35.65 |
+| Add or remove an application declaration | 92.34 → 93.86 | +1.6% | 44.81 → 45.38 |
+| Standalone `jsonlcheck` CLI body | 88.03 → 50.15 | −43.0% | 39.60 → 2.71 |
+| Standalone `linefreq` CLI body | 29.34 → 21.46 | −26.9% | 7.94 → 0.41 |
+
+The [editor session](../docs/impl/pipeline.md#incremental-editor-checks)
+already reused individual functions. The remaining ownership work included
+unchanged dependency tests and generic functions. Reusing their successful
+checks saved 35 ms on an application edit. Even when the server rebuilt
+its type table on edits 17 and 34, ownership took 0.06 ms each time.
+Specialization now accounts for 14.69 ms of the typical application edit.
+Editing the first package in dependency order or changing declarations
+prevents this reuse.
+
+**Fresh invocations.** We repeated the three CLI controls with the earlier
+compiler first in round one (`fresh_repeat` in the raw samples). Each run
+includes 34 fresh checks and six builds per mode, with one warm-up excluded.
+Build times varied more between runs than between compilers. The small
+change in fresh check time reversed direction on the repeat.
+
+| Command | First run (ms) | Reversed order (ms) |
+|---|---:|---:|
+| `check` | 103.52 → 107.27 | 100.84 → 99.98 |
+| `build --fast` | 805.61 → 772.78 | 565.74 → 563.87 |
+| `build` | 1451.96 → 1479.55 | 1299.54 → 1291.79 |
+
+The editor cache lives only in the current process. In the repeat,
+LLVM took 999 ms of the 1292 ms optimized build. Reusing compiler
+analysis alone would leave most of that cost in place.
 
 ### Phase 6 declaration checking
 

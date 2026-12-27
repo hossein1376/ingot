@@ -985,12 +985,13 @@ adapters that need unsaved text.
   may be stopped, and is then answered the same way; one that is not stopped, or has
   already finished, is answered in full. The `cancel` itself always succeeds.
 * The end of standard input is a `shutdown`.
-* **Incremental work.** After a change inside one function body, the server should not
-  repeat pipeline phases 7 to 10 for any other function. After a change to a signature,
-  only functions that name the changed item are checked again. This follows from the
-  rule that bodies are checked against signatures only. See
-  [incremental editor checks](pipeline.md#incremental-editor-checks) for the
-  current reuse conditions and the cases that require a fresh check.
+* **Incremental work.** Within one session the server can reuse independent
+  function checks, including after a free-function signature edit that
+  leaves their inputs unchanged. An edit confined to function bodies can
+  also reuse successful ownership checks for unchanged dependencies. The
+  results must match a fresh invocation. See [incremental editor
+  checks](pipeline.md#incremental-editor-checks) for the reuse conditions
+  and the cases that require a fresh check.
 
 ## 7. Editor adapters
 

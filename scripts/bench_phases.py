@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure compiler phases on the native baseline or across all example packages."""
+"""Measure compiler phases on the native baseline, example packages or dependency edits."""
 
 import argparse
 import hashlib
@@ -77,6 +77,8 @@ def cli(root, program, mode, compilers, rounds, env):
     source = root / "source"
     if program == "empty":
         path = source / "benchmarks/empty/main.ingot"
+    elif program == "dependencies":
+        path = source / "benchmarks/dependencies"
     elif program == "std":
         path = source / "std"
     else:
@@ -101,7 +103,9 @@ def cli(root, program, mode, compilers, rounds, env):
         return wall, json.loads(p.stdout)
 
     result = profile(f"{program}/{mode}", compilers, rounds, invoke)
-    if mode != "check":
+    if mode != "check" and program == "dependencies":
+        verify_dependencies(dest, compilers, rounds, env)
+    elif mode != "check":
         # Compare identical output names, including debug bundles on macOS.
         def artifacts(folder):
             return {
@@ -118,13 +122,14 @@ def cli(root, program, mode, compilers, rounds, env):
     return result
 
 
-def editor(root, compilers, rounds, env):
-    package = root / "source/examples/linefreq"
-    file = package / "main.ingot"
+def editor(label, package, file, edit, compilers, rounds, env):
     text = file.read_text()
-    changed = text.replace("return report(env, 5,", "return report(env, 6,", 1)
-    if changed == text:
-        raise SystemExit("update the linefreq body edit for the current source")
+    changed = text
+    if edit:
+        old, new = edit
+        if text.count(old) != 1 or old == new:
+            raise SystemExit(f"update the {label} edit for the current source")
+        changed = text.replace(old, new)
 
     def request(server, command, **args):
         data = json.dumps({"id": 1, "command": command, "args": args}) + "\n"
@@ -152,19 +157,78 @@ def editor(root, compilers, rounds, env):
         }
 
         def invoke(name, i):
-            # Apply one actual edit before every measured request. The overlay
-            # acknowledgement and initial check are outside the samples.
+            # The overlay acknowledgement and initial check are outside the samples.
             server = servers[name]
             request(server, "overlay", file=str(file), text=changed if i % 2 else text)
             options = {"timings": True} if name in TIMED else {}
             return request(server, "check", path=str(package), **options)
 
-        result = profile("linefreq/serve-edit", compilers, rounds, invoke)
+        result = profile(label, compilers, rounds, invoke)
         for server in servers.values():
             request(server, "shutdown")
             if server.wait():
                 raise SystemExit("serve exited unsuccessfully")
         return result
+
+
+def verify_dependencies(dest, compilers, rounds, env):
+    # Exercise both routes through the shared library outside the timer.
+    data = dest / "input.jsonl"
+    data.write_bytes(b"1\n2\n")
+    for i in range(rounds + 1):
+        for name in compilers:
+            app = dest / str(i) / name / "app"
+            for args, expected in [
+                ([], b'[1,{"k":true}]\n'),
+                ([data], f"{data}\t2\t0\n".encode()),
+            ]:
+                p = subprocess.run(
+                    [app, *args],
+                    check=False,
+                    input=b'[1, {"k":true}]\n',
+                    env=env,
+                    capture_output=True,
+                )
+                if p.returncode or p.stdout != expected or p.stderr:
+                    raise SystemExit(
+                        f"wrong output from {app}: {p.stdout!r} {p.stderr!r}"
+                    )
+
+
+def dependency_edits(source, compilers, rounds, env):
+    app = source / "benchmarks/dependencies"
+    transitive = source / "examples/jsonlcheck"
+    cases = [
+        ("unchanged", app, app, None),
+        ("root", app, app, ("env.args.len > 1", "env.args.len >= 2")),
+        ("branch", app, source / "examples/jsonfmt", ("[8192]u8", "[4096]u8")),
+        (
+            "middle",
+            app,
+            source / "packages/jsonlcheck",
+            ("result.total + 1;", "1 + result.total;"),
+        ),
+        ("shared", app, source / "packages/json", ("c <= '9';", "c < ':';")),
+        (
+            "declaration",
+            app,
+            app,
+            ("pub fn main", "pub fn limit() -> i64 { return 1; }\n\npub fn main"),
+        ),
+        (
+            "transitive",
+            transitive,
+            transitive,
+            ("var jobs: i64 = 4;", "var jobs: i64 = 3;"),
+        ),
+    ]
+    samples = {}
+    for name, package, owner, edit in cases:
+        label = f"dependencies/{name}"
+        samples[label] = editor(
+            label, package, owner / "main.ingot", edit, compilers, rounds, env
+        )
+    return samples
 
 
 def main():
@@ -179,24 +243,32 @@ def main():
     parser.add_argument(
         "--compare-ingot",
         type=Path,
-        help="also time an earlier compiler (profiled only with --check-examples)",
+        help="also time an earlier compiler (profiled with --check-examples or --dependencies)",
     )
-    parser.add_argument(
+    focus = parser.add_mutually_exclusive_group()
+    focus.add_argument(
         "--check-examples",
         action="store_true",
         help="profile checks only, covering every example, std, empty and an editor edit",
     )
+    focus.add_argument(
+        "--dependencies",
+        action="store_true",
+        help="profile fresh builds and editor checks through shared and transitive dependencies",
+    )
     parser.add_argument("--rounds", type=int, default=6)
+    parser.add_argument("--build-rounds", type=int, help="override rounds for builds")
     parser.add_argument("--output", type=Path, help="write the raw samples as JSON")
     opts = parser.parse_args()
-    if opts.rounds < 1:
+    if opts.rounds < 1 or (opts.build_rounds is not None and opts.build_rounds < 1):
         parser.error("rounds must be positive")
     if not (opts.std / "ingot.toml").is_file():
         parser.error("--std must name a standard library containing ingot.toml")
     current = opts.ingot.resolve(strict=True)
-    compilers = {"timed" if opts.check_examples else "plain": current}
+    timed_only = opts.check_examples or opts.dependencies
+    compilers = {"timed" if timed_only else "plain": current}
     if opts.compare_ingot:
-        key = "before_timed" if opts.check_examples else "before"
+        key = "before_timed" if timed_only else "before"
         compilers[key] = opts.compare_ingot.resolve(strict=True)
     report = {
         "host": platform.platform(),
@@ -205,14 +277,30 @@ def main():
         },
         "samples": {},
     }
-    if not opts.check_examples:
+    if not timed_only:
         compilers["timed"] = compilers["plain"]
     print("Median ms after one warm-up. Wall time followed by the five largest phases.")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         source = root / "source"
-        if opts.check_examples:
-            dirs = [Path(p) for p in ("std", "benchmarks/empty", "examples", "packages")]
+        if opts.dependencies:
+            dirs = [
+                "std",
+                "benchmarks/dependencies",
+                "examples/jsonfmt",
+                "examples/jsonlcheck",
+                "packages/json",
+                "packages/jsonlcheck",
+                "examples/linefreq",
+                "packages/linefreq",
+            ]
+            report["sources"] = snapshot_sources(source, map(Path, dirs), opts.std)
+            programs = ("dependencies",)
+            modes = ("check", "fast", "optimized")
+        elif opts.check_examples:
+            dirs = [
+                Path(p) for p in ("std", "benchmarks/empty", "examples", "packages")
+            ]
             report["sources"] = snapshot_sources(source, dirs, opts.std)
             manifests = (source / "examples").glob("*/ingot.toml")
             examples = sorted(p.parent.name for p in manifests)
@@ -223,13 +311,28 @@ def main():
             programs = PROGRAMS
             modes = ("check", "fast", "optimized")
         env = {**os.environ, "INGOT_STD": str(source / "std")}
+        if opts.dependencies:
+            env["INGOT_CACHE"] = str(root / "cache")
+        build_rounds = opts.build_rounds or opts.rounds
         for program in programs:
             for mode in modes:
+                rounds = opts.rounds if mode == "check" else build_rounds
                 report["samples"][f"{program}/{mode}"] = cli(
-                    root, program, mode, compilers, opts.rounds, env
+                    root, program, mode, compilers, rounds, env
                 )
+        if opts.dependencies:
+            report["samples"].update(
+                dependency_edits(source, compilers, opts.rounds, env)
+            )
+        package = source / "examples/linefreq"
         report["samples"]["linefreq/serve-edit"] = editor(
-            root, compilers, opts.rounds, env
+            "linefreq/serve-edit",
+            package,
+            package / "main.ingot",
+            ("return report(env, 5,", "return report(env, 6,"),
+            compilers,
+            opts.rounds,
+            env,
         )
     if opts.output:
         opts.output.write_text(json.dumps(report, indent=2) + "\n")

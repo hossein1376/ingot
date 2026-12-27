@@ -1,0 +1,5 @@
+name = "tools"
+
+[deps]
+jsonfmt = { path = "../../examples/jsonfmt" }
+jsonlcheck_cli = { path = "../../examples/jsonlcheck" }

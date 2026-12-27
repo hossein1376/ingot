@@ -19,6 +19,8 @@ pub(crate) struct BodyCache {
     previous: Option<Snapshot>,
     #[cfg(test)]
     work: BodyWork,
+    #[cfg(test)]
+    pub(crate) ownership_prefix: usize,
 }
 
 #[cfg(test)]
@@ -34,6 +36,7 @@ struct Snapshot {
     evaluated: BTreeSet<DefId>,
     entries: BTreeMap<DefId, Entry>,
     age: u8,
+    clean: bool,
 }
 
 struct Inputs {
@@ -48,6 +51,7 @@ struct Inputs {
 }
 
 struct Function {
+    package: usize,
     file: usize,
     span: Span,
     arenas: Range<FnArenas>,
@@ -75,6 +79,8 @@ pub(super) struct Pass {
     entries: BTreeMap<DefId, Entry>,
     pub typed: Bodies,
     pub slots: BTreeMap<DefId, Option<CfgId>>,
+    ownership_prefix: usize,
+    dirty: BTreeSet<DefId>,
 }
 
 impl Inputs {
@@ -108,6 +114,7 @@ impl Inputs {
                 functions.insert(
                     id,
                     Function {
+                        package: pkg,
                         file,
                         span: f.span,
                         block,
@@ -154,7 +161,11 @@ impl Inputs {
         })
     }
 
-    fn invalidated(&self, old: &Snapshot, decls: &Declarations) -> Option<BTreeSet<DefId>> {
+    fn invalidated(
+        &self,
+        old: &Snapshot,
+        decls: &Declarations,
+    ) -> Option<(BTreeSet<DefId>, usize)> {
         if self.target != old.inputs.target
             || self.context != old.inputs.context
             || self.definitions != old.inputs.definitions
@@ -167,7 +178,7 @@ impl Inputs {
         let mut dirty = BTreeSet::new();
         for (&id, f) in &self.functions {
             let prior = &old.inputs.functions[&id];
-            if f.file != prior.file {
+            if f.file != prior.file || f.package != prior.package {
                 return None;
             }
             if f.header != prior.header {
@@ -197,7 +208,21 @@ impl Inputs {
                 dirty.insert(id);
             }
         }
-        Some(dirty)
+        // Test bodies, generic functions and nested CFGs can depend on
+        // facts not retained by Entry. Their *empty ownership report*
+        // needs no relocation when the whole package and all preceding
+        // packages are byte-identical. Never extend this to a signature
+        // edit: the per-function reference lists need not cover them.
+        let prefix = if old.clean && signatures.is_empty() {
+            dirty
+                .iter()
+                .map(|id| self.functions[id].package)
+                .min()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        Some((dirty, prefix))
     }
 }
 
@@ -221,31 +246,37 @@ impl BodyCache {
         };
         #[cfg(test)]
         {
+            self.ownership_prefix = 0;
             self.work = BodyWork {
                 checked: inputs.functions.len(),
                 reused: 0,
             };
         }
         let mut pass = Pass::default();
-        // Interners may contain keys from deleted code. Bound their history
-        // even if every edit adds new shapes and none changes the declarations.
         if let Some(old) = self.previous.take()
-            && old.age < 16
-            && let Some(dirty) = inputs.invalidated(&old, decls)
+            && let Some((dirty, prefix)) = inputs.invalidated(&old, decls)
         {
-            for (id, mut entry) in old.entries {
-                if dirty.contains(&id) || decls.bodies.contains_key(&id) {
-                    continue;
+            // Bound the history of interned types, including keys from
+            // deleted code. Only the function entries need those old IDs.
+            if old.age < 16 {
+                for (id, mut entry) in old.entries {
+                    if dirty.contains(&id) || decls.bodies.contains_key(&id) {
+                        continue;
+                    }
+                    let old_fn = &old.inputs.functions[&id];
+                    let new_fn = &inputs.functions[&id];
+                    if entry.relocate(old_fn, new_fn).is_some() {
+                        pass.entries.insert(id, entry);
+                    }
                 }
-                let old_fn = &old.inputs.functions[&id];
-                let new_fn = &inputs.functions[&id];
-                if entry.relocate(old_fn, new_fn).is_some() {
-                    pass.entries.insert(id, entry);
+                if !pass.entries.is_empty() {
+                    decls.types = old.types;
+                    pass.age = old.age + 1;
                 }
             }
-            if !pass.entries.is_empty() {
-                decls.types = old.types;
-                pass.age = old.age + 1;
+            if checked.first().is_some_and(|&first| first < prefix) {
+                pass.ownership_prefix = prefix;
+                pass.dirty = dirty;
             }
         }
         for (&owner, entry) in &pass.entries {
@@ -269,6 +300,7 @@ impl BodyCache {
         };
         #[cfg(test)]
         {
+            self.ownership_prefix = pass.ownership_prefix;
             self.work.reused = pass.slots.values().flatten().count();
             self.work.checked -= self.work.reused;
         }
@@ -349,11 +381,27 @@ impl BodyCache {
             evaluated: d.bodies.keys().copied().collect(),
             entries,
             age: pass.age,
+            clean: false,
         });
+    }
+
+    pub(super) fn certify(&mut self) {
+        if let Some(snapshot) = &mut self.previous {
+            snapshot.clean = true;
+        }
     }
 }
 
 impl Pass {
+    /// Rechecking declarations rules out changed impls and global inputs.
+    /// Phase 7 can also ask the interpreter to evaluate a changed body.
+    pub(super) fn ownership_prefix(&mut self, decls: &Declarations, clean: bool) -> usize {
+        if !clean || decls.gave_up || self.dirty.iter().any(|id| decls.bodies.contains_key(id)) {
+            self.ownership_prefix = 0;
+        }
+        self.ownership_prefix
+    }
+
     pub(super) fn reserve(&mut self, checked: &BodyOutput) {
         // An edited function may have reached an otherwise reusable item
         // for the first time through the interpreter during phase 7.

@@ -529,8 +529,17 @@ fn analyze_here(
         // CFGs are not in `cfgs`.
         // E1201 was copied out of the declarations above; attach the clause here.
         timings.enter(Phase::Ownership);
-        let owned =
-            ingot_cfg::check::check_ownership(&output.sema, &mut bodies.declarations, &all, &cfgs);
+        let prefix = reuse.ownership_prefix(
+            &bodies.declarations,
+            diagnostics.is_empty() && not_implemented.is_empty(),
+        );
+        let owned = ingot_cfg::check::check_ownership_after(
+            &output.sema,
+            &mut bodies.declarations,
+            &all,
+            &cfgs,
+            prefix,
+        );
         ingot_cfg::check::attach_from_fixes(&mut diagnostics, &owned.from_fixes);
         let phase9 = diagnostics.len();
         diagnostics.extend(owned.diagnostics);
@@ -539,7 +548,7 @@ fn analyze_here(
         // and the surviving checks `ingot cost` reports.
         timings.enter(Phase::Removal);
         let mut removal = ingot_cfg::removal::remove_checks(&bodies.declarations, &all, &cfgs);
-        if let Some(cache) = cache {
+        if let Some(cache) = cache.as_deref_mut() {
             timings.enter(Phase::Cache);
             reuse.restore(&mut cfgs, &mut removal);
             if not_implemented.is_empty() && removal.not_implemented.is_empty() {
@@ -719,6 +728,13 @@ fn analyze_here(
             ))
         });
         instances = native.unwrap_or(discovered.instances);
+        if let Some(cache) = cache
+            && diagnostics.is_empty()
+            && not_implemented.is_empty()
+            && !bodies.declarations.gave_up
+        {
+            cache.certify();
+        }
         front_end = Some(FrontEnd {
             resolved: output,
             declarations: bodies.declarations,

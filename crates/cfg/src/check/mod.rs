@@ -58,10 +58,28 @@ pub fn check_ownership(
     sources: &Sources,
     cfgs: &Cfgs,
 ) -> OwnershipReport {
+    check_ownership_after(sema, decls, sources, cfgs, 0)
+}
+
+/// As above, with a previously checked prefix of packages in semantic
+/// dependency order. The caller must establish unchanged ownership inputs
+/// and an empty report for that prefix. Task checks still see all graphs.
+pub fn check_ownership_after(
+    sema: &Sema,
+    decls: &mut Declarations,
+    sources: &Sources,
+    cfgs: &Cfgs,
+    clean_prefix: usize,
+) -> OwnershipReport {
     let mut diagnostics = Vec::new();
     let mut not_implemented = Vec::new();
     let mut from_fixes = Vec::new();
     for (_, cfg) in cfgs.iter() {
+        if clean_prefix != 0
+            && (sema.module(sema.def(cfg.key.owner).module).package.0 as usize) < clean_prefix
+        {
+            continue;
+        }
         diagnostics.extend(moves::check_cfg(
             sema,
             decls,

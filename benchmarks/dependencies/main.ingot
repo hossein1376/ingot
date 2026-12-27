@@ -1,0 +1,10 @@
+import jsonfmt;
+import jsonlcheck_cli;
+import std.Env;
+
+pub fn main(env: &Env) -> u8 {
+    if env.args.len > 1 {
+        return jsonlcheck_cli.main(env);
+    }
+    return jsonfmt.main(env);
+}

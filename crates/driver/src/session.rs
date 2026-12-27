@@ -276,6 +276,122 @@ mod tests {
     }
 
     #[test]
+    fn dependency_ownership_reuse_stops_at_the_first_edit() {
+        let dir = fixture("ownership");
+        let package = |name: &str, deps: &[&str], src: &str| {
+            let path = dir.join(name);
+            fs::create_dir(&path).unwrap();
+            let mut manifest = format!("name = \"{name}\"\n[deps]\n");
+            for dep in deps {
+                manifest.push_str(&format!("{dep} = {{ path = \"../{dep}\" }}\n"));
+            }
+            fs::write(path.join("ingot.toml"), manifest).unwrap();
+            fs::write(path.join("main.ingot"), src).unwrap();
+            path
+        };
+        let leaf = r#"pub fn value() -> i64 { return 4; }
+linear struct Token { id: i64 }
+test "consume" {
+    let add = fn [](n: i64) -> i64 { return n + 1; };
+    let t = Token.{ id: value() };
+    @assert(add(t.id) == 5);
+    let Token.{ id: _ } = t;
+}"#;
+        let shared = package("shared", &[], leaf).join("main.ingot");
+        package(
+            "left",
+            &["shared"],
+            r#"import shared.value;
+pub fn sized[const n: i64]() -> i64 {
+    @static_assert(n > 0, "positive");
+    return value() + n;
+}"#,
+        );
+        let branch = "import shared.value; import std.fs.File;
+pub fn get() -> i64 { return value() + 1; }
+pub fn close(f: File) { f.close() catch _ => {}; }";
+        let right = package("right", &["shared"], branch).join("main.ingot");
+        let source =
+            "import left.sized; import right.get; fn run() -> i64 { return sized.[2]() + get(); }";
+        let app = package("app", &["left", "right"], source);
+        let file = app.join("main.ingot");
+        let mut session = Session::default();
+        let mut opts = Options {
+            target: "aarch64-macos-m4".into(),
+            ..Options::default()
+        };
+        let mut verify = |options: &Options, prefix: usize, error: Option<&str>| {
+            let fresh = pipeline::analyze_path_with(&app, options).unwrap();
+            let edited = session.analyze(&app, options).unwrap();
+            assert_eq!(edited.diagnostics, fresh.diagnostics);
+            assert_eq!(edited.not_implemented, fresh.not_implemented);
+            assert_eq!(edited.diagnostics.first().map(|d| d.code), error);
+            let bodies = &cache(&session).entries[0].bodies;
+            assert_eq!(bodies.ownership_prefix, prefix);
+            bodies.work().reused
+        };
+        // Semantic order is std, shared, left, right, app. A different
+        // instantiation still runs its static assertions in phase 11.
+        verify(&opts, 0, None);
+        // The 17th edit drops the old type table and function entries,
+        // but the empty ownership report has no arena IDs to relocate.
+        for edit in 1..=18 {
+            opts.load
+                .overlays
+                .insert(&file, source.replace("[2]", &format!("[{}]", edit + 2)));
+            assert_eq!(verify(&opts, 4, None) == 0, edit == 17);
+        }
+        fs::write(&right, branch.replace("+ 1", "+ 2")).unwrap();
+        verify(&opts, 3, None);
+        // Keep an ownership error in the changed branch across an
+        // unrelated app edit, then rebuild a clean prefix.
+        let close = "f.close() catch _ => {};";
+        opts.load
+            .overlays
+            .insert(&right, branch.replace(close, &close.repeat(2)));
+        verify(&opts, 3, Some("E1001"));
+        opts.load.overlays.remove(&file);
+        verify(&opts, 0, Some("E1001"));
+        opts.load.overlays.remove(&right);
+        verify(&opts, 0, None);
+        opts.load
+            .overlays
+            .insert(&file, source.replace("[2]", "[0]"));
+        verify(&opts, 4, Some("E0810"));
+        opts.load.overlays.remove(&file);
+        verify(&opts, 0, None);
+        // The shared test is not in the independent-function cache.
+        opts.load
+            .overlays
+            .insert(&shared, leaf.replace("let Token.{ id: _ } = t;", ""));
+        verify(&opts, 0, Some("E1003"));
+        opts.load.overlays.remove(&shared);
+        verify(&opts, 0, None);
+        opts.load
+            .overlays
+            .insert(&file, source.replace("[2]", "[3]"));
+        verify(&opts, 4, None);
+        opts.load.overlays.insert(
+            &file,
+            source
+                .replace("run()", "run(input: i64)")
+                .replace("return sized", "return input + sized"),
+        );
+        verify(&opts, 0, None);
+        opts.load.overlays.remove(&file);
+        opts.target = "x86_64-linux-baseline".into();
+        verify(&opts, 0, None);
+        let manifest = dir.join("right/ingot.toml");
+        let text = fs::read_to_string(&manifest).unwrap();
+        fs::write(&manifest, text + "left = { path = \"../left\" }\n").unwrap();
+        opts.load
+            .overlays
+            .insert(&file, source.replace("[2]", "[4]"));
+        verify(&opts, 0, None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn target_batch_reuses_only_pristine_parses_and_rechecks_dependencies() {
         let dir = fixture("targets");
         let dep = fixture("dep");

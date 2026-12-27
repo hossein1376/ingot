@@ -141,11 +141,32 @@ diagnostics and fixes to the new revision. Changes to supported free-function
 signatures also invalidate bodies that reference those functions. Instance
 discovery runs on the current graph.
 
-Reuse requires matching inputs and complete local results. Changes to imports,
-module layout, method signatures or compile-time dependencies can force a
-fresh check. Functions with nested control-flow graphs or nonlocal diagnostics
-are rechecked. The server periodically rebuilds the type table to bound the
-history retained during long editing sessions.
+After a successful check, the session can also reuse the empty report of
+the move, origin and loan analyses for **unchanged dependencies**. It takes
+packages in dependency order and stops before the first package containing
+an edit. For a diamond ordered `base, left, right, app`, editing `app`
+keeps all three dependencies. Editing `left` keeps only `base`, and editing
+`base` keeps none. This covers bodies that cannot reuse a typed function
+or CFG, including tests and closures. It retains no loan or move state.
+
+The source comparison covers every module byte, including inactive code.
+Only ordinary function bodies may differ. Headers, definitions, type
+indices for declarations, impls and the rest of the source must match
+across the graph, even in later packages. A body reached by the interpreter
+during declaration or body checking can affect other packages. Changing
+such a body disables this reuse. The check must also reach phase 9 without
+diagnostics, unsupported features or exhausted property analysis.
+
+Task checks and check removal still run on newly lowered CFGs. Every edit
+checks instances again, including new calls to unchanged generic functions.
+An error prevents the next revision from reusing a clean dependency report.
+The session can still relocate independent per-function diagnostics. After
+16 revisions reusing the same type table, the server drops the old table
+and function entries to bound retained history. The empty dependency
+report carries no arena IDs, so it remains eligible at that boundary
+under the same checks, including matching declaration type indices.
+No state survives a compiler restart. Fresh CLI checks and builds never
+read or write this session cache.
 
 ## 2. Determinism
 

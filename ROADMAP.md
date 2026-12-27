@@ -10,11 +10,11 @@ for correctness checks.
 
 ## Priority 2 — Compilation speed
 
-**Measure dependency costs across edits.** Use the [fresh check baseline](benchmarks/README.md#phase-6-declaration-checking)
-as a control. Benchmark applications with shared and transitive dependencies.
-If unchanged packages dominate, try project-local reuse first. Compare with
-clean builds after changes to the compiler, target, dependency graph, sources
-and editor overlays before considering a shared package cache.
+**Measure repeated native builds.** Use the [dependency benchmark](benchmarks/README.md#shared-and-transitive-dependencies)
+to measure how much LLVM work repeats after a small edit. Compare a
+project-local prototype with clean builds, including changes to the compiler,
+target, flags, toolchain, dependency graph and sources. Check output and
+runtime performance before trading cross-package optimization for faster builds.
 
 ## Next developer milestone — L7
 
