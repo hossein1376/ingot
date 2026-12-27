@@ -1,0 +1,35 @@
+//! expect: run
+//! section: 19, 19.1, 19.3, 19.4
+
+import std.Env;
+import std.par.enumerate;
+import std.par.map_reduce;
+import std.par.zip;
+
+pub fn main(env: &Env) {
+    // Wrapping the remaining input starts at zero, even after a prior pull.
+    var chunks = "0123456789a".chunks(2);
+    _ = chunks.next();
+    var left = enumerate(chunks);
+    let (first, part) = left.next() orelse @panic("empty");
+    @assert(first == 0 && part[0] == '2');
+    var data: [7]i64 = @zero;
+    let (_, right) = enumerate((&mut data[..]).chunks_mut(1)).split_at(2);
+    // The outer enumeration and the loop start at different positions.
+    let (_, rest) = enumerate(zip(left, right)).split_at(1);
+    par for i, row in rest {
+        let (j, ((a, input), (b, out))) = row;
+        @assert(j == i + 1 && a == i + 2 && b == i + 3);
+        out[0] = (input[0] as i64) + j;
+    }
+    @assert(data[2] == 0 && data[3] == 55 && data[4] == 58);
+    @assert(data[5] == 100 && data[6] == 0);
+
+    let weighted = fn [](item: (i64, []u8)) -> i64 {
+        let (i, xs) = item;
+        return i * xs.len;
+    };
+    let sum = fn [](x: i64, y: i64) -> i64 { return x + y; };
+    let (_, suffix) = enumerate("012345678".chunks(2)).split_at(2);
+    @assert(map_reduce(suffix, 0, weighted, sum) == 14);
+}

@@ -1,8 +1,9 @@
 //! expect: run
-//! section: 7.1, 11, 19.1, 19.3
+//! section: 7.1, 11, 19.2, 19.3, 19.4
 
 import std.Env;
 import std.par.Split;
+import std.par.enumerate;
 import std.par.for_each;
 import std.par.zip;
 import std.sync.Atomic;
@@ -42,6 +43,39 @@ impl Split for Tickets {
 }
 
 pub fn main(env: &Env) {
+    // Jump to the last possible ordinal without traversing the prefix.
+    let max: i64 = 9223372036854775807;
+    let calls = Atomic[i64].init(0);
+    let all = enumerate(Tickets.{ n: max, calls: &calls });
+    let (prefix, suffix) = all.split_at(max - 1);
+    let (last, end) = suffix.split_at(1);
+    @assert(prefix.len() == max - 1 && last.len() == 1 && end.len() == 0);
+    var tail = last;
+    let (index, item) = tail.next() orelse @panic("missing last item");
+    let Ticket.{} = item;
+    @assert(index == max - 1 && tail.len() == 0);
+    for _ in 0..2 {
+        if let .none = tail.next() {} else {
+            @panic("unexpected extra item");
+        }
+    }
+    @assert(calls.load(.relaxed) == 1);
+
+    // Every callback consumes its linear item. Splitting for parallel
+    // traversal preserves the ordinal even on a nonzero-based suffix.
+    let seen = Atomic[u64].init(0);
+    let (_, numbered) = enumerate(Tickets.{ n: 7, calls: &calls }).split_at(2);
+    for_each(
+        numbered,
+        fn [&seen](pair: (i64, Ticket)) {
+            let (i, ticket) = pair;
+            let Ticket.{} = ticket;
+            let bit: u64 = 1 << i;
+            @assert((seen.or(bit, .relaxed) & bit) == 0);
+        },
+    );
+    @assert(seen.load(.relaxed) == 124 && calls.load(.relaxed) == 6);
+
     for n in 0..=3 {
         for m in 0..=3 {
             let left = Atomic[i64].init(0);

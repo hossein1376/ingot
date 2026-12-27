@@ -691,6 +691,7 @@ fn split_rejects_invalid_chunk_sizes_boundaries_and_iterator_lengths() {
         &dir,
         "main.ingot",
         r#"import std.par.Split;
+import std.par.enumerate;
 import std.par.map_reduce;
 import std.par.zip;
 
@@ -777,12 +778,31 @@ test "missing second component" {
     var pairs = zip("x".chunks(1), Bad.{ n: 1, remaining: 0 });
     _ = pairs.next();
 }
+test "negative enumeration split" { _ = enumerate("".chunks(1)).split_at(-1); }
+test "split past enumerated remainder" {
+    var numbered = enumerate("abc".chunks(2));
+    _ = numbered.next();
+    _ = numbered.split_at(2);
+}
+test "negative enumeration length" {
+    _ = enumerate(Bad.{ n: -1, remaining: 0 }).len();
+}
+test "enumeration endpoint exceeds i64 maximum" {
+    // Bad.next returns an item without decreasing the reported length.
+    var numbered = enumerate(Bad.{ n: 9223372036854775807, remaining: 1 });
+    _ = numbered.next();
+    _ = numbered.len();
+}
+test "missing numbered item" {
+    var numbered = enumerate(Bad.{ n: 1, remaining: 0 });
+    _ = numbered.next();
+}
 "#,
     );
     for opt in BOTH {
         let run = ingot_test(&dir, &[], opt);
         assert_eq!(run.code, 1, "opt={opt}: {}{}", run.stdout, run.stderr);
-        assert_eq!(run.tests().len(), 22, "{}", run.stdout);
+        assert_eq!(run.tests().len(), 27, "{}", run.stdout);
         for case in run.tests() {
             assert_eq!(text(case, "status"), "trapped", "{case:?}");
             let trap = case.get("trap").expect("trap details");
@@ -791,6 +811,7 @@ test "missing second component" {
                 | "missing leaf"
                 | "extra leaf"
                 | "missing first component"
+                | "missing numbered item"
                 | "missing second component" => "T09",
                 _ => "T08",
             };

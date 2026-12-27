@@ -292,6 +292,33 @@ Nested pairs, user-defined iterators and reductions over pairs run on
 the caller. The [worker checks](impl/pipeline.md#worker-eligibility-for-par-for)
 apply to the whole operation.
 
+### 19.4 Numbering remaining items
+
+[`std.par.enumerate(xs)`](../std/par.ingot) consumes a `Split` iterator
+and returns an `Enumerate[S]` borrowing from the same sources. It yields
+`(i64, S.Item)`. The next remaining item receives index zero, even if
+the caller already consumed part of `xs`. A successful `next()` advances
+the index by one. Exhaustion leaves it unchanged.
+
+`len()` counts remaining items. If the next index is `b`, then
+`split_at(k)` returns a left iterator starting at `b` and a right
+iterator starting at `b + k`. The split preserves the indices of the
+original enumeration regardless of traversal order. A split outside
+`0..=len()` or an invalid remaining count traps T08. The exclusive
+endpoint `b + len()` can equal `i64::MAX`.
+
+For example, enumerate `"abcdef".chunks(2)` and split after one pair.
+The right half yields `(1, "cd")` and `(2, "ef")`. A new `par for i, item`
+over that half gives loop indices 0 and 1. Wrapping the half in another
+`enumerate` also starts a new count at zero.
+
+In `enumerate(zip(a, b))` the indices count pairs. In
+`zip(enumerate(a), enumerate(b))` the two indices can differ after
+independent calls to `next` or `split_at`. The shorter remainder still
+determines the number of pairs. Each [numbered item](../conformance/concurrency/enumerate.ingot)
+keeps its borrow and ownership obligations. A linear item must be consumed
+even if the caller only needs its index.
+
 ## 20. `Send` and `Sync`
 
 | Property | Meaning |

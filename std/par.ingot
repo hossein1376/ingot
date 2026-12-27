@@ -18,6 +18,53 @@ pub interface Split: Iter {
     fn split_at(self: Self, mid: i64) -> (Self, Self) from self;
 }
 
+/// Numbered items. Splits preserve the indices of the unsplit sequence.
+pub struct Enumerate[S: Split] {
+    xs: S,
+    base: i64,
+}
+
+/// Start at zero on the next remaining item, even for a partially consumed input.
+pub fn enumerate[S: Split](xs: S) -> Enumerate[S] from xs {
+    return Enumerate[S].{ xs: xs, base: 0 };
+}
+
+impl[S: Split] Iter for Enumerate[S] {
+    type Item = (i64, S.Item);
+
+    fn next(self: &mut Enumerate[S]) -> ?(i64, S.Item) from self.* {
+        if self.len() == 0 {
+            return .none;
+        }
+        let index = self.base;
+        let item = self.xs.next() orelse @panic("missing Split item");
+        self.base = index + 1;
+        return .some((index, item));
+    }
+}
+
+impl[S: Split] Split for Enumerate[S] {
+    fn len(self: &Enumerate[S]) -> i64 {
+        let n = self.xs.len();
+        // The exclusive end can equal i64::MAX, including an empty suffix.
+        @assert(n >= 0 && n <= 9223372036854775807 - self.base);
+        return n;
+    }
+
+    fn split_at(
+        self: Enumerate[S],
+        mid: i64,
+    ) -> (Enumerate[S], Enumerate[S]) from self {
+        @assert(mid >= 0 && mid <= self.len());
+        let base = self.base;
+        let (a, b) = self.xs.split_at(mid);
+        return (
+            Enumerate[S].{ xs: a, base: base },
+            Enumerate[S].{ xs: b, base: base + mid },
+        );
+    }
+}
+
 /// Pairs of remaining items in ordinal order, ending at the shorter input.
 pub struct Zip[A: Split, B: Split] {
     a: A,
@@ -233,6 +280,80 @@ pub(pkg) fn reduce_chunks[T: Sync, A: Owned + Send + Copy](
     let end = if hi == xs.len() { xs.rest.len } else { hi * xs.width };
     let part = xs.rest[start..end].chunks(xs.width);
     return reduce_part(part, hi - lo, map, combine);
+}
+
+test "enumerate starts at the remaining input and preserves indices through splits" {
+    var data: [11]i64 = @zero;
+    var src = (&mut data[..]).chunks_mut(2);
+    _ = src.next();
+    var numbered = enumerate(src);
+    @assert(numbered.len() == 5);
+    let (zero, first) = numbered.next() orelse @panic("missing first item");
+    @assert(zero == 0 && numbered.len() == 4);
+    let (left, right) = numbered.split_at(2);
+    let (third, last) = right.split_at(1);
+    var tail = last;
+    let (four, short) = tail.next() orelse @panic("missing tail");
+    @assert(four == 4 && short.len == 1 && tail.len() == 0);
+    for _ in 0..2 {
+        if let .some(_) = tail.next() {
+            @panic("extra item");
+        }
+    }
+    for item in third {
+        let (i, part) = item;
+        part[0] = i;
+    }
+    for local, item in left {
+        let (i, part) = item;
+        @assert(i == local + 1);
+        part[0] = i;
+    }
+    first[0] = 9;
+    short[0] = four;
+    @assert(data[0] == 0 && data[2] == 9);
+    for i in 1..5 {
+        @assert(data[2 + i * 2] == i);
+    }
+}
+
+test "enumerate handles empty inputs and every split boundary" {
+    let src: []u8 = "abcdefg";
+    for n in 0..=src.len {
+        let count = (n + 1) / 2;
+        for mid in 0..=count {
+            let (left, right) = enumerate(src[..n].chunks(2)).split_at(mid);
+            @assert(left.len() == mid && right.len() == count - mid);
+            var expected: i64 = 0;
+            for item in left {
+                let (i, part) = item;
+                @assert(i == expected && part[0] == src[2 * i]);
+                expected += 1;
+            }
+            @assert(expected == mid);
+            for item in right {
+                let (i, part) = item;
+                @assert(i == expected && part[0] == src[2 * i]);
+                expected += 1;
+            }
+            @assert(expected == count);
+        }
+    }
+}
+
+test "enumerate composes with zip before or after numbering" {
+    var numbered = enumerate("abcd".chunks(1));
+    _ = numbered.next();
+    let pairs = zip(numbered, "123".chunks(2));
+    let numbered_pairs = enumerate(pairs);
+    @assert(numbered_pairs.len() == 2);
+    for item in numbered_pairs {
+        let (i, pair) = item;
+        let (letter, digits) = pair;
+        let (j, part) = letter;
+        @assert(j == i + 1 && part[0] as i64 == 97 + j);
+        @assert(digits[0] as i64 == 49 + 2 * i);
+    }
 }
 
 test "zip pairs remaining chunks by ordinal across unequal widths and nested splits" {
