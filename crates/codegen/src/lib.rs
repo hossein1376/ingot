@@ -7759,6 +7759,26 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     return self.dyn_interface_call(fn_ref, args, dest, next);
                 }
                 let (mut symbol, external, mut sig, subst) = self.cg.resolve_fn(fn_ref)?;
+                if let Some(plan) = self
+                    .cg
+                    .pool
+                    .sorts
+                    .get(&self.body.symbol)
+                    .and_then(|sites| sites.get(&self.block_index))
+                    .cloned()
+                {
+                    let name = if plan.by { "sort_by" } else { "sort" };
+                    self.emit(format!(
+                        "; {name}: {} reason={}",
+                        plan.reason.route(),
+                        plan.reason.name()
+                    ));
+                    if plan.reason == ingot_cfg::worker::WorkerReason::Compute {
+                        let helper = self.cg.sort_helper(name, &sig, &subst)?;
+                        symbol = self.cg.symbol_for_key(&helper);
+                        self.cg.queue_runtime_helper(helper);
+                    }
+                }
                 let traversal = if sig.error.is_some() {
                     "try_each"
                 } else {

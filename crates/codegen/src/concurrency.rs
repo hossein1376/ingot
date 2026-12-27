@@ -127,6 +127,47 @@ impl<'p> Codegen<'p> {
         })
     }
 
+    /// The compiler-only entry substitutes for exactly this call. Keep the
+    /// original argument snapshots and validate the concrete ABI first.
+    pub(super) fn sort_helper(
+        &mut self,
+        name: &str,
+        public: &FnSig,
+        subst: &Subst,
+    ) -> Result<InstanceKey, BuildError> {
+        let bad = || BuildError::Internal(format!("missing or incompatible std.par.pool_{name}"));
+        let owner = find_module_item(self.program.sema, "std.par", &format!("pool_{name}"))
+            .ok_or_else(bad)?;
+        let decls = &mut self.program.decls;
+        let args = decls
+            .generics_of(public.def)
+            .iter()
+            .map(|g| subst.get(g.def).cloned())
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(bad)?;
+        let private = decls.fn_sig(owner).cloned().ok_or_else(bad)?;
+        if args.len() != decls.generics_of(owner).len()
+            || !private.mods.unsafe_
+            || private.abi.is_some()
+            || private.error.is_some()
+            || private.ret != decls.types.void
+            || private.params.len() != public.params.len()
+        {
+            return Err(bad());
+        }
+        let actual = decls.subst_for(owner, &args);
+        for (a, b) in private.params.iter().zip(&public.params) {
+            if decls.instantiate(a.ty, &actual) != decls.instantiate(b.ty, subst) {
+                return Err(bad());
+            }
+        }
+        Ok(InstanceKey {
+            owner,
+            body: InstanceBody::Item,
+            subst: actual,
+        })
+    }
+
     /// The runtime functions a program that reaches the scheduler needs.
     pub(super) fn scheduler_roots(&self) -> Result<Vec<InstanceKey>, BuildError> {
         SCHEDULER_ROOTS.iter().map(|n| self.rt_key(n)).collect()

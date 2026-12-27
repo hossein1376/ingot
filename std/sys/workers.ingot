@@ -50,7 +50,7 @@ pub(pkg) fn configure(count: i64) -> bool {
     }
 }
 
-fn workers() -> i64 ! Failure {
+pub(pkg) fn workers() -> i64 ! Failure {
     loop {
         let old = setting.load(.relaxed);
         if old < 0 {

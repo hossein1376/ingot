@@ -1,0 +1,150 @@
+import std.Env;
+import std.mem.Heap;
+import std.par.sort as order;
+import std.par.sort_by;
+import std.str.Str;
+import std.task;
+
+copy struct Key {
+    value: i64,
+}
+
+impl Eq for Key {
+    fn eq(self: &Key, other: &Key) -> bool {
+        return self.value == other.value;
+    }
+}
+
+impl Ord for Key {
+    fn cmp(self: &Key, other: &Key) -> Ordering {
+        return self.value.cmp(&other.value);
+    }
+}
+
+copy struct Slow {
+    value: i64,
+}
+
+impl Eq for Slow {
+    fn eq(self: &Slow, other: &Slow) -> bool {
+        return self.value == other.value;
+    }
+}
+
+impl Ord for Slow {
+    fn cmp(self: &Slow, other: &Slow) -> Ordering {
+        return pause(&self.value, &other.value);
+    }
+}
+
+fn pause(a: &i64, b: &i64) -> Ordering {
+    task.yield();
+    return a.cmp(b);
+}
+
+fn reverse(a: &i64, b: &i64) -> Ordering {
+    return b.cmp(a);
+}
+
+fn poll(a: &i64, b: &i64) -> Ordering {
+    _ = task.canceled();
+    return a.cmp(b);
+}
+
+fn unchecked(a: &i64, b: &i64) -> Ordering {
+    unsafe("the borrowed input stays live") { _ = (a as *i64).*; }
+    return a.cmp(b);
+}
+
+fn recursive(a: &i64, b: &i64) -> Ordering {
+    if a.* < b.* {
+        return recursive(b, a);
+    }
+    return a.cmp(b);
+}
+
+fn expensive(a: &i64, b: &i64) -> Ordering {
+    var keys: [31]i64 = @zero;
+    keys[0] = a.*;
+    return keys[0].cmp(b);
+}
+
+fn repeated(a: &i64, b: &i64) -> Ordering {
+    _ = expensive(a, b);
+    _ = expensive(a, b);
+    _ = expensive(a, b);
+    _ = expensive(a, b);
+    _ = expensive(a, b);
+    return expensive(a, b);
+}
+
+fn mixed(xs: []mut i64, other: fn(&i64, &i64) -> Ordering) {
+    sort_by(xs, reverse);
+    sort_by(xs, pause);
+    sort_by(xs, poll);
+    sort_by(xs, unchecked);
+    sort_by(xs, other);
+    sort_by(xs, recursive);
+    sort_by(xs, repeated);
+    let huge: [64]i64 = @zero;
+    sort_by(
+        xs,
+        fn [huge](a: &i64, b: &i64) -> Ordering {
+            if huge[0] == 0 {
+                return a.cmp(b);
+            }
+            return b.cmp(a);
+        },
+    );
+}
+
+fn generic[T: Send + Ord](xs: []mut T) {
+    order(xs);
+}
+
+fn by[F: Sync + Fn(&i64, &i64) -> Ordering](xs: []mut i64, compare: F) {
+    sort_by(xs, compare);
+}
+
+pub fn main(env: &Env) {
+    var data: [16387]i64 = @zero;
+    for i in 0..data.len {
+        data[i] = i;
+    }
+    mixed(&mut data[..1], reverse);
+    let descending = true;
+    by(
+        &mut data[1..16386],
+        fn [descending](a: &i64, b: &i64) -> Ordering {
+            if descending {
+                return reverse(a, b);
+            }
+            return a.cmp(b);
+        },
+    );
+    for i in 1..16386 {
+        @assert(data[i] == 16386 - i);
+    }
+    @assert(data[0] == 0 && data[16386] == 16386);
+    by(
+        &mut data[..1],
+        fn [](a: &i64, b: &i64) -> Ordering { return pause(a, b); },
+    );
+    generic(&mut data[..]);
+    for i in 0..data.len {
+        @assert(data[i] == i);
+    }
+    var keys = [2]Key.{ Key.{ value: 3 }, Key.{ value: 1 } };
+    generic(&mut keys[..]);
+    @assert(keys[0].value == 1);
+    var slow = [1](i64, Slow).{ (0, Slow.{ value: 0 }) };
+    generic(&mut slow[..]);
+    var strings = [2]Str[Heap].{
+        Str[Heap].init(env.heap),
+        Str[Heap].init(env.heap),
+    };
+    generic(&mut strings[..]);
+    for s in strings {
+        s.deinit();
+    }
+}

@@ -3,7 +3,7 @@
 //! the submitting task. Unsupported spawns use the cooperative scheduler.
 use super::*;
 use ingot_cfg::worker::named_function;
-use ingot_cfg::worker::{MAX_PARTS, SpawnEligibility, WorkerBodies, WorkerInstance};
+use ingot_cfg::worker::{MAX_PARTS, SortPlan, SpawnEligibility, WorkerBodies, WorkerInstance};
 use ingot_sema::ty::GenericArg;
 
 #[derive(Default)]
@@ -12,6 +12,7 @@ pub(crate) struct PoolPlan {
     bodies: BTreeMap<CfgKey, BTreeSet<Subst>>,
     pub spawns: BTreeMap<String, BTreeMap<usize, SpawnEligibility>>,
     pub splits: BTreeMap<String, BTreeMap<usize, SplitPlan>>,
+    pub sorts: BTreeMap<String, BTreeMap<usize, SortPlan>>,
     pub map_reduce: Option<DefId>,
     /// A single map_reduce instance can serve both safe and ineligible
     /// callback pairs. Key by caller instance symbol and call-site block.
@@ -67,6 +68,16 @@ pub(crate) fn classify(cg: &mut Codegen<'_>, bodies: &[Body]) -> PoolPlan {
                     .entry(caller.symbol.clone())
                     .or_default()
                     .insert(index, route);
+                result.include(helpers);
+            }
+            if let Some((plan, helpers)) =
+                workers.sort(cg.program.decls, &caller.cfg, block, &caller.subst)
+            {
+                result
+                    .sorts
+                    .entry(caller.symbol.clone())
+                    .or_default()
+                    .insert(index, plan);
                 result.include(helpers);
             }
             if !caller.subst.is_empty() || caller.sig.mods.unsafe_ {

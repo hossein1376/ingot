@@ -339,7 +339,7 @@ inside the package, with `"pub(pkg)"` in `modifiers`:
 | `loop` | `vectorized`, `bits` when vectorized, `reason` when not |
 | `task_spawn` | [`route`, `reason`, `polls_cancellation` and `symbol` for generic caller instances](#spawn-cost-details) |
 | `lock` | none |
-| `park_point` | [`route` and `reason` on direct `Split` loops and `std.par.for_each` calls](#split-loop-cost-details) |
+| `park_point` | [`route` and `reason` on direct `Split` loops, traversals and sorts](#split-loop-cost-details) |
 | `frame` | `bytes`, `symbol` (the native linkage name) |
 
 Both modes report the same checks, allocations, indirect calls, copies and
@@ -355,12 +355,14 @@ inherit the loop's route.
 
 #### Split loop cost details
 
-In both modes the `park_point` at a direct [`par for` over a `Split`](pipeline.md#worker-eligibility-for-par-for)
-or a direct [`std.par.for_each`](pipeline.md#worker-eligibility-for-for_each)
-or [`std.par.try_each`](pipeline.md#worker-eligibility-for-try_each) call
-reports the native route and reason. Each call has its own decision,
+Both modes report the native route and reason on the `park_point` for
+[`par for` over a `Split`](pipeline.md#worker-eligibility-for-par-for)
+and direct calls to [`std.par.for_each`](pipeline.md#worker-eligibility-for-for_each),
+[`std.par.try_each`](pipeline.md#worker-eligibility-for-try_each),
+[`std.par.sort` and `std.par.sort_by`](pipeline.md#worker-eligibility-for-sort).
+Each call has its own decision,
 including calls with the same iterator and callback types. For a direct
-`for_each` or `try_each` call inside a generic function, use the caller's linkage
+traversal or sort inside a generic function, use the caller's linkage
 `symbol` to distinguish concrete instances at the same source location.
 
 ```sh
@@ -370,6 +372,7 @@ ingot cost --fast --json --fn for_each_generic.paint crates/driver/tests/ir/for_
 ingot cost --fast --json conformance/concurrency/zip.ingot
 ingot cost --fast --json crates/driver/tests/ir/zip_workers.ingot
 ingot cost --fast --json crates/driver/tests/ir/try_each.ingot
+ingot cost --fast --json crates/driver/tests/ir/par_sort.ingot
 ```
 
 * `route=pool-eligible reason=compute` allows a worker batch. Empty

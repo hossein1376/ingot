@@ -314,10 +314,10 @@ fallible callback. Its stop signal belongs to one traversal. All admitted
 callbacks finish before the caller gets the first claimed error.
 
 [`sort` and `sort_by`](../03-concurrency.md#196-sorting-mutable-slices)
-order mutable slices of `Send` elements in place. Both currently run
-on the caller using three-way introsort with [heapsort](#sorting) as
-the depth fallback. A custom comparator must support shared calls.
-Large inputs use batches of at most 64 disjoint ranges. The fixed
+order mutable slices of `Send` elements in place. Both use three-way
+introsort with [heapsort](#sorting) as the depth fallback. A custom
+comparator must support shared calls. [Eligible sites](../impl/pipeline.md#worker-eligibility-for-sort)
+can sort large inputs in batches of at most 64 disjoint ranges. The fixed
 descriptor array uses 2 KiB on the stack, independent of element size.
 
 Remaining work includes `sum` and `Arenas`.

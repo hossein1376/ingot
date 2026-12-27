@@ -101,6 +101,101 @@ fn repository(dir: &Path, name: &str) -> String {
 }
 
 #[test]
+fn parallel_sort_checks_nested_ord_across_package_instances() {
+    let dir = scratch("sort-instances");
+    package(
+        &dir.join("lib"),
+        "lib",
+        "",
+        "import std.par.sort as arrange;\npub fn order[T: Ord + Send](xs: []mut T) { arrange(xs); }\n",
+    );
+    // The same imported call sees both a numeric type and a generated tuple
+    // comparison that reaches back into the caller's task-aware Ord method.
+    package(
+        &dir,
+        "client",
+        "[deps]\nlib = { path = \"lib\" }\n",
+        r#"import lib.order;
+import std.Env;
+import std.task;
+import std.par.set_kernel_workers;
+
+struct Key { id: i64 }
+impl Eq for Key {
+    fn eq(self: &Key, other: &Key) -> bool { return self.id == other.id; }
+}
+impl Ord for Key {
+    fn cmp(self: &Key, other: &Key) -> Ordering {
+        if self.id == 0 { task.yield(); }
+        return self.id.cmp(&other.id);
+    }
+}
+pub fn main(env: &Env) {
+    var nested: [32768](Key, i64) = @zero;
+    var numbers: [32768]i64 = @zero;
+    for i in 0..numbers.len {
+        numbers[i] = (i * 31) % numbers.len;
+        nested[i].0.id = numbers[i];
+    }
+    order(&mut nested[..]);
+    @assert(set_kernel_workers(2));
+    order(&mut numbers[..]);
+    for i in 0..numbers.len {
+        @assert(nested[i].0.id == i && numbers[i] == i);
+    }
+}
+"#,
+    );
+    let cost = ingot(&["cost", "--json"], &dir, None);
+    assert!(cost.status.success(), "{cost:?}");
+    let mut routes = std::collections::BTreeMap::new();
+    for row in json_lines(&cost) {
+        if row.get("fn").and_then(|v| v.as_str()) == Some("lib.order") && row.get("route").is_some()
+        {
+            let symbol = string(&row, "symbol");
+            let route = string(&row, "route");
+            let reason = string(&row, "reason");
+            assert!(
+                routes
+                    .insert(symbol, format!("{route} reason={reason}"))
+                    .is_none()
+            );
+        }
+    }
+    assert_eq!(routes.len(), 2);
+    for fast in [true, false] {
+        let mut args = vec!["build", "-o", "app"];
+        if fast {
+            args.push("--fast");
+        }
+        let build = ingot(&args, &dir, None);
+        assert!(build.status.success(), "{build:?}");
+        let ir = fs::read_to_string(dir.join("app.ll")).unwrap();
+        for (symbol, route) in &routes {
+            let expected = if symbol.contains("client.Key") {
+                "inline reason=yield_or_park"
+            } else {
+                "pool-eligible reason=compute"
+            };
+            assert_eq!(route, expected);
+            let body = ir
+                .split("\ndefine ")
+                .find(|body| {
+                    body.lines()
+                        .next()
+                        .unwrap()
+                        .contains(&format!("@\"{symbol}\"("))
+                })
+                .unwrap();
+            assert!(body.contains(&format!("; sort: {route}")), "{body}");
+        }
+        let run = Command::new(dir.join("app")).output().unwrap();
+        assert!(run.status.success(), "{run:?}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn link_uses_the_selected_target_across_packages_for_builds_and_tests() {
     let dir = scratch("link");
     package(

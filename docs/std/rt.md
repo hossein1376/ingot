@@ -599,12 +599,31 @@ compares uneven reductions with a recursive reference and checks a
 partially consumed floating-point input. The [Rocq model](../../proofs/core/kernel-pool.md#deterministic-map_reduce)
 checks tree reconstruction and unique coverage at normal return.
 
+### Sorting batches
+
+An [eligible sort](../impl/pipeline.md#worker-eligibility-for-sort)
+on the main thread freezes the kernel worker count at 16,384 elements
+or more, even if a single partition finishes the sort. One configured
+worker takes the direct sequential path. Otherwise the caller runs
+the first partition and any subsequent single-job batch itself.
+
+For a batch with several jobs, [the caller](../../std/par.ingot)
+validates every range before deriving raw pointers to the slice and
+descriptor table. Each ticket reborrows just its own nonempty sub-slice
+and one descriptor. It reads the shared comparator, partitions once
+or finishes the range, and writes the retired band to that descriptor.
+The caller keeps the comparator, table and slice alive through the
+barrier. It accesses the table and elements again only after all
+callbacks finish. The [Rocq model](../../proofs/core/kernel-pool.md#parallel-sorting)
+covers disjoint slots, the barrier and reuse of the descriptor array.
+
 ### 4.1 Parallel kernel workers
 
 The [kernel pool](../../std/sys/workers.ingot) runs synchronous
 batches on the submitting thread and a team of native helpers. These
 helpers execute compiler-generated kernel chunks, eligible loops,
-specialized `for_each` calls and eligible `map_reduce` subtrees. They have their own
+specialized `for_each` and `try_each` calls, sort ranges and eligible
+`map_reduce` subtrees. They have their own
 OS stacks and never run cooperative tasks.
 
 ```ingot
@@ -661,7 +680,7 @@ with `when`. Windows entries are planned.
 | `mmap` / `munmap` / `mprotect` | stacks, `Vm`, `Arena` |
 | `VirtualAlloc` / `VirtualFree` / `VirtualProtect` | Windows stacks, `Vm` |
 | `pthread_create` / `pthread_join` / `pthread_attr_*` | worker threads, `thread` |
-| `pthread_main_np` (macOS) or `gettid` and `getpid` (Linux) | keep reductions called from other threads inline |
+| `pthread_main_np` (macOS) or `gettid` and `getpid` (Linux) | keep reductions and sorts called from other threads inline |
 | `CreateThread` / `WaitForSingleObject` | Windows workers, `thread` |
 | futex, `os_unfair_lock`, `WaitOnAddress` | `park`/`wake` |
 | `clock_gettime` / `mach_absolute_time` / `QueryPerformanceCounter` | deadlines, `Clock` |

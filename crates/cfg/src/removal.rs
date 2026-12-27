@@ -75,8 +75,8 @@ pub struct CostItem {
     pub allocator: Option<String>,
     /// The static worker route of a task spawn, before runtime admission.
     pub spawn: Option<crate::worker::SpawnEligibility>,
-    /// Direct Split loops and for_each calls carry their route on the existing park point.
-    pub split: Option<crate::worker::SplitRoute>,
+    /// Direct Split loops, traversals and sorts annotate their park point.
+    pub worker: Option<crate::worker::WorkerReason>,
     /// Linkage name of the enclosing generic instance, when known.
     pub worker_symbol: Option<String>,
 }
@@ -314,7 +314,7 @@ impl Engine<'_> {
                     bytes: None,
                     allocator: None,
                     spawn: None,
-                    split: None,
+                    worker: None,
                     worker_symbol: None,
                 });
             }

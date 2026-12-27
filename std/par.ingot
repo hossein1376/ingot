@@ -6,9 +6,10 @@ import std.sys.posix;
 import std.sys.rt;
 import std.sys.workers;
 
-/// Override INGOT_KERNEL_WORKERS before the first nonempty pool dispatch
-/// (exec.par, eligible par for, for_each, try_each or map_reduce). The caller counts as a worker.
-/// Returns false outside 1..=64 or after a dispatch freezes the count.
+/// Override INGOT_KERNEL_WORKERS before the first nonempty pool dispatch.
+/// An eligible large sort freezes the count before its first partition,
+/// even if that partition leaves no work to submit. The caller counts as a worker.
+/// Returns false outside 1..=64 or after the count is frozen.
 pub fn set_kernel_workers(count: i64) -> bool {
     return workers.configure(count);
 }
@@ -243,17 +244,35 @@ pub fn sort[T: Ord + Send](xs: []mut T) {
 }
 
 /// Sort in place by a shared total order. The sort is unstable and
-/// uses O(n log n) comparisons, O(log n) stack and no allocations.
+/// uses O(n log n) comparisons, O(log n) stack and no element buffer.
 /// Swaps preserve every element, including linear values.
 pub fn sort_by[T: Send, F: Sync + Fn(&T, &T) -> Ordering](
     xs: []mut T,
     compare: F,
 ) {
     var order = SharedOrder[T, F].{ compare: &compare };
+    intro_sort(xs, sort_depth(xs.len), &mut order);
+}
+
+// Compiler-only entries. Only direct sites with checked nonblocking,
+// nonreentrant comparisons and bounded worker stack costs reach these.
+unsafe fn pool_sort[T: Ord + Send](xs: []mut T) {
+    unsafe("the compiler checked the concrete Ord implementation") {
+        pool_sort_by(xs, fn [](a: &T, b: &T) -> Ordering { return a.cmp(b); });
+    }
+}
+
+unsafe fn pool_sort_by[T: Send, F: Sync + Fn(&T, &T) -> Ordering](
+    xs: []mut T,
+    compare: F,
+) {
+    var order = SharedOrder[T, F].{ compare: &compare };
     let depth = sort_depth(xs.len);
-    if xs.len <= sort_leaf {
+    if xs.len < 16384 || !posix.os_main_thread() || rt.kernel_workers() == 1 {
         intro_sort(xs, depth, &mut order);
-    } else {
+        return;
+    }
+    unsafe("the compiler checked compare and the caller owns xs and compare through every barrier") {
         schedule_sort(xs, depth, order);
     }
 }
@@ -284,7 +303,7 @@ fn sort_range(lo: i64, hi: i64) -> SortJob {
     return SortJob.{ lo: lo, hi: hi, lt: 0, end: 0 };
 }
 
-fn schedule_sort[T: Send, C: Compare[T] + Copy + Sync](
+unsafe fn schedule_sort[T: Send, C: Compare[T] + Copy + Sync](
     xs: []mut T,
     depth: i64,
     compare: C,
@@ -298,7 +317,32 @@ fn schedule_sort[T: Send, C: Compare[T] + Copy + Sync](
     for round in 0..7 {
         let split = round < 6 && remaining > 0;
         check_ranges(&jobs[..count], xs.len);
-        sort_batch(xs, &mut jobs[..count], remaining, split, compare);
+        if count == 1 {
+            let job = jobs[0];
+            let (lt, end) = sort_part(
+                xs[job.lo..job.hi],
+                remaining,
+                split,
+                compare,
+            );
+            jobs[0].lt = lt;
+            jobs[0].end = end;
+        } else {
+            let batch = SortBatch[T, C].{
+                base: xs.ptr,
+                jobs: (&mut jobs[..count]).ptr,
+                depth: remaining,
+                split: split,
+                compare: compare,
+            };
+            unsafe("check_ranges proved distinct exclusive job slices. Each ticket owns one descriptor and the caller waits before accessing jobs or xs again") {
+                rt.kernel_chunks(
+                    &batch as *SortBatch[T, C] as *mut u8,
+                    count,
+                    run_sort_job.[T, C],
+                );
+            }
+        }
         if !split {
             return;
         }
@@ -320,18 +364,22 @@ fn check_ranges(jobs: []SortJob, n: i64) {
     }
 }
 
-fn sort_batch[T: Send, C: Compare[T] + Copy + Sync](
-    xs: []mut T,
-    jobs: []mut SortJob,
+struct SortBatch[T, C] {
+    base: *mut T,
+    jobs: *mut SortJob,
     depth: i64,
     split: bool,
     compare: C,
-) {
-    for i in 0..jobs.len {
-        let job = jobs[i];
-        let (lt, end) = sort_part(xs[job.lo..job.hi], depth, split, compare);
-        jobs[i].lt = lt;
-        jobs[i].end = end;
+}
+
+fn run_sort_job[T: Send, C: Compare[T] + Copy + Sync](ctx: *mut u8, id: i64) {
+    unsafe("the batch lives through the barrier. Its checked descriptor id is unique, and [lo, hi) is disjoint from every other job") {
+        let batch = &((ctx as *SortBatch[T, C]).*);
+        let job = &mut (@offset(batch.jobs, id).*);
+        let xs = @slice_from_raw(@offset(batch.base, job.lo), job.hi - job.lo);
+        let (lt, end) = sort_part(xs, batch.depth, batch.split, batch.compare);
+        job.lt = lt;
+        job.end = end;
     }
 }
 
@@ -839,7 +887,9 @@ test "sort schedule matches direct introsort across leaf and depth boundaries" {
             intro_sort(&mut direct[..n], sort_depth(n), &mut order);
             if trial == 2 {
                 // After one partition, all children must finish at depth zero.
-                schedule_sort(&mut xs[1..n + 1], 1, order);
+                unsafe("the integer comparator is bounded, reentrant and nonblocking") {
+                    schedule_sort(&mut xs[1..n + 1], 1, order);
+                }
             } else {
                 sort(&mut xs[1..n + 1]);
             }

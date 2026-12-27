@@ -140,7 +140,7 @@ fn item(id: CfgId, cfg: &Cfg, kind: CostKind, span: Span) -> CostItem {
         bytes: None,
         allocator: None,
         spawn: None,
-        split: None,
+        worker: None,
         worker_symbol: None,
     }
 }
@@ -321,6 +321,8 @@ fn park_path(q: &str) -> bool {
         q,
         "std.sys.rt.park"
             | "std.par.try_each"
+            | "std.par.sort"
+            | "std.par.sort_by"
             | "std.sys.rt.park_channel"
             | "std.sys.rt.park_mutex"
             | "std.sync.Chan.send"
@@ -410,11 +412,18 @@ pub fn instance_call_costs(
         for block in &cfg.blocks {
             // Annotate direct traversal calls here before deduplicating the
             // transitive park row for the same call edge below.
-            let split = workers.split(decls, cfg, block, &key.subst);
-            if split.is_some() || term_park(decls, sema, cfg, &key.subst, &block.term) {
+            let worker = workers
+                .split(decls, cfg, block, &key.subst)
+                .map(|(plan, _)| plan.route.reason())
+                .or_else(|| {
+                    workers
+                        .sort(decls, cfg, block, &key.subst)
+                        .map(|(plan, _)| plan.reason)
+                });
+            if worker.is_some() || term_park(decls, sema, cfg, &key.subst, &block.term) {
                 let mut row = item(id, cfg, CostKind::ParkPoint, block.term_span);
-                row.split = split.map(|(plan, _)| plan.route);
-                if row.split.is_some()
+                row.worker = worker;
+                if row.worker.is_some()
                     && matches!(block.term, Terminator::Call { .. })
                     && generic_owner(decls, sema, key.owner)
                 {

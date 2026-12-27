@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-fn build_and_run(dir: &Path, file: &str, opt: bool) -> (String, Run) {
+pub(super) fn build_and_run(dir: &Path, file: &str, opt: bool) -> (String, Run) {
     let mut build = command(&["build", file, "-o", "run"], dir);
     let mut cost = command(&["cost", "--json", file], dir);
     if !opt {

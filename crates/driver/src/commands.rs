@@ -476,15 +476,15 @@ impl<'a> CostRow<'a> {
                     line.push_str(",\"allocator\":");
                     json_string(&mut line, allocator);
                 }
-                if let Some(split) = &item.split {
+                if let Some(reason) = item.worker {
                     line.push_str(",\"route\":");
-                    json_string(&mut line, split.route());
+                    json_string(&mut line, reason.route());
                     line.push_str(",\"reason\":");
-                    json_string(&mut line, split.reason().name());
+                    json_string(&mut line, reason.name());
                     human.push_str(&format!(
                         " route={} reason={}",
-                        split.route(),
-                        split.reason().name()
+                        reason.route(),
+                        reason.name()
                     ));
                 }
                 if let Some(decision) = item.spawn {

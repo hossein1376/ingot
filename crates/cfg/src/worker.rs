@@ -10,6 +10,9 @@ use ingot_sema::ty::{ConstArg, FnKind, GenericArg, Mutability, Subst, TyKind, Ty
 use ingot_sema::typed::{FnRef, FnSource, InterfaceVia};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod sort;
+pub use sort::SortPlan;
+
 // Darwin's default secondary stack is 512 KiB. This is an admission
 // heuristic, not an exact backend frame-size bound. Budget only 128 KiB,
 // reserving 16 KiB for the runtime and chunk wrapper. Charge all direct
@@ -45,6 +48,14 @@ pub enum WorkerReason {
 }
 
 impl WorkerReason {
+    pub fn route(self) -> &'static str {
+        if self == Self::Compute {
+            "pool-eligible"
+        } else {
+            "inline"
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Compute => "compute",
@@ -115,10 +126,7 @@ pub enum SplitRoute {
 
 impl SplitRoute {
     pub fn route(&self) -> &'static str {
-        match self {
-            Self::Pool(_) => "pool-eligible",
-            Self::Inline(_) => "inline",
-        }
+        self.reason().route()
     }
 
     pub fn reason(&self) -> WorkerReason {
@@ -156,6 +164,8 @@ pub struct WorkerBodies<'a> {
     bodies: BTreeMap<CfgKey, &'a Cfg>,
     for_each: Option<DefId>,
     try_each: Option<DefId>,
+    sort: Option<DefId>,
+    sort_by: Option<DefId>,
     canceled: Option<DefId>,
     yield_task: Option<DefId>,
 }
@@ -172,6 +182,8 @@ impl<'a> WorkerBodies<'a> {
             bodies: cfgs.map(|cfg| (cfg.key, cfg)).collect(),
             for_each: function("std.par", "for_each"),
             try_each: function("std.par", "try_each"),
+            sort: function("std.par", "sort"),
+            sort_by: function("std.par", "sort_by"),
             canceled: function("std.task", "canceled"),
             yield_task: function("std.task", "yield"),
         }
@@ -312,6 +324,7 @@ enum Mode {
     Loop,
     ForEach,
     TryEach,
+    Sort,
     Spawn,
 }
 
@@ -375,6 +388,14 @@ impl CheckBody<'_> {
         let mut left = limit.checked_sub(1)?;
         match self.decls.types.kind(ty).clone() {
             TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool => {}
+            TyKind::Adt(def, _)
+                if self.mode == Mode::Sort && Some(def) == self.decls.builtins.ordering => {}
+            TyKind::Adt(..)
+                if self.mode == Mode::Sort && shape == Shape::Local && self.heap_string(ty) =>
+            {
+                // List[u8, Heap] stores a data pointer, length and capacity.
+                left = left.checked_sub(2)?;
+            }
             TyKind::Void if shape == Shape::Local => {}
             TyKind::Ref(m, ty) | TyKind::Slice(m, ty)
                 if shape == Shape::Local
@@ -536,24 +557,37 @@ impl CheckBody<'_> {
     ) -> Result<InstanceKey, WorkerReason> {
         use WorkerReason::*;
         let sema = self.workers.sema;
+        let (params, result) = if self.mode == Mode::Sort {
+            let param = self
+                .decls
+                .types
+                .intern(TyKind::Ref(Mutability::Shared, item_ty));
+            let ordering = self.decls.builtins.ordering.ok_or(Unavailable)?;
+            (
+                vec![param, param],
+                self.decls.types.intern(TyKind::Adt(ordering, vec![])),
+            )
+        } else {
+            (vec![item_ty], self.decls.types.void)
+        };
         match self.decls.types.kind(arg).clone() {
             TyKind::FnPtr(ptr) => {
                 let f = named_function(caller, block, op).ok_or(Indirect)?;
                 let key = self.checked_callee(f)?;
                 let sig = self.decls.fn_sig(f.def).ok_or(Unavailable)?;
-                let [param] = sig.params.as_slice() else {
-                    return Err(Abi);
-                };
-                let param = param.ty;
-                let ret = sig.ret;
+                let sig = sig.clone();
                 let err = sig.error.map(|e| self.decls.instantiate(e, &key.subst));
                 if ptr.ext
                     || ptr.error != error
-                    || ptr.params != [item_ty]
-                    || ptr.ret != self.decls.types.void
+                    || ptr.params != params
+                    || ptr.ret != result
                     || err != error
-                    || self.decls.instantiate(ret, &key.subst) != ptr.ret
-                    || self.decls.instantiate(param, &key.subst) != item_ty
+                    || self.decls.instantiate(sig.ret, &key.subst) != ptr.ret
+                    || sig
+                        .params
+                        .iter()
+                        .map(|p| self.decls.instantiate(p.ty, &key.subst))
+                        .ne(params)
                 {
                     return Err(Abi);
                 }
@@ -594,7 +628,7 @@ impl CheckBody<'_> {
                 let cfg_key = key.cfg_key().ok_or(Abi)?;
                 let body = *self.workers.bodies.get(&cfg_key).ok_or(Unavailable)?;
                 self.subst = key.subst.clone();
-                let [env, item] = body.params.as_slice() else {
+                let [env, items @ ..] = body.params.as_slice() else {
                     return Err(Abi);
                 };
                 let shared = self
@@ -603,9 +637,12 @@ impl CheckBody<'_> {
                     .intern(TyKind::Ref(Mutability::Shared, arg));
                 if self.resolve(body.closure_ty.ok_or(Abi)?) != arg
                     || self.resolve(body.local(*env).ty) != shared
-                    || self.resolve(body.local(*item).ty) != item_ty
+                    || items
+                        .iter()
+                        .map(|i| self.resolve(body.local(*i).ty))
+                        .ne(params)
                     || body.error.map(|e| self.resolve(e)) != error
-                    || self.resolve(body.ret) != self.decls.types.void
+                    || self.resolve(body.ret) != result
                 {
                     return Err(Abi);
                 }
@@ -830,7 +867,7 @@ impl CheckBody<'_> {
             let ty = self.resolve(local.ty);
             // check_callback verified this shared capture-record pointer and
             // bounded its fields. It occupies just one slot on a worker.
-            let env = matches!(self.mode, Mode::ForEach | Mode::TryEach)
+            let env = matches!(self.mode, Mode::ForEach | Mode::TryEach | Mode::Sort)
                 && cfg.closure_ty.is_some()
                 && cfg.params.first() == Some(&(i as Local));
             let parts = if env {
@@ -894,6 +931,22 @@ impl CheckBody<'_> {
     }
 
     fn callee(&mut self, f: &FnRef) {
+        if self.mode == Mode::Sort
+            && let FnSource::Interface {
+                interface,
+                self_ty,
+                via,
+                ..
+            } = &f.source
+            && Some(*interface) == self.decls.builtins.ord
+            && !matches!(via, InterfaceVia::Dyn)
+        {
+            let ty = self.resolve(*self_ty);
+            if let Err(reason) = self.check_ord(ty) {
+                self.reject(reason);
+            }
+            return;
+        }
         if let Err(reason) = self.checked_callee(f) {
             self.reject(reason);
         }

@@ -839,6 +839,35 @@ ordinal in a range. The caller lends a separate result slot until the
 result layout. The callback returns through its usual native ABI and
 finishes deferred cleanup before the wrapper attempts to claim the error.
 
+### Worker eligibility for `sort`
+
+The [sort classifier](../../crates/cfg/src/worker/sort.rs) checks each
+direct `std.par.sort` or `sort_by` call in its concrete caller. It applies
+the [callback checks](#worker-eligibility-for-for_each) to a named function
+or shared closure taking two `&T` arguments and returning `Ordering`.
+For `sort` and for `cmp` calls inside a comparator it follows the resolved
+`Ord` implementation. Structural comparisons, such as lexicographic
+tuple order, require the same checks for every user method they invoke.
+The only trusted library comparator is the byte order of `Str[Heap]`,
+which reads the two strings without calling their allocators.
+
+Elements must be sendable and fit the bounded data subset, with 1–256
+bytes and alignment at most eight. The 128 KiB stack estimate reserves
+16 KiB for runtime and wrappers and 80 KiB for the library sort. Recursing
+only on the smaller side limits the chain to fewer than 63 frames even at
+the maximum slice length. The remaining 32 KiB covers the comparator and
+its checked callees. Recursive user code, indirect calls, task access,
+unknown effects and over-budget comparators keep the sort inline.
+
+At an eligible site the compiler checks the concrete signature of its
+private `pool_sort` or `pool_sort_by` entry against the ordinary call
+before using that entry with the original arguments. Other calls to the
+same function instance can still take the sequential path. The
+[native tests](../../crates/driver/tests/test_cmd/sort_workers.rs)
+compare the [cost rows](tools.md#split-loop-cost-details) with the LLVM
+comments and actual calls, exercise [concurrent ranges](../std/rt.md#sorting-batches)
+and check trap arbitration.
+
 ### Worker eligibility for `map_reduce`
 
 The compiler classifies each direct call to `std.par.map_reduce`

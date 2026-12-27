@@ -2929,6 +2929,22 @@ fn run_select(arms: []mut SelectArm, has_else: bool) -> i64 {
     }
 }
 
+fn bad_kernel_workers() -> never {
+    let site = TrapSite.{
+        code: .t09,
+        file: "<runtime>",
+        line: 0,
+        col: 0,
+        text: "INGOT_KERNEL_WORKERS must be an integer from 1 to 64",
+    };
+    trap(&site, 0, 0, 0);
+}
+
+// Freeze the configuration once a sort reaches its dispatch threshold.
+pub(pkg) fn kernel_workers() -> i64 {
+    return workers.workers() catch _ => bad_kernel_workers();
+}
+
 /// Run 1..=1024 compute chunks and wait for completion. The caller owns
 /// ctx until return. The callback must be nonblocking and race-free for
 /// concurrent calls at distinct chunk indices and must not retain ctx.
@@ -2952,16 +2968,7 @@ pub(pkg) unsafe fn kernel_chunks(
                     }
                 }
                 .init => { no_task_memory(); }
-                .config => {
-                    let site = TrapSite.{
-                        code: .t09,
-                        file: "<runtime>",
-                        line: 0,
-                        col: 0,
-                        text: "INGOT_KERNEL_WORKERS must be an integer from 1 to 64",
-                    };
-                    trap(&site, 0, 0, 0);
-                }
+                .config => bad_kernel_workers(),
             }
         };
     }

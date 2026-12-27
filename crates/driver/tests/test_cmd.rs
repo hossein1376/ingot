@@ -23,6 +23,8 @@ mod isudoku;
 mod performance;
 #[path = "test_cmd/scheduler_workers.rs"]
 mod scheduler_workers;
+#[path = "test_cmd/sort_workers.rs"]
+mod sort_workers;
 #[path = "test_cmd/stream_io.rs"]
 mod stream_io;
 #[path = "test_cmd/task_workers.rs"]
