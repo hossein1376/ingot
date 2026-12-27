@@ -40,15 +40,91 @@ python3 scripts/bench_phases.py --rounds 9 --output target/phases.json
 
 The harness rotates ordinary and `--timings` commands and compares the
 resulting executable, LLVM IR and debug files byte for byte. Add
-`--compare-ingot PATH` to include an earlier release compiler without
-profiling. Each command gets one discarded warm-up. The output file records
-wall time in milliseconds and the compiler's phase times in nanoseconds.
+`--compare-ingot PATH` to include an earlier release compiler. Only
+`--check-examples` profiles both compilers. The output records the first
+invocation of each command separately in `first_wall_ms` and excludes it
+from the medians. Wall times use milliseconds and phase times use nanoseconds.
 Process startup, final teardown and output can fall outside the compiler timer.
 
 For the editor measurement, each variant keeps its own `ingot serve` process.
 After the first check, each sample changes one exit code inside `linefreq`'s
 `main` with an overlay. The timer starts after the overlay acknowledgement
 and covers the subsequent check request through its summary.
+
+### Standard-library reuse
+
+We compared release builds of `acdff3e` and the compiler with
+[embedded library data](../docs/impl/pipeline.md#reusing-the-resolved-standard-library)
+on Apple M4 Pro, macOS 27.3.1, Rust 1.101.0 and LLVM 22.1.8.
+The [raw samples](apple-m4-pro-std-reuse.json) include both compiler hashes.
+Save the earlier binary as `target/before` and build the current compiler
+as in [Reproduce](#reproduce).
+
+```sh
+python3 scripts/bench_phases.py --check-examples --compare-ingot target/before \
+    --rounds 12 --output target/checks.json
+edited=$(mktemp -d)
+cp -R std "$edited/std"
+printf '\n// Benchmark an edited library.\n' >> "$edited/std/main.ingot"
+python3 scripts/bench_phases.py --check-examples --compare-ingot target/before \
+    --std "$edited/std" --rounds 8 --output target/edited.json
+python3 scripts/bench_baseline.py --ingot-only --compare-ingot target/before \
+    --build-rounds 12 --rounds 20 --output target/builds.json
+```
+
+Before the change, parsing and resolving the implicit library took 8.43
+and 8.46 ms respectively even for an empty program. The library's signatures
+took another 1.30 ms. Implementation lookup, constant evaluation and
+declaration checks operate on the full graph. We kept those passes intact.
+The `profile_before_ns` measurements used 11 instrumented checks after two
+warm-ups. Parsing and resolving each application and its dependencies
+together cost 0.47–2.20 ms across `bytehist`, `ipalette`, `jsonlcheck`,
+`linefreq` and `mandel`.
+
+Each CLI sample starts a new process. We alternated the order of the
+compilers after the first run and left OS file caching alone. The table
+shows medians in milliseconds. Each package gets equal weight when
+calculating the median percentage reduction.
+
+| Examples | Parse + resolve | Reduction | Check wall time | Reduction |
+|---|---:|---:|---:|---:|
+| All 23 | 16.60 → 4.08 | 74.7% | 56.66 → 43.31 | 23.6% |
+| 18 outside the profiling set | 16.54 → 4.11 | 74.7% | 58.10 → 44.50 | 23.4% |
+
+All 23 packages improved. The median saving was 13.06 ms per check.
+Reductions ranged from 7.5% on `ipalette` to 36.6% on `bytehist`. The first
+invocation per example saved a median 22.9%. These first samples do not
+measure a cold disk. The empty check fell from 26.84 to 14.64 ms and the
+editor check after one edit fell from 38.04 to 35.19 ms. Across the
+examples, declaration checking still took a median 5.87 ms.
+
+The extra comment disables reuse. With the edited library the new compiler
+took a median 0.04 ms longer per example (0.1%). Individual medians varied
+from 10.7% slower to 16.4% faster. Explicit `check std` also processes
+the library from source. It took 625.71 → 610.75 ms on the original
+sources and 701.63 → 706.52 ms with the comment.
+
+The compiler grew from 7.4 to 11.7 MiB. Median peak resident memory
+(`wait4`, six separate checks per program) fell by 26–28 MiB on the five
+profiled examples. The empty check fell from 54.2 to 24.9 MiB. Explicit
+`check std` rose from 230.5 to 232.4 MiB. Over eight alternating rounds
+of `check --all-targets --timings --json`, the empty program took 68.09 →
+45.27 ms, `linefreq` 165.71 → 140.08 ms and `ipalette` 640.48 → 617.18 ms.
+
+The native baseline measured 12 rounds without phase timers.
+
+| Program | Check (ms) | Fast build (ms) | Optimized build (ms) |
+|---|---:|---:|---:|
+| Empty | 29.16 → 15.74 | 196.46 → 182.87 | 211.89 → 197.67 |
+| bytehist | 37.17 → 24.44 | 295.90 → 284.38 | 473.63 → 465.48 |
+| linefreq | 54.59 → 41.72 | 308.07 → 272.44 | 413.21 → 398.52 |
+| mandel | 49.80 → 37.29 | 289.20 → 276.69 | 437.98 → 424.40 |
+
+All 20 execution rounds passed output checks. A separate comparison of
+all 23 examples found byte-identical executables, IR and debug files in
+both build modes and identical cost reports. Runtime differences reflect
+measurement variability. Compiler results matched across 279 input and
+target combinations, including diagnostics and resolved definitions.
 
 ### Phase 10 check removal
 

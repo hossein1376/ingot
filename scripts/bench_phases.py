@@ -21,9 +21,12 @@ TIMED = {"timed", "before_timed"}
 def profile(label, compilers, rounds, invoke):
     phases = {name: {} for name in compilers if name in TIMED}
     counts = {}
+    first_wall = {}
 
     def run(name, i):
         wall, summary = invoke(name, i)
+        if not i:
+            first_wall[name] = wall / 1e6
         timed = name in TIMED
         if not summary.get("ok") or ("timings_ns" in summary) != timed:
             raise SystemExit(f"unexpected {label} summary: {summary}")
@@ -47,7 +50,11 @@ def profile(label, compilers, rounds, invoke):
         return wall / 1e6
 
     wall = measure(label, list(compilers), rounds, run)
-    result = {"wall_ms": wall, "timings_ns": phases["timed"]}
+    result = {
+        "first_wall_ms": first_wall,
+        "wall_ms": wall,
+        "timings_ns": phases["timed"],
+    }
     if "before_timed" in phases:
         result["before_timings_ns"] = phases["before_timed"]
     for name, samples in phases.items():
@@ -164,6 +171,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ingot", type=Path, default=ROOT / "target/release/ingot")
     parser.add_argument(
+        "--std",
+        type=Path,
+        default=ROOT / "std",
+        help="snapshot this standard library instead of the checkout's std",
+    )
+    parser.add_argument(
         "--compare-ingot",
         type=Path,
         help="also time an earlier compiler (profiled only with --check-examples)",
@@ -178,6 +191,8 @@ def main():
     opts = parser.parse_args()
     if opts.rounds < 1:
         parser.error("rounds must be positive")
+    if not (opts.std / "ingot.toml").is_file():
+        parser.error("--std must name a standard library containing ingot.toml")
     current = opts.ingot.resolve(strict=True)
     compilers = {"timed" if opts.check_examples else "plain": current}
     if opts.compare_ingot:
@@ -198,13 +213,13 @@ def main():
         source = root / "source"
         if opts.check_examples:
             dirs = [Path(p) for p in ("std", "benchmarks/empty", "examples", "packages")]
-            report["sources"] = snapshot_sources(source, dirs)
+            report["sources"] = snapshot_sources(source, dirs, opts.std)
             manifests = (source / "examples").glob("*/ingot.toml")
             examples = sorted(p.parent.name for p in manifests)
             programs = ("empty", *examples, "std")
             modes = ("check",)
         else:
-            report["sources"] = snapshot(source)
+            report["sources"] = snapshot(source, opts.std)
             programs = PROGRAMS
             modes = ("check", "fast", "optimized")
         env = {**os.environ, "INGOT_STD": str(source / "std")}

@@ -200,21 +200,22 @@ def runtime(t, program, outputs, rounds, env):
     return results
 
 
-def snapshot(dest):
+def snapshot(dest, std=ROOT / "std"):
     dirs = [Path("std")]
     for program in PROGRAMS:
         dirs.append(Path("benchmarks") / program)
         if program != "empty":
             dirs.extend([Path("examples") / program, Path("packages") / program])
-    return snapshot_sources(dest, dirs)
+    return snapshot_sources(dest, dirs, std)
 
 
-def snapshot_sources(dest, dirs):
+def snapshot_sources(dest, dirs, std=ROOT / "std"):
     # Use the same source bytes for every round, even in an active checkout.
     digest = hashlib.sha256()
     for folder in dirs:
-        for path in sorted((ROOT / folder).rglob("*")):
-            relative = path.relative_to(ROOT)
+        source = std if folder == Path("std") else ROOT / folder
+        for path in sorted(source.rglob("*")):
+            relative = folder / path.relative_to(source)
             if "target" in relative.parts or path.suffix not in (
                 ".toml",
                 ".ingot",

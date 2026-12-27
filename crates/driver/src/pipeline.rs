@@ -15,7 +15,10 @@
 //! fed to phase 5 in dependency order, `std` first and the root last.
 
 mod incremental;
+mod parse;
+mod prefix;
 pub(crate) use incremental::BodyCache;
+use parse::{ParsedFile, parse_file};
 
 use crate::files::{self, Files};
 use crate::loader::{self, LoadOptions, LoadedGraph, LoadedPackage};
@@ -23,9 +26,7 @@ use ingot_cfg::instances::Roots;
 use ingot_diag::diagnostic::{DEFAULT_TARGET, Diagnostic, sort_diagnostics};
 use ingot_diag::source::{Source, Sources};
 use ingot_diag::timings::{Phase, Timings};
-use ingot_sema::{ModuleInput, PackageInput, ParsedModule, Target};
-use ingot_syntax::lexer::lex;
-use ingot_syntax::parser::check_operator_mixing;
+use ingot_sema::{ModuleInput, PackageInput, Target};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
@@ -137,23 +138,6 @@ pub(crate) struct ParseCache {
     files: BTreeMap<usize, (Source, ParsedFile)>,
     #[cfg(test)]
     pub(crate) parsed: usize,
-}
-
-#[derive(Clone)]
-struct ParsedFile {
-    ast: Option<ParsedModule>,
-    diagnostics: Vec<Diagnostic>,
-}
-
-fn parse_file(source: &Source) -> ParsedFile {
-    let (tokens, mut diagnostics) = lex(source);
-    let (ast, parse_diags) = ParsedModule::parse(source, tokens);
-    diagnostics.extend(parse_diags);
-    diagnostics.extend(check_operator_mixing(ast.tree(), source));
-    ParsedFile {
-        ast: diagnostics.is_empty().then_some(ast),
-        diagnostics,
-    }
 }
 
 /// Lex and parse the files of `package`, whose sources start at `base` in `all`.
@@ -373,17 +357,21 @@ fn analyze_here(
             cache.parsed = 0;
         }
     }
+    timings.enter(Phase::Resolve);
+    let prefix = std.as_ref().and_then(|s| prefix::restore(s, &target));
     timings.enter(Phase::Parse);
-    // Parse std first, as the pipeline always feeds it first.
+    // Parse std first on a miss. Its feed index stays zero either way.
     if let (Some(std), Some(base)) = (&std, std_base) {
         diagnostics.extend(std.diagnostics.iter().cloned());
         not_implemented.extend(std.not_implemented.iter().cloned());
-        let parsed = parse_package(std, &all, base, &mut diagnostics, parses.as_deref_mut());
-        inputs.push(PackageInput {
-            name: parsed.name,
-            deps: Vec::new(),
-            modules: parsed.modules,
-        });
+        if prefix.is_none() {
+            let parsed = parse_package(std, &all, base, &mut diagnostics, parses.as_deref_mut());
+            inputs.push(PackageInput {
+                name: parsed.name,
+                deps: Vec::new(),
+                modules: parsed.modules,
+            });
+        }
     }
     let std_feed = if std_base.is_some() { Some(0) } else { None };
     let first = std_feed.map_or(0, |_| 1);
@@ -408,7 +396,7 @@ fn analyze_here(
     timings.enter(Phase::Other);
     let offset = first;
     // Every package of the graph but std is checked (05 §33.2).
-    let checked_feed: Vec<usize> = (offset..inputs.len()).collect();
+    let checked_feed: Vec<usize> = (offset..offset + package_bases.len()).collect();
     let root_feed = graph
         .root
         .map(|index| feed_of[&index])
@@ -421,9 +409,12 @@ fn analyze_here(
     let mut cost = Vec::new();
     let mut front_end = None;
     let mut instances = Vec::new();
-    if !load_failed && !inputs.is_empty() {
+    if !load_failed && (prefix.is_some() || !inputs.is_empty()) {
         timings.enter(Phase::Resolve);
-        let output = ingot_sema::resolve(&mut all, inputs, &target);
+        let output = match prefix {
+            Some(std) => ingot_sema::resolve_after_std(&mut all, inputs, &target, std),
+            None => ingot_sema::resolve(&mut all, inputs, &target),
+        };
         // Phase 6 finishes for every item of every package (std included) before
         // anything later; nothing in a body is looked at.
         timings.enter(Phase::Declarations);

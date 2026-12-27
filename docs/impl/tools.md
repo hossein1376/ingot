@@ -71,7 +71,7 @@ fails, its summary includes work so far, including the incomplete phase.
 | `load` | Read package graphs, manifests, dependencies and standard library sources, verify the implicit library digest during builds and revalidate inputs for editor requests |
 | `cache` | Editor snapshot lookup and retention, validation of cached parses, preparation, restoration and saving of reusable bodies and graphs |
 | `parse` | Lexing, parsing and preparing new or [shared syntax trees](pipeline.md#sharing-parsed-syntax) for resolution |
-| `resolve` | Selecting target branches, resolving names and imports, and building the resolved tree |
+| `resolve` | Matching and loading the [embedded standard library](pipeline.md#reusing-the-resolved-standard-library), selecting target branches, resolving names and imports, and building the resolved tree |
 | `declarations` | Signatures, properties, layouts and declaration checks across the graph |
 | `typecheck`, `cfg`, `ownership`, `removal` | Body checking, control-flow lowering, ownership analysis and guaranteed check removal on the checked packages, including their dependencies |
 | `std_typecheck`, `std_cfg`, `std_removal` | Corresponding separate work on the implicit standard library. A check can type library bodies on demand during specialization. A build also lowers them and removes checks. When checking std itself the ordinary package keys apply. |

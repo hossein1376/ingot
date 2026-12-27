@@ -2,14 +2,15 @@
 
 ## Priority 1 — Compilation speed
 
-1. **Measure repeated standard-library work in fresh checks.** Break down
-   parsing, name resolution and declaration checking by package. Identify
-   which results can be reused across invocations and what depends on the
-   target, library sources or application.
-2. **Reduce the fixed cost of small compilations.** Test reuse against
-   clean checks after target switches, library edits and editor overlays.
-   Compare cold and warm runs on the [example suite](benchmarks/README.md#phase-10-check-removal),
-   including peak memory and [native build times](benchmarks/README.md#reproduce).
+1. **Profile phase 6 declaration checking.** Separate constant evaluation,
+   signature checks and implementation lookup. Look for repeated work
+   within a check and verify that application implementations still affect
+   the right declarations. Compare against the [fresh check baseline](benchmarks/README.md#standard-library-reuse).
+2. **Measure dependency costs across edits.** Benchmark applications with
+   shared and transitive dependencies. If unchanged packages dominate,
+   try project-local reuse first. Compare with clean builds after changes
+   to the compiler, target, dependency graph, sources and editor overlays
+   before considering a shared package cache.
 
 ## Priority 2 — Runtime performance
 

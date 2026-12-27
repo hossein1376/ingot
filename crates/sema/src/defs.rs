@@ -332,6 +332,34 @@ impl Sema {
         sema
     }
 
+    /// Rebuild private lookup indexes in definition order, including
+    /// vector builtins first encountered while resolving the prefix.
+    pub fn from_arenas(
+        defs: Vec<Def>,
+        modules: Vec<ModuleData>,
+        packages: Vec<PackageData>,
+        module_paths: BTreeMap<String, ModuleId>,
+    ) -> Self {
+        let mut scalar_defs = Vec::new();
+        let mut vector_defs = Vec::new();
+        for (i, def) in defs.iter().enumerate() {
+            let id = DefId(i as u32);
+            match def.kind {
+                DefKind::Builtin(Builtin::Scalar(s)) => scalar_defs.push((s, id)),
+                DefKind::Builtin(Builtin::Vector(v)) => vector_defs.push((v, id)),
+                _ => {}
+            }
+        }
+        Self {
+            defs,
+            modules,
+            packages,
+            module_paths,
+            scalar_defs,
+            vector_defs,
+        }
+    }
+
     fn new_builtin(&mut self, name: &str, builtin: Builtin) -> DefId {
         self.add_def(Def {
             kind: DefKind::Builtin(builtin),

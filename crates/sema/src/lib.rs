@@ -164,10 +164,49 @@ pub fn resolve(sources: &mut Sources, mut packages: Vec<PackageInput>, target: &
                 .to_string(),
         );
     }
-    let sources: &Sources = sources;
+    resolve_packages(
+        sources,
+        packages,
+        target,
+        Sema::new(),
+        Vec::new(),
+        not_implemented,
+    )
+}
+
+/// Continue phases 4–5 from a cleanly resolved standard library with the
+/// same sources (in the same order) and target. Only the builtin file
+/// moves: its index follows the whole graph. HIR spans are file-relative.
+pub fn resolve_after_std(
+    sources: &mut Sources,
+    packages: Vec<PackageInput>,
+    target: &Target,
+    (mut sema, std): (Sema, hir::Package),
+) -> Output {
+    let file = sources.add(Source::new(BUILTIN_PATH, BUILTIN_SOURCE));
+    let id = sema.module_paths[BUILTIN_MODULE_PATH];
+    sema.module_mut(id).file = Some(file);
+    for def in &mut sema.defs {
+        if def.module == id && def.file.is_some() {
+            def.file = Some(file);
+        }
+    }
+    resolve_packages(sources, packages, target, sema, vec![std], Vec::new())
+}
+
+// decl_at and self_defs are queried only while lowering the declaring
+// package. Imported names use the persistent module tables in Sema.
+fn resolve_packages(
+    sources: &Sources,
+    packages: Vec<PackageInput>,
+    target: &Target,
+    sema: Sema,
+    mut hirs: Vec<hir::Package>,
+    not_implemented: Vec<String>,
+) -> Output {
     let mut r = resolve::Resolver {
         sources,
-        sema: Sema::new(),
+        sema,
         diags: Vec::new(),
         not_implemented,
         decl_at: BTreeMap::new(),
@@ -175,7 +214,6 @@ pub fn resolve(sources: &mut Sources, mut packages: Vec<PackageInput>, target: &
         allowed_imports: std::collections::BTreeSet::new(),
         target,
     };
-    let mut hirs = Vec::new();
     for package in packages {
         let declared = r.declare_package(package);
         hirs.push(lower::lower_package(&mut r, declared));

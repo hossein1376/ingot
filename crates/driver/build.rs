@@ -8,9 +8,27 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+// Use the runtime loader for the build's copy of std, without consulting
+// user configuration, the environment or any external packages.
+#[allow(dead_code)]
+#[path = "src/files.rs"]
+mod files;
+#[allow(dead_code)]
+#[path = "src/loader.rs"]
+mod loader;
+#[allow(dead_code)]
+#[path = "src/manifest.rs"]
+mod manifest;
+#[allow(dead_code)]
+#[path = "src/sha256.rs"]
+mod sha256;
+#[path = "build/stdlib.rs"]
+mod stdlib;
+
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest.join("../..");
+    stdlib::embed(&root.join("std"));
     let catalog = root.join("docs/impl/diagnostics.md");
     let suite = root.join("conformance");
     println!("cargo:rerun-if-changed={}", catalog.display());

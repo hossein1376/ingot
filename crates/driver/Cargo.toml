@@ -20,5 +20,10 @@ ingot-diag = { path = "../diag" }
 ingot-sema = { path = "../sema" }
 ingot-syntax = { path = "../syntax" }
 
+[build-dependencies]
+ingot-diag = { path = "../diag" }
+ingot-sema = { path = "../sema" }
+ingot-syntax = { path = "../syntax" }
+
 [dev-dependencies]
 ingot-cfg = { path = "../cfg", features = ["ownership-trace"] }

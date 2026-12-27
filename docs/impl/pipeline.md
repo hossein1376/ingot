@@ -78,8 +78,8 @@ type checking during discovery.
 
 Parsing is independent of the target. A multi-target check and an editor
 session can share a file's original tree and parse diagnostics while its
-source index, path and contents stay the same. A fresh command starts
-with no cached files.
+source index, path and contents stay the same. These trees live only in
+the process. Fresh invocations can reuse the [resolved standard library](#reusing-the-resolved-standard-library).
 
 The parser input tells us whether a module can contain a `when`. Without
 that keyword, resolution reads the original tree directly. For a module
@@ -87,6 +87,41 @@ that might contain a `when`, phase 4 gets a private tree before selecting
 branches. This also covers trees supplied without their tokens. Each
 target resolves the resulting declarations and imports separately, since
 even an unconditional file may refer to a target-dependent name.
+
+### Reusing the resolved standard library
+
+The implicit standard library comes first in dependency order. It can
+resolve its names without knowing which packages will import it. When
+building the compiler, the [build script](../../crates/driver/build/stdlib.rs)
+parses the library once and runs the ordinary resolver for each supported
+target. The compiler embeds the definitions, module tables and resolved
+syntax (HIR) for successful targets. Targets with byte-identical function
+body data share one copy. The format is private to that build.
+
+Each invocation loads the library normally, including editor overlays.
+The [driver](../../crates/driver/src/pipeline/prefix.rs) compares the target,
+ordered source paths and bytes (including the manifest), module names and
+source indices before using the embedded data. Moving an identical library
+to another directory preserves the match. An edit, a missing entry or a
+load error takes the ordinary path. An explicit check of `std` always
+processes it from source.
+
+Cargo tracks the existing library inputs individually so that writing
+outputs under `std/target` does not rebuild the compiler. Adding a new file
+alone can leave the embedded copy out of date until the build script runs
+again. The source comparison still detects the new file immediately.
+
+The library's file indices are stable because its files come first.
+The hidden builtin source comes after the entire graph, so the resolver
+sets its file index for the current invocation. Applications and dependencies
+then resolve against the restored definitions. Phase 6 still checks
+declarations across the whole graph. The [verified source digest](#implicit-standard-library)
+separately controls which library bodies a native build can lower on demand.
+
+This reuse requires no writes to the [Git dependency cache](../05-tooling.md#332-dependencies-and-workspaces)
+or to the source tree. Application packages can import other packages,
+so identical source bytes alone would not establish that their names
+resolve to the same definitions.
 
 ### Incremental editor checks
 
