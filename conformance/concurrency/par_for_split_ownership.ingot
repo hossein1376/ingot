@@ -1,7 +1,8 @@
 //! expect: reject
-//! section: 11, 19, 20
+//! section: 11, 19, 19.3, 20
 
 import std.par.Split;
+import std.par.zip;
 
 linear struct Token {}
 
@@ -47,6 +48,28 @@ fn drop_items(src: Source) {
     par for _ in src {} //~ E0414
 }
 
+fn drop_pairs() {
+    par for _ in zip(Source.{}, "b".chunks(1)) {} //~ E0414
+    par for _ in zip("a".chunks(1), Source.{}) {} //~ E0414
+}
+
+fn lose_component() {
+    par for pair in zip(Source.{}, Source.{}) {
+        let (_, right) = pair; //~ E0414
+        let Token.{} = right;
+    }
+    par for pair in zip(Source.{}, Source.{}) {
+        let (left, _) = pair; //~ E0414
+        let Token.{} = left;
+    }
+}
+
+fn partial_move() {
+    par for pair in zip(Source.{}, Source.{}) { //~ E1003
+        let Token.{} = pair.0;
+    }
+}
+
 fn not_send(xs: []*u8) {
     par for chunk in xs.chunks(1) { //~ E1401
         _ = chunk.len;
@@ -57,4 +80,6 @@ fn linear_state(it: Token) {
     par for item in it { //~ E0414
         _ = item;
     }
+    par for _ in zip(Token.{}, "b".chunks(1)) {} //~ E0414
+    par for _ in zip("a".chunks(1), Token.{}) {} //~ E0414
 }

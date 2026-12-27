@@ -1464,3 +1464,31 @@ Check SharedChunks.released.
 Print Assumptions SharedChunks.released.
 Check SharedChunks.end_leaf.
 Print Assumptions SharedChunks.end_leaf.
+
+Require ParZip.
+Check ParZip.ordinal.
+Print Assumptions ParZip.ordinal.
+Check ParZip.next.
+Print Assumptions ParZip.next.
+Check ParZip.split_at.
+Print Assumptions ParZip.split_at.
+Check ParZip.prefix.
+Print Assumptions ParZip.prefix.
+Check ParZip.adjacent.
+Print Assumptions ParZip.adjacent.
+Check ParZip.paired.
+Print Assumptions ParZip.paired.
+Check ParZip.capture.
+Print Assumptions ParZip.capture.
+Check ParZip.count_bound.
+Print Assumptions ParZip.count_bound.
+Check ParZip.accesses.
+Print Assumptions ParZip.accesses.
+Check ParZip.ordinal_bound.
+Print Assumptions ParZip.ordinal_bound.
+Check ParZip.concurrent.
+Print Assumptions ParZip.concurrent.
+Check ParZip.joined.
+Print Assumptions ParZip.joined.
+Check ParZip.scheduled.
+Print Assumptions ParZip.scheduled.

@@ -67,6 +67,8 @@ The [mutable chunks proof](kernel-pool.md#mutable-chunks) checks that
 successive yields, splits and worker jobs own disjoint slice elements.
 The [shared capture proof](kernel-pool.md#shared-reads-beside-mutable-chunks)
 checks concurrent reads alongside those writes and worker quiescence at join.
+The [zip proof](kernel-pool.md#zipping-remaining-items) checks shortest
+pairing, split order and access to both inputs across worker jobs.
 The [map_reduce proof](kernel-pool.md#deterministic-map_reduce) checks
 item coverage and the exact midpoint tree across parallel jobs.
 The [range proof](kernel-pool.md#chunk-and-lane-coverage) checks

@@ -177,6 +177,43 @@ assume a positive element stride and a nonempty output. Empty
 loops issue no jobs and zero-sized elements have only logical indices.
 The proof does not check the compiler, raw addresses or callback bodies.
 
+## Zipping remaining items
+
+[ParZip.v](ParZip.v) models a lawful [`Split`](../../std/par.ingot)
+by its remaining sequence. Its length is exact, `next` takes one head
+when nonempty and a legal split returns the prefix and suffix in order.
+Inputs can already have advanced by different amounts.
+
+`ordinal` relates pair `j` to item `j` on both sides. `next` records
+the underlying calls after any number of pairs. It calls left then
+right once each on success. At exhaustion it calls neither and leaves
+both remainders unchanged. `split_at` proves that cutting both inputs at
+the same legal boundary gives exactly the two ordered halves of the
+paired sequence. Any surplus remains on the right, hidden at exhaustion.
+
+For two chunk sources, the schedule covers as many pairs as the smaller
+remaining chunk count. `prefix` ties every participating element to its
+unique pair ordinal. Each side uses its own width and short final cut,
+so the longer side can stop strictly before its end. `joined` and
+`scheduled` give each pair one completed job, exclude assignments for
+unmatched ordinals and rule out further worker access after normal join.
+
+`paired` checks simultaneous access to the two views. `concurrent`
+uses job uniqueness and disjoint chunk boundaries to cover different
+workers, including shared captures. Two mutable inputs must have
+disjoint byte ranges even within one allocation. Checking their grants
+individually could accept the same exclusive tag twice. `adjacent` checks
+nonempty neighboring ranges in either order and rejects duplicate and
+overlapping mutable ranges. Shared inputs may overlap. Shared and mutable
+grants are separated by heap coherence.
+
+This composition assumes the pool protocol and callback restrictions
+above, accurate remaining counts and addresses, and one visit per
+assigned ordinal. Byte permissions apply to nonempty views with positive
+element strides. Pairing and logical indices are independent of byte size.
+The model checks neither user implementations of `Split` nor compiler
+lowering or callback effects.
+
 ## Deterministic map_reduce
 
 [ParReduce.v](ParReduce.v) numbers the remaining items of a

@@ -23,6 +23,7 @@ obligations.
 | Collection operations | [Dynamic list bounds](../../proofs/core/list-dynamic.md) and [slice operations](../../proofs/core/slice-operations.md) | Relate live slots and loans to raw slice construction, relocation and allocator behavior. |
 | Task execution | [Queue ownership, I/O and cancellation](../../proofs/core/scheduler.md), [kernel worker barriers](../../proofs/core/kernel-pool.md) | Identify who may wake, retire and reuse each record and when borrowed buffers become available again. |
 | Parallel chunk callbacks | [Shared captures and exclusive writes](../../proofs/core/kernel-pool.md#shared-reads-beside-mutable-chunks) | Check concrete callback effects, capture lifetime and disjointness at each call. Compare the reported route with native dispatch and test reuse after join. |
+| Paired iterators | [Remaining pairs and worker access](../../proofs/core/kernel-pool.md#zipping-remaining-items) | Check the shorter remaining count and each source's own chunk boundaries. Test [disjoint regions of one allocation](../../conformance/concurrency/zip_disjoint.ingot) and [overlapping borrows](../../conformance/concurrency/zip_borrow.ingot). |
 
 ## Check a compiler change
 

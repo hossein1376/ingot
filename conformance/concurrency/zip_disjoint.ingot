@@ -1,0 +1,44 @@
+//! expect: run
+//! section: 12, 13.1, 19, 19.2, 19.3
+
+import std.Env;
+import std.par.for_each;
+import std.par.zip;
+
+fn swap_parts(pair: ([]mut i64, []mut i64)) {
+    let (a, b) = pair;
+    let x = a[0];
+    a[0] = b[0];
+    b[0] = x;
+}
+
+pub fn main(env: &Env) {
+    var data = [8]i64.{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    // Multiple live pairs can borrow disjoint parts of one allocation.
+    let (a, b) = (&mut data[..]).split_at_mut(4);
+    var pairs = zip(a.chunks_mut(1), b.chunks_mut(1));
+    let first = pairs.next() orelse @panic("empty");
+    let (one, two) = pairs.split_at(1);
+    for_each(two, swap_parts);
+    for_each(one, swap_parts);
+    swap_parts(first);
+    for i in 0..4 {
+        @assert(data[i] == 5 + i && data[i + 4] == 1 + i);
+    }
+
+    // Reborrow on every iteration. The shared and exclusive views can
+    // coexist even when the shared view is also captured by the body.
+    for _ in 0..2 {
+        let (src, dst) = (&mut data[..]).split_at_mut(4);
+        let bias = src.shared();
+        for_each(
+            zip(bias.chunks(1), dst.chunks_mut(1)),
+            fn [bias](pair: ([]i64, []mut i64)) {
+                let (s, d) = pair;
+                d[0] += s[0] + bias[0];
+            },
+        );
+        data[0] += 1;
+    }
+    @assert(data[0] == 7 && data[4] == 23 && data[7] == 31);
+}

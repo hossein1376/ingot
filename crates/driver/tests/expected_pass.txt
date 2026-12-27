@@ -187,6 +187,8 @@ concurrency/waitable_try.ingot
 concurrency/waitable_two_types.ingot
 concurrency/waitable_without_self.ingot
 concurrency/zip.ingot
+concurrency/zip_borrow.ingot
+concurrency/zip_disjoint.ingot
 concurrency/zip_linear.ingot
 consteval/accept_array_length.ingot
 consteval/accept_generic.ingot
