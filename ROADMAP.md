@@ -2,17 +2,13 @@
 
 ## Priority 1 — Compilation speed
 
-Use the [phase benchmark](benchmarks/README.md#compiler-phases) to compare
-fresh checks, fast and optimized builds, and single-body editor changes
-on identical sources.
-
-1. **Profile fresh checks.** Measure parsing and name resolution for the
-   implicit library separately from application code. Use editor checks as
-   a control and identify which inputs can be shared.
-2. **Reduce repeated front-end work.** Compare the cost of reuse with fresh
-   analysis. Verify diagnostics and invalidation for source edits, overlays,
-   dependency changes and target changes. Track [native build time and
-   runtime](benchmarks/README.md#llvm-compilation) on the same programs.
+1. **Profile ownership analysis.** Start with `linefreq` and `mandel` from
+   the [fresh check measurements](benchmarks/README.md#fresh-type-checking).
+   Measure time by function, worklist visits and state copies at joins and
+   loops. Include the single-body editor edit to identify repeated work.
+2. **Reduce the measured cost.** Compare diagnostics, inferred loan endings
+   and removed checks with the baseline. Track peak memory and [native
+   build and execution times](benchmarks/README.md#reproduce) on the same inputs.
 
 ## Priority 2 — Runtime performance
 

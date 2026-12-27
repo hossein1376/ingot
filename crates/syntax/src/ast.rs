@@ -826,16 +826,7 @@ pub enum ExprKind {
         arms: Vec<Arm>,
         span: Span,
     },
-    Closure {
-        captures: Vec<Capture>,
-        params: Vec<Param>,
-        ret: Ty,
-        error: Option<Ty>,
-        from: Vec<Origin>,
-        reduce: Option<String>,
-        body: Block,
-        span: Span,
-    },
+    Closure(Box<Closure>),
     Catch {
         value: Box<Expr>,
         /// The bound error name, or `None` for `catch _ =>`.
@@ -884,6 +875,18 @@ pub struct FieldInit {
 }
 
 #[derive(Clone, Debug)]
+pub struct Closure {
+    pub captures: Vec<Capture>,
+    pub params: Vec<Param>,
+    pub ret: Ty,
+    pub error: Option<Ty>,
+    pub from: Vec<Origin>,
+    pub reduce: Option<String>,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
 pub struct Capture {
     pub name: String,
     pub span: Span,
@@ -898,7 +901,7 @@ pub struct PathTy {
     /// The signature of a function-trait bound: `Fn(A, B) -> R ! E`. When it is
     /// present, `segments` is the single name `Fn`, `FnMut` or `FnOnce` and `args`
     /// is empty.
-    pub fn_sig: Option<FnBoundSig>,
+    pub fn_sig: Option<Box<FnBoundSig>>,
     pub args_span: Option<Span>,
     pub assoc: Option<(String, Span)>,
     pub span: Span,

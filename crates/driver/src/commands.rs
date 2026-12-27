@@ -115,7 +115,7 @@ pub(crate) fn check_in(
             }
             options.target = name.to_string();
         }
-        let analysis = match session.analyze_timed(path, &options, timings) {
+        let analysis = match session.analyze_timed(path, &options, None, timings) {
             Ok(analysis) => analysis,
             Err(error) => return failure("check", error.to_string(), started),
         };
@@ -130,12 +130,13 @@ pub(crate) fn check_in(
     let mut files_count = 0usize;
     let mut not_implemented: Vec<String> = Vec::new();
     let mut accepted = true;
+    let mut parses = (targets.len() > 1).then(pipeline::ParseCache::default);
     for name in &targets {
         let mut options = pipeline::Options::default();
         options.load.overlays = overlays.clone();
         options.load.cache = crate::cache::default_cache();
         options.target = name.clone();
-        let analysis = match session.analyze_timed(path, &options, timings) {
+        let analysis = match session.analyze_timed(path, &options, parses.as_mut(), timings) {
             Ok(analysis) => analysis,
             Err(error) => return failure("check", error.to_string(), started),
         };

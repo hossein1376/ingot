@@ -3273,7 +3273,7 @@ mod tests {
             modules: vec![ModuleInput {
                 path: "app".to_string(),
                 file,
-                ast: Some(ast),
+                ast: Some(ast.into()),
             }],
         }];
         let target = Target::by_name("aarch64-macos-m4").expect("a target");

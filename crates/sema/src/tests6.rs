@@ -40,7 +40,7 @@ fn build(with_std: bool, text: &str) -> D {
             mods.push(ModuleInput {
                 path,
                 file,
-                ast: Some(ast),
+                ast: Some(ast.into()),
             });
         }
         PackageInput {
@@ -2190,7 +2190,7 @@ fn a_diagnostic_inside_the_builtin_declarations_is_a_compiler_failure_not_an_err
         modules.push(ModuleInput {
             path: path.to_string(),
             file,
-            ast: Some(ast),
+            ast: Some(ast.into()),
         });
     }
     let target = Target::by_name("aarch64-macos-m4").expect("a target");

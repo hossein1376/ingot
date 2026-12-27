@@ -71,8 +71,8 @@ fn check_timings_are_opt_in_and_front_end_only() {
         ] {
             assert!(ns(&values, key) > 0, "{key}: {values:?}");
         }
+        assert_eq!(ns(&values, "cache") > 0, args.contains(&"--all-targets"));
         for key in [
-            "cache",
             "std_cfg",
             "std_removal",
             "ir",

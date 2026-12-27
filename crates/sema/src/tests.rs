@@ -61,7 +61,7 @@ fn module_input(sources: &mut Sources, path: String, text: &str) -> ModuleInput 
     ModuleInput {
         path,
         file,
-        ast: clean.then_some(ast),
+        ast: clean.then(|| ast.into()),
     }
 }
 

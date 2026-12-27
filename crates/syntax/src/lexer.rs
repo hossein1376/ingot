@@ -5,7 +5,7 @@
 //! skipped; keeping them for `fmt` is a later phase.
 
 use crate::token::Punct::*;
-use crate::token::{Kw, Punct, ScalarTy, Token, TokenKind, VectorTy};
+use crate::token::{Kw, ScalarTy, Token, TokenKind, VectorTy};
 use ingot_diag::diagnostic::{Diagnostic, Edit};
 use ingot_diag::source::{Source, Span};
 
@@ -648,78 +648,74 @@ impl<'a> Lexer<'a> {
     fn punct(&mut self, start: usize) -> bool {
         let rest = &self.bytes[self.pos..];
         // Longest first. `.` variants are part of the maximal-munch list.
-        let table: &[(&[u8], Punct)] = &[
-            (b".{", DotLBrace),
-            (b".[", DotLBracket),
-            (b".*", DotStar),
-            (b"...", Ellipsis),
-            (b"..=", DotDotEq),
-            (b"..", DotDot),
-            (b"->", Arrow),
-            (b"=>", FatArrow),
-            (b"<<=", ShlEq),
-            (b">>=", ShrEq),
-            (b"==", EqEq),
-            (b"!=", BangEq),
-            (b"<=", LtEq),
-            (b">=", GtEq),
-            (b"&&", AmpAmp),
-            (b"||", PipePipe),
-            (b"<<", Shl),
-            (b">>", Shr),
-            (b"+%=", PlusWrapEq),
-            (b"-%=", MinusWrapEq),
-            (b"*%=", StarWrapEq),
-            (b"+|=", PlusSatEq),
-            (b"-|=", MinusSatEq),
-            (b"*|=", StarSatEq),
-            (b"+%", PlusWrap),
-            (b"-%", MinusWrap),
-            (b"*%", StarWrap),
-            (b"+|", PlusSat),
-            (b"-|", MinusSat),
-            (b"*|", StarSat),
-            (b"+=", PlusEq),
-            (b"-=", MinusEq),
-            (b"*=", StarEq),
-            (b"/=", SlashEq),
-            (b"%=", PercentEq),
-            (b"&=", AmpEq),
-            (b"|=", PipeEq),
-            (b"^=", CaretEq),
-            (b"(", LParen),
-            (b")", RParen),
-            (b"{", LBrace),
-            (b"}", RBrace),
-            (b"[", LBracket),
-            (b"]", RBracket),
-            (b",", Comma),
-            (b";", Semicolon),
-            (b":", Colon),
-            (b".", Dot),
-            (b"&", Amp),
-            (b"|", Pipe),
-            (b"^", Caret),
-            (b"~", Tilde),
-            (b"!", Bang),
-            (b"=", Eq),
-            (b"<", Lt),
-            (b">", Gt),
-            (b"+", Plus),
-            (b"-", Minus),
-            (b"*", Star),
-            (b"/", Slash),
-            (b"%", Percent),
-            (b"?", Question),
-        ];
-        for (text, punct) in table {
-            if rest.starts_with(text) {
-                self.pos += text.len();
-                self.push(TokenKind::Punct(*punct), start);
-                return true;
-            }
-        }
-        false
+        let punct = match rest {
+            [b'.', b'{', ..] => DotLBrace,
+            [b'.', b'[', ..] => DotLBracket,
+            [b'.', b'*', ..] => DotStar,
+            [b'.', b'.', b'.', ..] => Ellipsis,
+            [b'.', b'.', b'=', ..] => DotDotEq,
+            [b'.', b'.', ..] => DotDot,
+            [b'-', b'>', ..] => Arrow,
+            [b'=', b'>', ..] => FatArrow,
+            [b'<', b'<', b'=', ..] => ShlEq,
+            [b'>', b'>', b'=', ..] => ShrEq,
+            [b'=', b'=', ..] => EqEq,
+            [b'!', b'=', ..] => BangEq,
+            [b'<', b'=', ..] => LtEq,
+            [b'>', b'=', ..] => GtEq,
+            [b'&', b'&', ..] => AmpAmp,
+            [b'|', b'|', ..] => PipePipe,
+            [b'<', b'<', ..] => Shl,
+            [b'>', b'>', ..] => Shr,
+            [b'+', b'%', b'=', ..] => PlusWrapEq,
+            [b'-', b'%', b'=', ..] => MinusWrapEq,
+            [b'*', b'%', b'=', ..] => StarWrapEq,
+            [b'+', b'|', b'=', ..] => PlusSatEq,
+            [b'-', b'|', b'=', ..] => MinusSatEq,
+            [b'*', b'|', b'=', ..] => StarSatEq,
+            [b'+', b'%', ..] => PlusWrap,
+            [b'-', b'%', ..] => MinusWrap,
+            [b'*', b'%', ..] => StarWrap,
+            [b'+', b'|', ..] => PlusSat,
+            [b'-', b'|', ..] => MinusSat,
+            [b'*', b'|', ..] => StarSat,
+            [b'+', b'=', ..] => PlusEq,
+            [b'-', b'=', ..] => MinusEq,
+            [b'*', b'=', ..] => StarEq,
+            [b'/', b'=', ..] => SlashEq,
+            [b'%', b'=', ..] => PercentEq,
+            [b'&', b'=', ..] => AmpEq,
+            [b'|', b'=', ..] => PipeEq,
+            [b'^', b'=', ..] => CaretEq,
+            [b'(', ..] => LParen,
+            [b')', ..] => RParen,
+            [b'{', ..] => LBrace,
+            [b'}', ..] => RBrace,
+            [b'[', ..] => LBracket,
+            [b']', ..] => RBracket,
+            [b',', ..] => Comma,
+            [b';', ..] => Semicolon,
+            [b':', ..] => Colon,
+            [b'.', ..] => Dot,
+            [b'&', ..] => Amp,
+            [b'|', ..] => Pipe,
+            [b'^', ..] => Caret,
+            [b'~', ..] => Tilde,
+            [b'!', ..] => Bang,
+            [b'=', ..] => Eq,
+            [b'<', ..] => Lt,
+            [b'>', ..] => Gt,
+            [b'+', ..] => Plus,
+            [b'-', ..] => Minus,
+            [b'*', ..] => Star,
+            [b'/', ..] => Slash,
+            [b'%', ..] => Percent,
+            [b'?', ..] => Question,
+            _ => return false,
+        };
+        self.pos += punct.as_str().len();
+        self.push(TokenKind::Punct(punct), start);
+        true
     }
 }
 

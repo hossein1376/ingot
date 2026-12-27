@@ -2188,16 +2188,17 @@ impl Formatter<'_> {
                 text(" ", *span),
                 self.arms(arms, *span),
             ]),
-            ExprKind::Closure {
-                captures,
-                params,
-                ret,
-                error,
-                from,
-                reduce,
-                body,
-                span,
-            } => {
+            ExprKind::Closure(c) => {
+                let ast::Closure {
+                    captures,
+                    params,
+                    ret,
+                    error,
+                    from,
+                    reduce,
+                    body,
+                    span,
+                } = c.as_ref();
                 let mut docs = vec![text("fn [", *span)];
                 for (index, capture) in captures.iter().enumerate() {
                     if index > 0 {

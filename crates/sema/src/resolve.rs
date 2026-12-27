@@ -8,6 +8,7 @@ use ingot_diag::diagnostic::{Diagnostic, Edit};
 use ingot_diag::source::{Source, Span};
 use ingot_syntax::ast;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 pub(crate) enum Lookup {
     Found(DefId),
@@ -181,14 +182,18 @@ impl<'a> Resolver<'a> {
             let Some(mut ast) = ast else {
                 continue;
             };
-            let source = self.sources.get(file);
-            let result = when::eliminate(
-                &mut ast,
-                self.target,
-                source,
-                &mut self.diags,
-                &mut self.not_implemented,
-            );
+            let result = if ast.needs_when {
+                when::eliminate(
+                    Arc::make_mut(&mut ast.tree),
+                    self.target,
+                    self.sources.get(file),
+                    &mut self.diags,
+                    &mut self.not_implemented,
+                )
+            } else {
+                when::WhenResult::default()
+            };
+            let ast = ast.tree;
             self.declare_items(id, file, &ast.items);
             if self.sema.module(id).path == crate::BUILTIN_MODULE_PATH {
                 self.sema.register_builtin_module(id);
@@ -679,12 +684,7 @@ impl<'a> Resolver<'a> {
             }
         };
         // Two imports of one name: E0302 on the second.
-        if let Some(&first) = self
-            .sema
-            .module(module)
-            .import_names
-            .get(&(ns, name.clone()))
-        {
+        if let Some(first) = self.sema.module(module).import_index(ns, &name) {
             let first_span = self.sema.module(module).imports[first].name_span;
             let path = self.sources.get(file).path.clone();
             self.diag(
@@ -726,7 +726,10 @@ impl<'a> Resolver<'a> {
             target: target.clone(),
             used: false,
         });
-        m.import_names.insert((ns, name.clone()), index);
+        m.import_names
+            .entry(ns)
+            .or_default()
+            .insert(name.clone(), index);
         let bound = match &target {
             ImportTarget::Module(mid) => self.sema.module(*mid).def,
             ImportTarget::Item(d) => *d,
@@ -880,7 +883,7 @@ impl<'a> Resolver<'a> {
             Ns::Type => m.types.get(name).copied(),
         };
         if let Some(d) = found {
-            if let Some(&i) = m.import_names.get(&(ns, name.to_string())) {
+            if let Some(i) = m.import_index(ns, name) {
                 m.imports[i].used = true;
             }
             return Lookup::Found(d);
@@ -909,7 +912,7 @@ impl<'a> Resolver<'a> {
         if t.poisoned {
             return ItemLookup::Poison;
         }
-        if t.import_names.contains_key(&(ns, name.to_string())) {
+        if t.import_index(ns, name).is_some() {
             return ItemLookup::Missing;
         }
         let found = match ns {
@@ -918,7 +921,7 @@ impl<'a> Resolver<'a> {
         };
         match found {
             Some(d) => {
-                if self.sema.may_name_item(target, from, ns, name) == Some(d) {
+                if self.sema.item_visible(d, from) {
                     ItemLookup::Found(d)
                 } else {
                     ItemLookup::Private(d)
@@ -945,15 +948,7 @@ impl<'a> Resolver<'a> {
             let ImportTarget::Module(target) = imp.target else {
                 continue;
             };
-            let t = self.sema.module(target);
-            let found = match ns {
-                Ns::Value => t.values.get(name),
-                Ns::Type => t.types.get(name),
-            };
-            if found.is_some()
-                && !t.import_names.contains_key(&(ns, name.to_string()))
-                && self.sema.may_name_item(target, module, ns, name).is_some()
-            {
+            if self.sema.may_name_item(target, module, ns, name).is_some() {
                 owners.push(imp.name.clone());
             }
         }
@@ -978,7 +973,7 @@ enum Imported {
 
 pub(crate) struct DeclaredPackage {
     pub name: String,
-    pub modules: Vec<(ModuleId, usize, ast::Module)>,
+    pub modules: Vec<(ModuleId, usize, Arc<ast::Module>)>,
 }
 
 /// The first line of a declaration, up to its opening brace, as a span.

@@ -55,7 +55,9 @@ use ingot_diag::source::{Source, Sources};
 use ingot_syntax::ast;
 use ingot_syntax::lexer::lex;
 use ingot_syntax::parser::parse;
+use ingot_syntax::token::{Kw, Token};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The Ingot text that declares `Ordering`, `Eq`, `Ord`, `Hash`, `Iter` and `Format`
 /// (specification section 4.4).
@@ -70,6 +72,42 @@ pub const BUILTIN_PATH: &str = "<builtin>";
 /// (whose `hash` and `fmt` modules the declarations name). No `import` can spell it.
 pub const BUILTIN_MODULE_PATH: &str = "std.<builtin>";
 
+/// Target-independent input to resolution. Cloning a cached parse shares its
+/// tree. Only modules that can contain a `when` need a mutable copy in phase 4.
+#[derive(Clone)]
+pub struct ParsedModule {
+    tree: Arc<ast::Module>,
+    needs_when: bool,
+}
+
+impl ParsedModule {
+    pub fn parse(source: &Source, tokens: Vec<Token>) -> (Self, Vec<Diagnostic>) {
+        let needs_when = tokens.iter().any(|t| t.kind.is_kw(Kw::When));
+        let (tree, diagnostics) = parse(source, tokens);
+        (
+            Self {
+                tree: Arc::new(tree),
+                needs_when,
+            },
+            diagnostics,
+        )
+    }
+
+    pub fn tree(&self) -> &ast::Module {
+        &self.tree
+    }
+}
+
+impl From<ast::Module> for ParsedModule {
+    fn from(tree: ast::Module) -> Self {
+        // No token stream to certify the absence of target-dependent branches.
+        Self {
+            tree: Arc::new(tree),
+            needs_when: true,
+        }
+    }
+}
+
 /// One module of a package.
 pub struct ModuleInput {
     /// Dotted path starting with the package name: `app` for the root module,
@@ -79,7 +117,7 @@ pub struct ModuleInput {
     pub file: usize,
     /// The parsed file, or `None` when it has an E01xx or E02xx error: it then
     /// declares nothing and every name that would resolve into it is poison.
-    pub ast: Option<ast::Module>,
+    pub ast: Option<ParsedModule>,
 }
 
 pub struct PackageInput {
@@ -110,7 +148,7 @@ pub fn resolve(sources: &mut Sources, mut packages: Vec<PackageInput>, target: &
     let mut not_implemented = Vec::new();
     let file = sources.add(Source::new(BUILTIN_PATH, BUILTIN_SOURCE));
     let (tokens, mut problems) = lex(sources.get(file));
-    let (ast, parse_problems) = parse(sources.get(file), tokens);
+    let (ast, parse_problems) = ParsedModule::parse(sources.get(file), tokens);
     problems.extend(parse_problems);
     if !problems.is_empty() {
         not_implemented.push("internal error: the builtin declarations do not parse".to_string());

@@ -831,11 +831,13 @@ impl<'r, 'a> Lowerer<'r, 'a> {
     fn lower_path(&mut self, p: &ast::PathTy) -> hir::PathRef {
         let res = self.resolve_type_path(&p.segments);
         let args = p.args.iter().map(|a| self.lower_generic_arg(a)).collect();
-        let fn_sig = p.fn_sig.as_ref().map(|sig| hir::FnSig {
-            params: sig.params.iter().map(|t| self.lower_ty(t)).collect(),
-            ret: sig.ret.as_ref().map(|t| Box::new(self.lower_ty(t))),
-            error: sig.error.as_ref().map(|t| Box::new(self.lower_ty(t))),
-            span: sig.span,
+        let fn_sig = p.fn_sig.as_ref().map(|sig| {
+            Box::new(hir::FnSig {
+                params: sig.params.iter().map(|t| self.lower_ty(t)).collect(),
+                ret: sig.ret.as_ref().map(|t| Box::new(self.lower_ty(t))),
+                error: sig.error.as_ref().map(|t| Box::new(self.lower_ty(t))),
+                span: sig.span,
+            })
         });
         hir::PathRef {
             res,
@@ -1899,19 +1901,9 @@ impl<'r, 'a> Lowerer<'r, 'a> {
                 let arms = arms.iter().map(|a| self.lower_arm(a)).collect();
                 hir::ExprKind::Match { scrutinee, arms }
             }
-            K::Closure {
-                captures,
-                params,
-                ret,
-                error,
-                body,
-                span: cspan,
-                // Calls through closure values conservatively include all
-                // argument and capture origins regardless of syntax (§13.5).
-                ..
-            } => hir::ExprKind::Closure(Box::new(
-                self.lower_closure(captures, params, ret, error, body, *cspan),
-            )),
+            // Calls through closure values conservatively include all
+            // argument and capture origins regardless of syntax (§13.5).
+            K::Closure(c) => hir::ExprKind::Closure(Box::new(self.lower_closure(c))),
             K::Catch {
                 value,
                 binding,
@@ -1972,15 +1964,16 @@ impl<'r, 'a> Lowerer<'r, 'a> {
         self.alloc_expr(kind, span)
     }
 
-    fn lower_closure(
-        &mut self,
-        captures: &[ast::Capture],
-        params: &[ast::Param],
-        ret: &ast::Ty,
-        error: &Option<ast::Ty>,
-        body: &ast::Block,
-        span: Span,
-    ) -> hir::Closure {
+    fn lower_closure(&mut self, closure: &ast::Closure) -> hir::Closure {
+        let ast::Closure {
+            captures,
+            params,
+            ret,
+            error,
+            body,
+            ..
+        } = closure;
+        let span = closure.span;
         // A capture names a local of the enclosing function, once (E0611).
         let mut outers = Vec::new();
         let mut listed: BTreeSet<&str> = BTreeSet::new();

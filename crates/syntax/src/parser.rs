@@ -76,12 +76,14 @@ impl<'a> Parser<'a> {
         self.peek().span
     }
 
-    fn bump(&mut self) -> Token {
-        let t = self.peek().clone();
+    // Leave the token in place: recovery looks back at brackets and a tentative
+    // expression branch can rewind. Most callers need at most a copied span.
+    fn bump(&mut self) -> &Token {
+        let pos = self.pos;
         if self.pos + 1 < self.tokens.len() {
             self.pos += 1;
         }
-        t
+        &self.tokens[pos]
     }
 
     fn at(&self, p: Punct) -> bool {
@@ -879,12 +881,12 @@ impl<'a> Parser<'a> {
             return PathTy {
                 segments: vec![(name, name_span)],
                 args: Vec::new(),
-                fn_sig: Some(FnBoundSig {
+                fn_sig: Some(Box::new(FnBoundSig {
                     params,
                     ret,
                     error,
                     span,
-                }),
+                })),
                 args_span: None,
                 assoc: None,
                 span,
@@ -3543,7 +3545,7 @@ impl<'a> Parser<'a> {
         let body = self.block();
         let span = Span::new(start, body.span.end);
         Expr::new(
-            ExprKind::Closure {
+            ExprKind::Closure(Box::new(Closure {
                 captures,
                 params,
                 ret,
@@ -3552,7 +3554,7 @@ impl<'a> Parser<'a> {
                 reduce,
                 body,
                 span,
-            },
+            })),
             span,
         )
     }
@@ -4079,7 +4081,7 @@ fn check_expr(expr: &Expr, source: &Source, out: &mut Vec<Diagnostic>) {
                 }
             }
         }
-        ExprKind::Closure { body, .. } => check_block(body, source, out),
+        ExprKind::Closure(c) => check_block(&c.body, source, out),
         ExprKind::Block(b) => check_block(b, source, out),
         ExprKind::Catch { value, handler, .. } => {
             check_expr(value, source, out);

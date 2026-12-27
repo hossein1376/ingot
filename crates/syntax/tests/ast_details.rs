@@ -396,3 +396,35 @@ fn a_pattern_may_name_its_type_through_a_module_path() {
     };
     assert!(matches!(pattern, Pattern::Bind { name, .. } if name == "x"));
 }
+
+#[test]
+fn maximal_munch_preserves_punctuation_and_offsets() {
+    use ingot_syntax::token::TokenKind;
+
+    // Include run-together operators, ambiguous prefixes and truncated lookahead at EOF.
+    for (text, expected) in [
+        (".... ..= .{ .[ .*", "... . ..= .{ .[ .*"),
+        ("->>-<<= >>=", "-> > - <<= >>="),
+        ("+%=+|= *|*%= -= -|", "+%= +|= *| *%= -= -|"),
+        ("===> !=<=", "== => != <="),
+    ] {
+        let src = Source::new("ops.ingot", text);
+        let (tokens, diagnostics) = lex(&src);
+        assert!(diagnostics.is_empty());
+        let mut start = 0;
+        assert_eq!(tokens.len(), expected.split_whitespace().count() + 1);
+        for (tok, spelling) in tokens.iter().zip(expected.split_whitespace()) {
+            while text.as_bytes()[start] == b' ' {
+                start += 1;
+            }
+            let TokenKind::Punct(p) = tok.kind else {
+                panic!("expected operator")
+            };
+            assert_eq!(p.as_str(), spelling);
+            assert_eq!(tok.span.start, start);
+            assert_eq!(src.text_of(tok.span), p.as_str());
+            start = tok.span.end;
+        }
+        assert_eq!(start, text.len());
+    }
+}

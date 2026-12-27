@@ -47,20 +47,23 @@ impl Default for Session {
 
 impl Session {
     pub(crate) fn analyze(&mut self, path: &Path, options: &Options) -> io::Result<&mut Analysis> {
-        self.analyze_timed(path, options, &mut Timings::default())
+        self.analyze_timed(path, options, None, &mut Timings::default())
     }
 
+    /// A multi-target CLI check shares only the parse tree across targets.
+    /// Editor requests use the longer-lived cache on their own session.
     pub(crate) fn analyze_timed(
         &mut self,
         path: &Path,
         options: &Options,
+        batch: Option<&mut pipeline::ParseCache>,
         timings: &mut Timings,
     ) -> io::Result<&mut Analysis> {
         match self {
             Self::Once(slot) => {
                 *slot = None;
-                Ok(slot.insert(Box::new(pipeline::analyze_path_timed(
-                    path, options, timings,
+                Ok(slot.insert(Box::new(pipeline::analyze_path_cached(
+                    path, options, batch, timings,
                 )?)))
             }
             Self::Editor(cache) => cache.analyze(path, options, timings),
@@ -270,6 +273,65 @@ mod tests {
         assert_eq!((work.checked, work.reused), (1, 1));
         assert_eq!(cache(&session).parses.parsed, 1);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn target_batch_reuses_only_pristine_parses_and_rechecks_dependencies() {
+        let dir = fixture("targets");
+        let dep = fixture("dep");
+        fs::write(
+            dir.join("ingot.toml"),
+            format!(
+                "name = \"app\"\n[deps]\ndep = {{ path = \"../{}\" }}\n",
+                dep.file_name().unwrap().to_string_lossy(),
+            ),
+        )
+        .unwrap();
+        fs::write(dep.join("ingot.toml"), "name = \"dep\"\n").unwrap();
+        let file = dep.join("main.ingot");
+        let good = "pub fn get() -> i64 { return 1; }\n";
+        fs::write(&file, good).unwrap();
+        fs::write(
+            dir.join("main.ingot"),
+            concat!(
+                "import dep.get;\n",
+                "when @target.os == .linux { fn item() -> i64 { return missing; } }\n",
+                "fn f() { when @target.os == .linux { no_such_fn(); } _ = get(); }\n",
+            ),
+        )
+        .unwrap();
+        let mut parses = pipeline::ParseCache::default();
+        let mut options = Options {
+            target: "aarch64-macos-m4".into(),
+            ..Options::default()
+        };
+        let mut check = |opts: &Options, count: Option<usize>, errors: usize| {
+            let fresh = pipeline::analyze_path_with(&dir, opts).unwrap();
+            let batch = pipeline::analyze_path_cached(
+                &dir,
+                opts,
+                Some(&mut parses),
+                &mut Timings::default(),
+            )
+            .unwrap();
+            if let Some(count) = count {
+                assert_eq!(parses.parsed, count);
+            }
+            assert_eq!(batch.diagnostics, fresh.diagnostics);
+            assert_eq!(batch.not_implemented, fresh.not_implemented);
+            assert_eq!(batch.diagnostics.len(), errors, "{:?}", batch.diagnostics);
+        };
+        check(&options, None, 0);
+        options.target = "x86_64-linux-baseline".into();
+        check(&options, Some(0), 2);
+        options.target = "aarch64-macos-m4".into();
+        check(&options, Some(0), 0);
+        fs::write(&file, good.replace("return 1", "return x")).unwrap();
+        check(&options, Some(1), 1);
+        options.load.overlays.insert(&file, good.into());
+        check(&options, Some(1), 0);
+        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(dep).unwrap();
     }
 
     #[test]

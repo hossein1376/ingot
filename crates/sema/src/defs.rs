@@ -242,13 +242,20 @@ pub struct ModuleData {
     pub imports: Vec<ImportBinding>,
     /// Which import binds a name, so that a lookup can mark it used and so that
     /// imports can be told from declared items.
-    pub import_names: BTreeMap<(Ns, String), usize>,
+    pub import_names: BTreeMap<Ns, BTreeMap<String, usize>>,
     /// Names that the module's removed `when` branches mention. A use in a branch that
     /// is not taken on this target still counts, so an import of such a name is not
     /// unused (E0310).
     pub when_mentions: BTreeSet<String>,
     /// The module-level definitions in source order.
     pub items: Vec<DefId>,
+}
+
+impl ModuleData {
+    /// Lookups borrow the name; only binding an import needs an owned key.
+    pub(crate) fn import_index(&self, ns: Ns, name: &str) -> Option<usize> {
+        self.import_names.get(&ns)?.get(name).copied()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -384,7 +391,7 @@ impl Sema {
         name: &str,
     ) -> Option<DefId> {
         let t = self.module(target);
-        if t.poisoned || t.import_names.contains_key(&(ns, name.to_string())) {
+        if t.poisoned || t.import_index(ns, name).is_some() {
             return None;
         }
         let found = match ns {

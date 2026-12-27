@@ -74,6 +74,20 @@ type checking during discovery.
 * **Phase 10 is required in every build mode**, including `--fast`, because the
   specification promises those removals and `ingot cost` reports them.
 
+### Sharing parsed syntax
+
+Parsing is independent of the target. A multi-target check and an editor
+session can share a file's original tree and parse diagnostics while its
+source index, path and contents stay the same. A fresh command starts
+with no cached files.
+
+The parser input tells us whether a module can contain a `when`. Without
+that keyword, resolution reads the original tree directly. For a module
+that might contain a `when`, phase 4 gets a private tree before selecting
+branches. This also covers trees supplied without their tokens. Each
+target resolves the resulting declarations and imports separately, since
+even an unconditional file may refer to a target-dependent name.
+
 ### Incremental editor checks
 
 `ingot serve` and `ingot-lsp` share an in-memory [session](../../crates/driver/src/session.rs).
@@ -82,10 +96,10 @@ and one additional package analysis.
 Checks and queries reload the effective sources, manifests, dependency graph
 and standard library, including overlays. Identical inputs reuse the result.
 This also catches edits to unopened files even when their lengths and
-timestamps stay the same. One-shot commands always start fresh.
+timestamps stay the same.
 
-After an edit, unchanged files can reuse their parsed syntax. Resolution
-and declarations run again. The [body cache](../../crates/driver/src/pipeline/incremental.rs)
+After an edit, resolution and declarations run again.
+The [body cache](../../crates/driver/src/pipeline/incremental.rs)
 can skip phases 7 through 10 for independent, unchanged functions. It checks
 definition identities and type indices, then adjusts local IDs, source spans,
 diagnostics and fixes to the new revision. Changes to supported free-function

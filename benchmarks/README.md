@@ -50,6 +50,71 @@ After the first check, each sample changes one exit code inside `linefreq`'s
 `main` with an overlay. The timer starts after the overlay acknowledgement
 and covers the subsequent check request through its summary.
 
+### Fresh type checking
+
+We compared release builds against `af4ac03` on Apple M4 Pro with macOS
+27.3.1, Rust 1.101.0 and LLVM 22.1.8.
+The [raw samples](apple-m4-pro-front-end.json) use the same source
+snapshot as the LLVM measurements. The older compiler is `before` in the
+phase data and `base` in the build and runtime data.
+
+A separate instrumented build timed each package in `parse_package` and
+in the resolver's declaration and lowering steps. For all four fresh
+checks, the implicit standard library alone accounted for about 18 ms of
+parsing and 13 ms of resolution. The application and its dependencies
+combined took at most 1.4 ms for both. Even the editor spent about 5 ms
+copying parsed trees for a one-body edit.
+
+The lexer now matches punctuation by byte prefix, and advancing the
+parser borrows a token. Storing closure details and callable signatures
+separately shrank an expression node from 544 to 208 bytes on this host.
+Resolution skips branch selection in files without `when`, borrows import
+names and reuses the item it found when checking visibility.
+[Shared syntax](../docs/impl/pipeline.md#sharing-parsed-syntax) also avoids
+reparsing unchanged files between targets and cloning unconditional modules on edits.
+
+After these changes, the library took 8.5–8.8 ms to parse and 8.1–8.2 ms
+to resolve. The breakdown in `instrumented_ns` uses 11 samples after two
+warm-ups. The inner timers and their logging add overhead. For a direct
+comparison, we timed release builds with `check --json --timings`,
+alternating order after one warm-up each. Times are medians in ms.
+We used 24 rounds per single-target check and editor edit, and 12 per
+four-target check. The selected phases cover all packages and add across targets.
+
+| Check | Parse | Resolve | Wall | Wall time saved |
+|---|---:|---:|---:|---:|
+| Empty | 18.17 → 7.85 | 13.22 → 7.12 | 43.1 → 26.3 | 38.9% |
+| linefreq | 18.72 → 8.03 | 14.05 → 7.28 | 85.7 → 65.5 | 23.5% |
+| bytehist | 18.43 → 7.95 | 13.76 → 7.24 | 57.1 → 39.4 | 31.0% |
+| mandel | 18.95 → 8.11 | 13.55 → 7.31 | 83.3 → 64.3 | 22.8% |
+| linefreq, one edit | 5.15 → 0.06 | 12.01 → 5.72 | 52.0 → 40.0 | 23.0% |
+| Empty, all targets | 68.38 → 7.74 | 50.02 → 21.90 | 153.3 → 65.6 | 57.2% |
+| linefreq, all targets | 72.86 → 8.12 | 52.24 → 23.55 | 315.8 → 222.3 | 29.6% |
+
+To measure the impact on commands without phase timers, run the
+[baseline harness](#reproduce) with `--ingot-only --compare-ingot PATH
+--build-rounds 12 --rounds 20`. The table gives median wall times in ms.
+Check memory is the median peak resident size in MiB from six separate
+runs of each compiler, measured with `wait4`.
+
+| Program | Check | Check time saved | Fast build | Optimized build | Check memory |
+|---|---:|---:|---:|---:|---:|
+| Empty | 43.5 → 26.3 | 39.5% | 196.8 → 179.5 | 213.6 → 192.2 | 84.7 → 53.7 |
+| linefreq | 87.9 → 68.1 | 22.5% | 307.2 → 286.9 | 417.3 → 400.1 | 112.5 → 87.5 |
+| bytehist | 56.5 → 40.1 | 29.0% | 308.7 → 288.6 | 479.2 → 462.7 | 92.8 → 63.7 |
+| mandel | 84.0 → 64.1 | 23.8% | 309.4 → 290.3 | 452.5 → 427.0 | 103.2 → 78.4 |
+
+Peak memory also fell across four targets, from 106.8 to 79.1 MiB on
+the empty program and from 142.1 to 113.1 MiB on `linefreq`. A separate
+comparison of all four programs in both build modes found byte-identical
+IR, executables and debug files. All runtime outputs matched. The largest
+median difference in 20 rounds was `mandel` at 73.1 → 75.3 ms. With
+identical code, we treat this as run-to-run variation.
+
+Ownership analysis is now the largest measured phase of a fresh
+`linefreq` or `mandel` check at 19.1 and 24.4 ms respectively. It also
+takes 12.1 ms on the one-body editor edit.
+
 ### LLVM compilation
 
 We profiled the release compiler at `e17f94d` on Apple M4 Pro, macOS 27.3.1

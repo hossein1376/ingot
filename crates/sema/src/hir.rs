@@ -147,7 +147,7 @@ pub struct PathRef {
     pub args: Vec<GenericArg>,
     /// The bracketed argument list, `[...]` with the brackets, when one was written.
     pub args_span: Option<Span>,
-    pub fn_sig: Option<FnSig>,
+    pub fn_sig: Option<Box<FnSig>>,
     /// The trailing `.Item` of an associated type, resolved by type later.
     pub assoc: Option<(String, Span)>,
     pub span: Span,

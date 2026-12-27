@@ -36,7 +36,7 @@ fn build(text: &str) -> B {
             mods.push(ModuleInput {
                 path,
                 file,
-                ast: Some(ast),
+                ast: Some(ast.into()),
             });
         }
         PackageInput {
@@ -1574,7 +1574,7 @@ fn pub_pkg_fields_are_not_visible_from_another_package() {
             mods.push(ModuleInput {
                 path,
                 file,
-                ast: Some(ast),
+                ast: Some(ast.into()),
             });
         }
         PackageInput {

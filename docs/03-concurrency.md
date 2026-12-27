@@ -380,8 +380,8 @@ another call to `next`.
 place and finish all comparisons and moves before returning.
 
 ```ingot
-pub fn sort[T: Ord + Send](xs: []mut T)
-pub fn sort_by[T: Send, F: Sync + Fn(&T, &T) -> Ordering](xs: []mut T, compare: F)
+pub fn sort[T: Ord + Send](xs: []mut T) { .. }
+pub fn sort_by[T: Send, F: Sync + Fn(&T, &T) -> Ordering](xs: []mut T, compare: F) { .. }
 ```
 
 For example, to put the largest values first, reverse the comparison.

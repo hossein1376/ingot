@@ -37,6 +37,7 @@ enum Val {
     Opaque,
 }
 
+#[derive(Default)]
 pub struct WhenResult {
     /// Names declared in branches that could not be decided.
     pub poisoned_names: Vec<(String, Ns)>,
@@ -575,7 +576,7 @@ impl Cx<'_> {
                     self.arm(arm);
                 }
             }
-            ExprKind::Closure { body, .. } => self.block(body),
+            ExprKind::Closure(c) => self.block(&mut c.body),
             ExprKind::Catch { value, handler, .. } | ExprKind::Orelse { value, handler, .. } => {
                 self.expr(value);
                 self.handler(handler);
@@ -1007,23 +1008,16 @@ fn mentions_expr(e: &Expr, out: &mut BTreeSet<String>) {
             mentions_arms(arms, out);
         }
         ExprKind::Block(b) => mentions_block(b, out),
-        ExprKind::Closure {
-            captures,
-            params,
-            ret,
-            error,
-            body,
-            ..
-        } => {
-            for c in captures {
-                out.insert(c.name.clone());
+        ExprKind::Closure(c) => {
+            for capture in &c.captures {
+                out.insert(capture.name.clone());
             }
-            for p in params {
+            for p in &c.params {
                 mentions_param(p, out);
             }
-            mentions_ty(ret, out);
-            opt_ty(error.as_ref(), out);
-            mentions_block(body, out);
+            mentions_ty(&c.ret, out);
+            opt_ty(c.error.as_ref(), out);
+            mentions_block(&c.body, out);
         }
         ExprKind::Catch { value, handler, .. } | ExprKind::Orelse { value, handler, .. } => {
             mentions_expr(value, out);

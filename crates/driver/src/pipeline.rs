@@ -23,9 +23,9 @@ use ingot_cfg::instances::Roots;
 use ingot_diag::diagnostic::{DEFAULT_TARGET, Diagnostic, sort_diagnostics};
 use ingot_diag::source::{Source, Sources};
 use ingot_diag::timings::{Phase, Timings};
-use ingot_sema::{ModuleInput, PackageInput, Target};
+use ingot_sema::{ModuleInput, PackageInput, ParsedModule, Target};
 use ingot_syntax::lexer::lex;
-use ingot_syntax::parser::{check_operator_mixing, parse};
+use ingot_syntax::parser::check_operator_mixing;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
@@ -129,8 +129,7 @@ struct Parsed {
     modules: Vec<ModuleInput>,
 }
 
-/// The parse tree is independent of the target. Resolution consumes it, so
-/// keep one pristine copy of each file from the last loaded source list.
+/// Share pristine, target-independent parses of the most recent source list.
 /// File indices may change when the graph changes. Compare the whole Source
 /// (including the path used by diagnostics) before a tree can be reused.
 #[derive(Default)]
@@ -142,15 +141,15 @@ pub(crate) struct ParseCache {
 
 #[derive(Clone)]
 struct ParsedFile {
-    ast: Option<ingot_syntax::ast::Module>,
+    ast: Option<ParsedModule>,
     diagnostics: Vec<Diagnostic>,
 }
 
 fn parse_file(source: &Source) -> ParsedFile {
     let (tokens, mut diagnostics) = lex(source);
-    let (ast, parse_diags) = parse(source, tokens);
+    let (ast, parse_diags) = ParsedModule::parse(source, tokens);
     diagnostics.extend(parse_diags);
-    diagnostics.extend(check_operator_mixing(&ast, source));
+    diagnostics.extend(check_operator_mixing(ast.tree(), source));
     ParsedFile {
         ast: diagnostics.is_empty().then_some(ast),
         diagnostics,
@@ -796,6 +795,15 @@ pub fn analyze_path_timed(
     options: &Options,
     timings: &mut Timings,
 ) -> io::Result<Analysis> {
+    analyze_path_cached(path, options, None, timings)
+}
+
+pub(crate) fn analyze_path_cached(
+    path: &Path,
+    options: &Options,
+    parses: Option<&mut ParseCache>,
+    timings: &mut Timings,
+) -> io::Result<Analysis> {
     timings.enter(Phase::Load);
     let (graph, only) = load_path(path, options)?;
     let mut scoped;
@@ -807,7 +815,7 @@ pub fn analyze_path_timed(
         options
     };
     let std = load_std_for_graph(&graph, options)?;
-    let mut analysis = run_pipeline(graph, std, options, None, None, timings)?;
+    let mut analysis = run_pipeline(graph, std, options, None, parses, timings)?;
     select_file(&mut analysis, options, only);
     Ok(analysis)
 }
