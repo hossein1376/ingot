@@ -268,6 +268,7 @@ impl<'p> Codegen<'p> {
                 entry_allocas: Vec::new(),
                 par_stride: 0,
                 known_variants: BTreeMap::new(),
+                temps: Vec::new(),
                 block_index: 0,
             };
             generate(&mut g)?;

@@ -1,0 +1,55 @@
+import std.Env;
+
+noinline fn checked(a: i64, b: i64) -> i64 {
+    let sum = a + b;
+    return sum * (b - 1);
+}
+
+noinline fn pair(first: i64, second: i64) -> i64 {
+    return first * 10 + second;
+}
+
+noinline fn snapshot(xs: []mut i64, i: i64) -> i64 {
+    let x = pair(xs[i], @replace(&mut xs[i], 7));
+    return x + xs[i];
+}
+
+noinline fn branch(n: i64) -> i64 {
+    var total: i64 = 0;
+    for i in 0..n {
+        let x = if i % 2 == 0 { i + 1 } else { i * 2 };
+        total += x;
+    }
+    return total;
+}
+
+copy struct Record {
+    id: i64,
+    code: u8,
+}
+
+noinline fn checked_byte(r: Record) -> u8 ! u8 {
+    if r.id == 0 {
+        fail r.code;
+    }
+    return r.code;
+}
+
+noinline fn maybe_byte(x: u8) -> ?u8 {
+    if x == 0 {
+        return .none;
+    }
+    return .some(x);
+}
+
+pub fn main(env: &Env) {
+    @assert(checked(5, 3) == 16);
+    @assert(branch(0) == 0 && branch(5) == 17);
+    var xs = [2]i64.{ 2, 4 };
+    @assert(snapshot(&mut xs[..], 1) == 51 && xs[1] == 7);
+    let ok = checked_byte(Record.{ id: 1, code: 255 }) catch _ => 0;
+    let err = checked_byte(Record.{ id: 0, code: 21 }) catch e => e;
+    @assert(ok == 255 && err == 21);
+    @assert((maybe_byte(ok) orelse 0) == 255);
+    @assert((maybe_byte(0) orelse err) == 21);
+}

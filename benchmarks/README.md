@@ -50,6 +50,74 @@ After the first check, each sample changes one exit code inside `linefreq`'s
 `main` with an overlay. The timer starts after the overlay acknowledgement
 and covers the subsequent check request through its summary.
 
+### LLVM compilation
+
+We profiled the release compiler at `e17f94d` on Apple M4 Pro, macOS 27.3.1
+and LLVM 22.1.8. Clang's `-ftime-report` showed that machine code generation
+dominated fast builds. At `-O2`, the optimizer took more time than machine
+code generation for all three applications. The traces showed expensive
+functions in the CLI option parser, writer and scheduler. Replaying the
+IR after `opt -S --strip-debug` helped estimate debug overhead. All reported
+before/after builds keep debug information.
+
+Two changes reduced LLVM's work. Ingot now passes [eligible scalar
+temporaries](../crates/codegen/src/temps.rs) directly between instructions
+and clears 8- and 16-byte ABI slots with one integer store. LLVM's scalar
+replacement of aggregates pass (SROA) executed 31–43% fewer instructions
+on the optimized applications.
+
+| Program | IR size reduction | Stack allocations in IR | Clang `-O0` (ms) | Clang `-O2` (ms) |
+|---|---:|---:|---:|---:|
+| Empty | 15.8% | 526 → 270 | 45.2 → 42.9 | 66.2 → 61.5 |
+| linefreq | 14.4% | 3,163 → 1,840 | 106.4 → 87.8 | 222.8 → 204.9 |
+| bytehist | 16.1% | 4,976 → 2,748 | 138.3 → 110.7 | 315.2 → 294.1 |
+| mandel | 15.2% | 3,339 → 1,866 | 120.5 → 101.7 | 269.6 → 248.6 |
+
+The [raw samples](apple-m4-pro-ir.json) include 12 alternating rounds
+compiling each saved module to an object, plus six separate rounds with
+pass timers. Both exclude one warm-up per variant. To repeat the Clang
+measurement, save each compiler's `.ll` file as `module.ll` in its own
+directory, use the command below at both optimization levels, then add
+`-ftime-report` for the breakdown. Use `-ftime-trace` separately to find
+expensive functions.
+
+```sh
+/opt/homebrew/opt/llvm@22/bin/clang -O2 -fPIC --target=arm64-apple-macosx14.0.0 \
+    -mcpu=apple-m4 -v -c module.ll -o module.o
+```
+
+For the complete build and optimized runtime measurements, use
+`scripts/bench_baseline.py --ingot-only --compare-ingot PATH --build-rounds 12 --rounds 20`
+with the earlier release binary. Each pair shows median wall time in ms
+on the same source snapshot. Percentages use unrounded medians.
+
+| Program | Fast build | Saved | Optimized build | Saved |
+|---|---:|---:|---:|---:|
+| Empty | 213.6 → 210.7 | 1.3% | 227.6 → 225.6 | 0.9% |
+| linefreq | 323.4 → 306.1 | 5.3% | 439.3 → 420.7 | 4.2% |
+| bytehist | 333.3 → 302.3 | 9.3% | 504.4 → 481.5 | 4.5% |
+| mandel | 332.2 → 318.9 | 4.0% | 485.7 → 469.8 | 3.3% |
+
+Fast executables were 22–23% smaller for the three applications. Running
+the same seven inputs on those executables over eight alternating rounds
+took 44–70% less time. Optimized executables kept their file sizes. All
+outputs passed the reference checks.
+
+| Workload | Fast runtime (ms) | Optimized runtime (ms) |
+|---|---:|---:|
+| linefreq, 64 frequent keys | 109.23 → 61.46 | 7.75 → 7.84 |
+| linefreq, distinct | 40.43 → 16.86 | 3.86 → 3.86 |
+| linefreq, mixed | 90.02 → 44.82 | 7.73 → 7.81 |
+| linefreq, long distinct | 292.74 → 148.80 | 35.16 → 34.74 |
+| bytehist, broad | 286.83 → 86.85 | 23.87 → 24.12 |
+| bytehist, skewed | 290.92 → 145.46 | 127.36 → 127.44 |
+| mandel, scalar | 860.51 → 277.10 | 76.41 → 76.71 |
+
+Optimized runtime medians ranged from 1.2% faster to 1.2% slower.
+In a separate comparison, `ingot cost` reported two larger optimized
+frames, `json.read_string` (176 → 192 bytes) and `b64_cli.blocks.pump`
+(528 → 560 bytes). Seven `cost --fast` reports were unchanged.
+
 ### Native startup and linking
 
 The [raw measurements](apple-m4-pro-native.json) cover Apple M4 Pro,
@@ -98,8 +166,7 @@ rounds it measured 84.75 → 84.61 ms (`linefreq_check_control_ms`).
 In the revised [timed builds](../docs/impl/tools.md#compiler-timings),
 locating Clang took under 0.04 ms and linking took 64–69 ms. The `llvm`
 phase includes version validation and any overlapping assembly. It took
-215–309 ms for optimized applications, making LLVM the next place to
-investigate.
+215–309 ms for optimized applications before the [IR changes](#llvm-compilation).
 
 ### Standard-library body counts
 

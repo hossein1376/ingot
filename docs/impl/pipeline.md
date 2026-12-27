@@ -652,6 +652,14 @@ These hold for any back end. With LLVM they translate as noted.
   no `nsw`/`nuw` unless the check is present or phase 10 removed it, no `inbounds` on
   `@offset`, no fast-math flags.) Check removal, `inline fn` and kernel vectorization
   must not depend on the back end's optimizer, since both pipelines promise them.
+* **Scalar temporaries.** The [code generator](../../crates/codegen/src/temps.rs)
+  can keep an unnamed integer, float, boolean, reference or raw pointer in
+  SSA form when one assignment defines the whole temporary and every
+  use reads its value later in the same CFG block. Evaluate the right-hand
+  side at the assignment, even if the value is read after a mutation or
+  a guard. Keep slots for source bindings, address uses, projected bases,
+  call arguments and results, and values crossing block boundaries.
+  Generated helpers with implicit accesses keep their usual storage.
 * **Cold paths need no profile.** Trap blocks are marked cold. The error arm of a `try`,
   and a `catch` or `orelse` handler that leaves the function, are laid out as unlikely
   by default. A handler that only supplies a value gets no hint.
@@ -672,6 +680,12 @@ These hold for any back end. With LLVM they translate as noted.
   a local array and a reset through a mutable borrow.
 * **Layout** follows §25 exactly. The compiler's own calling convention is free, except
   that `extern` and `export` use the platform C ABI of §24.2.
+* **ABI scratch space.** Clear the full temporary byte array used to pack
+  small arguments and results, including any bytes beyond the payload that
+  a register read will cover. For 8 or 16 bytes, emit one `i64` or `i128`
+  zero store with `align 1`. This writes the same bytes on either byte order
+  and requires only byte alignment. The [regression program](../../crates/driver/tests/ir/temporaries.ingot)
+  covers arguments, optional and fallible returns, and evaluation order.
 * **Large results.** Internal Ingot calls return plain aggregates of 256 bytes
   or more into an aligned slot supplied by the caller. The callee writes
   the result before the caller assigns it to the final destination. This

@@ -94,10 +94,9 @@ bb0:
   %tmp0 = alloca %t0, align 1
   %l0 = alloca i8, align 1
   %l1 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l1
+  store i128 0, ptr %l1, align 1
   %l2 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l2
-  %l3 = alloca i8, align 1
+  store i128 0, ptr %l2, align 1
   %l4 = alloca %t1, align 8
   store i8 %arg0, ptr %l0
   #dbg_declare(ptr %l0, !10, !DIExpression(), !11)
@@ -110,20 +109,18 @@ bb0:
   %tmp3 = load %t0, ptr %l1, !dbg !20
   store %t0 %tmp3, ptr %l2, !dbg !20
   %tmp4 = load i8, ptr %l0, !dbg !22
-  store i8 %tmp4, ptr %l3, !dbg !22
-  %tmp5 = load i8, ptr %l3, !dbg !22
-  %tmp6 = getelementptr %t0, ptr %l2, i64 0, i64 0, !dbg !22
-  store i8 %tmp5, ptr %tmp6, !dbg !22
-  %tmp7 = getelementptr %t0, ptr %l2, i64 0, i64 0, !dbg !23
-  %tmp8 = getelementptr i8, ptr %tmp7, i64 0, !dbg !23
-  %tmp9 = sub i64 1, 0, !dbg !23
-  %tmp10 = insertvalue %t1 zeroinitializer, ptr %tmp8, 0, !dbg !23
-  %tmp11 = insertvalue %t1 %tmp10, i64 %tmp9, 1, !dbg !23
-  store %t1 %tmp11, ptr %l4, !dbg !23
-  %tmp12 = load %t1, ptr %l4, !dbg !24
-  %tmp13 = extractvalue %t1 %tmp12, 0, !dbg !24
-  %tmp14 = extractvalue %t1 %tmp12, 1, !dbg !24
-  call void @"_I3:std10:std.sys.rt22:std.sys.rt.write_bytes"(ptr %tmp13, i64 %tmp14), !dbg !24
+  %tmp5 = getelementptr %t0, ptr %l2, i64 0, i64 0, !dbg !22
+  store i8 %tmp4, ptr %tmp5, !dbg !22
+  %tmp6 = getelementptr %t0, ptr %l2, i64 0, i64 0, !dbg !23
+  %tmp7 = getelementptr i8, ptr %tmp6, i64 0, !dbg !23
+  %tmp8 = sub i64 1, 0, !dbg !23
+  %tmp9 = insertvalue %t1 zeroinitializer, ptr %tmp7, 0, !dbg !23
+  %tmp10 = insertvalue %t1 %tmp9, i64 %tmp8, 1, !dbg !23
+  store %t1 %tmp10, ptr %l4, !dbg !23
+  %tmp11 = load %t1, ptr %l4, !dbg !24
+  %tmp12 = extractvalue %t1 %tmp11, 0, !dbg !24
+  %tmp13 = extractvalue %t1 %tmp11, 1, !dbg !24
+  call void @"_I3:std10:std.sys.rt22:std.sys.rt.write_bytes"(ptr %tmp12, i64 %tmp13), !dbg !24
   br label %bb1, !dbg !24
 bb1:
   ret void, !dbg !26
@@ -138,20 +135,15 @@ bb0:
   %l3 = alloca i64, align 8
   %l4 = alloca ptr, align 8
   %l5 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l5
+  store i128 0, ptr %l5, align 1
   %l6 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l6
+  store i128 0, ptr %l6, align 1
   %l7 = alloca i1, align 1
-  %l8 = alloca i1, align 1
   %l9 = alloca %t1, align 8
-  %l10 = alloca i32, align 4
-  %l11 = alloca i64, align 8
   %l12 = alloca i64, align 8
-  %l13 = alloca i32, align 4
-  %l14 = alloca i64, align 8
   %l15 = alloca i64, align 8
   %l16 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l16
+  store i128 0, ptr %l16, align 1
   %l17 = alloca %t1, align 8
   %l18 = alloca %t1, align 8
   %l19 = alloca ptr, align 8
@@ -159,27 +151,12 @@ bb0:
   %l21 = alloca i64, align 8
   %l22 = alloca i64, align 8
   %l23 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l23
-  %l24 = alloca i8, align 1
+  store i128 0, ptr %l23, align 1
   %l25 = alloca i8, align 1
-  %l26 = alloca i8, align 1
-  %l27 = alloca i1, align 1
-  %l28 = alloca i1, align 1
   %l29 = alloca i1, align 1
-  %l30 = alloca i64, align 8
-  %l31 = alloca i1, align 1
-  %l32 = alloca i1, align 1
-  %l33 = alloca i1, align 1
   %l34 = alloca i64, align 8
   %l35 = alloca i64, align 8
-  %l36 = alloca i8, align 1
-  %l37 = alloca i1, align 1
-  %l38 = alloca i1, align 1
   %l39 = alloca i1, align 1
-  %l40 = alloca i64, align 8
-  %l41 = alloca i1, align 1
-  %l42 = alloca i1, align 1
-  %l43 = alloca i1, align 1
   %l44 = alloca i64, align 8
   %l45 = alloca i64, align 8
   store ptr %arg0, ptr %l0
@@ -210,18 +187,16 @@ bb2:
   br label %bb4, !dbg !80
 bb3:
   %tmp7 = load i1, ptr %l7, !dbg !77
-  store i1 %tmp7, ptr %l8, !dbg !77
-  %tmp8 = load i1, ptr %l8, !dbg !80
-  br i1 %tmp8, label %bb1, label %bb2, !dbg !80
+  br i1 %tmp7, label %bb1, label %bb2, !dbg !80
 bb4:
-  %tmp9 = load ptr, ptr %l0, !dbg !81
-  %tmp10 = getelementptr i8, ptr %tmp9, i64 8, !dbg !81
-  %tmp11 = load %t1, ptr %tmp10, !dbg !81
-  store %t1 %tmp11, ptr %l9, !dbg !81
-  %tmp12 = load %t1, ptr %l9, !dbg !82
-  %tmp13 = extractvalue %t1 %tmp12, 0, !dbg !82
-  %tmp14 = extractvalue %t1 %tmp12, 1, !dbg !82
-  call void @"_I3:std10:std.sys.rt22:std.sys.rt.write_bytes"(ptr %tmp13, i64 %tmp14), !dbg !82
+  %tmp8 = load ptr, ptr %l0, !dbg !81
+  %tmp9 = getelementptr i8, ptr %tmp8, i64 8, !dbg !81
+  %tmp10 = load %t1, ptr %tmp9, !dbg !81
+  store %t1 %tmp10, ptr %l9, !dbg !81
+  %tmp11 = load %t1, ptr %l9, !dbg !82
+  %tmp12 = extractvalue %t1 %tmp11, 0, !dbg !82
+  %tmp13 = extractvalue %t1 %tmp11, 1, !dbg !82
+  call void @"_I3:std10:std.sys.rt22:std.sys.rt.write_bytes"(ptr %tmp12, i64 %tmp13), !dbg !82
   br label %bb8, !dbg !82
 bb5:
   call void @"_I3:std13:std.sys.posix25:std.sys.posix.os_sleep_ns"(i64 1000000000), !dbg !83
@@ -234,179 +209,141 @@ bb8:
   call void @"_I3:std10:std.sys.rt15:std.sys.rt.putc"(i8 58), !dbg !84
   br label %bb9, !dbg !84
 bb9:
-  %tmp15 = load ptr, ptr %l0, !dbg !85
-  %tmp16 = getelementptr i8, ptr %tmp15, i64 24, !dbg !85
-  %tmp17 = load i32, ptr %tmp16, !dbg !85
-  store i32 %tmp17, ptr %l10, !dbg !85
-  %tmp18 = load i32, ptr %l10, !dbg !85
-  %tmp19 = sext i32 %tmp18 to i64, !dbg !85
-  store i64 %tmp19, ptr %l11, !dbg !85
-  %tmp20 = load i64, ptr %l11, !dbg !85
-  store i64 %tmp20, ptr %l12, !dbg !85
-  %tmp21 = load i64, ptr %l12, !dbg !86
-  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_i64"(i64 %tmp21), !dbg !86
+  %tmp14 = load ptr, ptr %l0, !dbg !85
+  %tmp15 = getelementptr i8, ptr %tmp14, i64 24, !dbg !85
+  %tmp16 = load i32, ptr %tmp15, !dbg !85
+  %tmp17 = sext i32 %tmp16 to i64, !dbg !85
+  store i64 %tmp17, ptr %l12, !dbg !85
+  %tmp18 = load i64, ptr %l12, !dbg !86
+  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_i64"(i64 %tmp18), !dbg !86
   br label %bb10, !dbg !86
 bb10:
   call void @"_I3:std10:std.sys.rt15:std.sys.rt.putc"(i8 58), !dbg !87
   br label %bb11, !dbg !87
 bb11:
-  %tmp22 = load ptr, ptr %l0, !dbg !88
-  %tmp23 = getelementptr i8, ptr %tmp22, i64 28, !dbg !88
-  %tmp24 = load i32, ptr %tmp23, !dbg !88
-  store i32 %tmp24, ptr %l13, !dbg !88
-  %tmp25 = load i32, ptr %l13, !dbg !88
-  %tmp26 = sext i32 %tmp25 to i64, !dbg !88
-  store i64 %tmp26, ptr %l14, !dbg !88
-  %tmp27 = load i64, ptr %l14, !dbg !88
-  store i64 %tmp27, ptr %l15, !dbg !88
-  %tmp28 = load i64, ptr %l15, !dbg !89
-  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_i64"(i64 %tmp28), !dbg !89
+  %tmp19 = load ptr, ptr %l0, !dbg !88
+  %tmp20 = getelementptr i8, ptr %tmp19, i64 28, !dbg !88
+  %tmp21 = load i32, ptr %tmp20, !dbg !88
+  %tmp22 = sext i32 %tmp21 to i64, !dbg !88
+  store i64 %tmp22, ptr %l15, !dbg !88
+  %tmp23 = load i64, ptr %l15, !dbg !89
+  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_i64"(i64 %tmp23), !dbg !89
   br label %bb12, !dbg !89
 bb12:
-  %tmp29 = insertvalue %t1 zeroinitializer, ptr @str.1, 0, !dbg !90
-  %tmp30 = insertvalue %t1 %tmp29, i64 7, 1, !dbg !90
-  %tmp31 = extractvalue %t1 %tmp30, 0, !dbg !90
-  %tmp32 = extractvalue %t1 %tmp30, 1, !dbg !90
-  call void @"_I3:std10:std.sys.rt22:std.sys.rt.write_bytes"(ptr %tmp31, i64 %tmp32), !dbg !90
+  %tmp24 = insertvalue %t1 zeroinitializer, ptr @str.1, 0, !dbg !90
+  %tmp25 = insertvalue %t1 %tmp24, i64 7, 1, !dbg !90
+  %tmp26 = extractvalue %t1 %tmp25, 0, !dbg !90
+  %tmp27 = extractvalue %t1 %tmp25, 1, !dbg !90
+  call void @"_I3:std10:std.sys.rt22:std.sys.rt.write_bytes"(ptr %tmp26, i64 %tmp27), !dbg !90
   br label %bb13, !dbg !90
 bb13:
-  %tmp33 = load ptr, ptr %l0, !dbg !91
-  %tmp34 = getelementptr i8, ptr %tmp33, i64 0, !dbg !91
-  %tmp35 = load %t3, ptr %tmp34, !dbg !91
-  store %t3 %tmp35, ptr %l16, !dbg !91
-  %tmp36 = load %t3, ptr %l16, !dbg !92
-  %tmp37 = extractvalue %t3 %tmp36, 0, !dbg !92
-  %tmp38 = call %t1 @"_I3:std10:std.sys.rt20:std.sys.rt.code_text"(i8 %tmp37), !dbg !92
-  store %t1 %tmp38, ptr %l17, !dbg !92
+  %tmp28 = load ptr, ptr %l0, !dbg !91
+  %tmp29 = getelementptr i8, ptr %tmp28, i64 0, !dbg !91
+  %tmp30 = load %t3, ptr %tmp29, !dbg !91
+  store %t3 %tmp30, ptr %l16, !dbg !91
+  %tmp31 = load %t3, ptr %l16, !dbg !92
+  %tmp32 = extractvalue %t3 %tmp31, 0, !dbg !92
+  %tmp33 = call %t1 @"_I3:std10:std.sys.rt20:std.sys.rt.code_text"(i8 %tmp32), !dbg !92
+  store %t1 %tmp33, ptr %l17, !dbg !92
   br label %bb14, !dbg !92
 bb14:
-  %tmp39 = load %t1, ptr %l17, !dbg !92
-  store %t1 %tmp39, ptr %l18, !dbg !92
-  %tmp40 = load %t1, ptr %l18, !dbg !93
-  %tmp41 = extractvalue %t1 %tmp40, 0, !dbg !93
-  %tmp42 = extractvalue %t1 %tmp40, 1, !dbg !93
-  call void @"_I3:std10:std.sys.rt22:std.sys.rt.write_bytes"(ptr %tmp41, i64 %tmp42), !dbg !93
+  %tmp34 = load %t1, ptr %l17, !dbg !92
+  store %t1 %tmp34, ptr %l18, !dbg !92
+  %tmp35 = load %t1, ptr %l18, !dbg !93
+  %tmp36 = extractvalue %t1 %tmp35, 0, !dbg !93
+  %tmp37 = extractvalue %t1 %tmp35, 1, !dbg !93
+  call void @"_I3:std10:std.sys.rt22:std.sys.rt.write_bytes"(ptr %tmp36, i64 %tmp37), !dbg !93
   br label %bb15, !dbg !93
 bb15:
-  %tmp43 = insertvalue %t1 zeroinitializer, ptr @str.2, 0, !dbg !94
-  %tmp44 = insertvalue %t1 %tmp43, i64 2, 1, !dbg !94
-  %tmp45 = extractvalue %t1 %tmp44, 0, !dbg !94
-  %tmp46 = extractvalue %t1 %tmp44, 1, !dbg !94
-  call void @"_I3:std10:std.sys.rt22:std.sys.rt.write_bytes"(ptr %tmp45, i64 %tmp46), !dbg !94
+  %tmp38 = insertvalue %t1 zeroinitializer, ptr @str.2, 0, !dbg !94
+  %tmp39 = insertvalue %t1 %tmp38, i64 2, 1, !dbg !94
+  %tmp40 = extractvalue %t1 %tmp39, 0, !dbg !94
+  %tmp41 = extractvalue %t1 %tmp39, 1, !dbg !94
+  call void @"_I3:std10:std.sys.rt22:std.sys.rt.write_bytes"(ptr %tmp40, i64 %tmp41), !dbg !94
   br label %bb16, !dbg !94
 bb16:
-  %tmp47 = load ptr, ptr %l0, !dbg !95
-  store ptr %tmp47, ptr %l19, !dbg !95
-  %tmp48 = load i64, ptr %l1, !dbg !96
-  store i64 %tmp48, ptr %l20, !dbg !96
-  %tmp49 = load i64, ptr %l2, !dbg !97
-  store i64 %tmp49, ptr %l21, !dbg !97
-  %tmp50 = load i64, ptr %l3, !dbg !98
-  store i64 %tmp50, ptr %l22, !dbg !98
-  %tmp51 = load ptr, ptr %l19, !dbg !99
-  %tmp52 = load i64, ptr %l20, !dbg !99
-  %tmp53 = load i64, ptr %l21, !dbg !99
-  %tmp54 = load i64, ptr %l22, !dbg !99
-  call void @"_I3:std10:std.sys.rt17:std.sys.rt.expand"(ptr %tmp51, i64 %tmp52, i64 %tmp53, i64 %tmp54), !dbg !99
+  %tmp42 = load ptr, ptr %l0, !dbg !95
+  store ptr %tmp42, ptr %l19, !dbg !95
+  %tmp43 = load i64, ptr %l1, !dbg !96
+  store i64 %tmp43, ptr %l20, !dbg !96
+  %tmp44 = load i64, ptr %l2, !dbg !97
+  store i64 %tmp44, ptr %l21, !dbg !97
+  %tmp45 = load i64, ptr %l3, !dbg !98
+  store i64 %tmp45, ptr %l22, !dbg !98
+  %tmp46 = load ptr, ptr %l19, !dbg !99
+  %tmp47 = load i64, ptr %l20, !dbg !99
+  %tmp48 = load i64, ptr %l21, !dbg !99
+  %tmp49 = load i64, ptr %l22, !dbg !99
+  call void @"_I3:std10:std.sys.rt17:std.sys.rt.expand"(ptr %tmp46, i64 %tmp47, i64 %tmp48, i64 %tmp49), !dbg !99
   br label %bb17, !dbg !99
 bb17:
-  %tmp55 = load ptr, ptr %l0, !dbg !100
-  %tmp56 = getelementptr i8, ptr %tmp55, i64 0, !dbg !100
-  %tmp57 = load %t3, ptr %tmp56, !dbg !100
-  store %t3 %tmp57, ptr %l23, !dbg !100
-  %tmp58 = load %t3, ptr %l23, !dbg !100
-  %tmp59 = extractvalue %t3 %tmp58, 0, !dbg !100
-  store i8 %tmp59, ptr %l24, !dbg !100
-  %tmp60 = load i8, ptr %l24, !dbg !102
-  store i8 %tmp60, ptr %l25, !dbg !102
-  %tmp61 = load i8, ptr %l25, !dbg !104
-  store i8 %tmp61, ptr %l26, !dbg !104
-  %tmp62 = load i8, ptr %l26, !dbg !104
-  %tmp63 = icmp eq i8 %tmp62, 7, !dbg !104
-  store i1 %tmp63, ptr %l27, !dbg !104
-  %tmp64 = load i1, ptr %l27, !dbg !104
-  store i1 %tmp64, ptr %l28, !dbg !104
-  %tmp65 = load i1, ptr %l28, !dbg !105
-  br i1 %tmp65, label %bb20, label %bb21, !dbg !105
+  %tmp50 = load ptr, ptr %l0, !dbg !100
+  %tmp51 = getelementptr i8, ptr %tmp50, i64 0, !dbg !100
+  %tmp52 = load %t3, ptr %tmp51, !dbg !100
+  store %t3 %tmp52, ptr %l23, !dbg !100
+  %tmp53 = load %t3, ptr %l23, !dbg !100
+  %tmp54 = extractvalue %t3 %tmp53, 0, !dbg !100
+  store i8 %tmp54, ptr %l25, !dbg !102
+  %tmp55 = load i8, ptr %l25, !dbg !104
+  %tmp56 = icmp eq i8 %tmp55, 7, !dbg !104
+  br i1 %tmp56, label %bb20, label %bb21, !dbg !105
 bb18:
-  %tmp66 = insertvalue %t1 zeroinitializer, ptr @str.2, 0, !dbg !106
-  %tmp67 = insertvalue %t1 %tmp66, i64 2, 1, !dbg !106
-  %tmp68 = extractvalue %t1 %tmp67, 0, !dbg !106
-  %tmp69 = extractvalue %t1 %tmp67, 1, !dbg !106
-  call void @"_I3:std10:std.sys.rt22:std.sys.rt.write_bytes"(ptr %tmp68, i64 %tmp69), !dbg !106
+  %tmp57 = insertvalue %t1 zeroinitializer, ptr @str.2, 0, !dbg !106
+  %tmp58 = insertvalue %t1 %tmp57, i64 2, 1, !dbg !106
+  %tmp59 = extractvalue %t1 %tmp58, 0, !dbg !106
+  %tmp60 = extractvalue %t1 %tmp58, 1, !dbg !106
+  call void @"_I3:std10:std.sys.rt22:std.sys.rt.write_bytes"(ptr %tmp59, i64 %tmp60), !dbg !106
   br label %bb24, !dbg !106
 bb19:
   br label %bb23, !dbg !105
 bb20:
-  %tmp70 = load i64, ptr %l3, !dbg !107
-  store i64 %tmp70, ptr %l30, !dbg !107
-  %tmp71 = load i64, ptr %l30, !dbg !107
-  %tmp72 = icmp ne i64 %tmp71, 0, !dbg !107
-  store i1 %tmp72, ptr %l31, !dbg !107
-  %tmp73 = load i1, ptr %l31, !dbg !107
-  store i1 %tmp73, ptr %l32, !dbg !107
-  %tmp74 = load i1, ptr %l32, !dbg !105
-  store i1 %tmp74, ptr %l29, !dbg !105
+  %tmp61 = load i64, ptr %l3, !dbg !107
+  %tmp62 = icmp ne i64 %tmp61, 0, !dbg !107
+  store i1 %tmp62, ptr %l29, !dbg !105
   br label %bb22, !dbg !105
 bb21:
   store i1 false, ptr %l29, !dbg !105
   br label %bb22, !dbg !105
 bb22:
-  %tmp75 = load i1, ptr %l29, !dbg !104
-  store i1 %tmp75, ptr %l33, !dbg !104
-  %tmp76 = load i1, ptr %l33, !dbg !105
-  br i1 %tmp76, label %bb18, label %bb19, !dbg !105
+  %tmp63 = load i1, ptr %l29, !dbg !104
+  br i1 %tmp63, label %bb18, label %bb19, !dbg !105
 bb23:
-  %tmp77 = load i8, ptr %l25, !dbg !108
-  store i8 %tmp77, ptr %l36, !dbg !108
-  %tmp78 = load i8, ptr %l36, !dbg !108
-  %tmp79 = icmp eq i8 %tmp78, 8, !dbg !108
-  store i1 %tmp79, ptr %l37, !dbg !108
-  %tmp80 = load i1, ptr %l37, !dbg !108
-  store i1 %tmp80, ptr %l38, !dbg !108
-  %tmp81 = load i1, ptr %l38, !dbg !109
-  br i1 %tmp81, label %bb28, label %bb29, !dbg !109
+  %tmp64 = load i8, ptr %l25, !dbg !108
+  %tmp65 = icmp eq i8 %tmp64, 8, !dbg !108
+  br i1 %tmp65, label %bb28, label %bb29, !dbg !109
 bb24:
-  %tmp82 = load i64, ptr %l1, !dbg !110
-  store i64 %tmp82, ptr %l34, !dbg !110
-  %tmp83 = load i64, ptr %l2, !dbg !111
-  store i64 %tmp83, ptr %l35, !dbg !111
-  %tmp84 = load i64, ptr %l34, !dbg !112
-  %tmp85 = load i64, ptr %l35, !dbg !112
-  call void @"_I3:std10:std.sys.rt19:std.sys.rt.write_at"(i64 %tmp84, i64 %tmp85), !dbg !112
+  %tmp66 = load i64, ptr %l1, !dbg !110
+  store i64 %tmp66, ptr %l34, !dbg !110
+  %tmp67 = load i64, ptr %l2, !dbg !111
+  store i64 %tmp67, ptr %l35, !dbg !111
+  %tmp68 = load i64, ptr %l34, !dbg !112
+  %tmp69 = load i64, ptr %l35, !dbg !112
+  call void @"_I3:std10:std.sys.rt19:std.sys.rt.write_at"(i64 %tmp68, i64 %tmp69), !dbg !112
   br label %bb25, !dbg !112
 bb25:
   br label %bb23, !dbg !105
 bb26:
-  %tmp86 = load i64, ptr %l1, !dbg !113
-  store i64 %tmp86, ptr %l44, !dbg !113
-  %tmp87 = load i64, ptr %l2, !dbg !114
-  store i64 %tmp87, ptr %l45, !dbg !114
-  %tmp88 = load i64, ptr %l44, !dbg !115
-  %tmp89 = load i64, ptr %l45, !dbg !115
-  call void @"_I3:std10:std.sys.rt19:std.sys.rt.write_at"(i64 %tmp88, i64 %tmp89), !dbg !115
+  %tmp70 = load i64, ptr %l1, !dbg !113
+  store i64 %tmp70, ptr %l44, !dbg !113
+  %tmp71 = load i64, ptr %l2, !dbg !114
+  store i64 %tmp71, ptr %l45, !dbg !114
+  %tmp72 = load i64, ptr %l44, !dbg !115
+  %tmp73 = load i64, ptr %l45, !dbg !115
+  call void @"_I3:std10:std.sys.rt19:std.sys.rt.write_at"(i64 %tmp72, i64 %tmp73), !dbg !115
   br label %bb32, !dbg !115
 bb27:
   br label %bb31, !dbg !109
 bb28:
-  %tmp90 = load i64, ptr %l2, !dbg !116
-  store i64 %tmp90, ptr %l40, !dbg !116
-  %tmp91 = load i64, ptr %l40, !dbg !116
-  %tmp92 = icmp sgt i64 %tmp91, 0, !dbg !116
-  store i1 %tmp92, ptr %l41, !dbg !116
-  %tmp93 = load i1, ptr %l41, !dbg !116
-  store i1 %tmp93, ptr %l42, !dbg !116
-  %tmp94 = load i1, ptr %l42, !dbg !109
-  store i1 %tmp94, ptr %l39, !dbg !109
+  %tmp74 = load i64, ptr %l2, !dbg !116
+  %tmp75 = icmp sgt i64 %tmp74, 0, !dbg !116
+  store i1 %tmp75, ptr %l39, !dbg !109
   br label %bb30, !dbg !109
 bb29:
   store i1 false, ptr %l39, !dbg !109
   br label %bb30, !dbg !109
 bb30:
-  %tmp95 = load i1, ptr %l39, !dbg !108
-  store i1 %tmp95, ptr %l43, !dbg !108
-  %tmp96 = load i1, ptr %l43, !dbg !109
-  br i1 %tmp96, label %bb26, label %bb27, !dbg !109
+  %tmp76 = load i1, ptr %l39, !dbg !108
+  br i1 %tmp76, label %bb26, label %bb27, !dbg !109
 bb31:
   call void @"_I3:std10:std.sys.rt15:std.sys.rt.putc"(i8 10), !dbg !117
   br label %bb33, !dbg !117
@@ -462,51 +399,27 @@ bb2:
 
 define internal void @"_I3:std10:std.sys.rt17:std.sys.rt.expand"(ptr %arg0, i64 %arg1, i64 %arg2, i64 %arg3) nounwind #0 !dbg !272 {
 bb0:
-  %tmp56 = alloca %t3, align 1
+  %tmp35 = alloca %t3, align 1
   %l0 = alloca ptr, align 8
   %l1 = alloca i64, align 8
   %l2 = alloca i64, align 8
   %l3 = alloca i64, align 8
   %l4 = alloca %t1, align 8
   %l5 = alloca i64, align 8
-  %l6 = alloca i64, align 8
-  %l7 = alloca i64, align 8
-  %l8 = alloca i64, align 8
-  %l9 = alloca i1, align 1
-  %l10 = alloca i1, align 1
-  %l11 = alloca i64, align 8
   %l12 = alloca i8, align 1
-  %l13 = alloca i8, align 1
-  %l14 = alloca i1, align 1
-  %l15 = alloca i1, align 1
   %l16 = alloca i64, align 8
-  %l17 = alloca i8, align 1
-  %l18 = alloca i1, align 1
-  %l19 = alloca i1, align 1
   %l20 = alloca i64, align 8
-  %l21 = alloca i8, align 1
-  %l22 = alloca i1, align 1
-  %l23 = alloca i1, align 1
   %l24 = alloca i64, align 8
-  %l25 = alloca i8, align 1
-  %l26 = alloca i1, align 1
-  %l27 = alloca i1, align 1
   %l28 = alloca i1, align 1
   %l29 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l29
+  store i128 0, ptr %l29, align 1
   %l30 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l30
+  store i128 0, ptr %l30, align 1
   %l31 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l31
-  %l32 = alloca i1, align 1
-  %l33 = alloca i1, align 1
-  %l34 = alloca i1, align 1
+  store i128 0, ptr %l31, align 1
   %l35 = alloca i64, align 8
-  %l36 = alloca i64, align 8
   %l37 = alloca i64, align 8
   %l38 = alloca i8, align 1
-  %l39 = alloca i64, align 8
-  %l40 = alloca i64, align 8
   store ptr %arg0, ptr %l0
   store i64 %arg1, ptr %l1
   store i64 %arg2, ptr %l2
@@ -526,154 +439,106 @@ bb0:
   br label %bb1, !dbg !299
 bb1:
   %tmp3 = load i64, ptr %l5, !dbg !300
-  store i64 %tmp3, ptr %l6, !dbg !300
   %tmp4 = getelementptr i8, ptr %l4, i64 8, !dbg !301
   %tmp5 = load i64, ptr %tmp4, !dbg !301
-  store i64 %tmp5, ptr %l7, !dbg !301
-  %tmp6 = load i64, ptr %l7, !dbg !301
-  store i64 %tmp6, ptr %l8, !dbg !301
-  %tmp7 = load i64, ptr %l6, !dbg !300
-  %tmp8 = load i64, ptr %l8, !dbg !300
-  %tmp9 = icmp slt i64 %tmp7, %tmp8, !dbg !300
-  store i1 %tmp9, ptr %l9, !dbg !300
-  %tmp10 = load i1, ptr %l9, !dbg !300
-  store i1 %tmp10, ptr %l10, !dbg !300
-  %tmp11 = load i1, ptr %l10, !dbg !299
-  br i1 %tmp11, label %bb3, label %bb4, !dbg !299
+  %tmp6 = icmp slt i64 %tmp3, %tmp5, !dbg !300
+  br i1 %tmp6, label %bb3, label %bb4, !dbg !299
 bb2:
   ret void, !dbg !304
 bb3:
-  %tmp12 = load i64, ptr %l5, !dbg !305
-  store i64 %tmp12, ptr %l11, !dbg !305
-  %tmp13 = load i64, ptr %l11, !dbg !307
-  %tmp15 = load ptr, ptr %l4, !dbg !307
-  %tmp14 = getelementptr i8, ptr %tmp15, i64 %tmp13, !dbg !307
-  %tmp16 = load i8, ptr %tmp14, !dbg !307
-  store i8 %tmp16, ptr %l12, !dbg !307
-  %tmp17 = load i8, ptr %l12, !dbg !309
-  store i8 %tmp17, ptr %l13, !dbg !309
-  %tmp18 = load i8, ptr %l13, !dbg !309
-  %tmp19 = icmp eq i8 %tmp18, 1, !dbg !309
-  store i1 %tmp19, ptr %l14, !dbg !309
-  %tmp20 = load i1, ptr %l14, !dbg !309
-  store i1 %tmp20, ptr %l15, !dbg !309
-  %tmp21 = load i1, ptr %l15, !dbg !310
-  br i1 %tmp21, label %bb5, label %bb6, !dbg !310
+  %tmp7 = load i64, ptr %l5, !dbg !305
+  %tmp9 = load ptr, ptr %l4, !dbg !307
+  %tmp8 = getelementptr i8, ptr %tmp9, i64 %tmp7, !dbg !307
+  %tmp10 = load i8, ptr %tmp8, !dbg !307
+  store i8 %tmp10, ptr %l12, !dbg !307
+  %tmp11 = load i8, ptr %l12, !dbg !309
+  %tmp12 = icmp eq i8 %tmp11, 1, !dbg !309
+  br i1 %tmp12, label %bb5, label %bb6, !dbg !310
 bb4:
   br label %bb2, !dbg !299
 bb5:
-  %tmp22 = load i64, ptr %l1, !dbg !311
-  store i64 %tmp22, ptr %l16, !dbg !311
-  %tmp23 = load i64, ptr %l16, !dbg !312
-  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_i64"(i64 %tmp23), !dbg !312
+  %tmp13 = load i64, ptr %l1, !dbg !311
+  store i64 %tmp13, ptr %l16, !dbg !311
+  %tmp14 = load i64, ptr %l16, !dbg !312
+  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_i64"(i64 %tmp14), !dbg !312
   br label %bb8, !dbg !312
 bb6:
-  %tmp24 = load i8, ptr %l12, !dbg !313
-  store i8 %tmp24, ptr %l17, !dbg !313
-  %tmp25 = load i8, ptr %l17, !dbg !313
-  %tmp26 = icmp eq i8 %tmp25, 2, !dbg !313
-  store i1 %tmp26, ptr %l18, !dbg !313
-  %tmp27 = load i1, ptr %l18, !dbg !313
-  store i1 %tmp27, ptr %l19, !dbg !313
-  %tmp28 = load i1, ptr %l19, !dbg !314
-  br i1 %tmp28, label %bb9, label %bb10, !dbg !314
+  %tmp15 = load i8, ptr %l12, !dbg !313
+  %tmp16 = icmp eq i8 %tmp15, 2, !dbg !313
+  br i1 %tmp16, label %bb9, label %bb10, !dbg !314
 bb7:
-  %tmp29 = load i64, ptr %l5, !dbg !315
-  store i64 %tmp29, ptr %l39, !dbg !315
-  %tmp30 = load i64, ptr %l39, !dbg !315
-  %tmp31 = add i64 %tmp30, 1, !dbg !315
-  store i64 %tmp31, ptr %l40, !dbg !315
-  %tmp32 = load i64, ptr %l40, !dbg !315
-  store i64 %tmp32, ptr %l5, !dbg !315
+  %tmp17 = load i64, ptr %l5, !dbg !315
+  %tmp18 = add i64 %tmp17, 1, !dbg !315
+  store i64 %tmp18, ptr %l5, !dbg !315
   br label %bb1, !dbg !299
 bb8:
   br label %bb7, !dbg !310
 bb9:
-  %tmp33 = load i64, ptr %l2, !dbg !317
-  store i64 %tmp33, ptr %l20, !dbg !317
-  %tmp34 = load i64, ptr %l20, !dbg !318
-  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_i64"(i64 %tmp34), !dbg !318
+  %tmp19 = load i64, ptr %l2, !dbg !317
+  store i64 %tmp19, ptr %l20, !dbg !317
+  %tmp20 = load i64, ptr %l20, !dbg !318
+  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_i64"(i64 %tmp20), !dbg !318
   br label %bb12, !dbg !318
 bb10:
-  %tmp35 = load i8, ptr %l12, !dbg !319
-  store i8 %tmp35, ptr %l21, !dbg !319
-  %tmp36 = load i8, ptr %l21, !dbg !319
-  %tmp37 = icmp eq i8 %tmp36, 3, !dbg !319
-  store i1 %tmp37, ptr %l22, !dbg !319
-  %tmp38 = load i1, ptr %l22, !dbg !319
-  store i1 %tmp38, ptr %l23, !dbg !319
-  %tmp39 = load i1, ptr %l23, !dbg !320
-  br i1 %tmp39, label %bb13, label %bb14, !dbg !320
+  %tmp21 = load i8, ptr %l12, !dbg !319
+  %tmp22 = icmp eq i8 %tmp21, 3, !dbg !319
+  br i1 %tmp22, label %bb13, label %bb14, !dbg !320
 bb11:
   br label %bb7, !dbg !310
 bb12:
   br label %bb11, !dbg !314
 bb13:
-  %tmp40 = load i64, ptr %l3, !dbg !321
-  store i64 %tmp40, ptr %l24, !dbg !321
-  %tmp41 = load i64, ptr %l24, !dbg !322
-  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_i64"(i64 %tmp41), !dbg !322
+  %tmp23 = load i64, ptr %l3, !dbg !321
+  store i64 %tmp23, ptr %l24, !dbg !321
+  %tmp24 = load i64, ptr %l24, !dbg !322
+  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_i64"(i64 %tmp24), !dbg !322
   br label %bb16, !dbg !322
 bb14:
-  %tmp42 = load i8, ptr %l12, !dbg !323
-  store i8 %tmp42, ptr %l25, !dbg !323
-  %tmp43 = load i8, ptr %l25, !dbg !323
-  %tmp44 = icmp eq i8 %tmp43, 4, !dbg !323
-  store i1 %tmp44, ptr %l26, !dbg !323
-  %tmp45 = load i1, ptr %l26, !dbg !323
-  store i1 %tmp45, ptr %l27, !dbg !323
-  %tmp46 = load i1, ptr %l27, !dbg !324
-  br i1 %tmp46, label %bb19, label %bb20, !dbg !324
+  %tmp25 = load i8, ptr %l12, !dbg !323
+  %tmp26 = icmp eq i8 %tmp25, 4, !dbg !323
+  br i1 %tmp26, label %bb19, label %bb20, !dbg !324
 bb15:
   br label %bb11, !dbg !314
 bb16:
   br label %bb15, !dbg !320
 bb17:
-  %tmp47 = load i64, ptr %l1, !dbg !325
-  store i64 %tmp47, ptr %l35, !dbg !325
-  %tmp48 = load i64, ptr %l35, !dbg !326
-  store i64 %tmp48, ptr %l36, !dbg !326
-  %tmp49 = load i64, ptr %l36, !dbg !326
-  store i64 %tmp49, ptr %l37, !dbg !326
-  %tmp50 = load i64, ptr %l37, !dbg !327
-  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_u64"(i64 %tmp50), !dbg !327
+  %tmp27 = load i64, ptr %l1, !dbg !325
+  store i64 %tmp27, ptr %l35, !dbg !325
+  %tmp28 = load i64, ptr %l35, !dbg !326
+  store i64 %tmp28, ptr %l37, !dbg !326
+  %tmp29 = load i64, ptr %l37, !dbg !327
+  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_u64"(i64 %tmp29), !dbg !327
   br label %bb23, !dbg !327
 bb18:
-  %tmp51 = load i8, ptr %l12, !dbg !328
-  store i8 %tmp51, ptr %l38, !dbg !328
-  %tmp52 = load i8, ptr %l38, !dbg !329
-  call void @"_I3:std10:std.sys.rt15:std.sys.rt.putc"(i8 %tmp52), !dbg !329
+  %tmp30 = load i8, ptr %l12, !dbg !328
+  store i8 %tmp30, ptr %l38, !dbg !328
+  %tmp31 = load i8, ptr %l38, !dbg !329
+  call void @"_I3:std10:std.sys.rt15:std.sys.rt.putc"(i8 %tmp31), !dbg !329
   br label %bb24, !dbg !329
 bb19:
-  %tmp53 = load ptr, ptr %l0, !dbg !330
-  %tmp54 = getelementptr i8, ptr %tmp53, i64 0, !dbg !330
-  %tmp55 = load %t3, ptr %tmp54, !dbg !330
-  store %t3 %tmp55, ptr %l29, !dbg !330
-  store %t3 zeroinitializer, ptr %tmp56, !dbg !331
-  store i8 5, ptr %tmp56, !dbg !331
-  %tmp57 = load %t3, ptr %tmp56, !dbg !331
-  store %t3 %tmp57, ptr %l30, !dbg !331
-  %tmp58 = load %t3, ptr %l30, !dbg !331
-  store %t3 %tmp58, ptr %l31, !dbg !331
-  %tmp59 = load %t3, ptr %l29, !dbg !330
-  %tmp60 = load %t3, ptr %l31, !dbg !330
-  %tmp62 = extractvalue %t3 %tmp59, 0, !dbg !330
-  %tmp63 = extractvalue %t3 %tmp60, 0, !dbg !330
-  %tmp61 = icmp eq i8 %tmp62, %tmp63, !dbg !330
-  store i1 %tmp61, ptr %l32, !dbg !330
-  %tmp64 = load i1, ptr %l32, !dbg !330
-  store i1 %tmp64, ptr %l33, !dbg !330
-  %tmp65 = load i1, ptr %l33, !dbg !324
-  store i1 %tmp65, ptr %l28, !dbg !324
+  %tmp32 = load ptr, ptr %l0, !dbg !330
+  %tmp33 = getelementptr i8, ptr %tmp32, i64 0, !dbg !330
+  %tmp34 = load %t3, ptr %tmp33, !dbg !330
+  store %t3 %tmp34, ptr %l29, !dbg !330
+  store %t3 zeroinitializer, ptr %tmp35, !dbg !331
+  store i8 5, ptr %tmp35, !dbg !331
+  %tmp36 = load %t3, ptr %tmp35, !dbg !331
+  store %t3 %tmp36, ptr %l30, !dbg !331
+  %tmp37 = load %t3, ptr %l30, !dbg !331
+  store %t3 %tmp37, ptr %l31, !dbg !331
+  %tmp38 = load %t3, ptr %l29, !dbg !330
+  %tmp39 = load %t3, ptr %l31, !dbg !330
+  %tmp41 = extractvalue %t3 %tmp38, 0, !dbg !330
+  %tmp42 = extractvalue %t3 %tmp39, 0, !dbg !330
+  %tmp40 = icmp eq i8 %tmp41, %tmp42, !dbg !330
+  store i1 %tmp40, ptr %l28, !dbg !324
   br label %bb21, !dbg !324
 bb20:
   store i1 false, ptr %l28, !dbg !324
   br label %bb21, !dbg !324
 bb21:
-  %tmp66 = load i1, ptr %l28, !dbg !323
-  store i1 %tmp66, ptr %l34, !dbg !323
-  %tmp67 = load i1, ptr %l34, !dbg !324
-  br i1 %tmp67, label %bb17, label %bb18, !dbg !324
+  %tmp43 = load i1, ptr %l28, !dbg !323
+  br i1 %tmp43, label %bb17, label %bb18, !dbg !324
 bb22:
   br label %bb15, !dbg !320
 bb23:
@@ -686,26 +551,14 @@ define internal i64 @"_I3:std10:std.sys.rt18:std.sys.rt.ptr_add"(i64 %arg0, i64 
 bb0:
   %l0 = alloca i64, align 8
   %l1 = alloca i64, align 8
-  %l2 = alloca i64, align 8
-  %l3 = alloca i64, align 8
-  %l4 = alloca i64, align 8
-  %l5 = alloca i64, align 8
   store i64 %arg0, ptr %l0
   store i64 %arg1, ptr %l1
   #dbg_declare(ptr %l0, !336, !DIExpression(), !337)
   #dbg_declare(ptr %l1, !338, !DIExpression(), !339)
   %tmp0 = load i64, ptr %l0, !dbg !342
-  store i64 %tmp0, ptr %l2, !dbg !342
   %tmp1 = load i64, ptr %l1, !dbg !343
-  store i64 %tmp1, ptr %l3, !dbg !343
-  %tmp2 = load i64, ptr %l2, !dbg !342
-  %tmp3 = load i64, ptr %l3, !dbg !342
-  %tmp4 = add i64 %tmp2, %tmp3, !dbg !342
-  store i64 %tmp4, ptr %l4, !dbg !342
-  %tmp5 = load i64, ptr %l4, !dbg !344
-  store i64 %tmp5, ptr %l5, !dbg !344
-  %tmp6 = load i64, ptr %l5, !dbg !344
-  ret i64 %tmp6, !dbg !344
+  %tmp2 = add i64 %tmp0, %tmp1, !dbg !342
+  ret i64 %tmp2, !dbg !344
 }
 
 define internal void @"_I3:std10:std.sys.rt19:std.sys.rt.write_at"(i64 %arg0, i64 %arg1) nounwind #0 !dbg !346 {
@@ -713,13 +566,8 @@ bb0:
   %l0 = alloca i64, align 8
   %l1 = alloca i64, align 8
   %l2 = alloca i64, align 8
-  %l3 = alloca i64, align 8
   %l4 = alloca i64, align 8
-  %l5 = alloca i64, align 8
-  %l6 = alloca ptr, align 8
   %l7 = alloca ptr, align 8
-  %l8 = alloca ptr, align 8
-  %l9 = alloca ptr, align 8
   %l10 = alloca ptr, align 8
   %l11 = alloca ptr, align 8
   %l12 = alloca i64, align 8
@@ -734,30 +582,20 @@ bb0:
   %tmp0 = load i64, ptr %l0, !dbg !365
   store i64 %tmp0, ptr %l2, !dbg !365
   %tmp1 = load i64, ptr %l2, !dbg !366
-  store i64 %tmp1, ptr %l3, !dbg !366
-  %tmp2 = load i64, ptr %l3, !dbg !368
-  store i64 %tmp2, ptr %l4, !dbg !368
-  %tmp3 = load i64, ptr %l4, !dbg !371
-  store i64 %tmp3, ptr %l5, !dbg !371
-  %tmp4 = load i64, ptr %l5, !dbg !371
-  %tmp5 = inttoptr i64 %tmp4 to ptr, !dbg !371
-  store ptr %tmp5, ptr %l6, !dbg !371
-  %tmp6 = load ptr, ptr %l6, !dbg !373
-  store ptr %tmp6, ptr %l7, !dbg !373
-  %tmp7 = load ptr, ptr %l7, !dbg !375
-  store ptr %tmp7, ptr %l8, !dbg !375
-  %tmp8 = load ptr, ptr %l8, !dbg !375
-  store ptr %tmp8, ptr %l9, !dbg !375
-  %tmp10 = load ptr, ptr %l9, !dbg !377
-  store ptr %tmp10, ptr %l10, !dbg !377
-  %tmp11 = load ptr, ptr %l10, !dbg !379
-  store ptr %tmp11, ptr %l11, !dbg !379
-  %tmp12 = load i64, ptr %l1, !dbg !380
-  store i64 %tmp12, ptr %l12, !dbg !380
-  %tmp13 = load ptr, ptr %l11, !dbg !381
-  %tmp14 = load i64, ptr %l12, !dbg !381
-  %tmp15 = call i64 @"_I3:std13:std.sys.posix22:std.sys.posix.os_write"(i32 2, ptr %tmp13, i64 %tmp14), !dbg !381
-  store i64 %tmp15, ptr %l13, !dbg !381
+  store i64 %tmp1, ptr %l4, !dbg !368
+  %tmp2 = load i64, ptr %l4, !dbg !371
+  %tmp3 = inttoptr i64 %tmp2 to ptr, !dbg !371
+  store ptr %tmp3, ptr %l7, !dbg !373
+  %tmp4 = load ptr, ptr %l7, !dbg !375
+  store ptr %tmp4, ptr %l10, !dbg !377
+  %tmp6 = load ptr, ptr %l10, !dbg !379
+  store ptr %tmp6, ptr %l11, !dbg !379
+  %tmp7 = load i64, ptr %l1, !dbg !380
+  store i64 %tmp7, ptr %l12, !dbg !380
+  %tmp8 = load ptr, ptr %l11, !dbg !381
+  %tmp9 = load i64, ptr %l12, !dbg !381
+  %tmp10 = call i64 @"_I3:std13:std.sys.posix22:std.sys.posix.os_write"(i32 2, ptr %tmp8, i64 %tmp9), !dbg !381
+  store i64 %tmp10, ptr %l13, !dbg !381
   br label %bb1, !dbg !381
 bb1:
   ret void, !dbg !386
@@ -767,25 +605,13 @@ define internal i64 @"_I3:std10:std.sys.rt20:std.sys.rt.c_str_len"(ptr %arg0) no
 bb0:
   %l0 = alloca ptr, align 8
   %l1 = alloca i64, align 8
-  %l2 = alloca ptr, align 8
-  %l3 = alloca i64, align 8
   %l4 = alloca i64, align 8
   %l5 = alloca i64, align 8
-  %l6 = alloca i64, align 8
   %l7 = alloca i64, align 8
   %l8 = alloca i64, align 8
   %l9 = alloca i64, align 8
   %l10 = alloca i64, align 8
-  %l11 = alloca i64, align 8
-  %l12 = alloca ptr, align 8
   %l13 = alloca ptr, align 8
-  %l14 = alloca i8, align 1
-  %l15 = alloca i8, align 1
-  %l16 = alloca i1, align 1
-  %l17 = alloca i1, align 1
-  %l18 = alloca i64, align 8
-  %l19 = alloca i64, align 8
-  %l20 = alloca i64, align 8
   store ptr %arg0, ptr %l0
   #dbg_declare(ptr %l0, !390, !DIExpression(), !391)
   #dbg_declare(ptr %l1, !393, !DIExpression(), !394)
@@ -801,69 +627,44 @@ bb2:
   unreachable, !dbg !409
 bb3:
   %tmp0 = load ptr, ptr %l0, !dbg !410
-  store ptr %tmp0, ptr %l2, !dbg !410
-  %tmp1 = load ptr, ptr %l2, !dbg !410
-  %tmp2 = ptrtoint ptr %tmp1 to i64, !dbg !410
-  store i64 %tmp2, ptr %l3, !dbg !410
-  %tmp3 = load i64, ptr %l3, !dbg !412
-  store i64 %tmp3, ptr %l4, !dbg !412
-  %tmp4 = load i64, ptr %l1, !dbg !414
-  store i64 %tmp4, ptr %l5, !dbg !414
-  %tmp5 = load i64, ptr %l5, !dbg !415
-  store i64 %tmp5, ptr %l6, !dbg !415
-  %tmp6 = load i64, ptr %l6, !dbg !417
-  store i64 %tmp6, ptr %l7, !dbg !417
-  %tmp7 = load i64, ptr %l4, !dbg !420
-  store i64 %tmp7, ptr %l8, !dbg !420
-  %tmp8 = load i64, ptr %l7, !dbg !421
-  store i64 %tmp8, ptr %l9, !dbg !421
-  %tmp9 = load i64, ptr %l8, !dbg !422
-  %tmp10 = load i64, ptr %l9, !dbg !422
-  %tmp11 = call i64 @"_I3:std10:std.sys.rt18:std.sys.rt.ptr_add"(i64 %tmp9, i64 %tmp10), !dbg !422
-  store i64 %tmp11, ptr %l10, !dbg !422
+  %tmp1 = ptrtoint ptr %tmp0 to i64, !dbg !410
+  store i64 %tmp1, ptr %l4, !dbg !412
+  %tmp2 = load i64, ptr %l1, !dbg !414
+  store i64 %tmp2, ptr %l5, !dbg !414
+  %tmp3 = load i64, ptr %l5, !dbg !415
+  store i64 %tmp3, ptr %l7, !dbg !417
+  %tmp4 = load i64, ptr %l4, !dbg !420
+  store i64 %tmp4, ptr %l8, !dbg !420
+  %tmp5 = load i64, ptr %l7, !dbg !421
+  store i64 %tmp5, ptr %l9, !dbg !421
+  %tmp6 = load i64, ptr %l8, !dbg !422
+  %tmp7 = load i64, ptr %l9, !dbg !422
+  %tmp8 = call i64 @"_I3:std10:std.sys.rt18:std.sys.rt.ptr_add"(i64 %tmp6, i64 %tmp7), !dbg !422
+  store i64 %tmp8, ptr %l10, !dbg !422
   br label %bb5, !dbg !422
 bb4:
   br label %bb2, !dbg !408
 bb5:
-  %tmp12 = load i64, ptr %l10, !dbg !422
-  store i64 %tmp12, ptr %l11, !dbg !422
-  %tmp13 = load i64, ptr %l11, !dbg !422
-  %tmp14 = inttoptr i64 %tmp13 to ptr, !dbg !422
-  store ptr %tmp14, ptr %l12, !dbg !422
-  %tmp15 = load ptr, ptr %l12, !dbg !424
-  store ptr %tmp15, ptr %l13, !dbg !424
-  %tmp16 = load ptr, ptr %l13, !dbg !428
-  %tmp17 = load i8, ptr %tmp16, !dbg !428
-  store i8 %tmp17, ptr %l14, !dbg !428
-  %tmp18 = load i8, ptr %l14, !dbg !428
-  store i8 %tmp18, ptr %l15, !dbg !428
-  %tmp19 = load i8, ptr %l15, !dbg !428
-  %tmp20 = icmp eq i8 %tmp19, 0, !dbg !428
-  store i1 %tmp20, ptr %l16, !dbg !428
-  %tmp21 = load i1, ptr %l16, !dbg !428
-  store i1 %tmp21, ptr %l17, !dbg !428
-  %tmp22 = load i1, ptr %l17, !dbg !429
-  br i1 %tmp22, label %bb6, label %bb7, !dbg !429
+  %tmp9 = load i64, ptr %l10, !dbg !422
+  %tmp10 = inttoptr i64 %tmp9 to ptr, !dbg !422
+  store ptr %tmp10, ptr %l13, !dbg !424
+  %tmp11 = load ptr, ptr %l13, !dbg !428
+  %tmp12 = load i8, ptr %tmp11, !dbg !428
+  %tmp13 = icmp eq i8 %tmp12, 0, !dbg !428
+  br i1 %tmp13, label %bb6, label %bb7, !dbg !429
 bb6:
-  %tmp23 = load i64, ptr %l1, !dbg !430
-  store i64 %tmp23, ptr %l18, !dbg !430
-  %tmp24 = load i64, ptr %l18, !dbg !435
-  ret i64 %tmp24, !dbg !435
+  %tmp14 = load i64, ptr %l1, !dbg !430
+  ret i64 %tmp14, !dbg !435
 bb7:
   br label %bb8, !dbg !429
 bb8:
-  %tmp25 = load i64, ptr %l1, !dbg !436
-  store i64 %tmp25, ptr %l19, !dbg !436
-  %tmp26 = load i64, ptr %l19, !dbg !436
-  %tmp27 = add i64 %tmp26, 1, !dbg !436
-  store i64 %tmp27, ptr %l20, !dbg !436
-  %tmp28 = load i64, ptr %l19, !dbg !436
-  %tmp29 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %tmp28, i64 1), !dbg !436
-  %tmp30 = extractvalue { i64, i1 } %tmp29, 1, !dbg !436
-  br i1 %tmp30, label %trap0, label %cont1, !dbg !436
+  %tmp15 = load i64, ptr %l1, !dbg !436
+  %tmp16 = add i64 %tmp15, 1, !dbg !436
+  %tmp17 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %tmp15, i64 1), !dbg !436
+  %tmp18 = extractvalue { i64, i1 } %tmp17, 1, !dbg !436
+  br i1 %tmp18, label %trap0, label %cont1, !dbg !436
 cont1:
-  %tmp31 = load i64, ptr %l20, !dbg !436
-  store i64 %tmp31, ptr %l1, !dbg !436
+  store i64 %tmp16, ptr %l1, !dbg !436
   br label %bb1, !dbg !408
 trap0:
   call void @"_I3:std10:std.sys.rt15:std.sys.rt.trap"(ptr @site.1, i64 0, i64 0, i64 0), !dbg !436
@@ -873,59 +674,10 @@ trap0:
 define internal %t1 @"_I3:std10:std.sys.rt20:std.sys.rt.code_text"(i8 %arg0) nounwind #0 !dbg !438 {
 bb0:
   %l0 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l0
+  store i128 0, ptr %l0, align 1
   %l1 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l1
-  %l2 = alloca i8, align 1
+  store i128 0, ptr %l1, align 1
   %l3 = alloca i8, align 1
-  %l4 = alloca i8, align 1
-  %l5 = alloca i1, align 1
-  %l6 = alloca i1, align 1
-  %l7 = alloca i8, align 1
-  %l8 = alloca i1, align 1
-  %l9 = alloca i1, align 1
-  %l10 = alloca i8, align 1
-  %l11 = alloca i1, align 1
-  %l12 = alloca i1, align 1
-  %l13 = alloca i8, align 1
-  %l14 = alloca i1, align 1
-  %l15 = alloca i1, align 1
-  %l16 = alloca i8, align 1
-  %l17 = alloca i1, align 1
-  %l18 = alloca i1, align 1
-  %l19 = alloca i8, align 1
-  %l20 = alloca i1, align 1
-  %l21 = alloca i1, align 1
-  %l22 = alloca i8, align 1
-  %l23 = alloca i1, align 1
-  %l24 = alloca i1, align 1
-  %l25 = alloca i8, align 1
-  %l26 = alloca i1, align 1
-  %l27 = alloca i1, align 1
-  %l28 = alloca i8, align 1
-  %l29 = alloca i1, align 1
-  %l30 = alloca i1, align 1
-  %l31 = alloca i8, align 1
-  %l32 = alloca i1, align 1
-  %l33 = alloca i1, align 1
-  %l34 = alloca i8, align 1
-  %l35 = alloca i1, align 1
-  %l36 = alloca i1, align 1
-  %l37 = alloca i8, align 1
-  %l38 = alloca i1, align 1
-  %l39 = alloca i1, align 1
-  %l40 = alloca i8, align 1
-  %l41 = alloca i1, align 1
-  %l42 = alloca i1, align 1
-  %l43 = alloca i8, align 1
-  %l44 = alloca i1, align 1
-  %l45 = alloca i1, align 1
-  %l46 = alloca i8, align 1
-  %l47 = alloca i1, align 1
-  %l48 = alloca i1, align 1
-  %l49 = alloca i8, align 1
-  %l50 = alloca i1, align 1
-  %l51 = alloca i1, align 1
   %tmp0 = insertvalue %t3 zeroinitializer, i8 %arg0, 0
   store %t3 %tmp0, ptr %l0
   #dbg_declare(ptr %l0, !440, !DIExpression(), !441)
@@ -934,324 +686,205 @@ bb0:
   store %t3 %tmp1, ptr %l1, !dbg !446
   %tmp2 = load %t3, ptr %l1, !dbg !446
   %tmp3 = extractvalue %t3 %tmp2, 0, !dbg !446
-  store i8 %tmp3, ptr %l2, !dbg !446
-  %tmp4 = load i8, ptr %l2, !dbg !448
-  store i8 %tmp4, ptr %l3, !dbg !448
-  %tmp5 = load i8, ptr %l3, !dbg !450
-  store i8 %tmp5, ptr %l4, !dbg !450
-  %tmp6 = load i8, ptr %l4, !dbg !450
-  %tmp7 = icmp eq i8 %tmp6, 0, !dbg !450
-  store i1 %tmp7, ptr %l5, !dbg !450
-  %tmp8 = load i1, ptr %l5, !dbg !450
-  store i1 %tmp8, ptr %l6, !dbg !450
-  %tmp9 = load i1, ptr %l6, !dbg !451
-  br i1 %tmp9, label %bb1, label %bb2, !dbg !451
+  store i8 %tmp3, ptr %l3, !dbg !448
+  %tmp4 = load i8, ptr %l3, !dbg !450
+  %tmp5 = icmp eq i8 %tmp4, 0, !dbg !450
+  br i1 %tmp5, label %bb1, label %bb2, !dbg !451
 bb1:
-  %tmp10 = insertvalue %t1 zeroinitializer, ptr @str.6, 0, !dbg !453
-  %tmp11 = insertvalue %t1 %tmp10, i64 3, 1, !dbg !453
-  ret %t1 %tmp11, !dbg !453
+  %tmp6 = insertvalue %t1 zeroinitializer, ptr @str.6, 0, !dbg !453
+  %tmp7 = insertvalue %t1 %tmp6, i64 3, 1, !dbg !453
+  ret %t1 %tmp7, !dbg !453
 bb2:
   br label %bb3, !dbg !451
 bb3:
-  %tmp12 = load i8, ptr %l3, !dbg !454
-  store i8 %tmp12, ptr %l7, !dbg !454
-  %tmp13 = load i8, ptr %l7, !dbg !454
-  %tmp14 = icmp eq i8 %tmp13, 1, !dbg !454
-  store i1 %tmp14, ptr %l8, !dbg !454
-  %tmp15 = load i1, ptr %l8, !dbg !454
-  store i1 %tmp15, ptr %l9, !dbg !454
-  %tmp16 = load i1, ptr %l9, !dbg !455
-  br i1 %tmp16, label %bb4, label %bb5, !dbg !455
+  %tmp8 = load i8, ptr %l3, !dbg !454
+  %tmp9 = icmp eq i8 %tmp8, 1, !dbg !454
+  br i1 %tmp9, label %bb4, label %bb5, !dbg !455
 bb4:
-  %tmp17 = insertvalue %t1 zeroinitializer, ptr @str.7, 0, !dbg !456
-  %tmp18 = insertvalue %t1 %tmp17, i64 3, 1, !dbg !456
-  ret %t1 %tmp18, !dbg !456
+  %tmp10 = insertvalue %t1 zeroinitializer, ptr @str.7, 0, !dbg !456
+  %tmp11 = insertvalue %t1 %tmp10, i64 3, 1, !dbg !456
+  ret %t1 %tmp11, !dbg !456
 bb5:
   br label %bb6, !dbg !455
 bb6:
-  %tmp19 = load i8, ptr %l3, !dbg !457
-  store i8 %tmp19, ptr %l10, !dbg !457
-  %tmp20 = load i8, ptr %l10, !dbg !457
-  %tmp21 = icmp eq i8 %tmp20, 2, !dbg !457
-  store i1 %tmp21, ptr %l11, !dbg !457
-  %tmp22 = load i1, ptr %l11, !dbg !457
-  store i1 %tmp22, ptr %l12, !dbg !457
-  %tmp23 = load i1, ptr %l12, !dbg !458
-  br i1 %tmp23, label %bb7, label %bb8, !dbg !458
+  %tmp12 = load i8, ptr %l3, !dbg !457
+  %tmp13 = icmp eq i8 %tmp12, 2, !dbg !457
+  br i1 %tmp13, label %bb7, label %bb8, !dbg !458
 bb7:
-  %tmp24 = insertvalue %t1 zeroinitializer, ptr @str.8, 0, !dbg !459
-  %tmp25 = insertvalue %t1 %tmp24, i64 3, 1, !dbg !459
-  ret %t1 %tmp25, !dbg !459
+  %tmp14 = insertvalue %t1 zeroinitializer, ptr @str.8, 0, !dbg !459
+  %tmp15 = insertvalue %t1 %tmp14, i64 3, 1, !dbg !459
+  ret %t1 %tmp15, !dbg !459
 bb8:
   br label %bb9, !dbg !458
 bb9:
-  %tmp26 = load i8, ptr %l3, !dbg !460
-  store i8 %tmp26, ptr %l13, !dbg !460
-  %tmp27 = load i8, ptr %l13, !dbg !460
-  %tmp28 = icmp eq i8 %tmp27, 3, !dbg !460
-  store i1 %tmp28, ptr %l14, !dbg !460
-  %tmp29 = load i1, ptr %l14, !dbg !460
-  store i1 %tmp29, ptr %l15, !dbg !460
-  %tmp30 = load i1, ptr %l15, !dbg !461
-  br i1 %tmp30, label %bb10, label %bb11, !dbg !461
+  %tmp16 = load i8, ptr %l3, !dbg !460
+  %tmp17 = icmp eq i8 %tmp16, 3, !dbg !460
+  br i1 %tmp17, label %bb10, label %bb11, !dbg !461
 bb10:
-  %tmp31 = insertvalue %t1 zeroinitializer, ptr @str.9, 0, !dbg !462
-  %tmp32 = insertvalue %t1 %tmp31, i64 3, 1, !dbg !462
-  ret %t1 %tmp32, !dbg !462
+  %tmp18 = insertvalue %t1 zeroinitializer, ptr @str.9, 0, !dbg !462
+  %tmp19 = insertvalue %t1 %tmp18, i64 3, 1, !dbg !462
+  ret %t1 %tmp19, !dbg !462
 bb11:
   br label %bb12, !dbg !461
 bb12:
-  %tmp33 = load i8, ptr %l3, !dbg !463
-  store i8 %tmp33, ptr %l16, !dbg !463
-  %tmp34 = load i8, ptr %l16, !dbg !463
-  %tmp35 = icmp eq i8 %tmp34, 4, !dbg !463
-  store i1 %tmp35, ptr %l17, !dbg !463
-  %tmp36 = load i1, ptr %l17, !dbg !463
-  store i1 %tmp36, ptr %l18, !dbg !463
-  %tmp37 = load i1, ptr %l18, !dbg !464
-  br i1 %tmp37, label %bb13, label %bb14, !dbg !464
+  %tmp20 = load i8, ptr %l3, !dbg !463
+  %tmp21 = icmp eq i8 %tmp20, 4, !dbg !463
+  br i1 %tmp21, label %bb13, label %bb14, !dbg !464
 bb13:
-  %tmp38 = insertvalue %t1 zeroinitializer, ptr @str.10, 0, !dbg !465
-  %tmp39 = insertvalue %t1 %tmp38, i64 3, 1, !dbg !465
-  ret %t1 %tmp39, !dbg !465
+  %tmp22 = insertvalue %t1 zeroinitializer, ptr @str.10, 0, !dbg !465
+  %tmp23 = insertvalue %t1 %tmp22, i64 3, 1, !dbg !465
+  ret %t1 %tmp23, !dbg !465
 bb14:
   br label %bb15, !dbg !464
 bb15:
-  %tmp40 = load i8, ptr %l3, !dbg !466
-  store i8 %tmp40, ptr %l19, !dbg !466
-  %tmp41 = load i8, ptr %l19, !dbg !466
-  %tmp42 = icmp eq i8 %tmp41, 5, !dbg !466
-  store i1 %tmp42, ptr %l20, !dbg !466
-  %tmp43 = load i1, ptr %l20, !dbg !466
-  store i1 %tmp43, ptr %l21, !dbg !466
-  %tmp44 = load i1, ptr %l21, !dbg !467
-  br i1 %tmp44, label %bb16, label %bb17, !dbg !467
+  %tmp24 = load i8, ptr %l3, !dbg !466
+  %tmp25 = icmp eq i8 %tmp24, 5, !dbg !466
+  br i1 %tmp25, label %bb16, label %bb17, !dbg !467
 bb16:
-  %tmp45 = insertvalue %t1 zeroinitializer, ptr @str.11, 0, !dbg !468
-  %tmp46 = insertvalue %t1 %tmp45, i64 3, 1, !dbg !468
-  ret %t1 %tmp46, !dbg !468
+  %tmp26 = insertvalue %t1 zeroinitializer, ptr @str.11, 0, !dbg !468
+  %tmp27 = insertvalue %t1 %tmp26, i64 3, 1, !dbg !468
+  ret %t1 %tmp27, !dbg !468
 bb17:
   br label %bb18, !dbg !467
 bb18:
-  %tmp47 = load i8, ptr %l3, !dbg !469
-  store i8 %tmp47, ptr %l22, !dbg !469
-  %tmp48 = load i8, ptr %l22, !dbg !469
-  %tmp49 = icmp eq i8 %tmp48, 6, !dbg !469
-  store i1 %tmp49, ptr %l23, !dbg !469
-  %tmp50 = load i1, ptr %l23, !dbg !469
-  store i1 %tmp50, ptr %l24, !dbg !469
-  %tmp51 = load i1, ptr %l24, !dbg !470
-  br i1 %tmp51, label %bb19, label %bb20, !dbg !470
+  %tmp28 = load i8, ptr %l3, !dbg !469
+  %tmp29 = icmp eq i8 %tmp28, 6, !dbg !469
+  br i1 %tmp29, label %bb19, label %bb20, !dbg !470
 bb19:
-  %tmp52 = insertvalue %t1 zeroinitializer, ptr @str.12, 0, !dbg !471
-  %tmp53 = insertvalue %t1 %tmp52, i64 3, 1, !dbg !471
-  ret %t1 %tmp53, !dbg !471
+  %tmp30 = insertvalue %t1 zeroinitializer, ptr @str.12, 0, !dbg !471
+  %tmp31 = insertvalue %t1 %tmp30, i64 3, 1, !dbg !471
+  ret %t1 %tmp31, !dbg !471
 bb20:
   br label %bb21, !dbg !470
 bb21:
-  %tmp54 = load i8, ptr %l3, !dbg !472
-  store i8 %tmp54, ptr %l25, !dbg !472
-  %tmp55 = load i8, ptr %l25, !dbg !472
-  %tmp56 = icmp eq i8 %tmp55, 7, !dbg !472
-  store i1 %tmp56, ptr %l26, !dbg !472
-  %tmp57 = load i1, ptr %l26, !dbg !472
-  store i1 %tmp57, ptr %l27, !dbg !472
-  %tmp58 = load i1, ptr %l27, !dbg !473
-  br i1 %tmp58, label %bb22, label %bb23, !dbg !473
+  %tmp32 = load i8, ptr %l3, !dbg !472
+  %tmp33 = icmp eq i8 %tmp32, 7, !dbg !472
+  br i1 %tmp33, label %bb22, label %bb23, !dbg !473
 bb22:
-  %tmp59 = insertvalue %t1 zeroinitializer, ptr @str.13, 0, !dbg !474
-  %tmp60 = insertvalue %t1 %tmp59, i64 3, 1, !dbg !474
-  ret %t1 %tmp60, !dbg !474
+  %tmp34 = insertvalue %t1 zeroinitializer, ptr @str.13, 0, !dbg !474
+  %tmp35 = insertvalue %t1 %tmp34, i64 3, 1, !dbg !474
+  ret %t1 %tmp35, !dbg !474
 bb23:
   br label %bb24, !dbg !473
 bb24:
-  %tmp61 = load i8, ptr %l3, !dbg !475
-  store i8 %tmp61, ptr %l28, !dbg !475
-  %tmp62 = load i8, ptr %l28, !dbg !475
-  %tmp63 = icmp eq i8 %tmp62, 8, !dbg !475
-  store i1 %tmp63, ptr %l29, !dbg !475
-  %tmp64 = load i1, ptr %l29, !dbg !475
-  store i1 %tmp64, ptr %l30, !dbg !475
-  %tmp65 = load i1, ptr %l30, !dbg !476
-  br i1 %tmp65, label %bb25, label %bb26, !dbg !476
+  %tmp36 = load i8, ptr %l3, !dbg !475
+  %tmp37 = icmp eq i8 %tmp36, 8, !dbg !475
+  br i1 %tmp37, label %bb25, label %bb26, !dbg !476
 bb25:
-  %tmp66 = insertvalue %t1 zeroinitializer, ptr @str.14, 0, !dbg !477
-  %tmp67 = insertvalue %t1 %tmp66, i64 3, 1, !dbg !477
-  ret %t1 %tmp67, !dbg !477
+  %tmp38 = insertvalue %t1 zeroinitializer, ptr @str.14, 0, !dbg !477
+  %tmp39 = insertvalue %t1 %tmp38, i64 3, 1, !dbg !477
+  ret %t1 %tmp39, !dbg !477
 bb26:
   br label %bb27, !dbg !476
 bb27:
-  %tmp68 = load i8, ptr %l3, !dbg !478
-  store i8 %tmp68, ptr %l31, !dbg !478
-  %tmp69 = load i8, ptr %l31, !dbg !478
-  %tmp70 = icmp eq i8 %tmp69, 9, !dbg !478
-  store i1 %tmp70, ptr %l32, !dbg !478
-  %tmp71 = load i1, ptr %l32, !dbg !478
-  store i1 %tmp71, ptr %l33, !dbg !478
-  %tmp72 = load i1, ptr %l33, !dbg !479
-  br i1 %tmp72, label %bb28, label %bb29, !dbg !479
+  %tmp40 = load i8, ptr %l3, !dbg !478
+  %tmp41 = icmp eq i8 %tmp40, 9, !dbg !478
+  br i1 %tmp41, label %bb28, label %bb29, !dbg !479
 bb28:
-  %tmp73 = insertvalue %t1 zeroinitializer, ptr @str.15, 0, !dbg !480
-  %tmp74 = insertvalue %t1 %tmp73, i64 3, 1, !dbg !480
-  ret %t1 %tmp74, !dbg !480
+  %tmp42 = insertvalue %t1 zeroinitializer, ptr @str.15, 0, !dbg !480
+  %tmp43 = insertvalue %t1 %tmp42, i64 3, 1, !dbg !480
+  ret %t1 %tmp43, !dbg !480
 bb29:
   br label %bb30, !dbg !479
 bb30:
-  %tmp75 = load i8, ptr %l3, !dbg !481
-  store i8 %tmp75, ptr %l34, !dbg !481
-  %tmp76 = load i8, ptr %l34, !dbg !481
-  %tmp77 = icmp eq i8 %tmp76, 10, !dbg !481
-  store i1 %tmp77, ptr %l35, !dbg !481
-  %tmp78 = load i1, ptr %l35, !dbg !481
-  store i1 %tmp78, ptr %l36, !dbg !481
-  %tmp79 = load i1, ptr %l36, !dbg !482
-  br i1 %tmp79, label %bb31, label %bb32, !dbg !482
+  %tmp44 = load i8, ptr %l3, !dbg !481
+  %tmp45 = icmp eq i8 %tmp44, 10, !dbg !481
+  br i1 %tmp45, label %bb31, label %bb32, !dbg !482
 bb31:
-  %tmp80 = insertvalue %t1 zeroinitializer, ptr @str.16, 0, !dbg !483
-  %tmp81 = insertvalue %t1 %tmp80, i64 3, 1, !dbg !483
-  ret %t1 %tmp81, !dbg !483
+  %tmp46 = insertvalue %t1 zeroinitializer, ptr @str.16, 0, !dbg !483
+  %tmp47 = insertvalue %t1 %tmp46, i64 3, 1, !dbg !483
+  ret %t1 %tmp47, !dbg !483
 bb32:
   br label %bb33, !dbg !482
 bb33:
-  %tmp82 = load i8, ptr %l3, !dbg !484
-  store i8 %tmp82, ptr %l37, !dbg !484
-  %tmp83 = load i8, ptr %l37, !dbg !484
-  %tmp84 = icmp eq i8 %tmp83, 11, !dbg !484
-  store i1 %tmp84, ptr %l38, !dbg !484
-  %tmp85 = load i1, ptr %l38, !dbg !484
-  store i1 %tmp85, ptr %l39, !dbg !484
-  %tmp86 = load i1, ptr %l39, !dbg !485
-  br i1 %tmp86, label %bb34, label %bb35, !dbg !485
+  %tmp48 = load i8, ptr %l3, !dbg !484
+  %tmp49 = icmp eq i8 %tmp48, 11, !dbg !484
+  br i1 %tmp49, label %bb34, label %bb35, !dbg !485
 bb34:
-  %tmp87 = insertvalue %t1 zeroinitializer, ptr @str.17, 0, !dbg !486
-  %tmp88 = insertvalue %t1 %tmp87, i64 3, 1, !dbg !486
-  ret %t1 %tmp88, !dbg !486
+  %tmp50 = insertvalue %t1 zeroinitializer, ptr @str.17, 0, !dbg !486
+  %tmp51 = insertvalue %t1 %tmp50, i64 3, 1, !dbg !486
+  ret %t1 %tmp51, !dbg !486
 bb35:
   br label %bb36, !dbg !485
 bb36:
-  %tmp89 = load i8, ptr %l3, !dbg !487
-  store i8 %tmp89, ptr %l40, !dbg !487
-  %tmp90 = load i8, ptr %l40, !dbg !487
-  %tmp91 = icmp eq i8 %tmp90, 12, !dbg !487
-  store i1 %tmp91, ptr %l41, !dbg !487
-  %tmp92 = load i1, ptr %l41, !dbg !487
-  store i1 %tmp92, ptr %l42, !dbg !487
-  %tmp93 = load i1, ptr %l42, !dbg !488
-  br i1 %tmp93, label %bb37, label %bb38, !dbg !488
+  %tmp52 = load i8, ptr %l3, !dbg !487
+  %tmp53 = icmp eq i8 %tmp52, 12, !dbg !487
+  br i1 %tmp53, label %bb37, label %bb38, !dbg !488
 bb37:
-  %tmp94 = insertvalue %t1 zeroinitializer, ptr @str.18, 0, !dbg !489
-  %tmp95 = insertvalue %t1 %tmp94, i64 3, 1, !dbg !489
-  ret %t1 %tmp95, !dbg !489
+  %tmp54 = insertvalue %t1 zeroinitializer, ptr @str.18, 0, !dbg !489
+  %tmp55 = insertvalue %t1 %tmp54, i64 3, 1, !dbg !489
+  ret %t1 %tmp55, !dbg !489
 bb38:
   br label %bb39, !dbg !488
 bb39:
-  %tmp96 = load i8, ptr %l3, !dbg !490
-  store i8 %tmp96, ptr %l43, !dbg !490
-  %tmp97 = load i8, ptr %l43, !dbg !490
-  %tmp98 = icmp eq i8 %tmp97, 13, !dbg !490
-  store i1 %tmp98, ptr %l44, !dbg !490
-  %tmp99 = load i1, ptr %l44, !dbg !490
-  store i1 %tmp99, ptr %l45, !dbg !490
-  %tmp100 = load i1, ptr %l45, !dbg !491
-  br i1 %tmp100, label %bb40, label %bb41, !dbg !491
+  %tmp56 = load i8, ptr %l3, !dbg !490
+  %tmp57 = icmp eq i8 %tmp56, 13, !dbg !490
+  br i1 %tmp57, label %bb40, label %bb41, !dbg !491
 bb40:
-  %tmp101 = insertvalue %t1 zeroinitializer, ptr @str.19, 0, !dbg !492
-  %tmp102 = insertvalue %t1 %tmp101, i64 3, 1, !dbg !492
-  ret %t1 %tmp102, !dbg !492
+  %tmp58 = insertvalue %t1 zeroinitializer, ptr @str.19, 0, !dbg !492
+  %tmp59 = insertvalue %t1 %tmp58, i64 3, 1, !dbg !492
+  ret %t1 %tmp59, !dbg !492
 bb41:
   br label %bb42, !dbg !491
 bb42:
-  %tmp103 = load i8, ptr %l3, !dbg !493
-  store i8 %tmp103, ptr %l46, !dbg !493
-  %tmp104 = load i8, ptr %l46, !dbg !493
-  %tmp105 = icmp eq i8 %tmp104, 14, !dbg !493
-  store i1 %tmp105, ptr %l47, !dbg !493
-  %tmp106 = load i1, ptr %l47, !dbg !493
-  store i1 %tmp106, ptr %l48, !dbg !493
-  %tmp107 = load i1, ptr %l48, !dbg !494
-  br i1 %tmp107, label %bb43, label %bb44, !dbg !494
+  %tmp60 = load i8, ptr %l3, !dbg !493
+  %tmp61 = icmp eq i8 %tmp60, 14, !dbg !493
+  br i1 %tmp61, label %bb43, label %bb44, !dbg !494
 bb43:
-  %tmp108 = insertvalue %t1 zeroinitializer, ptr @str.20, 0, !dbg !495
-  %tmp109 = insertvalue %t1 %tmp108, i64 3, 1, !dbg !495
-  ret %t1 %tmp109, !dbg !495
+  %tmp62 = insertvalue %t1 zeroinitializer, ptr @str.20, 0, !dbg !495
+  %tmp63 = insertvalue %t1 %tmp62, i64 3, 1, !dbg !495
+  ret %t1 %tmp63, !dbg !495
 bb44:
   br label %bb45, !dbg !494
 bb45:
-  %tmp110 = load i8, ptr %l3, !dbg !496
-  store i8 %tmp110, ptr %l49, !dbg !496
-  %tmp111 = load i8, ptr %l49, !dbg !496
-  %tmp112 = icmp eq i8 %tmp111, 15, !dbg !496
-  store i1 %tmp112, ptr %l50, !dbg !496
-  %tmp113 = load i1, ptr %l50, !dbg !496
-  store i1 %tmp113, ptr %l51, !dbg !496
-  %tmp114 = load i1, ptr %l51, !dbg !497
-  br i1 %tmp114, label %bb46, label %bb47, !dbg !497
+  %tmp64 = load i8, ptr %l3, !dbg !496
+  %tmp65 = icmp eq i8 %tmp64, 15, !dbg !496
+  br i1 %tmp65, label %bb46, label %bb47, !dbg !497
 bb46:
-  %tmp115 = insertvalue %t1 zeroinitializer, ptr @str.21, 0, !dbg !498
-  %tmp116 = insertvalue %t1 %tmp115, i64 3, 1, !dbg !498
-  ret %t1 %tmp116, !dbg !498
+  %tmp66 = insertvalue %t1 zeroinitializer, ptr @str.21, 0, !dbg !498
+  %tmp67 = insertvalue %t1 %tmp66, i64 3, 1, !dbg !498
+  ret %t1 %tmp67, !dbg !498
 bb47:
   br label %bb48, !dbg !497
 bb48:
-  %tmp117 = insertvalue %t1 zeroinitializer, ptr @str.22, 0, !dbg !499
-  %tmp118 = insertvalue %t1 %tmp117, i64 3, 1, !dbg !499
-  ret %t1 %tmp118, !dbg !499
+  %tmp68 = insertvalue %t1 zeroinitializer, ptr @str.22, 0, !dbg !499
+  %tmp69 = insertvalue %t1 %tmp68, i64 3, 1, !dbg !499
+  ret %t1 %tmp69, !dbg !499
 }
 
 define internal void @"_I3:std10:std.sys.rt20:std.sys.rt.print_i64"(i64 %arg0) nounwind #0 !dbg !501 {
 bb0:
   %l0 = alloca i64, align 8
-  %l1 = alloca i64, align 8
-  %l2 = alloca i1, align 1
-  %l3 = alloca i1, align 1
-  %l4 = alloca i64, align 8
-  %l5 = alloca i64, align 8
   %l6 = alloca i64, align 8
-  %l7 = alloca i64, align 8
   %l8 = alloca i64, align 8
   %l9 = alloca i64, align 8
-  %l10 = alloca i64, align 8
   %l11 = alloca i64, align 8
   store i64 %arg0, ptr %l0
   #dbg_declare(ptr %l0, !503, !DIExpression(), !504)
   %tmp0 = load i64, ptr %l0, !dbg !506
-  store i64 %tmp0, ptr %l1, !dbg !506
-  %tmp1 = load i64, ptr %l1, !dbg !506
-  %tmp2 = icmp slt i64 %tmp1, 0, !dbg !506
-  store i1 %tmp2, ptr %l2, !dbg !506
-  %tmp3 = load i1, ptr %l2, !dbg !506
-  store i1 %tmp3, ptr %l3, !dbg !506
-  %tmp4 = load i1, ptr %l3, !dbg !507
-  br i1 %tmp4, label %bb1, label %bb2, !dbg !507
+  %tmp1 = icmp slt i64 %tmp0, 0, !dbg !506
+  br i1 %tmp1, label %bb1, label %bb2, !dbg !507
 bb1:
   call void @"_I3:std10:std.sys.rt15:std.sys.rt.putc"(i8 45), !dbg !508
   br label %bb4, !dbg !508
 bb2:
-  %tmp5 = load i64, ptr %l0, !dbg !509
-  store i64 %tmp5, ptr %l9, !dbg !509
-  %tmp6 = load i64, ptr %l9, !dbg !510
-  store i64 %tmp6, ptr %l10, !dbg !510
-  %tmp7 = load i64, ptr %l10, !dbg !510
-  store i64 %tmp7, ptr %l11, !dbg !510
-  %tmp8 = load i64, ptr %l11, !dbg !511
-  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_u64"(i64 %tmp8), !dbg !511
+  %tmp2 = load i64, ptr %l0, !dbg !509
+  store i64 %tmp2, ptr %l9, !dbg !509
+  %tmp3 = load i64, ptr %l9, !dbg !510
+  store i64 %tmp3, ptr %l11, !dbg !510
+  %tmp4 = load i64, ptr %l11, !dbg !511
+  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_u64"(i64 %tmp4), !dbg !511
   br label %bb6, !dbg !511
 bb3:
   ret void, !dbg !512
 bb4:
-  %tmp9 = load i64, ptr %l0, !dbg !513
-  store i64 %tmp9, ptr %l4, !dbg !513
-  %tmp10 = load i64, ptr %l4, !dbg !514
-  %tmp11 = sub i64 0, %tmp10, !dbg !514
-  store i64 %tmp11, ptr %l5, !dbg !514
-  %tmp12 = load i64, ptr %l5, !dbg !514
-  store i64 %tmp12, ptr %l6, !dbg !514
-  %tmp13 = load i64, ptr %l6, !dbg !515
-  store i64 %tmp13, ptr %l7, !dbg !515
-  %tmp14 = load i64, ptr %l7, !dbg !515
-  store i64 %tmp14, ptr %l8, !dbg !515
-  %tmp15 = load i64, ptr %l8, !dbg !516
-  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_u64"(i64 %tmp15), !dbg !516
+  %tmp5 = load i64, ptr %l0, !dbg !513
+  %tmp6 = sub i64 0, %tmp5, !dbg !514
+  store i64 %tmp6, ptr %l6, !dbg !514
+  %tmp7 = load i64, ptr %l6, !dbg !515
+  store i64 %tmp7, ptr %l8, !dbg !515
+  %tmp8 = load i64, ptr %l8, !dbg !516
+  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_u64"(i64 %tmp8), !dbg !516
   br label %bb5, !dbg !516
 bb5:
   br label %bb3, !dbg !507
@@ -1262,76 +895,45 @@ bb6:
 define internal void @"_I3:std10:std.sys.rt20:std.sys.rt.print_u64"(i64 %arg0) nounwind #0 !dbg !518 {
 bb0:
   %l0 = alloca i64, align 8
-  %l1 = alloca i64, align 8
-  %l2 = alloca i1, align 1
-  %l3 = alloca i1, align 1
-  %l4 = alloca i64, align 8
-  %l5 = alloca i64, align 8
   %l6 = alloca i64, align 8
-  %l7 = alloca i64, align 8
-  %l8 = alloca i64, align 8
   %l9 = alloca i64, align 8
-  %l10 = alloca i8, align 1
-  %l11 = alloca i8, align 1
-  %l12 = alloca i8, align 1
   %l13 = alloca i8, align 1
   store i64 %arg0, ptr %l0
   #dbg_declare(ptr %l0, !520, !DIExpression(), !521)
   %tmp0 = load i64, ptr %l0, !dbg !523
-  store i64 %tmp0, ptr %l1, !dbg !523
-  %tmp1 = load i64, ptr %l1, !dbg !523
-  %tmp2 = icmp uge i64 %tmp1, 10, !dbg !523
-  store i1 %tmp2, ptr %l2, !dbg !523
-  %tmp3 = load i1, ptr %l2, !dbg !523
-  store i1 %tmp3, ptr %l3, !dbg !523
-  %tmp4 = load i1, ptr %l3, !dbg !524
-  br i1 %tmp4, label %bb1, label %bb2, !dbg !524
+  %tmp1 = icmp uge i64 %tmp0, 10, !dbg !523
+  br i1 %tmp1, label %bb1, label %bb2, !dbg !524
 bb1:
-  %tmp5 = load i64, ptr %l0, !dbg !525
-  store i64 %tmp5, ptr %l4, !dbg !525
-  %tmp6 = load i64, ptr %l4, !dbg !525
-  %tmp8 = icmp eq i64 10, 0, !dbg !525
-  %tmp9 = select i1 %tmp8, i64 1, i64 10, !dbg !525
-  %tmp7 = udiv i64 %tmp6, %tmp9, !dbg !525
-  store i64 %tmp7, ptr %l5, !dbg !525
-  %tmp10 = load i64, ptr %l5, !dbg !525
-  store i64 %tmp10, ptr %l6, !dbg !525
-  %tmp11 = load i64, ptr %l6, !dbg !526
-  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_u64"(i64 %tmp11), !dbg !526
+  %tmp2 = load i64, ptr %l0, !dbg !525
+  %tmp4 = icmp eq i64 10, 0, !dbg !525
+  %tmp5 = select i1 %tmp4, i64 1, i64 10, !dbg !525
+  %tmp3 = udiv i64 %tmp2, %tmp5, !dbg !525
+  store i64 %tmp3, ptr %l6, !dbg !525
+  %tmp6 = load i64, ptr %l6, !dbg !526
+  call void @"_I3:std10:std.sys.rt20:std.sys.rt.print_u64"(i64 %tmp6), !dbg !526
   br label %bb4, !dbg !526
 bb2:
   br label %bb3, !dbg !524
 bb3:
-  %tmp12 = load i64, ptr %l0, !dbg !527
-  store i64 %tmp12, ptr %l7, !dbg !527
-  %tmp13 = load i64, ptr %l7, !dbg !527
-  %tmp15 = icmp eq i64 10, 0, !dbg !527
-  %tmp16 = select i1 %tmp15, i64 1, i64 10, !dbg !527
-  %tmp14 = urem i64 %tmp13, %tmp16, !dbg !527
-  store i64 %tmp14, ptr %l8, !dbg !527
-  %tmp17 = load i64, ptr %l8, !dbg !527
-  store i64 %tmp17, ptr %l9, !dbg !527
-  %tmp18 = load i64, ptr %l9, !dbg !528
-  %tmp19 = trunc i64 %tmp18 to i8, !dbg !528
-  store i8 %tmp19, ptr %l10, !dbg !528
-  %tmp20 = load i8, ptr %l10, !dbg !528
-  store i8 %tmp20, ptr %l11, !dbg !528
-  %tmp21 = load i8, ptr %l11, !dbg !528
-  %tmp22 = add i8 %tmp21, 48, !dbg !528
-  store i8 %tmp22, ptr %l12, !dbg !528
-  %tmp23 = load i8, ptr %l11, !dbg !528
-  %tmp24 = call { i8, i1 } @llvm.uadd.with.overflow.i8(i8 %tmp23, i8 48), !dbg !528
-  %tmp25 = extractvalue { i8, i1 } %tmp24, 1, !dbg !528
-  br i1 %tmp25, label %trap0, label %cont1, !dbg !528
+  %tmp7 = load i64, ptr %l0, !dbg !527
+  %tmp9 = icmp eq i64 10, 0, !dbg !527
+  %tmp10 = select i1 %tmp9, i64 1, i64 10, !dbg !527
+  %tmp8 = urem i64 %tmp7, %tmp10, !dbg !527
+  store i64 %tmp8, ptr %l9, !dbg !527
+  %tmp11 = load i64, ptr %l9, !dbg !528
+  %tmp12 = trunc i64 %tmp11 to i8, !dbg !528
+  %tmp13 = add i8 %tmp12, 48, !dbg !528
+  %tmp14 = call { i8, i1 } @llvm.uadd.with.overflow.i8(i8 %tmp12, i8 48), !dbg !528
+  %tmp15 = extractvalue { i8, i1 } %tmp14, 1, !dbg !528
+  br i1 %tmp15, label %trap0, label %cont1, !dbg !528
 bb4:
   br label %bb3, !dbg !524
 bb5:
   ret void, !dbg !530
 cont1:
-  %tmp26 = load i8, ptr %l12, !dbg !528
-  store i8 %tmp26, ptr %l13, !dbg !528
-  %tmp27 = load i8, ptr %l13, !dbg !529
-  call void @"_I3:std10:std.sys.rt15:std.sys.rt.putc"(i8 %tmp27), !dbg !529
+  store i8 %tmp13, ptr %l13, !dbg !528
+  %tmp16 = load i8, ptr %l13, !dbg !529
+  call void @"_I3:std10:std.sys.rt15:std.sys.rt.putc"(i8 %tmp16), !dbg !529
   br label %bb5, !dbg !529
 trap0:
   call void @"_I3:std10:std.sys.rt15:std.sys.rt.trap"(ptr @site.2, i64 0, i64 0, i64 0), !dbg !528
@@ -1340,8 +942,8 @@ trap0:
 
 define internal i32 @"_I3:std10:std.sys.rt20:std.sys.rt.run_entry"(i32 %arg0, ptr %arg1, ptr %arg2) nounwind #0 !dbg !532 {
 bb0:
-  %tmp37 = alloca %t17, align 1
-  %tmp40 = alloca %t18, align 8
+  %tmp29 = alloca %t17, align 1
+  %tmp32 = alloca %t18, align 8
   %l0 = alloca i32, align 4
   %l1 = alloca ptr, align 8
   %l2 = alloca ptr, align 8
@@ -1356,54 +958,37 @@ bb0:
   %l11 = alloca %t7, align 1
   %l12 = alloca %t7, align 1
   %l13 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l13
+  store i128 0, ptr %l13, align 1
   %l14 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l14
+  store i128 0, ptr %l14, align 1
   %l15 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l15
+  store i128 0, ptr %l15, align 1
   %l16 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l16
+  store i128 0, ptr %l16, align 1
   %l17 = alloca %t11, align 1
   %l18 = alloca %t11, align 1
   %l19 = alloca %t12, align 1
   %l20 = alloca %t12, align 1
   %l21 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l21
+  store i128 0, ptr %l21, align 1
   %l22 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l22
+  store i128 0, ptr %l22, align 1
   %l23 = alloca %t15, align 8
   %l24 = alloca %t15, align 8
   %l25 = alloca %t15, align 8
   %l26 = alloca %t15, align 8
   %l27 = alloca %t4, align 8
-  %l28 = alloca ptr, align 8
-  %l29 = alloca ptr, align 8
   %l30 = alloca %t6, align 1
   %l31 = alloca %t7, align 1
-  %l32 = alloca ptr, align 8
-  %l33 = alloca ptr, align 8
-  %l34 = alloca ptr, align 8
-  %l35 = alloca ptr, align 8
-  %l36 = alloca ptr, align 8
-  %l37 = alloca ptr, align 8
-  %l38 = alloca ptr, align 8
-  %l39 = alloca ptr, align 8
-  %l40 = alloca ptr, align 8
-  %l41 = alloca ptr, align 8
-  %l42 = alloca ptr, align 8
-  %l43 = alloca ptr, align 8
-  %l44 = alloca ptr, align 8
-  %l45 = alloca ptr, align 8
   %l46 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l46
+  store i128 0, ptr %l46, align 1
   %l47 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l47
+  store i128 0, ptr %l47, align 1
   %l48 = alloca %t18, align 8
   %l49 = alloca %t18, align 8
   %l50 = alloca ptr, align 8
   %l51 = alloca ptr, align 8
   %l52 = alloca i32, align 4
-  %l53 = alloca i32, align 4
   store i32 %arg0, ptr %l0
   store ptr %arg1, ptr %l1
   store ptr %arg2, ptr %l2
@@ -1494,159 +1079,88 @@ bb12:
   store %t15 %tmp25, ptr %l26, !dbg !606
   %tmp26 = load %t4, ptr %l6, !dbg !608
   store %t4 %tmp26, ptr %l27, !dbg !608
-  store ptr %l8, ptr %l28, !dbg !609
-  %tmp27 = load ptr, ptr %l28, !dbg !609
-  store ptr %tmp27, ptr %l29, !dbg !609
-  %tmp28 = load %t6, ptr %l10, !dbg !610
-  store %t6 %tmp28, ptr %l30, !dbg !610
-  %tmp29 = load %t7, ptr %l12, !dbg !611
-  store %t7 %tmp29, ptr %l31, !dbg !611
-  store ptr %l14, ptr %l32, !dbg !612
-  %tmp30 = load ptr, ptr %l32, !dbg !612
-  store ptr %tmp30, ptr %l33, !dbg !612
-  store ptr %l16, ptr %l34, !dbg !613
-  %tmp31 = load ptr, ptr %l34, !dbg !613
-  store ptr %tmp31, ptr %l35, !dbg !613
-  store ptr %l18, ptr %l36, !dbg !614
-  %tmp32 = load ptr, ptr %l36, !dbg !614
-  store ptr %tmp32, ptr %l37, !dbg !614
-  store ptr %l20, ptr %l38, !dbg !615
-  %tmp33 = load ptr, ptr %l38, !dbg !615
-  store ptr %tmp33, ptr %l39, !dbg !615
-  store ptr %l22, ptr %l40, !dbg !616
-  %tmp34 = load ptr, ptr %l40, !dbg !616
-  store ptr %tmp34, ptr %l41, !dbg !616
-  store ptr %l24, ptr %l42, !dbg !617
-  %tmp35 = load ptr, ptr %l42, !dbg !617
-  store ptr %tmp35, ptr %l43, !dbg !617
-  store ptr %l26, ptr %l44, !dbg !618
-  %tmp36 = load ptr, ptr %l44, !dbg !618
-  store ptr %tmp36, ptr %l45, !dbg !618
-  store %t17 zeroinitializer, ptr %tmp37, !dbg !619
-  store i8 0, ptr %tmp37, !dbg !619
-  %tmp38 = load %t17, ptr %tmp37, !dbg !619
-  store %t17 %tmp38, ptr %l46, !dbg !619
-  %tmp39 = load %t17, ptr %l46, !dbg !619
-  store %t17 %tmp39, ptr %l47, !dbg !619
-  store %t18 zeroinitializer, ptr %tmp40, !dbg !620
-  %tmp41 = load %t4, ptr %l27, !dbg !620
-  %tmp42 = getelementptr i8, ptr %tmp40, i64 0, !dbg !620
-  store %t4 %tmp41, ptr %tmp42, !dbg !620
-  %tmp43 = load ptr, ptr %l29, !dbg !620
-  %tmp44 = getelementptr i8, ptr %tmp40, i64 16, !dbg !620
-  store ptr %tmp43, ptr %tmp44, !dbg !620
-  %tmp45 = load %t6, ptr %l30, !dbg !620
-  %tmp46 = getelementptr i8, ptr %tmp40, i64 24, !dbg !620
-  store %t6 %tmp45, ptr %tmp46, !dbg !620
-  %tmp47 = load %t7, ptr %l31, !dbg !620
-  %tmp48 = getelementptr i8, ptr %tmp40, i64 24, !dbg !620
-  store %t7 %tmp47, ptr %tmp48, !dbg !620
-  %tmp49 = load ptr, ptr %l33, !dbg !620
-  %tmp50 = getelementptr i8, ptr %tmp40, i64 24, !dbg !620
-  store ptr %tmp49, ptr %tmp50, !dbg !620
-  %tmp51 = load ptr, ptr %l35, !dbg !620
-  %tmp52 = getelementptr i8, ptr %tmp40, i64 32, !dbg !620
-  store ptr %tmp51, ptr %tmp52, !dbg !620
-  %tmp53 = load ptr, ptr %l37, !dbg !620
-  %tmp54 = getelementptr i8, ptr %tmp40, i64 40, !dbg !620
-  store ptr %tmp53, ptr %tmp54, !dbg !620
-  %tmp55 = load ptr, ptr %l39, !dbg !620
-  %tmp56 = getelementptr i8, ptr %tmp40, i64 48, !dbg !620
-  store ptr %tmp55, ptr %tmp56, !dbg !620
-  %tmp57 = load ptr, ptr %l41, !dbg !620
-  %tmp58 = getelementptr i8, ptr %tmp40, i64 56, !dbg !620
-  store ptr %tmp57, ptr %tmp58, !dbg !620
-  %tmp59 = load ptr, ptr %l43, !dbg !620
-  %tmp60 = getelementptr i8, ptr %tmp40, i64 64, !dbg !620
-  store ptr %tmp59, ptr %tmp60, !dbg !620
-  %tmp61 = load ptr, ptr %l45, !dbg !620
-  %tmp62 = getelementptr i8, ptr %tmp40, i64 72, !dbg !620
-  store ptr %tmp61, ptr %tmp62, !dbg !620
-  %tmp63 = load %t17, ptr %l47, !dbg !620
-  %tmp64 = getelementptr i8, ptr %tmp40, i64 80, !dbg !620
-  store %t17 %tmp63, ptr %tmp64, !dbg !620
-  %tmp65 = load %t18, ptr %tmp40, !dbg !620
-  store %t18 %tmp65, ptr %l48, !dbg !620
-  %tmp66 = load %t18, ptr %l48, !dbg !622
-  store %t18 %tmp66, ptr %l49, !dbg !622
-  %tmp67 = load ptr, ptr %l2, !dbg !636
-  store ptr %tmp67, ptr %l50, !dbg !636
+  %tmp27 = load %t6, ptr %l10, !dbg !610
+  store %t6 %tmp27, ptr %l30, !dbg !610
+  %tmp28 = load %t7, ptr %l12, !dbg !611
+  store %t7 %tmp28, ptr %l31, !dbg !611
+  store %t17 zeroinitializer, ptr %tmp29, !dbg !619
+  store i8 0, ptr %tmp29, !dbg !619
+  %tmp30 = load %t17, ptr %tmp29, !dbg !619
+  store %t17 %tmp30, ptr %l46, !dbg !619
+  %tmp31 = load %t17, ptr %l46, !dbg !619
+  store %t17 %tmp31, ptr %l47, !dbg !619
+  store %t18 zeroinitializer, ptr %tmp32, !dbg !620
+  %tmp33 = load %t4, ptr %l27, !dbg !620
+  %tmp34 = getelementptr i8, ptr %tmp32, i64 0, !dbg !620
+  store %t4 %tmp33, ptr %tmp34, !dbg !620
+  %tmp35 = getelementptr i8, ptr %tmp32, i64 16, !dbg !620
+  store ptr %l8, ptr %tmp35, !dbg !620
+  %tmp36 = load %t6, ptr %l30, !dbg !620
+  %tmp37 = getelementptr i8, ptr %tmp32, i64 24, !dbg !620
+  store %t6 %tmp36, ptr %tmp37, !dbg !620
+  %tmp38 = load %t7, ptr %l31, !dbg !620
+  %tmp39 = getelementptr i8, ptr %tmp32, i64 24, !dbg !620
+  store %t7 %tmp38, ptr %tmp39, !dbg !620
+  %tmp40 = getelementptr i8, ptr %tmp32, i64 24, !dbg !620
+  store ptr %l14, ptr %tmp40, !dbg !620
+  %tmp41 = getelementptr i8, ptr %tmp32, i64 32, !dbg !620
+  store ptr %l16, ptr %tmp41, !dbg !620
+  %tmp42 = getelementptr i8, ptr %tmp32, i64 40, !dbg !620
+  store ptr %l18, ptr %tmp42, !dbg !620
+  %tmp43 = getelementptr i8, ptr %tmp32, i64 48, !dbg !620
+  store ptr %l20, ptr %tmp43, !dbg !620
+  %tmp44 = getelementptr i8, ptr %tmp32, i64 56, !dbg !620
+  store ptr %l22, ptr %tmp44, !dbg !620
+  %tmp45 = getelementptr i8, ptr %tmp32, i64 64, !dbg !620
+  store ptr %l24, ptr %tmp45, !dbg !620
+  %tmp46 = getelementptr i8, ptr %tmp32, i64 72, !dbg !620
+  store ptr %l26, ptr %tmp46, !dbg !620
+  %tmp47 = load %t17, ptr %l47, !dbg !620
+  %tmp48 = getelementptr i8, ptr %tmp32, i64 80, !dbg !620
+  store %t17 %tmp47, ptr %tmp48, !dbg !620
+  %tmp49 = load %t18, ptr %tmp32, !dbg !620
+  store %t18 %tmp49, ptr %l48, !dbg !620
+  %tmp50 = load %t18, ptr %l48, !dbg !622
+  store %t18 %tmp50, ptr %l49, !dbg !622
+  %tmp51 = load ptr, ptr %l2, !dbg !636
+  store ptr %tmp51, ptr %l50, !dbg !636
   store ptr %l49, ptr %l51, !dbg !637
-  %tmp68 = load ptr, ptr %l50, !dbg !636
-  %tmp69 = load ptr, ptr %l51, !dbg !636
-  %tmp70 = call i32 %tmp68(ptr %tmp69), !dbg !636
-  store i32 %tmp70, ptr %l52, !dbg !636
+  %tmp52 = load ptr, ptr %l50, !dbg !636
+  %tmp53 = load ptr, ptr %l51, !dbg !636
+  %tmp54 = call i32 %tmp52(ptr %tmp53), !dbg !636
+  store i32 %tmp54, ptr %l52, !dbg !636
   br label %bb13, !dbg !636
 bb13:
-  %tmp71 = load i32, ptr %l52, !dbg !638
-  store i32 %tmp71, ptr %l53, !dbg !638
-  %tmp72 = load i32, ptr %l53, !dbg !646
-  ret i32 %tmp72, !dbg !646
+  %tmp55 = load i32, ptr %l52, !dbg !638
+  ret i32 %tmp55, !dbg !646
 }
 
 define internal %t4 @"_I3:std10:std.sys.rt21:std.sys.rt.args_table"(i32 %arg0, ptr %arg1) nounwind #0 !dbg !648 {
 bb0:
   %l0 = alloca i32, align 4
   %l1 = alloca ptr, align 8
-  %l2 = alloca i32, align 4
-  %l3 = alloca i64, align 8
   %l4 = alloca i64, align 8
-  %l5 = alloca i64, align 8
   %l6 = alloca i64, align 8
-  %l7 = alloca i64, align 8
-  %l8 = alloca i64, align 8
-  %l9 = alloca i64, align 8
   %l10 = alloca i64, align 8
   %l11 = alloca i64, align 8
-  %l12 = alloca i64, align 8
-  %l13 = alloca i1, align 1
-  %l14 = alloca i1, align 1
   %l15 = alloca i64, align 8
   %l16 = alloca ptr, align 8
   %l17 = alloca ptr, align 8
-  %l18 = alloca ptr, align 8
-  %l19 = alloca i64, align 8
-  %l20 = alloca i64, align 8
-  %l21 = alloca i1, align 1
-  %l22 = alloca i1, align 1
-  %l24 = alloca ptr, align 8
-  %l25 = alloca ptr, align 8
   %l26 = alloca ptr, align 8
   %l27 = alloca i64, align 8
-  %l28 = alloca ptr, align 8
-  %l29 = alloca i64, align 8
   %l30 = alloca i64, align 8
-  %l31 = alloca ptr, align 8
-  %l32 = alloca i64, align 8
   %l33 = alloca i64, align 8
-  %l34 = alloca i64, align 8
   %l35 = alloca i64, align 8
-  %l36 = alloca i64, align 8
   %l37 = alloca i64, align 8
-  %l38 = alloca i64, align 8
   %l39 = alloca i64, align 8
-  %l40 = alloca i64, align 8
   %l41 = alloca i64, align 8
-  %l42 = alloca i64, align 8
-  %l43 = alloca i64, align 8
-  %l44 = alloca i1, align 1
-  %l45 = alloca i1, align 1
   %l46 = alloca i64, align 8
-  %l47 = alloca i64, align 8
   %l48 = alloca i64, align 8
   %l49 = alloca i64, align 8
-  %l50 = alloca i64, align 8
-  %l51 = alloca i64, align 8
-  %l52 = alloca i64, align 8
   %l53 = alloca i64, align 8
   %l54 = alloca i64, align 8
-  %l55 = alloca i64, align 8
-  %l56 = alloca ptr, align 8
   %l57 = alloca ptr, align 8
-  %l58 = alloca ptr, align 8
   %l59 = alloca ptr, align 8
-  %l60 = alloca ptr, align 8
-  %l61 = alloca ptr, align 8
   %l62 = alloca ptr, align 8
   %l63 = alloca ptr, align 8
   %l64 = alloca i64, align 8
@@ -1656,19 +1170,10 @@ bb0:
   %l68 = alloca %t1, align 8
   %l69 = alloca %t1, align 8
   %l70 = alloca i64, align 8
-  %l71 = alloca i64, align 8
-  %l72 = alloca i64, align 8
-  %l73 = alloca i64, align 8
   %l74 = alloca i64, align 8
   %l75 = alloca i64, align 8
-  %l76 = alloca i64, align 8
-  %l77 = alloca ptr, align 8
   %l78 = alloca ptr, align 8
   %l79 = alloca %t1, align 8
-  %l80 = alloca i64, align 8
-  %l81 = alloca i64, align 8
-  %l82 = alloca ptr, align 8
-  %l83 = alloca ptr, align 8
   %l84 = alloca ptr, align 8
   %l85 = alloca ptr, align 8
   %l86 = alloca i64, align 8
@@ -1697,255 +1202,160 @@ bb0:
   #dbg_declare(ptr %l69, !707, !DIExpression(), !708)
   #dbg_declare(ptr %l78, !710, !DIExpression(), !711)
   %tmp0 = load i32, ptr %l0, !dbg !714
-  store i32 %tmp0, ptr %l2, !dbg !714
-  %tmp1 = load i32, ptr %l2, !dbg !714
-  %tmp2 = sext i32 %tmp1 to i64, !dbg !714
-  store i64 %tmp2, ptr %l3, !dbg !714
-  %tmp3 = load i64, ptr %l3, !dbg !716
-  store i64 %tmp3, ptr %l4, !dbg !716
-  store i64 16, ptr %l5, !dbg !718
-  %tmp4 = load i64, ptr %l5, !dbg !720
-  store i64 %tmp4, ptr %l6, !dbg !720
-  %tmp5 = load i64, ptr %l4, !dbg !722
-  store i64 %tmp5, ptr %l7, !dbg !722
-  %tmp6 = load i64, ptr %l6, !dbg !723
-  store i64 %tmp6, ptr %l8, !dbg !723
-  %tmp7 = load i64, ptr %l7, !dbg !722
-  %tmp8 = load i64, ptr %l8, !dbg !722
-  %tmp9 = mul i64 %tmp7, %tmp8, !dbg !722
-  store i64 %tmp9, ptr %l9, !dbg !722
-  %tmp10 = load i64, ptr %l7, !dbg !722
-  %tmp11 = load i64, ptr %l8, !dbg !722
-  %tmp12 = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %tmp10, i64 %tmp11), !dbg !722
-  %tmp13 = extractvalue { i64, i1 } %tmp12, 1, !dbg !722
-  br i1 %tmp13, label %trap0, label %cont1, !dbg !722
+  %tmp1 = sext i32 %tmp0 to i64, !dbg !714
+  store i64 %tmp1, ptr %l4, !dbg !716
+  store i64 16, ptr %l6, !dbg !720
+  %tmp2 = load i64, ptr %l4, !dbg !722
+  %tmp3 = load i64, ptr %l6, !dbg !723
+  %tmp4 = mul i64 %tmp2, %tmp3, !dbg !722
+  %tmp5 = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %tmp2, i64 %tmp3), !dbg !722
+  %tmp6 = extractvalue { i64, i1 } %tmp5, 1, !dbg !722
+  br i1 %tmp6, label %trap0, label %cont1, !dbg !722
 bb1:
   store i64 1, ptr %l11, !dbg !730
   br label %bb3, !dbg !730
 bb2:
-  %tmp20 = load i64, ptr %l10, !dbg !730
-  store i64 %tmp20, ptr %l11, !dbg !730
+  %tmp9 = load i64, ptr %l10, !dbg !730
+  store i64 %tmp9, ptr %l11, !dbg !730
   br label %bb3, !dbg !730
 bb3:
-  %tmp21 = load i64, ptr %l11, !dbg !728
-  store i64 %tmp21, ptr %l15, !dbg !728
-  %tmp22 = load i64, ptr %l15, !dbg !731
-  %tmp23 = call ptr @"_I3:std13:std.sys.posix20:std.sys.posix.os_map"(i64 %tmp22), !dbg !731
-  store ptr %tmp23, ptr %l16, !dbg !731
+  %tmp10 = load i64, ptr %l11, !dbg !728
+  store i64 %tmp10, ptr %l15, !dbg !728
+  %tmp11 = load i64, ptr %l15, !dbg !731
+  %tmp12 = call ptr @"_I3:std13:std.sys.posix20:std.sys.posix.os_map"(i64 %tmp11), !dbg !731
+  store ptr %tmp12, ptr %l16, !dbg !731
   br label %bb4, !dbg !731
 bb4:
-  %tmp24 = load ptr, ptr %l16, !dbg !730
-  store ptr %tmp24, ptr %l17, !dbg !730
-  %tmp25 = load ptr, ptr %l17, !dbg !736
-  store ptr %tmp25, ptr %l18, !dbg !736
-  %tmp26 = load ptr, ptr %l18, !dbg !736
-  %tmp27 = ptrtoint ptr %tmp26 to i64, !dbg !736
-  store i64 %tmp27, ptr %l19, !dbg !736
-  %tmp28 = load i64, ptr %l19, !dbg !736
-  store i64 %tmp28, ptr %l20, !dbg !736
-  %tmp29 = load i64, ptr %l20, !dbg !736
-  %tmp30 = icmp eq i64 %tmp29, 18446744073709551615, !dbg !736
-  store i1 %tmp30, ptr %l21, !dbg !736
-  %tmp31 = load i1, ptr %l21, !dbg !736
-  store i1 %tmp31, ptr %l22, !dbg !736
-  %tmp32 = load i1, ptr %l22, !dbg !737
-  br i1 %tmp32, label %bb5, label %bb6, !dbg !737
+  %tmp13 = load ptr, ptr %l16, !dbg !730
+  store ptr %tmp13, ptr %l17, !dbg !730
+  %tmp14 = load ptr, ptr %l17, !dbg !736
+  %tmp15 = ptrtoint ptr %tmp14 to i64, !dbg !736
+  %tmp16 = icmp eq i64 %tmp15, 18446744073709551615, !dbg !736
+  br i1 %tmp16, label %bb5, label %bb6, !dbg !737
 bb5:
   call void @"_I3:std10:std.sys.rt25:std.sys.rt.no_args_memory"(), !dbg !738
   br label %bb8, !dbg !738
 bb6:
   br label %bb7, !dbg !737
 bb7:
-  %tmp33 = load ptr, ptr %l17, !dbg !740
-  store ptr %tmp33, ptr %l24, !dbg !740
-  %tmp34 = load ptr, ptr %l24, !dbg !740
-  store ptr %tmp34, ptr %l25, !dbg !740
-  %tmp36 = load ptr, ptr %l25, !dbg !742
-  store ptr %tmp36, ptr %l26, !dbg !742
+  %tmp17 = load ptr, ptr %l17, !dbg !740
+  store ptr %tmp17, ptr %l26, !dbg !742
   store i64 0, ptr %l27, !dbg !745
-  %tmp37 = load ptr, ptr %l1, !dbg !746
-  store ptr %tmp37, ptr %l28, !dbg !746
-  %tmp38 = load ptr, ptr %l28, !dbg !746
-  %tmp39 = ptrtoint ptr %tmp38 to i64, !dbg !746
-  store i64 %tmp39, ptr %l29, !dbg !746
-  %tmp40 = load i64, ptr %l29, !dbg !748
-  store i64 %tmp40, ptr %l30, !dbg !748
-  %tmp41 = load ptr, ptr %l26, !dbg !750
-  store ptr %tmp41, ptr %l31, !dbg !750
-  %tmp42 = load ptr, ptr %l31, !dbg !750
-  %tmp43 = ptrtoint ptr %tmp42 to i64, !dbg !750
-  store i64 %tmp43, ptr %l32, !dbg !750
-  %tmp44 = load i64, ptr %l32, !dbg !752
-  store i64 %tmp44, ptr %l33, !dbg !752
-  store i64 8, ptr %l34, !dbg !754
-  %tmp45 = load i64, ptr %l34, !dbg !754
-  store i64 %tmp45, ptr %l35, !dbg !754
-  %tmp46 = load i64, ptr %l35, !dbg !755
-  store i64 %tmp46, ptr %l36, !dbg !755
-  %tmp47 = load i64, ptr %l36, !dbg !757
-  store i64 %tmp47, ptr %l37, !dbg !757
-  store i64 16, ptr %l38, !dbg !760
-  %tmp48 = load i64, ptr %l38, !dbg !760
-  store i64 %tmp48, ptr %l39, !dbg !760
-  %tmp49 = load i64, ptr %l39, !dbg !761
-  store i64 %tmp49, ptr %l40, !dbg !761
-  %tmp50 = load i64, ptr %l40, !dbg !763
-  store i64 %tmp50, ptr %l41, !dbg !763
+  %tmp19 = load ptr, ptr %l1, !dbg !746
+  %tmp20 = ptrtoint ptr %tmp19 to i64, !dbg !746
+  store i64 %tmp20, ptr %l30, !dbg !748
+  %tmp21 = load ptr, ptr %l26, !dbg !750
+  %tmp22 = ptrtoint ptr %tmp21 to i64, !dbg !750
+  store i64 %tmp22, ptr %l33, !dbg !752
+  store i64 8, ptr %l35, !dbg !754
+  %tmp23 = load i64, ptr %l35, !dbg !755
+  store i64 %tmp23, ptr %l37, !dbg !757
+  store i64 16, ptr %l39, !dbg !760
+  %tmp24 = load i64, ptr %l39, !dbg !761
+  store i64 %tmp24, ptr %l41, !dbg !763
   br label %bb9, !dbg !766
 bb8:
   unreachable, !dbg !738
 bb9:
-  %tmp51 = load i64, ptr %l27, !dbg !767
-  store i64 %tmp51, ptr %l42, !dbg !767
-  %tmp52 = load i64, ptr %l4, !dbg !768
-  store i64 %tmp52, ptr %l43, !dbg !768
-  %tmp53 = load i64, ptr %l42, !dbg !767
-  %tmp54 = load i64, ptr %l43, !dbg !767
-  %tmp55 = icmp slt i64 %tmp53, %tmp54, !dbg !767
-  store i1 %tmp55, ptr %l44, !dbg !767
-  %tmp56 = load i1, ptr %l44, !dbg !767
-  store i1 %tmp56, ptr %l45, !dbg !767
-  %tmp57 = load i1, ptr %l45, !dbg !766
-  br i1 %tmp57, label %bb11, label %bb12, !dbg !766
+  %tmp25 = load i64, ptr %l27, !dbg !767
+  %tmp26 = load i64, ptr %l4, !dbg !768
+  %tmp27 = icmp slt i64 %tmp25, %tmp26, !dbg !767
+  br i1 %tmp27, label %bb11, label %bb12, !dbg !766
 bb10:
-  %tmp58 = load ptr, ptr %l26, !dbg !769
-  store ptr %tmp58, ptr %l82, !dbg !769
-  %tmp59 = load ptr, ptr %l82, !dbg !769
-  store ptr %tmp59, ptr %l83, !dbg !769
-  %tmp61 = load ptr, ptr %l83, !dbg !771
-  store ptr %tmp61, ptr %l84, !dbg !771
-  %tmp62 = load ptr, ptr %l84, !dbg !773
-  store ptr %tmp62, ptr %l85, !dbg !773
-  %tmp63 = load i64, ptr %l4, !dbg !774
-  store i64 %tmp63, ptr %l86, !dbg !774
-  %tmp64 = load ptr, ptr %l85, !dbg !775
-  %tmp65 = load i64, ptr %l86, !dbg !775
-  %tmp66 = insertvalue %t4 zeroinitializer, ptr %tmp64, 0, !dbg !775
-  %tmp67 = insertvalue %t4 %tmp66, i64 %tmp65, 1, !dbg !775
-  store %t4 %tmp67, ptr %l87, !dbg !775
-  %tmp68 = load %t4, ptr %l87, !dbg !776
-  store %t4 %tmp68, ptr %l88, !dbg !776
-  %tmp69 = load %t4, ptr %l88, !dbg !788
-  ret %t4 %tmp69, !dbg !788
+  %tmp28 = load ptr, ptr %l26, !dbg !769
+  store ptr %tmp28, ptr %l84, !dbg !771
+  %tmp30 = load ptr, ptr %l84, !dbg !773
+  store ptr %tmp30, ptr %l85, !dbg !773
+  %tmp31 = load i64, ptr %l4, !dbg !774
+  store i64 %tmp31, ptr %l86, !dbg !774
+  %tmp32 = load ptr, ptr %l85, !dbg !775
+  %tmp33 = load i64, ptr %l86, !dbg !775
+  %tmp34 = insertvalue %t4 zeroinitializer, ptr %tmp32, 0, !dbg !775
+  %tmp35 = insertvalue %t4 %tmp34, i64 %tmp33, 1, !dbg !775
+  store %t4 %tmp35, ptr %l87, !dbg !775
+  %tmp36 = load %t4, ptr %l87, !dbg !776
+  store %t4 %tmp36, ptr %l88, !dbg !776
+  %tmp37 = load %t4, ptr %l88, !dbg !788
+  ret %t4 %tmp37, !dbg !788
 bb11:
-  %tmp70 = load i64, ptr %l27, !dbg !789
-  store i64 %tmp70, ptr %l46, !dbg !789
-  %tmp71 = load i64, ptr %l46, !dbg !790
-  store i64 %tmp71, ptr %l47, !dbg !790
-  %tmp72 = load i64, ptr %l47, !dbg !792
-  store i64 %tmp72, ptr %l48, !dbg !792
-  %tmp73 = load i64, ptr %l30, !dbg !795
-  store i64 %tmp73, ptr %l49, !dbg !795
-  %tmp74 = load i64, ptr %l48, !dbg !796
-  store i64 %tmp74, ptr %l50, !dbg !796
-  %tmp75 = load i64, ptr %l37, !dbg !797
-  store i64 %tmp75, ptr %l51, !dbg !797
-  %tmp76 = load i64, ptr %l50, !dbg !796
-  %tmp77 = load i64, ptr %l51, !dbg !796
-  %tmp78 = mul i64 %tmp76, %tmp77, !dbg !796
-  store i64 %tmp78, ptr %l52, !dbg !796
-  %tmp79 = load i64, ptr %l52, !dbg !796
-  store i64 %tmp79, ptr %l53, !dbg !796
-  %tmp80 = load i64, ptr %l49, !dbg !798
-  %tmp81 = load i64, ptr %l53, !dbg !798
-  %tmp82 = call i64 @"_I3:std10:std.sys.rt18:std.sys.rt.ptr_add"(i64 %tmp80, i64 %tmp81), !dbg !798
-  store i64 %tmp82, ptr %l54, !dbg !798
+  %tmp38 = load i64, ptr %l27, !dbg !789
+  store i64 %tmp38, ptr %l46, !dbg !789
+  %tmp39 = load i64, ptr %l46, !dbg !790
+  store i64 %tmp39, ptr %l48, !dbg !792
+  %tmp40 = load i64, ptr %l30, !dbg !795
+  store i64 %tmp40, ptr %l49, !dbg !795
+  %tmp41 = load i64, ptr %l48, !dbg !796
+  %tmp42 = load i64, ptr %l37, !dbg !797
+  %tmp43 = mul i64 %tmp41, %tmp42, !dbg !796
+  store i64 %tmp43, ptr %l53, !dbg !796
+  %tmp44 = load i64, ptr %l49, !dbg !798
+  %tmp45 = load i64, ptr %l53, !dbg !798
+  %tmp46 = call i64 @"_I3:std10:std.sys.rt18:std.sys.rt.ptr_add"(i64 %tmp44, i64 %tmp45), !dbg !798
+  store i64 %tmp46, ptr %l54, !dbg !798
   br label %bb13, !dbg !798
 bb12:
   br label %bb10, !dbg !766
 bb13:
-  %tmp83 = load i64, ptr %l54, !dbg !798
-  store i64 %tmp83, ptr %l55, !dbg !798
-  %tmp84 = load i64, ptr %l55, !dbg !798
-  %tmp85 = inttoptr i64 %tmp84 to ptr, !dbg !798
-  store ptr %tmp85, ptr %l56, !dbg !798
-  %tmp86 = load ptr, ptr %l56, !dbg !800
-  store ptr %tmp86, ptr %l57, !dbg !800
-  %tmp87 = load ptr, ptr %l57, !dbg !805
-  %tmp88 = load ptr, ptr %tmp87, !dbg !805
-  store ptr %tmp88, ptr %l58, !dbg !805
-  %tmp89 = load ptr, ptr %l58, !dbg !807
-  store ptr %tmp89, ptr %l59, !dbg !807
-  %tmp90 = load ptr, ptr %l59, !dbg !809
-  store ptr %tmp90, ptr %l60, !dbg !809
-  %tmp91 = load ptr, ptr %l60, !dbg !809
-  store ptr %tmp91, ptr %l61, !dbg !809
-  %tmp93 = load ptr, ptr %l61, !dbg !811
-  store ptr %tmp93, ptr %l62, !dbg !811
-  %tmp94 = load ptr, ptr %l62, !dbg !813
-  store ptr %tmp94, ptr %l63, !dbg !813
-  %tmp95 = load ptr, ptr %l63, !dbg !814
-  %tmp96 = call i64 @"_I3:std10:std.sys.rt20:std.sys.rt.c_str_len"(ptr %tmp95), !dbg !814
-  store i64 %tmp96, ptr %l64, !dbg !814
+  %tmp47 = load i64, ptr %l54, !dbg !798
+  %tmp48 = inttoptr i64 %tmp47 to ptr, !dbg !798
+  store ptr %tmp48, ptr %l57, !dbg !800
+  %tmp49 = load ptr, ptr %l57, !dbg !805
+  %tmp50 = load ptr, ptr %tmp49, !dbg !805
+  store ptr %tmp50, ptr %l59, !dbg !807
+  %tmp51 = load ptr, ptr %l59, !dbg !809
+  store ptr %tmp51, ptr %l62, !dbg !811
+  %tmp53 = load ptr, ptr %l62, !dbg !813
+  store ptr %tmp53, ptr %l63, !dbg !813
+  %tmp54 = load ptr, ptr %l63, !dbg !814
+  %tmp55 = call i64 @"_I3:std10:std.sys.rt20:std.sys.rt.c_str_len"(ptr %tmp54), !dbg !814
+  store i64 %tmp55, ptr %l64, !dbg !814
   br label %bb14, !dbg !814
 bb14:
-  %tmp97 = load i64, ptr %l64, !dbg !816
-  store i64 %tmp97, ptr %l65, !dbg !816
-  %tmp98 = load ptr, ptr %l62, !dbg !819
-  store ptr %tmp98, ptr %l66, !dbg !819
-  %tmp99 = load i64, ptr %l65, !dbg !820
-  store i64 %tmp99, ptr %l67, !dbg !820
-  %tmp100 = load ptr, ptr %l66, !dbg !821
-  %tmp101 = load i64, ptr %l67, !dbg !821
-  %tmp102 = insertvalue %t1 zeroinitializer, ptr %tmp100, 0, !dbg !821
-  %tmp103 = insertvalue %t1 %tmp102, i64 %tmp101, 1, !dbg !821
-  store %t1 %tmp103, ptr %l68, !dbg !821
-  %tmp104 = load %t1, ptr %l68, !dbg !823
-  store %t1 %tmp104, ptr %l69, !dbg !823
-  %tmp105 = load i64, ptr %l33, !dbg !827
-  store i64 %tmp105, ptr %l70, !dbg !827
-  %tmp106 = load i64, ptr %l48, !dbg !828
-  store i64 %tmp106, ptr %l71, !dbg !828
-  %tmp107 = load i64, ptr %l41, !dbg !829
-  store i64 %tmp107, ptr %l72, !dbg !829
-  %tmp108 = load i64, ptr %l71, !dbg !828
-  %tmp109 = load i64, ptr %l72, !dbg !828
-  %tmp110 = mul i64 %tmp108, %tmp109, !dbg !828
-  store i64 %tmp110, ptr %l73, !dbg !828
-  %tmp111 = load i64, ptr %l73, !dbg !828
-  store i64 %tmp111, ptr %l74, !dbg !828
-  %tmp112 = load i64, ptr %l70, !dbg !830
-  %tmp113 = load i64, ptr %l74, !dbg !830
-  %tmp114 = call i64 @"_I3:std10:std.sys.rt18:std.sys.rt.ptr_add"(i64 %tmp112, i64 %tmp113), !dbg !830
-  store i64 %tmp114, ptr %l75, !dbg !830
+  %tmp56 = load i64, ptr %l64, !dbg !816
+  store i64 %tmp56, ptr %l65, !dbg !816
+  %tmp57 = load ptr, ptr %l62, !dbg !819
+  store ptr %tmp57, ptr %l66, !dbg !819
+  %tmp58 = load i64, ptr %l65, !dbg !820
+  store i64 %tmp58, ptr %l67, !dbg !820
+  %tmp59 = load ptr, ptr %l66, !dbg !821
+  %tmp60 = load i64, ptr %l67, !dbg !821
+  %tmp61 = insertvalue %t1 zeroinitializer, ptr %tmp59, 0, !dbg !821
+  %tmp62 = insertvalue %t1 %tmp61, i64 %tmp60, 1, !dbg !821
+  store %t1 %tmp62, ptr %l68, !dbg !821
+  %tmp63 = load %t1, ptr %l68, !dbg !823
+  store %t1 %tmp63, ptr %l69, !dbg !823
+  %tmp64 = load i64, ptr %l33, !dbg !827
+  store i64 %tmp64, ptr %l70, !dbg !827
+  %tmp65 = load i64, ptr %l48, !dbg !828
+  %tmp66 = load i64, ptr %l41, !dbg !829
+  %tmp67 = mul i64 %tmp65, %tmp66, !dbg !828
+  store i64 %tmp67, ptr %l74, !dbg !828
+  %tmp68 = load i64, ptr %l70, !dbg !830
+  %tmp69 = load i64, ptr %l74, !dbg !830
+  %tmp70 = call i64 @"_I3:std10:std.sys.rt18:std.sys.rt.ptr_add"(i64 %tmp68, i64 %tmp69), !dbg !830
+  store i64 %tmp70, ptr %l75, !dbg !830
   br label %bb15, !dbg !830
 bb15:
-  %tmp115 = load i64, ptr %l75, !dbg !830
-  store i64 %tmp115, ptr %l76, !dbg !830
-  %tmp116 = load i64, ptr %l76, !dbg !830
-  %tmp117 = inttoptr i64 %tmp116 to ptr, !dbg !830
-  store ptr %tmp117, ptr %l77, !dbg !830
-  %tmp118 = load ptr, ptr %l77, !dbg !832
-  store ptr %tmp118, ptr %l78, !dbg !832
-  %tmp119 = load %t1, ptr %l69, !dbg !837
-  store %t1 %tmp119, ptr %l79, !dbg !837
-  %tmp120 = load %t1, ptr %l79, !dbg !837
-  %tmp121 = load ptr, ptr %l78, !dbg !837
-  store %t1 %tmp120, ptr %tmp121, !dbg !837
-  %tmp122 = load i64, ptr %l27, !dbg !838
-  store i64 %tmp122, ptr %l80, !dbg !838
-  %tmp123 = load i64, ptr %l80, !dbg !838
-  %tmp124 = add i64 %tmp123, 1, !dbg !838
-  store i64 %tmp124, ptr %l81, !dbg !838
-  %tmp125 = load i64, ptr %l80, !dbg !838
-  %tmp126 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %tmp125, i64 1), !dbg !838
-  %tmp127 = extractvalue { i64, i1 } %tmp126, 1, !dbg !838
-  br i1 %tmp127, label %trap2, label %cont3, !dbg !838
+  %tmp71 = load i64, ptr %l75, !dbg !830
+  %tmp72 = inttoptr i64 %tmp71 to ptr, !dbg !830
+  store ptr %tmp72, ptr %l78, !dbg !832
+  %tmp73 = load %t1, ptr %l69, !dbg !837
+  store %t1 %tmp73, ptr %l79, !dbg !837
+  %tmp74 = load %t1, ptr %l79, !dbg !837
+  %tmp75 = load ptr, ptr %l78, !dbg !837
+  store %t1 %tmp74, ptr %tmp75, !dbg !837
+  %tmp76 = load i64, ptr %l27, !dbg !838
+  %tmp77 = add i64 %tmp76, 1, !dbg !838
+  %tmp78 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %tmp76, i64 1), !dbg !838
+  %tmp79 = extractvalue { i64, i1 } %tmp78, 1, !dbg !838
+  br i1 %tmp79, label %trap2, label %cont3, !dbg !838
 cont1:
-  %tmp14 = load i64, ptr %l9, !dbg !725
-  store i64 %tmp14, ptr %l10, !dbg !725
-  %tmp15 = load i64, ptr %l10, !dbg !729
-  store i64 %tmp15, ptr %l12, !dbg !729
-  %tmp16 = load i64, ptr %l12, !dbg !729
-  %tmp17 = icmp eq i64 %tmp16, 0, !dbg !729
-  store i1 %tmp17, ptr %l13, !dbg !729
-  %tmp18 = load i1, ptr %l13, !dbg !729
-  store i1 %tmp18, ptr %l14, !dbg !729
-  %tmp19 = load i1, ptr %l14, !dbg !730
-  br i1 %tmp19, label %bb1, label %bb2, !dbg !730
+  store i64 %tmp4, ptr %l10, !dbg !725
+  %tmp7 = load i64, ptr %l10, !dbg !729
+  %tmp8 = icmp eq i64 %tmp7, 0, !dbg !729
+  br i1 %tmp8, label %bb1, label %bb2, !dbg !730
 cont3:
-  %tmp128 = load i64, ptr %l81, !dbg !838
-  store i64 %tmp128, ptr %l27, !dbg !838
+  store i64 %tmp77, ptr %l27, !dbg !838
   br label %bb9, !dbg !766
 trap0:
   call void @"_I3:std10:std.sys.rt15:std.sys.rt.trap"(ptr @site.3, i64 0, i64 0, i64 0), !dbg !722
@@ -1958,14 +1368,8 @@ trap2:
 define internal void @"_I3:std10:std.sys.rt22:std.sys.rt.write_bytes"(ptr %arg0, i64 %arg1) nounwind #0 !dbg !847 {
 bb0:
   %l0 = alloca %t1, align 8
-  %l1 = alloca i64, align 8
-  %l2 = alloca i64, align 8
-  %l3 = alloca i1, align 1
-  %l4 = alloca i1, align 1
-  %l5 = alloca ptr, align 8
   %l6 = alloca ptr, align 8
   %l7 = alloca ptr, align 8
-  %l8 = alloca i64, align 8
   %l9 = alloca i64, align 8
   %l10 = alloca i64, align 8
   %tmp0 = insertvalue %t1 zeroinitializer, ptr %arg0, 0
@@ -1975,36 +1379,24 @@ bb0:
   #dbg_declare(ptr %l6, !852, !DIExpression(), !853)
   %tmp2 = getelementptr i8, ptr %l0, i64 8, !dbg !855
   %tmp3 = load i64, ptr %tmp2, !dbg !855
-  store i64 %tmp3, ptr %l1, !dbg !855
-  %tmp4 = load i64, ptr %l1, !dbg !855
-  store i64 %tmp4, ptr %l2, !dbg !855
-  %tmp5 = load i64, ptr %l2, !dbg !855
-  %tmp6 = icmp eq i64 %tmp5, 0, !dbg !855
-  store i1 %tmp6, ptr %l3, !dbg !855
-  %tmp7 = load i1, ptr %l3, !dbg !855
-  store i1 %tmp7, ptr %l4, !dbg !855
-  %tmp8 = load i1, ptr %l4, !dbg !856
-  br i1 %tmp8, label %bb1, label %bb2, !dbg !856
+  %tmp4 = icmp eq i64 %tmp3, 0, !dbg !855
+  br i1 %tmp4, label %bb1, label %bb2, !dbg !856
 bb1:
   ret void, !dbg !857
 bb2:
   br label %bb3, !dbg !856
 bb3:
-  %tmp9 = load ptr, ptr %l0, !dbg !858
-  store ptr %tmp9, ptr %l5, !dbg !858
-  %tmp10 = load ptr, ptr %l5, !dbg !860
-  store ptr %tmp10, ptr %l6, !dbg !860
-  %tmp11 = load ptr, ptr %l6, !dbg !862
-  store ptr %tmp11, ptr %l7, !dbg !862
-  %tmp12 = getelementptr i8, ptr %l0, i64 8, !dbg !863
-  %tmp13 = load i64, ptr %tmp12, !dbg !863
-  store i64 %tmp13, ptr %l8, !dbg !863
-  %tmp14 = load i64, ptr %l8, !dbg !863
-  store i64 %tmp14, ptr %l9, !dbg !863
-  %tmp15 = load ptr, ptr %l7, !dbg !864
-  %tmp16 = load i64, ptr %l9, !dbg !864
-  %tmp17 = call i64 @"_I3:std13:std.sys.posix22:std.sys.posix.os_write"(i32 2, ptr %tmp15, i64 %tmp16), !dbg !864
-  store i64 %tmp17, ptr %l10, !dbg !864
+  %tmp5 = load ptr, ptr %l0, !dbg !858
+  store ptr %tmp5, ptr %l6, !dbg !860
+  %tmp6 = load ptr, ptr %l6, !dbg !862
+  store ptr %tmp6, ptr %l7, !dbg !862
+  %tmp7 = getelementptr i8, ptr %l0, i64 8, !dbg !863
+  %tmp8 = load i64, ptr %tmp7, !dbg !863
+  store i64 %tmp8, ptr %l9, !dbg !863
+  %tmp9 = load ptr, ptr %l7, !dbg !864
+  %tmp10 = load i64, ptr %l9, !dbg !864
+  %tmp11 = call i64 @"_I3:std13:std.sys.posix22:std.sys.posix.os_write"(i32 2, ptr %tmp9, i64 %tmp10), !dbg !864
+  store i64 %tmp11, ptr %l10, !dbg !864
   br label %bb4, !dbg !864
 bb4:
   ret void, !dbg !867
@@ -2015,9 +1407,9 @@ bb0:
   %tmp0 = alloca %t3, align 1
   %tmp3 = alloca %t19, align 8
   %l0 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l0
+  store i128 0, ptr %l0, align 1
   %l1 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l1
+  store i128 0, ptr %l1, align 1
   %l2 = alloca %t19, align 8
   %l3 = alloca %t19, align 8
   %l4 = alloca ptr, align 8
@@ -2061,18 +1453,9 @@ bb0:
   %l0 = alloca i64, align 8
   %l1 = alloca i64, align 8
   %l2 = alloca i1, align 1
-  %l3 = alloca i1, align 1
-  %l4 = alloca i64, align 8
-  %l5 = alloca i64, align 8
-  %l6 = alloca ptr, align 8
-  %l7 = alloca ptr, align 8
-  %l8 = alloca i64, align 8
-  %l9 = alloca i64, align 8
-  %l10 = alloca ptr, align 8
   %l11 = alloca ptr, align 8
   %l12 = alloca i64, align 8
   %l13 = alloca ptr, align 8
-  %l14 = alloca ptr, align 8
   store i64 %arg0, ptr %l0
   #dbg_declare(ptr %l0, !886, !DIExpression(), !887)
   %tmp0 = load i64, ptr %l0, !dbg !889
@@ -2082,44 +1465,26 @@ bb0:
   store i1 %tmp2, ptr %l2, !dbg !890
   br label %bb3, !dbg !890
 bb1:
-  store i64 -1, ptr %l4, !dbg !891
-  %tmp3 = load i64, ptr %l4, !dbg !891
-  store i64 %tmp3, ptr %l5, !dbg !891
-  %tmp4 = load i64, ptr %l5, !dbg !891
-  %tmp5 = inttoptr i64 %tmp4 to ptr, !dbg !891
-  store ptr %tmp5, ptr %l6, !dbg !891
-  %tmp6 = load ptr, ptr %l6, !dbg !892
-  store ptr %tmp6, ptr %l7, !dbg !892
-  %tmp7 = load ptr, ptr %l7, !dbg !892
-  ret ptr %tmp7, !dbg !892
+  %tmp3 = inttoptr i64 -1 to ptr, !dbg !891
+  ret ptr %tmp3, !dbg !892
 bb2:
   br label %bb4, !dbg !893
 bb3:
-  %tmp8 = load i1, ptr %l2, !dbg !890
-  store i1 %tmp8, ptr %l3, !dbg !890
-  %tmp9 = load i1, ptr %l3, !dbg !893
-  br i1 %tmp9, label %bb1, label %bb2, !dbg !893
+  %tmp4 = load i1, ptr %l2, !dbg !890
+  br i1 %tmp4, label %bb1, label %bb2, !dbg !893
 bb4:
-  store i64 0, ptr %l8, !dbg !895
-  %tmp10 = load i64, ptr %l8, !dbg !895
-  store i64 %tmp10, ptr %l9, !dbg !895
-  %tmp11 = load i64, ptr %l9, !dbg !895
-  %tmp12 = inttoptr i64 %tmp11 to ptr, !dbg !895
-  store ptr %tmp12, ptr %l10, !dbg !895
-  %tmp13 = load ptr, ptr %l10, !dbg !895
-  store ptr %tmp13, ptr %l11, !dbg !895
-  %tmp14 = load i64, ptr %l0, !dbg !896
-  store i64 %tmp14, ptr %l12, !dbg !896
-  %tmp15 = load ptr, ptr %l11, !dbg !897
-  %tmp16 = load i64, ptr %l12, !dbg !897
-  %tmp17 = call ptr @mmap(ptr %tmp15, i64 %tmp16, i32 3, i32 4098, i32 -1, i64 0), !dbg !897
-  store ptr %tmp17, ptr %l13, !dbg !897
+  %tmp5 = inttoptr i64 0 to ptr, !dbg !895
+  store ptr %tmp5, ptr %l11, !dbg !895
+  %tmp6 = load i64, ptr %l0, !dbg !896
+  store i64 %tmp6, ptr %l12, !dbg !896
+  %tmp7 = load ptr, ptr %l11, !dbg !897
+  %tmp8 = load i64, ptr %l12, !dbg !897
+  %tmp9 = call ptr @mmap(ptr %tmp7, i64 %tmp8, i32 3, i32 4098, i32 -1, i64 0), !dbg !897
+  store ptr %tmp9, ptr %l13, !dbg !897
   br label %bb5, !dbg !897
 bb5:
-  %tmp18 = load ptr, ptr %l13, !dbg !898
-  store ptr %tmp18, ptr %l14, !dbg !898
-  %tmp19 = load ptr, ptr %l14, !dbg !898
-  ret ptr %tmp19, !dbg !898
+  %tmp10 = load ptr, ptr %l13, !dbg !898
+  ret ptr %tmp10, !dbg !898
 }
 
 define internal void @"_I3:std13:std.sys.posix21:std.sys.posix.os_exit"(i32 %arg0) nounwind cold noreturn #0 !dbg !900 {
@@ -2147,17 +1512,8 @@ bb0:
   %l5 = alloca i64, align 8
   %l6 = alloca i64, align 8
   %l7 = alloca i64, align 8
-  %l8 = alloca i64, align 8
-  %l9 = alloca i1, align 1
-  %l10 = alloca i1, align 1
   %l11 = alloca i1, align 1
   %l12 = alloca ptr, align 8
-  %l13 = alloca i32, align 4
-  %l14 = alloca i32, align 4
-  %l15 = alloca i1, align 1
-  %l16 = alloca i1, align 1
-  %l17 = alloca i1, align 1
-  %l18 = alloca i64, align 8
   store i32 %arg0, ptr %l0
   store ptr %arg1, ptr %l1
   store i64 %arg2, ptr %l2
@@ -2185,46 +1541,28 @@ bb3:
   %tmp7 = load i64, ptr %l6, !dbg !930
   store i64 %tmp7, ptr %l7, !dbg !930
   %tmp8 = load i64, ptr %l7, !dbg !935
-  store i64 %tmp8, ptr %l8, !dbg !935
-  %tmp9 = load i64, ptr %l8, !dbg !935
-  %tmp10 = icmp sge i64 %tmp9, 0, !dbg !935
-  store i1 %tmp10, ptr %l9, !dbg !935
-  %tmp11 = load i1, ptr %l9, !dbg !935
-  store i1 %tmp11, ptr %l10, !dbg !935
-  %tmp12 = load i1, ptr %l10, !dbg !936
-  br i1 %tmp12, label %bb7, label %bb6, !dbg !936
+  %tmp9 = icmp sge i64 %tmp8, 0, !dbg !935
+  br i1 %tmp9, label %bb7, label %bb6, !dbg !936
 bb4:
-  %tmp13 = load i64, ptr %l7, !dbg !937
-  store i64 %tmp13, ptr %l18, !dbg !937
-  %tmp14 = load i64, ptr %l18, !dbg !939
-  ret i64 %tmp14, !dbg !939
+  %tmp10 = load i64, ptr %l7, !dbg !937
+  ret i64 %tmp10, !dbg !939
 bb5:
   br label %bb10, !dbg !936
 bb6:
-  %tmp15 = call ptr @"_I3:std13:std.sys.posix23:std.sys.posix.errno_ptr"(), !dbg !940
-  store ptr %tmp15, ptr %l12, !dbg !940
+  %tmp11 = call ptr @"_I3:std13:std.sys.posix23:std.sys.posix.errno_ptr"(), !dbg !940
+  store ptr %tmp11, ptr %l12, !dbg !940
   br label %bb9, !dbg !940
 bb7:
   store i1 true, ptr %l11, !dbg !936
   br label %bb8, !dbg !936
 bb8:
-  %tmp16 = load i1, ptr %l11, !dbg !935
-  store i1 %tmp16, ptr %l17, !dbg !935
-  %tmp17 = load i1, ptr %l17, !dbg !936
-  br i1 %tmp17, label %bb4, label %bb5, !dbg !936
+  %tmp12 = load i1, ptr %l11, !dbg !935
+  br i1 %tmp12, label %bb4, label %bb5, !dbg !936
 bb9:
-  %tmp18 = load ptr, ptr %l12, !dbg !940
-  %tmp19 = load i32, ptr %tmp18, !dbg !940
-  store i32 %tmp19, ptr %l13, !dbg !940
-  %tmp20 = load i32, ptr %l13, !dbg !940
-  store i32 %tmp20, ptr %l14, !dbg !940
-  %tmp21 = load i32, ptr %l14, !dbg !940
-  %tmp22 = icmp ne i32 %tmp21, 4, !dbg !940
-  store i1 %tmp22, ptr %l15, !dbg !940
-  %tmp23 = load i1, ptr %l15, !dbg !940
-  store i1 %tmp23, ptr %l16, !dbg !940
-  %tmp24 = load i1, ptr %l16, !dbg !936
-  store i1 %tmp24, ptr %l11, !dbg !936
+  %tmp13 = load ptr, ptr %l12, !dbg !940
+  %tmp14 = load i32, ptr %tmp13, !dbg !940
+  %tmp15 = icmp ne i32 %tmp14, 4, !dbg !940
+  store i1 %tmp15, ptr %l11, !dbg !936
   br label %bb8, !dbg !936
 bb10:
   br label %bb1, !dbg !924
@@ -2233,197 +1571,119 @@ bb10:
 define internal ptr @"_I3:std13:std.sys.posix23:std.sys.posix.errno_ptr"() nounwind #0 !dbg !944 {
 bb0:
   %l0 = alloca ptr, align 8
-  %l1 = alloca ptr, align 8
   %tmp0 = call ptr @__error(), !dbg !947
   store ptr %tmp0, ptr %l0, !dbg !947
   br label %bb1, !dbg !947
 bb1:
   %tmp1 = load ptr, ptr %l0, !dbg !948
-  store ptr %tmp1, ptr %l1, !dbg !948
-  %tmp2 = load ptr, ptr %l1, !dbg !948
-  ret ptr %tmp2, !dbg !948
+  ret ptr %tmp1, !dbg !948
 }
 
 define internal void @"_I3:std13:std.sys.posix25:std.sys.posix.os_sleep_ns"(i64 %arg0) nounwind #0 !dbg !950 {
 bb0:
-  %tmp27 = alloca %t20, align 8
+  %tmp20 = alloca %t20, align 8
   %l0 = alloca i64, align 8
   %l1 = alloca i64, align 8
-  %l2 = alloca i64, align 8
-  %l3 = alloca i1, align 1
-  %l4 = alloca i1, align 1
   %l5 = alloca i64, align 8
-  %l6 = alloca i64, align 8
-  %l7 = alloca i64, align 8
-  %l8 = alloca i64, align 8
-  %l9 = alloca i64, align 8
-  %l10 = alloca i64, align 8
-  %l11 = alloca i64, align 8
   %l12 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l12
+  store i128 0, ptr %l12, align 1
   %l13 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l13
-  %l14 = alloca ptr, align 8
-  %l15 = alloca ptr, align 8
-  %l16 = alloca ptr, align 8
+  store i128 0, ptr %l13, align 1
   %l17 = alloca ptr, align 8
-  %l18 = alloca i64, align 8
-  %l19 = alloca i64, align 8
-  %l20 = alloca ptr, align 8
   %l21 = alloca ptr, align 8
   %l22 = alloca i32, align 4
-  %l23 = alloca i32, align 4
-  %l24 = alloca i1, align 1
-  %l25 = alloca i1, align 1
   %l26 = alloca ptr, align 8
-  %l27 = alloca i32, align 4
-  %l28 = alloca i32, align 4
-  %l29 = alloca i1, align 1
-  %l30 = alloca i1, align 1
   store i64 %arg0, ptr %l0
   #dbg_declare(ptr %l0, !952, !DIExpression(), !953)
   #dbg_declare(ptr %l5, !955, !DIExpression(), !956)
   #dbg_declare(ptr %l13, !960, !DIExpression(), !961)
   %tmp0 = load i64, ptr %l0, !dbg !964
-  store i64 %tmp0, ptr %l2, !dbg !964
-  %tmp1 = load i64, ptr %l2, !dbg !964
-  %tmp2 = icmp sgt i64 %tmp1, 86400000000000, !dbg !964
-  store i1 %tmp2, ptr %l3, !dbg !964
-  %tmp3 = load i1, ptr %l3, !dbg !964
-  store i1 %tmp3, ptr %l4, !dbg !964
-  %tmp4 = load i1, ptr %l4, !dbg !965
-  br i1 %tmp4, label %bb1, label %bb2, !dbg !965
+  %tmp1 = icmp sgt i64 %tmp0, 86400000000000, !dbg !964
+  br i1 %tmp1, label %bb1, label %bb2, !dbg !965
 bb1:
   store i64 86400000000000, ptr %l1, !dbg !965
   br label %bb3, !dbg !965
 bb2:
-  %tmp5 = load i64, ptr %l0, !dbg !965
-  store i64 %tmp5, ptr %l1, !dbg !965
+  %tmp2 = load i64, ptr %l0, !dbg !965
+  store i64 %tmp2, ptr %l1, !dbg !965
   br label %bb3, !dbg !965
 bb3:
-  %tmp6 = load i64, ptr %l1, !dbg !965
-  store i64 %tmp6, ptr %l5, !dbg !965
-  %tmp7 = load i64, ptr %l5, !dbg !969
-  store i64 %tmp7, ptr %l6, !dbg !969
-  %tmp8 = load i64, ptr %l6, !dbg !969
-  %tmp10 = icmp eq i64 1000000000, 0, !dbg !969
-  %tmp11 = icmp eq i64 1000000000, -1, !dbg !969
-  %tmp12 = icmp eq i64 %tmp8, -9223372036854775808, !dbg !969
-  %tmp13 = and i1 %tmp11, %tmp12, !dbg !969
-  %tmp14 = or i1 %tmp10, %tmp13, !dbg !969
-  %tmp15 = select i1 %tmp14, i64 1, i64 1000000000, !dbg !969
-  %tmp9 = sdiv i64 %tmp8, %tmp15, !dbg !969
-  store i64 %tmp9, ptr %l7, !dbg !969
-  %tmp16 = load i64, ptr %l7, !dbg !969
-  store i64 %tmp16, ptr %l8, !dbg !969
-  %tmp17 = load i64, ptr %l5, !dbg !970
-  store i64 %tmp17, ptr %l9, !dbg !970
-  %tmp18 = load i64, ptr %l9, !dbg !970
-  %tmp20 = icmp eq i64 1000000000, 0, !dbg !970
-  %tmp21 = icmp eq i64 1000000000, -1, !dbg !970
-  %tmp22 = icmp eq i64 %tmp18, -9223372036854775808, !dbg !970
-  %tmp23 = and i1 %tmp21, %tmp22, !dbg !970
-  %tmp24 = or i1 %tmp20, %tmp23, !dbg !970
-  %tmp25 = select i1 %tmp24, i64 1, i64 1000000000, !dbg !970
-  %tmp19 = srem i64 %tmp18, %tmp25, !dbg !970
-  store i64 %tmp19, ptr %l10, !dbg !970
-  %tmp26 = load i64, ptr %l10, !dbg !970
-  store i64 %tmp26, ptr %l11, !dbg !970
-  store %t20 zeroinitializer, ptr %tmp27, !dbg !971
-  %tmp28 = load i64, ptr %l8, !dbg !971
-  %tmp29 = getelementptr %t20, ptr %tmp27, i64 0, i64 0, !dbg !971
-  store i64 %tmp28, ptr %tmp29, !dbg !971
-  %tmp30 = load i64, ptr %l11, !dbg !971
-  %tmp31 = getelementptr %t20, ptr %tmp27, i64 0, i64 1, !dbg !971
-  store i64 %tmp30, ptr %tmp31, !dbg !971
-  %tmp32 = load %t20, ptr %tmp27, !dbg !971
-  store %t20 %tmp32, ptr %l12, !dbg !971
-  %tmp33 = load %t20, ptr %l12, !dbg !973
-  store %t20 %tmp33, ptr %l13, !dbg !973
-  %tmp34 = getelementptr %t20, ptr %l13, i64 0, i64 0, !dbg !978
-  store ptr %tmp34, ptr %l14, !dbg !978
-  %tmp35 = load ptr, ptr %l14, !dbg !978
-  store ptr %tmp35, ptr %l15, !dbg !978
-  %tmp36 = load ptr, ptr %l15, !dbg !978
-  store ptr %tmp36, ptr %l16, !dbg !978
-  %tmp38 = load ptr, ptr %l16, !dbg !978
-  store ptr %tmp38, ptr %l17, !dbg !978
-  store i64 0, ptr %l18, !dbg !979
-  %tmp39 = load i64, ptr %l18, !dbg !979
-  store i64 %tmp39, ptr %l19, !dbg !979
-  %tmp40 = load i64, ptr %l19, !dbg !979
-  %tmp41 = inttoptr i64 %tmp40 to ptr, !dbg !979
-  store ptr %tmp41, ptr %l20, !dbg !979
-  %tmp42 = load ptr, ptr %l20, !dbg !979
-  store ptr %tmp42, ptr %l21, !dbg !979
-  %tmp43 = load ptr, ptr %l17, !dbg !980
-  %tmp44 = load ptr, ptr %l21, !dbg !980
-  %tmp45 = call i32 @nanosleep(ptr %tmp43, ptr %tmp44), !dbg !980
-  store i32 %tmp45, ptr %l22, !dbg !980
+  %tmp3 = load i64, ptr %l1, !dbg !965
+  store i64 %tmp3, ptr %l5, !dbg !965
+  %tmp4 = load i64, ptr %l5, !dbg !969
+  %tmp6 = icmp eq i64 1000000000, 0, !dbg !969
+  %tmp7 = icmp eq i64 1000000000, -1, !dbg !969
+  %tmp8 = icmp eq i64 %tmp4, -9223372036854775808, !dbg !969
+  %tmp9 = and i1 %tmp7, %tmp8, !dbg !969
+  %tmp10 = or i1 %tmp6, %tmp9, !dbg !969
+  %tmp11 = select i1 %tmp10, i64 1, i64 1000000000, !dbg !969
+  %tmp5 = sdiv i64 %tmp4, %tmp11, !dbg !969
+  %tmp12 = load i64, ptr %l5, !dbg !970
+  %tmp14 = icmp eq i64 1000000000, 0, !dbg !970
+  %tmp15 = icmp eq i64 1000000000, -1, !dbg !970
+  %tmp16 = icmp eq i64 %tmp12, -9223372036854775808, !dbg !970
+  %tmp17 = and i1 %tmp15, %tmp16, !dbg !970
+  %tmp18 = or i1 %tmp14, %tmp17, !dbg !970
+  %tmp19 = select i1 %tmp18, i64 1, i64 1000000000, !dbg !970
+  %tmp13 = srem i64 %tmp12, %tmp19, !dbg !970
+  store %t20 zeroinitializer, ptr %tmp20, !dbg !971
+  %tmp21 = getelementptr %t20, ptr %tmp20, i64 0, i64 0, !dbg !971
+  store i64 %tmp5, ptr %tmp21, !dbg !971
+  %tmp22 = getelementptr %t20, ptr %tmp20, i64 0, i64 1, !dbg !971
+  store i64 %tmp13, ptr %tmp22, !dbg !971
+  %tmp23 = load %t20, ptr %tmp20, !dbg !971
+  store %t20 %tmp23, ptr %l12, !dbg !971
+  %tmp24 = load %t20, ptr %l12, !dbg !973
+  store %t20 %tmp24, ptr %l13, !dbg !973
+  %tmp25 = getelementptr %t20, ptr %l13, i64 0, i64 0, !dbg !978
+  store ptr %tmp25, ptr %l17, !dbg !978
+  %tmp27 = inttoptr i64 0 to ptr, !dbg !979
+  store ptr %tmp27, ptr %l21, !dbg !979
+  %tmp28 = load ptr, ptr %l17, !dbg !980
+  %tmp29 = load ptr, ptr %l21, !dbg !980
+  %tmp30 = call i32 @nanosleep(ptr %tmp28, ptr %tmp29), !dbg !980
+  store i32 %tmp30, ptr %l22, !dbg !980
   br label %bb6, !dbg !980
 bb4:
-  %tmp46 = call ptr @"_I3:std13:std.sys.posix23:std.sys.posix.errno_ptr"(), !dbg !981
-  store ptr %tmp46, ptr %l26, !dbg !981
+  %tmp31 = call ptr @"_I3:std13:std.sys.posix23:std.sys.posix.errno_ptr"(), !dbg !981
+  store ptr %tmp31, ptr %l26, !dbg !981
   br label %bb10, !dbg !981
 bb5:
   br label %bb7, !dbg !982
 bb6:
-  %tmp47 = load i32, ptr %l22, !dbg !980
-  store i32 %tmp47, ptr %l23, !dbg !980
-  %tmp48 = load i32, ptr %l23, !dbg !980
-  %tmp49 = icmp ne i32 %tmp48, 0, !dbg !980
-  store i1 %tmp49, ptr %l24, !dbg !980
-  %tmp50 = load i1, ptr %l24, !dbg !980
-  store i1 %tmp50, ptr %l25, !dbg !980
-  %tmp51 = load i1, ptr %l25, !dbg !982
-  br i1 %tmp51, label %bb4, label %bb5, !dbg !982
+  %tmp32 = load i32, ptr %l22, !dbg !980
+  %tmp33 = icmp ne i32 %tmp32, 0, !dbg !980
+  br i1 %tmp33, label %bb4, label %bb5, !dbg !982
 bb7:
   ret void, !dbg !985
 bb8:
-  %tmp52 = insertvalue %t1 zeroinitializer, ptr @str.26, 0, !dbg !986
-  %tmp53 = insertvalue %t1 %tmp52, i64 16, 1, !dbg !986
-  %tmp54 = extractvalue %t1 %tmp53, 0, !dbg !986
-  %tmp55 = extractvalue %t1 %tmp53, 1, !dbg !986
-  %tmp56 = ptrtoint ptr %tmp54 to i64, !dbg !986
-  call void @"_I3:std10:std.sys.rt15:std.sys.rt.trap"(ptr @site.5, i64 %tmp56, i64 %tmp55, i64 0), !dbg !986
+  %tmp34 = insertvalue %t1 zeroinitializer, ptr @str.26, 0, !dbg !986
+  %tmp35 = insertvalue %t1 %tmp34, i64 16, 1, !dbg !986
+  %tmp36 = extractvalue %t1 %tmp35, 0, !dbg !986
+  %tmp37 = extractvalue %t1 %tmp35, 1, !dbg !986
+  %tmp38 = ptrtoint ptr %tmp36 to i64, !dbg !986
+  call void @"_I3:std10:std.sys.rt15:std.sys.rt.trap"(ptr @site.5, i64 %tmp38, i64 %tmp37, i64 0), !dbg !986
   unreachable, !dbg !986
 bb9:
   br label %bb11, !dbg !987
 bb10:
-  %tmp57 = load ptr, ptr %l26, !dbg !981
-  %tmp58 = load i32, ptr %tmp57, !dbg !981
-  store i32 %tmp58, ptr %l27, !dbg !981
-  %tmp59 = load i32, ptr %l27, !dbg !981
-  store i32 %tmp59, ptr %l28, !dbg !981
-  %tmp60 = load i32, ptr %l28, !dbg !981
-  %tmp61 = icmp ne i32 %tmp60, 4, !dbg !981
-  store i1 %tmp61, ptr %l29, !dbg !981
-  %tmp62 = load i1, ptr %l29, !dbg !981
-  store i1 %tmp62, ptr %l30, !dbg !981
-  %tmp63 = load i1, ptr %l30, !dbg !987
-  br i1 %tmp63, label %bb8, label %bb9, !dbg !987
+  %tmp39 = load ptr, ptr %l26, !dbg !981
+  %tmp40 = load i32, ptr %tmp39, !dbg !981
+  %tmp41 = icmp ne i32 %tmp40, 4, !dbg !981
+  br i1 %tmp41, label %bb8, label %bb9, !dbg !987
 bb11:
   br label %bb7, !dbg !982
 }
 
 define internal void @"_I3:std13:std.sys.posix31:std.sys.posix.os_ignore_sigpipe"() nounwind #0 !dbg !989 {
 bb0:
-  %l0 = alloca i64, align 8
-  %l1 = alloca i64, align 8
-  %l2 = alloca ptr, align 8
   %l3 = alloca ptr, align 8
   %l4 = alloca ptr, align 8
-  store i64 1, ptr %l0, !dbg !992
-  %tmp0 = load i64, ptr %l0, !dbg !992
-  store i64 %tmp0, ptr %l1, !dbg !992
-  %tmp1 = load i64, ptr %l1, !dbg !992
-  %tmp2 = inttoptr i64 %tmp1 to ptr, !dbg !992
-  store ptr %tmp2, ptr %l2, !dbg !992
-  %tmp3 = load ptr, ptr %l2, !dbg !992
-  store ptr %tmp3, ptr %l3, !dbg !992
-  %tmp4 = load ptr, ptr %l3, !dbg !993
-  %tmp5 = call ptr @signal(i32 13, ptr %tmp4), !dbg !993
-  store ptr %tmp5, ptr %l4, !dbg !993
+  %tmp0 = inttoptr i64 1 to ptr, !dbg !992
+  store ptr %tmp0, ptr %l3, !dbg !992
+  %tmp1 = load ptr, ptr %l3, !dbg !993
+  %tmp2 = call ptr @signal(i32 13, ptr %tmp1), !dbg !993
+  store ptr %tmp2, ptr %l4, !dbg !993
   br label %bb1, !dbg !993
 bb1:
   ret void, !dbg !995
@@ -2456,13 +1716,13 @@ bb0:
   %tmp0 = alloca %t9, align 4
   %tmp3 = alloca %t8, align 4
   %l0 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l0
+  store i128 0, ptr %l0, align 1
   %l1 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l1
+  store i128 0, ptr %l1, align 1
   %l2 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l2
+  store i128 0, ptr %l2, align 1
   %l3 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l3
+  store i128 0, ptr %l3, align 1
   store %t9 zeroinitializer, ptr %tmp0, !dbg !1011
   store i8 0, ptr %tmp0, !dbg !1011
   %tmp1 = load %t9, ptr %tmp0, !dbg !1011
@@ -2484,9 +1744,9 @@ bb0:
 define internal %t13 @"_I3:std6:std.io20:std.io.Reader[].init15:std.io.Reader[]"() nounwind #0 !dbg !1015 {
 bb0:
   %l0 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l0
+  store i128 0, ptr %l0, align 1
   %l1 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l1
+  store i128 0, ptr %l1, align 1
   %tmp0 = call %t13 @"_I3:std6:std.io23:std.io.Reader[].from_fd15:std.io.Reader[]"(i32 0), !dbg !1017
   store %t13 %tmp0, ptr %l0, !dbg !1017
   br label %bb1, !dbg !1017
@@ -2503,7 +1763,6 @@ bb0:
   %tmp4 = alloca %t14, align 8
   %tmp7 = alloca %t15, align 8
   %l0 = alloca i32, align 4
-  %l1 = alloca i32, align 4
   %l2 = alloca %t16, align 8
   %l3 = alloca %t16, align 8
   %l4 = alloca %t14, align 8
@@ -2513,7 +1772,6 @@ bb0:
   store i32 %arg0, ptr %l0
   #dbg_declare(ptr %l0, !1022, !DIExpression(), !1023)
   %tmp0 = load i32, ptr %l0, !dbg !1025
-  store i32 %tmp0, ptr %l1, !dbg !1025
   store %t16 zeroinitializer, ptr %tmp1, !dbg !1026
   store i8 0, ptr %tmp1, !dbg !1026
   %tmp2 = load %t16, ptr %tmp1, !dbg !1026
@@ -2526,21 +1784,20 @@ bb0:
   %tmp6 = load %t14, ptr %l4, !dbg !1027
   store %t14 %tmp6, ptr %l5, !dbg !1027
   store %t15 zeroinitializer, ptr %tmp7, !dbg !1028
-  %tmp8 = load i32, ptr %l1, !dbg !1028
-  %tmp9 = getelementptr i8, ptr %tmp7, i64 0, !dbg !1028
-  store i32 %tmp8, ptr %tmp9, !dbg !1028
-  %tmp10 = load %t16, ptr %l3, !dbg !1028
-  %tmp11 = getelementptr i8, ptr %tmp7, i64 8, !dbg !1028
-  store %t16 %tmp10, ptr %tmp11, !dbg !1028
-  %tmp12 = load %t14, ptr %l5, !dbg !1028
-  %tmp13 = getelementptr i8, ptr %tmp7, i64 48, !dbg !1028
-  store %t14 %tmp12, ptr %tmp13, !dbg !1028
-  %tmp14 = load %t15, ptr %tmp7, !dbg !1028
-  store %t15 %tmp14, ptr %l6, !dbg !1028
-  %tmp15 = load %t15, ptr %l6, !dbg !1029
-  store %t15 %tmp15, ptr %l7, !dbg !1029
-  %tmp16 = load %t15, ptr %l7, !dbg !1029
-  ret %t15 %tmp16, !dbg !1029
+  %tmp8 = getelementptr i8, ptr %tmp7, i64 0, !dbg !1028
+  store i32 %tmp0, ptr %tmp8, !dbg !1028
+  %tmp9 = load %t16, ptr %l3, !dbg !1028
+  %tmp10 = getelementptr i8, ptr %tmp7, i64 8, !dbg !1028
+  store %t16 %tmp9, ptr %tmp10, !dbg !1028
+  %tmp11 = load %t14, ptr %l5, !dbg !1028
+  %tmp12 = getelementptr i8, ptr %tmp7, i64 48, !dbg !1028
+  store %t14 %tmp11, ptr %tmp12, !dbg !1028
+  %tmp13 = load %t15, ptr %tmp7, !dbg !1028
+  store %t15 %tmp13, ptr %l6, !dbg !1028
+  %tmp14 = load %t15, ptr %l6, !dbg !1029
+  store %t15 %tmp14, ptr %l7, !dbg !1029
+  %tmp15 = load %t15, ptr %l7, !dbg !1029
+  ret %t15 %tmp15, !dbg !1029
 }
 
 define internal %t13 @"_I3:std6:std.io23:std.io.Reader[].from_fd15:std.io.Reader[]"(i32 %arg0) nounwind #0 !dbg !1031 {
@@ -2548,35 +1805,32 @@ bb0:
   %tmp1 = alloca %t14, align 8
   %tmp4 = alloca %t13, align 8
   %l0 = alloca i32, align 4
-  %l1 = alloca i32, align 4
   %l2 = alloca %t14, align 8
   %l3 = alloca %t14, align 8
   %l4 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l4
+  store i128 0, ptr %l4, align 1
   %l5 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l5
+  store i128 0, ptr %l5, align 1
   store i32 %arg0, ptr %l0
   #dbg_declare(ptr %l0, !1033, !DIExpression(), !1034)
   %tmp0 = load i32, ptr %l0, !dbg !1036
-  store i32 %tmp0, ptr %l1, !dbg !1036
   store %t14 zeroinitializer, ptr %tmp1, !dbg !1037
   %tmp2 = load %t14, ptr %tmp1, !dbg !1037
   store %t14 %tmp2, ptr %l2, !dbg !1037
   %tmp3 = load %t14, ptr %l2, !dbg !1037
   store %t14 %tmp3, ptr %l3, !dbg !1037
   store %t13 zeroinitializer, ptr %tmp4, !dbg !1038
-  %tmp5 = load i32, ptr %l1, !dbg !1038
-  %tmp6 = getelementptr i8, ptr %tmp4, i64 0, !dbg !1038
-  store i32 %tmp5, ptr %tmp6, !dbg !1038
-  %tmp7 = load %t14, ptr %l3, !dbg !1038
-  %tmp8 = getelementptr i8, ptr %tmp4, i64 8, !dbg !1038
-  store %t14 %tmp7, ptr %tmp8, !dbg !1038
-  %tmp9 = load %t13, ptr %tmp4, !dbg !1038
-  store %t13 %tmp9, ptr %l4, !dbg !1038
-  %tmp10 = load %t13, ptr %l4, !dbg !1039
-  store %t13 %tmp10, ptr %l5, !dbg !1039
-  %tmp11 = load %t13, ptr %l5, !dbg !1039
-  ret %t13 %tmp11, !dbg !1039
+  %tmp5 = getelementptr i8, ptr %tmp4, i64 0, !dbg !1038
+  store i32 %tmp0, ptr %tmp5, !dbg !1038
+  %tmp6 = load %t14, ptr %l3, !dbg !1038
+  %tmp7 = getelementptr i8, ptr %tmp4, i64 8, !dbg !1038
+  store %t14 %tmp6, ptr %tmp7, !dbg !1038
+  %tmp8 = load %t13, ptr %tmp4, !dbg !1038
+  store %t13 %tmp8, ptr %l4, !dbg !1038
+  %tmp9 = load %t13, ptr %l4, !dbg !1039
+  store %t13 %tmp9, ptr %l5, !dbg !1039
+  %tmp10 = load %t13, ptr %l5, !dbg !1039
+  ret %t13 %tmp10, !dbg !1039
 }
 
 define internal %t7 @"_I3:std7:std.mem17:std.mem.Vm[].init12:std.mem.Vm[]"() nounwind #0 !dbg !1043 {
@@ -2611,25 +1865,22 @@ define internal %t10 @"_I3:std7:std.net18:std.net.Net[].init13:std.net.Net[]"(i1
 bb0:
   %tmp1 = alloca %t10, align 1
   %l0 = alloca i1, align 1
-  %l1 = alloca i1, align 1
   %l2 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l2
+  store i128 0, ptr %l2, align 1
   %l3 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l3
+  store i128 0, ptr %l3, align 1
   store i1 %arg0, ptr %l0
   #dbg_declare(ptr %l0, !1056, !DIExpression(), !1057)
   %tmp0 = load i1, ptr %l0, !dbg !1059
-  store i1 %tmp0, ptr %l1, !dbg !1059
   store %t10 zeroinitializer, ptr %tmp1, !dbg !1060
-  %tmp2 = load i1, ptr %l1, !dbg !1060
-  %tmp3 = getelementptr i8, ptr %tmp1, i64 0, !dbg !1060
-  store i1 %tmp2, ptr %tmp3, !dbg !1060
-  %tmp4 = load %t10, ptr %tmp1, !dbg !1060
-  store %t10 %tmp4, ptr %l2, !dbg !1060
-  %tmp5 = load %t10, ptr %l2, !dbg !1061
-  store %t10 %tmp5, ptr %l3, !dbg !1061
-  %tmp6 = load %t10, ptr %l3, !dbg !1061
-  ret %t10 %tmp6, !dbg !1061
+  %tmp2 = getelementptr i8, ptr %tmp1, i64 0, !dbg !1060
+  store i1 %tmp0, ptr %tmp2, !dbg !1060
+  %tmp3 = load %t10, ptr %tmp1, !dbg !1060
+  store %t10 %tmp3, ptr %l2, !dbg !1060
+  %tmp4 = load %t10, ptr %l2, !dbg !1061
+  store %t10 %tmp4, ptr %l3, !dbg !1061
+  %tmp5 = load %t10, ptr %l3, !dbg !1061
+  ret %t10 %tmp5, !dbg !1061
 }
 
 define internal %t12 @"_I3:std8:std.rand20:std.rand.Rand[].init15:std.rand.Rand[]"() nounwind #0 !dbg !1063 {
@@ -2649,29 +1900,11 @@ bb0:
 define internal ptr @"_I3:std8:std.sync39:std.sync.Cell[[g[std.sync.impl.T]]].get4:bool21:std.sync.Cell[[bool]]"(ptr %arg0) nounwind #0 !dbg !1074 {
 bb0:
   %l0 = alloca ptr, align 8
-  %l1 = alloca ptr, align 8
-  %l2 = alloca ptr, align 8
-  %l3 = alloca ptr, align 8
-  %l4 = alloca ptr, align 8
-  %l5 = alloca ptr, align 8
-  %l6 = alloca ptr, align 8
   store ptr %arg0, ptr %l0
   #dbg_declare(ptr %l0, !1076, !DIExpression(), !1077)
   %tmp0 = load ptr, ptr %l0, !dbg !1079
   %tmp1 = getelementptr i8, ptr %tmp0, i64 0, !dbg !1079
-  store ptr %tmp1, ptr %l1, !dbg !1079
-  %tmp2 = load ptr, ptr %l1, !dbg !1079
-  store ptr %tmp2, ptr %l2, !dbg !1079
-  %tmp3 = load ptr, ptr %l2, !dbg !1079
-  store ptr %tmp3, ptr %l3, !dbg !1079
-  %tmp5 = load ptr, ptr %l3, !dbg !1079
-  store ptr %tmp5, ptr %l4, !dbg !1079
-  %tmp6 = load ptr, ptr %l4, !dbg !1079
-  store ptr %tmp6, ptr %l5, !dbg !1079
-  %tmp8 = load ptr, ptr %l5, !dbg !1080
-  store ptr %tmp8, ptr %l6, !dbg !1080
-  %tmp9 = load ptr, ptr %l6, !dbg !1080
-  ret ptr %tmp9, !dbg !1080
+  ret ptr %tmp1, !dbg !1080
 }
 
 define internal i1 @"_I3:std8:std.sync42:std.sync.Atomic[[g[std.sync.impl.T]]].swap4:bool23:std.sync.Atomic[[bool]]"(ptr %arg0, i1 %arg1, i8 %arg2) nounwind alwaysinline #0 !dbg !1092 {
@@ -2679,15 +1912,13 @@ bb0:
   %l0 = alloca ptr, align 8
   %l1 = alloca i1, align 1
   %l2 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l2
+  store i128 0, ptr %l2, align 1
   %l3 = alloca ptr, align 8
   %l4 = alloca ptr, align 8
   %l5 = alloca ptr, align 8
   %l6 = alloca i1, align 1
   %l7 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l7
-  %l8 = alloca i1, align 1
-  %l9 = alloca i1, align 1
+  store i128 0, ptr %l7, align 1
   store ptr %arg0, ptr %l0
   store i1 %arg1, ptr %l1
   %tmp0 = insertvalue %t2 zeroinitializer, i8 %arg2, 0
@@ -2733,11 +1964,7 @@ atomic_arm5:
 atomic_join0:
   %tmp18 = phi i8 [ %tmp13, %atomic_arm1 ], [ %tmp14, %atomic_arm2 ], [ %tmp15, %atomic_arm3 ], [ %tmp16, %atomic_arm4 ], [ %tmp17, %atomic_arm5 ], !dbg !1107
   %tmp19 = trunc i8 %tmp18 to i1, !dbg !1107
-  store i1 %tmp19, ptr %l8, !dbg !1107
-  %tmp20 = load i1, ptr %l8, !dbg !1108
-  store i1 %tmp20, ptr %l9, !dbg !1108
-  %tmp21 = load i1, ptr %l9, !dbg !1108
-  ret i1 %tmp21, !dbg !1108
+  ret i1 %tmp19, !dbg !1108
 }
 
 define internal %t11 @"_I3:std8:std.time21:std.time.Clock[].init16:std.time.Clock[]"() nounwind #0 !dbg !1110 {
@@ -2757,50 +1984,28 @@ bb0:
 define internal i8 @"_I5:small5:small10:small.main"(ptr %arg0) nounwind #0 !dbg !1116 {
 bb0:
   %tmp0 = alloca %t21, align 8
-  %tmp28 = alloca %t20, align 8
-  %tmp56 = alloca [8 x i8], align 8
+  %tmp17 = alloca %t20, align 8
+  %tmp39 = alloca [8 x i8], align 8
   %l0 = alloca ptr, align 8
   %l1 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l1
+  store i128 0, ptr %l1, align 1
   %l2 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l2
-  %l3 = alloca i64, align 8
-  %l4 = alloca i64, align 8
-  %l5 = alloca i64, align 8
-  %l6 = alloca i64, align 8
-  %l7 = alloca i1, align 1
-  %l8 = alloca i1, align 1
+  store i128 0, ptr %l2, align 1
   %l9 = alloca ptr, align 8
   %l10 = alloca i64, align 8
-  %l11 = alloca i64, align 8
-  %l12 = alloca i1, align 1
-  %l13 = alloca i1, align 1
   %l14 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l14
+  store i128 0, ptr %l14, align 1
   %l15 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l15
+  store i128 0, ptr %l15, align 1
   %l16 = alloca %t22, align 8
   %l17 = alloca i64, align 8
-  %l18 = alloca i64, align 8
-  %l19 = alloca i1, align 1
-  %l20 = alloca i1, align 1
   %l21 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l21
-  %l22 = alloca i64, align 8
-  %l23 = alloca i1, align 1
-  %l24 = alloca i1, align 1
+  store i128 0, ptr %l21, align 1
   %l25 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l25
+  store i128 0, ptr %l25, align 1
   %l26 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l26
-  %l27 = alloca i8, align 1
-  %l28 = alloca i1, align 1
+  store i128 0, ptr %l26, align 1
   %l29 = alloca i64, align 8
-  %l30 = alloca i64, align 8
-  %l31 = alloca i1, align 1
-  %l32 = alloca i1, align 1
-  %l33 = alloca i8, align 1
-  %l34 = alloca i1, align 1
   store ptr %arg0, ptr %l0
   #dbg_declare(ptr %l0, !1118, !DIExpression(), !1119)
   #dbg_declare(ptr %l2, !1124, !DIExpression(), !1125)
@@ -2819,135 +2024,96 @@ bb0:
   store %t21 %tmp4, ptr %l2, !dbg !1149
   %tmp5 = getelementptr i8, ptr %l2, i64 0, !dbg !1151
   %tmp6 = load i64, ptr %tmp5, !dbg !1151
-  store i64 %tmp6, ptr %l3, !dbg !1151
   %tmp7 = getelementptr i8, ptr %l2, i64 8, !dbg !1152
   %tmp8 = load i64, ptr %tmp7, !dbg !1152
-  store i64 %tmp8, ptr %l4, !dbg !1152
-  %tmp9 = load i64, ptr %l3, !dbg !1151
-  %tmp10 = load i64, ptr %l4, !dbg !1151
-  %tmp11 = add i64 %tmp9, %tmp10, !dbg !1151
-  store i64 %tmp11, ptr %l5, !dbg !1151
-  %tmp12 = load i64, ptr %l3, !dbg !1151
-  %tmp13 = load i64, ptr %l4, !dbg !1151
-  %tmp14 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %tmp12, i64 %tmp13), !dbg !1151
-  %tmp15 = extractvalue { i64, i1 } %tmp14, 1, !dbg !1151
-  br i1 %tmp15, label %trap0, label %cont1, !dbg !1151
+  %tmp9 = add i64 %tmp6, %tmp8, !dbg !1151
+  %tmp10 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %tmp6, i64 %tmp8), !dbg !1151
+  %tmp11 = extractvalue { i64, i1 } %tmp10, 1, !dbg !1151
+  br i1 %tmp11, label %trap0, label %cont1, !dbg !1151
 bb1:
   store ptr %l2, ptr %l9, !dbg !1154
-  %tmp21 = load ptr, ptr %l9, !dbg !1154
-  %tmp22 = call i64 @"_I5:small5:small16:small.Pair[].sum12:small.Pair[]"(ptr %tmp21), !dbg !1154
-  store i64 %tmp22, ptr %l10, !dbg !1154
+  %tmp13 = load ptr, ptr %l9, !dbg !1154
+  %tmp14 = call i64 @"_I5:small5:small16:small.Pair[].sum12:small.Pair[]"(ptr %tmp13), !dbg !1154
+  store i64 %tmp14, ptr %l10, !dbg !1154
   br label %bb3, !dbg !1154
 bb2:
   call void @"_I3:std10:std.sys.rt15:std.sys.rt.trap"(ptr @site.7, i64 0, i64 0, i64 0), !dbg !1153
   unreachable, !dbg !1153
 bb3:
-  %tmp23 = load i64, ptr %l10, !dbg !1154
-  store i64 %tmp23, ptr %l11, !dbg !1154
-  %tmp24 = load i64, ptr %l11, !dbg !1154
-  %tmp25 = icmp eq i64 %tmp24, 3, !dbg !1154
-  store i1 %tmp25, ptr %l12, !dbg !1154
-  %tmp26 = load i1, ptr %l12, !dbg !1154
-  store i1 %tmp26, ptr %l13, !dbg !1154
-  %tmp27 = load i1, ptr %l13, !dbg !1155
-  br i1 %tmp27, label %bb4, label %bb5, !dbg !1155
+  %tmp15 = load i64, ptr %l10, !dbg !1154
+  %tmp16 = icmp eq i64 %tmp15, 3, !dbg !1154
+  br i1 %tmp16, label %bb4, label %bb5, !dbg !1155
 bb4:
-  store %t20 zeroinitializer, ptr %tmp28, !dbg !1156
-  %tmp29 = getelementptr %t20, ptr %tmp28, i64 0, i64 0, !dbg !1156
-  store i64 3, ptr %tmp29, !dbg !1156
-  %tmp30 = getelementptr %t20, ptr %tmp28, i64 0, i64 1, !dbg !1156
-  store i64 4, ptr %tmp30, !dbg !1156
-  %tmp31 = load %t20, ptr %tmp28, !dbg !1156
-  store %t20 %tmp31, ptr %l14, !dbg !1156
-  %tmp32 = load %t20, ptr %l14, !dbg !1158
-  store %t20 %tmp32, ptr %l15, !dbg !1158
-  %tmp33 = getelementptr %t20, ptr %l15, i64 0, i64 0, !dbg !1160
-  %tmp34 = getelementptr i64, ptr %tmp33, i64 0, !dbg !1160
-  %tmp35 = sub i64 2, 0, !dbg !1160
-  %tmp36 = insertvalue %t22 zeroinitializer, ptr %tmp34, 0, !dbg !1160
-  %tmp37 = insertvalue %t22 %tmp36, i64 %tmp35, 1, !dbg !1160
-  store %t22 %tmp37, ptr %l16, !dbg !1160
-  %tmp38 = load %t22, ptr %l16, !dbg !1161
-  %tmp39 = extractvalue %t22 %tmp38, 0, !dbg !1161
-  %tmp40 = extractvalue %t22 %tmp38, 1, !dbg !1161
-  %tmp41 = call i64 @"_I5:small5:small10:small.pick"(ptr %tmp39, i64 %tmp40, i64 1), !dbg !1161
-  store i64 %tmp41, ptr %l17, !dbg !1161
+  store %t20 zeroinitializer, ptr %tmp17, !dbg !1156
+  %tmp18 = getelementptr %t20, ptr %tmp17, i64 0, i64 0, !dbg !1156
+  store i64 3, ptr %tmp18, !dbg !1156
+  %tmp19 = getelementptr %t20, ptr %tmp17, i64 0, i64 1, !dbg !1156
+  store i64 4, ptr %tmp19, !dbg !1156
+  %tmp20 = load %t20, ptr %tmp17, !dbg !1156
+  store %t20 %tmp20, ptr %l14, !dbg !1156
+  %tmp21 = load %t20, ptr %l14, !dbg !1158
+  store %t20 %tmp21, ptr %l15, !dbg !1158
+  %tmp22 = getelementptr %t20, ptr %l15, i64 0, i64 0, !dbg !1160
+  %tmp23 = getelementptr i64, ptr %tmp22, i64 0, !dbg !1160
+  %tmp24 = sub i64 2, 0, !dbg !1160
+  %tmp25 = insertvalue %t22 zeroinitializer, ptr %tmp23, 0, !dbg !1160
+  %tmp26 = insertvalue %t22 %tmp25, i64 %tmp24, 1, !dbg !1160
+  store %t22 %tmp26, ptr %l16, !dbg !1160
+  %tmp27 = load %t22, ptr %l16, !dbg !1161
+  %tmp28 = extractvalue %t22 %tmp27, 0, !dbg !1161
+  %tmp29 = extractvalue %t22 %tmp27, 1, !dbg !1161
+  %tmp30 = call i64 @"_I5:small5:small10:small.pick"(ptr %tmp28, i64 %tmp29, i64 1), !dbg !1161
+  store i64 %tmp30, ptr %l17, !dbg !1161
   br label %bb6, !dbg !1161
 bb5:
   call void @"_I3:std10:std.sys.rt15:std.sys.rt.trap"(ptr @site.8, i64 0, i64 0, i64 0), !dbg !1155
   unreachable, !dbg !1155
 bb6:
-  %tmp42 = load i64, ptr %l17, !dbg !1161
-  store i64 %tmp42, ptr %l18, !dbg !1161
-  %tmp43 = load i64, ptr %l18, !dbg !1161
-  %tmp44 = icmp eq i64 %tmp43, 4, !dbg !1161
-  store i1 %tmp44, ptr %l19, !dbg !1161
-  %tmp45 = load i1, ptr %l19, !dbg !1161
-  store i1 %tmp45, ptr %l20, !dbg !1161
-  %tmp46 = load i1, ptr %l20, !dbg !1162
-  br i1 %tmp46, label %bb7, label %bb8, !dbg !1162
+  %tmp31 = load i64, ptr %l17, !dbg !1161
+  %tmp32 = icmp eq i64 %tmp31, 4, !dbg !1161
+  br i1 %tmp32, label %bb7, label %bb8, !dbg !1162
 bb7:
   store %t20 zeroinitializer, ptr %l21, !dbg !1164
-  %tmp47 = getelementptr %t20, ptr %l21, i64 0, i64 0, !dbg !1165
-  %tmp48 = load i64, ptr %tmp47, !dbg !1165
-  store i64 %tmp48, ptr %l22, !dbg !1165
-  %tmp49 = load i64, ptr %l22, !dbg !1165
-  %tmp50 = icmp eq i64 %tmp49, 0, !dbg !1165
-  store i1 %tmp50, ptr %l23, !dbg !1165
-  %tmp51 = load i1, ptr %l23, !dbg !1165
-  store i1 %tmp51, ptr %l24, !dbg !1165
-  %tmp52 = load i1, ptr %l24, !dbg !1166
-  br i1 %tmp52, label %bb9, label %bb10, !dbg !1166
+  %tmp33 = getelementptr %t20, ptr %l21, i64 0, i64 0, !dbg !1165
+  %tmp34 = load i64, ptr %tmp33, !dbg !1165
+  %tmp35 = icmp eq i64 %tmp34, 0, !dbg !1165
+  br i1 %tmp35, label %bb9, label %bb10, !dbg !1166
 bb8:
   call void @"_I3:std10:std.sys.rt15:std.sys.rt.trap"(ptr @site.9, i64 0, i64 0, i64 0), !dbg !1162
   unreachable, !dbg !1162
 bb9:
-  %tmp53 = call { i8, i64 } @"_I5:small5:small11:small.maybe"(i64 3), !dbg !1167
-  %tmp54 = extractvalue { i8, i64 } %tmp53, 0, !dbg !1167
-  store i8 %tmp54, ptr %l25, !dbg !1167
-  %tmp55 = extractvalue { i8, i64 } %tmp53, 1, !dbg !1167
-  store [8 x i8] zeroinitializer, ptr %tmp56, !dbg !1167
-  store i64 %tmp55, ptr %tmp56, !dbg !1167
-  %tmp57 = getelementptr i8, ptr %l25, i64 8, !dbg !1167
-  %tmp58 = load i64, ptr %tmp56, align 1, !dbg !1167
-  store i64 %tmp58, ptr %tmp57, align 1, !dbg !1167
+  %tmp36 = call { i8, i64 } @"_I5:small5:small11:small.maybe"(i64 3), !dbg !1167
+  %tmp37 = extractvalue { i8, i64 } %tmp36, 0, !dbg !1167
+  store i8 %tmp37, ptr %l25, !dbg !1167
+  %tmp38 = extractvalue { i8, i64 } %tmp36, 1, !dbg !1167
+  store i64 0, ptr %tmp39, align 1, !dbg !1167
+  store i64 %tmp38, ptr %tmp39, !dbg !1167
+  %tmp40 = getelementptr i8, ptr %l25, i64 8, !dbg !1167
+  %tmp41 = load i64, ptr %tmp39, align 1, !dbg !1167
+  store i64 %tmp41, ptr %tmp40, align 1, !dbg !1167
   br label %bb11, !dbg !1167
 bb10:
   call void @"_I3:std10:std.sys.rt15:std.sys.rt.trap"(ptr @site.10, i64 0, i64 0, i64 0), !dbg !1166
   unreachable, !dbg !1166
 bb11:
-  %tmp59 = load %t23, ptr %l25, !dbg !1169
-  store %t23 %tmp59, ptr %l26, !dbg !1169
-  %tmp60 = load i8, ptr %l26, !dbg !1171
-  store i8 %tmp60, ptr %l27, !dbg !1171
-  %tmp61 = load i8, ptr %l27, !dbg !1171
-  %tmp62 = icmp eq i8 %tmp61, 1, !dbg !1171
-  store i1 %tmp62, ptr %l28, !dbg !1171
-  %tmp63 = load i1, ptr %l28, !dbg !1171
-  br i1 %tmp63, label %bb14, label %bb15, !dbg !1171
+  %tmp42 = load %t23, ptr %l25, !dbg !1169
+  store %t23 %tmp42, ptr %l26, !dbg !1169
+  %tmp43 = load i8, ptr %l26, !dbg !1171
+  %tmp44 = icmp eq i8 %tmp43, 1, !dbg !1171
+  br i1 %tmp44, label %bb14, label %bb15, !dbg !1171
 bb12:
   ret i8 0, !dbg !1176
 bb13:
-  %tmp64 = load i8, ptr %l26, !dbg !1177
-  store i8 %tmp64, ptr %l33, !dbg !1177
-  %tmp65 = load i8, ptr %l33, !dbg !1177
-  %tmp66 = icmp eq i8 %tmp65, 0, !dbg !1177
-  store i1 %tmp66, ptr %l34, !dbg !1177
-  %tmp67 = load i1, ptr %l34, !dbg !1177
-  br i1 %tmp67, label %bb19, label %bb20, !dbg !1177
+  %tmp45 = load i8, ptr %l26, !dbg !1177
+  %tmp46 = icmp eq i8 %tmp45, 0, !dbg !1177
+  br i1 %tmp46, label %bb19, label %bb20, !dbg !1177
 bb14:
-  %tmp68 = getelementptr i8, ptr %l26, i64 8, !dbg !1171
-  %tmp69 = load i64, ptr %tmp68, !dbg !1171
-  store i64 %tmp69, ptr %l29, !dbg !1171
-  %tmp70 = load i64, ptr %l29, !dbg !1179
-  store i64 %tmp70, ptr %l30, !dbg !1179
-  %tmp71 = load i64, ptr %l30, !dbg !1179
-  %tmp72 = icmp eq i64 %tmp71, 3, !dbg !1179
-  store i1 %tmp72, ptr %l31, !dbg !1179
-  %tmp73 = load i1, ptr %l31, !dbg !1179
-  store i1 %tmp73, ptr %l32, !dbg !1179
-  %tmp74 = load i1, ptr %l32, !dbg !1180
-  br i1 %tmp74, label %bb16, label %bb17, !dbg !1180
+  %tmp47 = getelementptr i8, ptr %l26, i64 8, !dbg !1171
+  %tmp48 = load i64, ptr %tmp47, !dbg !1171
+  store i64 %tmp48, ptr %l29, !dbg !1171
+  %tmp49 = load i64, ptr %l29, !dbg !1179
+  %tmp50 = icmp eq i64 %tmp49, 3, !dbg !1179
+  br i1 %tmp50, label %bb16, label %bb17, !dbg !1180
 bb15:
   br label %bb13, !dbg !1171
 bb16:
@@ -2967,15 +2133,8 @@ bb22:
   call void @"_I3:std10:std.sys.rt15:std.sys.rt.trap"(ptr @site.12, i64 0, i64 0, i64 0), !dbg !1182
   unreachable, !dbg !1182
 cont1:
-  %tmp16 = load i64, ptr %l5, !dbg !1151
-  store i64 %tmp16, ptr %l6, !dbg !1151
-  %tmp17 = load i64, ptr %l6, !dbg !1151
-  %tmp18 = icmp eq i64 %tmp17, 3, !dbg !1151
-  store i1 %tmp18, ptr %l7, !dbg !1151
-  %tmp19 = load i1, ptr %l7, !dbg !1151
-  store i1 %tmp19, ptr %l8, !dbg !1151
-  %tmp20 = load i1, ptr %l8, !dbg !1153
-  br i1 %tmp20, label %bb1, label %bb2, !dbg !1153
+  %tmp12 = icmp eq i64 %tmp9, 3, !dbg !1151
+  br i1 %tmp12, label %bb1, label %bb2, !dbg !1153
 trap0:
   call void @"_I3:std10:std.sys.rt15:std.sys.rt.trap"(ptr @site.6, i64 0, i64 0, i64 0), !dbg !1151
   unreachable, !dbg !1151
@@ -2985,8 +2144,6 @@ define internal i64 @"_I5:small5:small10:small.pick"(ptr %arg0, i64 %arg1, i64 %
 bb0:
   %l0 = alloca %t22, align 8
   %l1 = alloca i64, align 8
-  %l2 = alloca i64, align 8
-  %l3 = alloca i64, align 8
   %tmp0 = insertvalue %t22 zeroinitializer, ptr %arg0, 0
   %tmp1 = insertvalue %t22 %tmp0, i64 %arg1, 1
   store %t22 %tmp1, ptr %l0
@@ -2994,135 +2151,104 @@ bb0:
   #dbg_declare(ptr %l0, !1191, !DIExpression(), !1192)
   #dbg_declare(ptr %l1, !1193, !DIExpression(), !1194)
   %tmp2 = load i64, ptr %l1, !dbg !1197
-  store i64 %tmp2, ptr %l2, !dbg !1197
   %tmp3 = getelementptr i8, ptr %l0, i64 8, !dbg !1198
   %tmp4 = load i64, ptr %tmp3, !dbg !1198
-  %tmp5 = load i64, ptr %l2, !dbg !1198
-  %tmp6 = icmp slt i64 %tmp5, 0, !dbg !1198
-  %tmp7 = icmp uge i64 %tmp5, %tmp4, !dbg !1198
-  %tmp8 = or i1 %tmp6, %tmp7, !dbg !1198
-  br i1 %tmp8, label %trap0, label %cont1, !dbg !1198
+  %tmp5 = icmp slt i64 %tmp2, 0, !dbg !1198
+  %tmp6 = icmp uge i64 %tmp2, %tmp4, !dbg !1198
+  %tmp7 = or i1 %tmp5, %tmp6, !dbg !1198
+  br i1 %tmp7, label %trap0, label %cont1, !dbg !1198
 cont1:
-  %tmp9 = load i64, ptr %l2, !dbg !1199
-  %tmp11 = load ptr, ptr %l0, !dbg !1199
-  %tmp10 = getelementptr i64, ptr %tmp11, i64 %tmp9, !dbg !1199
-  %tmp12 = load i64, ptr %tmp10, !dbg !1199
-  store i64 %tmp12, ptr %l3, !dbg !1199
-  %tmp13 = load i64, ptr %l3, !dbg !1199
-  ret i64 %tmp13, !dbg !1199
+  %tmp9 = load ptr, ptr %l0, !dbg !1199
+  %tmp8 = getelementptr i64, ptr %tmp9, i64 %tmp2, !dbg !1199
+  %tmp10 = load i64, ptr %tmp8, !dbg !1199
+  ret i64 %tmp10, !dbg !1199
 trap0:
-  call void @"_I3:std10:std.sys.rt15:std.sys.rt.trap"(ptr @site.13, i64 %tmp5, i64 %tmp4, i64 0), !dbg !1198
+  call void @"_I3:std10:std.sys.rt15:std.sys.rt.trap"(ptr @site.13, i64 %tmp2, i64 %tmp4, i64 0), !dbg !1198
   unreachable, !dbg !1198
 }
 
 define internal { i8, i64 } @"_I5:small5:small11:small.maybe"(i64 %arg0) nounwind #0 !dbg !1201 {
 bb0:
-  %tmp6 = alloca %t23, align 8
-  %tmp12 = alloca %t23, align 8
-  %tmp14 = alloca [8 x i8], align 8
+  %tmp3 = alloca %t23, align 8
+  %tmp8 = alloca %t23, align 8
+  %tmp10 = alloca [8 x i8], align 8
+  %tmp16 = alloca %t23, align 8
   %tmp20 = alloca %t23, align 8
-  %tmp24 = alloca %t23, align 8
-  %tmp26 = alloca [8 x i8], align 8
+  %tmp22 = alloca [8 x i8], align 8
   %l0 = alloca i64, align 8
-  %l1 = alloca i64, align 8
-  %l2 = alloca i1, align 1
-  %l3 = alloca i1, align 1
-  %l4 = alloca i64, align 8
   %l5 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l5
+  store i128 0, ptr %l5, align 1
   %l6 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l6
+  store i128 0, ptr %l6, align 1
   %l7 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l7
+  store i128 0, ptr %l7, align 1
   %l8 = alloca [16 x i8], align 8
-  store [16 x i8] zeroinitializer, ptr %l8
+  store i128 0, ptr %l8, align 1
   store i64 %arg0, ptr %l0
   #dbg_declare(ptr %l0, !1203, !DIExpression(), !1204)
   %tmp0 = load i64, ptr %l0, !dbg !1206
-  store i64 %tmp0, ptr %l1, !dbg !1206
-  %tmp1 = load i64, ptr %l1, !dbg !1206
-  %tmp2 = icmp sgt i64 %tmp1, 0, !dbg !1206
-  store i1 %tmp2, ptr %l2, !dbg !1206
-  %tmp3 = load i1, ptr %l2, !dbg !1206
-  store i1 %tmp3, ptr %l3, !dbg !1206
-  %tmp4 = load i1, ptr %l3, !dbg !1207
-  br i1 %tmp4, label %bb1, label %bb2, !dbg !1207
+  %tmp1 = icmp sgt i64 %tmp0, 0, !dbg !1206
+  br i1 %tmp1, label %bb1, label %bb2, !dbg !1207
 bb1:
-  %tmp5 = load i64, ptr %l0, !dbg !1208
-  store i64 %tmp5, ptr %l4, !dbg !1208
-  store %t23 zeroinitializer, ptr %tmp6, !dbg !1209
-  store i8 1, ptr %tmp6, !dbg !1209
-  %tmp7 = load i64, ptr %l4, !dbg !1209
-  %tmp8 = getelementptr i8, ptr %tmp6, i64 8, !dbg !1209
-  store i64 %tmp7, ptr %tmp8, !dbg !1209
-  %tmp9 = load %t23, ptr %tmp6, !dbg !1209
-  store %t23 %tmp9, ptr %l5, !dbg !1209
-  %tmp10 = load %t23, ptr %l5, !dbg !1210
-  store %t23 %tmp10, ptr %l6, !dbg !1210
-  %tmp11 = load %t23, ptr %l6, !dbg !1210
-  store %t23 %tmp11, ptr %tmp12, !dbg !1210
-  %tmp13 = load i8, ptr %tmp12, !dbg !1210
-  store [8 x i8] zeroinitializer, ptr %tmp14, !dbg !1210
-  %tmp15 = getelementptr i8, ptr %tmp12, i64 8, !dbg !1210
-  %tmp16 = load i64, ptr %tmp15, align 1, !dbg !1210
-  store i64 %tmp16, ptr %tmp14, align 1, !dbg !1210
-  %tmp17 = load i64, ptr %tmp14, !dbg !1210
-  %tmp18 = insertvalue { i8, i64 } zeroinitializer, i8 %tmp13, 0, !dbg !1210
-  %tmp19 = insertvalue { i8, i64 } %tmp18, i64 %tmp17, 1, !dbg !1210
-  ret { i8, i64 } %tmp19, !dbg !1210
+  %tmp2 = load i64, ptr %l0, !dbg !1208
+  store %t23 zeroinitializer, ptr %tmp3, !dbg !1209
+  store i8 1, ptr %tmp3, !dbg !1209
+  %tmp4 = getelementptr i8, ptr %tmp3, i64 8, !dbg !1209
+  store i64 %tmp2, ptr %tmp4, !dbg !1209
+  %tmp5 = load %t23, ptr %tmp3, !dbg !1209
+  store %t23 %tmp5, ptr %l5, !dbg !1209
+  %tmp6 = load %t23, ptr %l5, !dbg !1210
+  store %t23 %tmp6, ptr %l6, !dbg !1210
+  %tmp7 = load %t23, ptr %l6, !dbg !1210
+  store %t23 %tmp7, ptr %tmp8, !dbg !1210
+  %tmp9 = load i8, ptr %tmp8, !dbg !1210
+  store i64 0, ptr %tmp10, align 1, !dbg !1210
+  %tmp11 = getelementptr i8, ptr %tmp8, i64 8, !dbg !1210
+  %tmp12 = load i64, ptr %tmp11, align 1, !dbg !1210
+  store i64 %tmp12, ptr %tmp10, align 1, !dbg !1210
+  %tmp13 = load i64, ptr %tmp10, !dbg !1210
+  %tmp14 = insertvalue { i8, i64 } zeroinitializer, i8 %tmp9, 0, !dbg !1210
+  %tmp15 = insertvalue { i8, i64 } %tmp14, i64 %tmp13, 1, !dbg !1210
+  ret { i8, i64 } %tmp15, !dbg !1210
 bb2:
   br label %bb3, !dbg !1207
 bb3:
-  store %t23 zeroinitializer, ptr %tmp20, !dbg !1211
-  store i8 0, ptr %tmp20, !dbg !1211
-  %tmp21 = load %t23, ptr %tmp20, !dbg !1211
-  store %t23 %tmp21, ptr %l7, !dbg !1211
-  %tmp22 = load %t23, ptr %l7, !dbg !1212
-  store %t23 %tmp22, ptr %l8, !dbg !1212
-  %tmp23 = load %t23, ptr %l8, !dbg !1212
-  store %t23 %tmp23, ptr %tmp24, !dbg !1212
-  %tmp25 = load i8, ptr %tmp24, !dbg !1212
-  store [8 x i8] zeroinitializer, ptr %tmp26, !dbg !1212
-  %tmp27 = getelementptr i8, ptr %tmp24, i64 8, !dbg !1212
-  %tmp28 = load i64, ptr %tmp27, align 1, !dbg !1212
-  store i64 %tmp28, ptr %tmp26, align 1, !dbg !1212
-  %tmp29 = load i64, ptr %tmp26, !dbg !1212
-  %tmp30 = insertvalue { i8, i64 } zeroinitializer, i8 %tmp25, 0, !dbg !1212
-  %tmp31 = insertvalue { i8, i64 } %tmp30, i64 %tmp29, 1, !dbg !1212
-  ret { i8, i64 } %tmp31, !dbg !1212
+  store %t23 zeroinitializer, ptr %tmp16, !dbg !1211
+  store i8 0, ptr %tmp16, !dbg !1211
+  %tmp17 = load %t23, ptr %tmp16, !dbg !1211
+  store %t23 %tmp17, ptr %l7, !dbg !1211
+  %tmp18 = load %t23, ptr %l7, !dbg !1212
+  store %t23 %tmp18, ptr %l8, !dbg !1212
+  %tmp19 = load %t23, ptr %l8, !dbg !1212
+  store %t23 %tmp19, ptr %tmp20, !dbg !1212
+  %tmp21 = load i8, ptr %tmp20, !dbg !1212
+  store i64 0, ptr %tmp22, align 1, !dbg !1212
+  %tmp23 = getelementptr i8, ptr %tmp20, i64 8, !dbg !1212
+  %tmp24 = load i64, ptr %tmp23, align 1, !dbg !1212
+  store i64 %tmp24, ptr %tmp22, align 1, !dbg !1212
+  %tmp25 = load i64, ptr %tmp22, !dbg !1212
+  %tmp26 = insertvalue { i8, i64 } zeroinitializer, i8 %tmp21, 0, !dbg !1212
+  %tmp27 = insertvalue { i8, i64 } %tmp26, i64 %tmp25, 1, !dbg !1212
+  ret { i8, i64 } %tmp27, !dbg !1212
 }
 
 define internal i64 @"_I5:small5:small16:small.Pair[].sum12:small.Pair[]"(ptr %arg0) nounwind #0 !dbg !1216 {
 bb0:
   %l0 = alloca ptr, align 8
-  %l1 = alloca i64, align 8
-  %l2 = alloca i64, align 8
-  %l3 = alloca i64, align 8
-  %l4 = alloca i64, align 8
   store ptr %arg0, ptr %l0
   #dbg_declare(ptr %l0, !1218, !DIExpression(), !1219)
   %tmp0 = load ptr, ptr %l0, !dbg !1221
   %tmp1 = getelementptr i8, ptr %tmp0, i64 0, !dbg !1221
   %tmp2 = load i64, ptr %tmp1, !dbg !1221
-  store i64 %tmp2, ptr %l1, !dbg !1221
   %tmp3 = load ptr, ptr %l0, !dbg !1222
   %tmp4 = getelementptr i8, ptr %tmp3, i64 8, !dbg !1222
   %tmp5 = load i64, ptr %tmp4, !dbg !1222
-  store i64 %tmp5, ptr %l2, !dbg !1222
-  %tmp6 = load i64, ptr %l1, !dbg !1221
-  %tmp7 = load i64, ptr %l2, !dbg !1221
-  %tmp8 = add i64 %tmp6, %tmp7, !dbg !1221
-  store i64 %tmp8, ptr %l3, !dbg !1221
-  %tmp9 = load i64, ptr %l1, !dbg !1221
-  %tmp10 = load i64, ptr %l2, !dbg !1221
-  %tmp11 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %tmp9, i64 %tmp10), !dbg !1221
-  %tmp12 = extractvalue { i64, i1 } %tmp11, 1, !dbg !1221
-  br i1 %tmp12, label %trap0, label %cont1, !dbg !1221
+  %tmp6 = add i64 %tmp2, %tmp5, !dbg !1221
+  %tmp7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %tmp2, i64 %tmp5), !dbg !1221
+  %tmp8 = extractvalue { i64, i1 } %tmp7, 1, !dbg !1221
+  br i1 %tmp8, label %trap0, label %cont1, !dbg !1221
 cont1:
-  %tmp13 = load i64, ptr %l3, !dbg !1223
-  store i64 %tmp13, ptr %l4, !dbg !1223
-  %tmp14 = load i64, ptr %l4, !dbg !1223
-  ret i64 %tmp14, !dbg !1223
+  ret i64 %tmp6, !dbg !1223
 trap0:
   call void @"_I3:std10:std.sys.rt15:std.sys.rt.trap"(ptr @site.14, i64 0, i64 0, i64 0), !dbg !1221
   unreachable, !dbg !1221

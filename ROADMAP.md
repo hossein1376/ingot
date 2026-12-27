@@ -6,15 +6,13 @@ Use the [phase benchmark](benchmarks/README.md#compiler-phases) to compare
 fresh checks, fast and optimized builds, and single-body editor changes
 on identical sources.
 
-1. **Reduce LLVM compile time.** Replay the saved IR for the empty program,
-   `linefreq`, `bytehist` and `mandel` with Clang's pass timers. Separate
-   optimization from machine code and debug emission. Identify expensive
-   functions and passes, then measure changes to the IR in both build modes.
-   Compare executable size, runtime and debugger output on the same inputs.
-2. **Speed up fresh checks.** Measure parsing and name resolution for the
+1. **Profile fresh checks.** Measure parsing and name resolution for the
    implicit library separately from application code. Use editor checks as
-   a control. Evaluate caching against the measured cost and verify invalidation
-   for source edits, overlays and target changes.
+   a control and identify which inputs can be shared.
+2. **Reduce repeated front-end work.** Compare the cost of reuse with fresh
+   analysis. Verify diagnostics and invalidation for source edits, overlays,
+   dependency changes and target changes. Track [native build time and
+   runtime](benchmarks/README.md#llvm-compilation) on the same programs.
 
 ## Priority 2 — Runtime performance
 

@@ -48,6 +48,8 @@ pub mod llvm;
 pub mod profile;
 mod show;
 mod simd;
+mod temps;
+use temps::Temp;
 
 /// A reason the back end cannot produce an executable.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1921,6 +1923,8 @@ struct FnGen<'a, 'p> {
     /// The locals that hold a known variant of an enum at this point of the current
     /// block, by the variant's index. Atomic orders are read from it (`order_arg`).
     known_variants: BTreeMap<ingot_cfg::model::Local, usize>,
+    /// Empty for synthetic bodies, whose accesses are not in the CFG.
+    temps: Vec<Temp>,
     /// The index in the CFG of the block being emitted: it names a `spawn`'s thunk.
     block_index: usize,
 }
@@ -1960,6 +1964,7 @@ impl<'p> Codegen<'p> {
             entry_allocas: Vec::new(),
             par_stride: 0,
             known_variants: BTreeMap::new(),
+            temps: temps::plan(&body.cfg),
             block_index: 0,
         };
         generator.generate()?;
@@ -2418,8 +2423,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
     /// slot is zeroed first: the caller reads whole `i64`s, and bytes past the
     /// value's size must not be poison. It is 8-aligned because those reads are.
     fn split_slot(&mut self, ll: &str, value: &str, align: u64) -> String {
-        let tmp = self.alloca("[16 x i8]", align.max(8));
-        self.emit(format!("store [16 x i8] zeroinitializer, ptr {tmp}"));
+        let tmp = self.zeroed_bytes(16, align.max(8));
         self.emit(format!("store {ll} {value}, ptr {tmp}"));
         tmp
     }
@@ -2466,6 +2470,19 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let locals = self.body.cfg.locals.clone();
         for (i, local) in locals.iter().enumerate() {
             let ty = self.cg.resolve_ty(local.ty);
+            if let Some(temp @ Temp::Defined(_)) = self.temps.get_mut(i) {
+                if matches!(
+                    self.cg.program.decls.types.kind(ty),
+                    TyKind::Int(_)
+                        | TyKind::Bool
+                        | TyKind::Float(_)
+                        | TyKind::RawPtr(..)
+                        | TyKind::Ref(..)
+                ) {
+                    continue;
+                }
+                *temp = Temp::Slot;
+            }
             if ty == self.cg.program.decls.types.void || ty == self.cg.program.decls.types.never {
                 continue;
             }
@@ -2476,7 +2493,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
             let slot_align = if split { align.max(8) } else { align };
             self.emit(format!("%l{i} = alloca {slot}, align {slot_align}"));
             if split {
-                self.emit(format!("store [16 x i8] zeroinitializer, ptr %l{i}"));
+                self.zero_scratch(&format!("%l{i}"), 16);
             }
         }
         Ok(())
@@ -2748,12 +2765,21 @@ impl<'a, 'p> FnGen<'a, 'p> {
     /// A zeroed byte slot for a register spill or an indirect result payload.
     fn zeroed_bytes(&mut self, size: u64, align: u64) -> String {
         let slot = self.alloca(&format!("[{size} x i8]"), align.max(1));
-        if size >= BULK_BYTES {
-            self.clear_bytes(&slot, size);
+        self.zero_scratch(&slot, size);
+        slot
+    }
+
+    /// One store for a whole register or pair instead of an array store
+    /// that LLVM decomposes byte by byte. This is raw ABI scratch: cover
+    /// every byte and keep the byte array's conservative alignment.
+    fn zero_scratch(&mut self, slot: &str, size: u64) {
+        if matches!(size, 8 | 16) {
+            self.emit(format!("store i{} 0, ptr {slot}, align 1", size * 8));
+        } else if size >= BULK_BYTES {
+            self.clear_bytes(slot, size);
         } else {
             self.emit(format!("store [{size} x i8] zeroinitializer, ptr {slot}"));
         }
-        slot
     }
 
     /// Copy `len` bytes from `src + src_off` to `dst + dst_off`, with align 1 so no
@@ -3001,8 +3027,16 @@ impl<'a, 'p> FnGen<'a, 'p> {
             self.move_bytes(&tmp, &addr, size);
         } else {
             let (v, ll) = self.rvalue(value, ty)?;
-            let addr = self.place_addr(place)?;
-            self.emit(format!("store {ll} {v}, ptr {addr}"));
+            if let Some(id) = place.root()
+                && let Some(temp @ Temp::Defined(_)) = self.temps.get_mut(id as usize)
+            {
+                debug_assert!(place.proj.is_empty());
+                debug_assert_eq!(ll, self.cg.llvm_ty(ty)?);
+                *temp = Temp::Value(v);
+            } else {
+                let addr = self.place_addr(place)?;
+                self.emit(format!("store {ll} {v}, ptr {addr}"));
+            }
         }
         self.note_variant(place, value);
         Ok(())
@@ -4352,6 +4386,17 @@ impl<'a, 'p> FnGen<'a, 'p> {
     }
 
     fn place_addr(&mut self, place: &Place) -> Result<String, BuildError> {
+        if let Some(id) = place.root()
+            && matches!(
+                self.temps.get(id as usize),
+                Some(Temp::Defined(_) | Temp::Value(_))
+            )
+        {
+            return Err(BuildError::Internal(format!(
+                "unexpected address of scalar temporary {id} in {}",
+                self.body.symbol
+            )));
+        }
         let mut addr = match &place.base {
             PlaceBase::Local(l) => format!("%l{l}"),
             PlaceBase::Static(def) => self.cg.static_ref(*def)?,
@@ -4497,6 +4542,12 @@ impl<'a, 'p> FnGen<'a, 'p> {
         match op {
             Operand::Place(p, _) => {
                 let ty = self.place_type(p)?;
+                if p.proj.is_empty()
+                    && let Some(id) = p.root()
+                    && let Some(Temp::Value(v)) = self.temps.get(id as usize)
+                {
+                    return Ok((v.clone(), self.cg.llvm_ty(ty)?));
+                }
                 if let Some((Projection::Index(index), prefix)) = p.proj.split_last() {
                     let base = Place {
                         base: p.base.clone(),

@@ -738,9 +738,56 @@ fn large_indirect_arguments_stay_in_memory_through_generic_calls() {
 }
 
 #[test]
-fn bulk_returns_stay_in_memory_across_calls_and_spawn() {
-    use std::{fs, process::Command};
+fn scalar_temporaries_preserve_debug_storage_checks_and_snapshots() {
+    let source = dir().join("temporaries.ingot");
+    let ir = ir_at(&source);
+    let checked = function_of(&ir, "checked");
+    // Just the two source parameters and the named sum, even though the
+    // checked arithmetic needs several snapshots across guard branches.
+    assert_eq!(checked.matches("alloca i64").count(), 3, "{checked}");
+    assert_eq!(checked.matches("#dbg_declare(").count(), 3, "{checked}");
+    assert_eq!(
+        checked.matches(".with.overflow.i64").count(),
+        3,
+        "{checked}"
+    );
+    assert_eq!(checked.matches("std.sys.rt.trap").count(), 3, "{checked}");
+    let snapshot = function_of(&ir, "snapshot");
+    assert!(snapshot.contains("std.sys.rt.trap"), "{snapshot}");
+    build_and_run(&source, "scalar-temporaries");
+}
 
+#[test]
+fn abi_scratch_is_cleared_at_its_full_width() {
+    let ir = ir_of("temporaries.ingot");
+    for name in ["main", "checked_byte", "maybe_byte"] {
+        let body = function_of(&ir, name);
+        for bytes in [8, 16] {
+            let allocation = format!(" = alloca [{bytes} x i8],");
+            let stores = body
+                .lines()
+                .filter_map(|line| {
+                    let (slot, _) = line.split_once(&allocation)?;
+                    Some(format!(
+                        "store i{} 0, ptr {}, align 1",
+                        bytes * 8,
+                        slot.trim()
+                    ))
+                })
+                .collect::<Vec<_>>();
+            assert!(!stores.is_empty(), "{name}: {bytes}");
+            for store in stores {
+                assert!(
+                    body.lines().any(|l| instruction(l).trim() == store),
+                    "{name}: {store}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn bulk_returns_stay_in_memory_across_calls_and_spawn() {
     let source = dir().join("bulk_return.ingot");
     let check = |ir: &str| {
         let make = function_of(ir, "make");
@@ -784,7 +831,12 @@ fn bulk_returns_stay_in_memory_across_calls_and_spawn() {
     if cfg!(target_os = "macos") {
         check(&ir_for(&source, "x86_64-linux-baseline".into()));
     }
-    let tmp = std::env::temp_dir().join(format!("ingot-bulk-return-{}", std::process::id()));
+    build_and_run(&source, "bulk-return");
+}
+
+fn build_and_run(source: &Path, name: &str) {
+    use std::{fs, process::Command};
+    let tmp = std::env::temp_dir().join(format!("ingot-{name}-{}", std::process::id()));
     fs::create_dir_all(&tmp).unwrap();
     let exe = tmp.join("probe");
     for fast in [true, false] {
@@ -793,7 +845,7 @@ fn bulk_returns_stay_in_memory_across_calls_and_spawn() {
         if fast {
             build.arg("--fast");
         }
-        let out = build.arg(&source).arg("-o").arg(&exe).output().unwrap();
+        let out = build.arg(source).arg("-o").arg(&exe).output().unwrap();
         assert!(out.status.success(), "fast={fast}: {out:?}");
         let run = Command::new(&exe).output().unwrap();
         assert!(run.status.success(), "fast={fast}: {run:?}");
