@@ -4,7 +4,7 @@ use super::{HOST, LinkError, LinkInputs, NativeTarget, Target, Work, run};
 use ingot_diag::timings::{Phase, Timings};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 
 pub(super) fn missing_requirements(target: Target, has_llvm: bool) -> Vec<String> {
     if !HOST.is_some_and(|h| h.platform == target.platform) {
@@ -33,6 +33,30 @@ fn macos_sdk() -> Option<PathBuf> {
     let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let path = PathBuf::from(path);
     path.is_dir().then_some(path)
+}
+
+/// Use the same driver and target settings as the source link, including
+/// Darwin's normal preprocessing. If a second process can't be started,
+/// leave the source in the ordinary link command.
+pub(super) fn start_switch(
+    clang: &Path,
+    work: &Work,
+    target: NativeTarget,
+    source: &Path,
+) -> Result<Option<Child>, LinkError> {
+    let mut assemble = Command::new(clang);
+    target.configure(&mut assemble);
+    Ok(assemble
+        .current_dir(&work.0)
+        .env("ZERO_AR_DATE", "1")
+        .arg("-c")
+        .arg(std::path::absolute(source)?)
+        .args(["-o", "switch.o"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok())
 }
 
 pub(super) fn link(

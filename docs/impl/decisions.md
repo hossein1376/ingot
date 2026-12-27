@@ -468,7 +468,8 @@ code alone.
   (the report states what phase 10 guarantees, and both pipelines must agree).
 * **The back end pins upstream LLVM 22** (*user*, 2026-11-17). On macOS that is
   Homebrew's `llvm@22`, found by path; Linux and Windows use the same major version.
-  *Why:* one version across supported targets, checked at start-up. *Rejected:* Apple clang,
+  *Why:* one version across supported targets. Native builds check the compiler
+  banner during object compilation, before linking or publication. *Rejected:* Apple clang,
   which needs no install on macOS but is a fork that rejects LLVM 22's textual IR (and
   LLVM 22 rejects Apple's: `frame-pointer` and stack-probe attributes), and has no Linux
   or Windows counterpart. Found: `alwaysinline` is honored at `-O0` on LLVM 22.

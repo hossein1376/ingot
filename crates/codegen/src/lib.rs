@@ -281,7 +281,7 @@ pub fn build_timed(
             libs: &options.libs,
             frameworks: &options.frameworks,
         },
-        true,
+        llvm::IrSource::Generated,
         timings,
     )?;
     Ok(Artifact {

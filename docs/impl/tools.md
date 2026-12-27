@@ -77,9 +77,9 @@ fails, its summary includes work so far, including the incomplete phase.
 | `std_typecheck`, `std_cfg`, `std_removal` | Corresponding separate work on the implicit standard library. A check can type library bodies on demand during specialization. A build also lowers them and removes checks. When checking std itself the ordinary package keys apply. |
 | `specialization` | Instance discovery and checking, worker classification and native instance collection, including generated helper dependencies |
 | `ir` | Native lowering and LLVM IR generation, including source debug metadata |
-| `toolchain` | Locating and checking the pinned compiler and preparing the Linux link toolchain when needed |
-| `llvm` | Writing the LLVM input and compiling it to an object |
-| `link` | Linking the executable, including any SDK lookup performed by the link driver |
+| `toolchain` | Locating the pinned compiler and checking Linux link requirements when needed |
+| `llvm` | Writing the LLVM input, compiling the object and verifying Clang's version. On M4 this includes any overlapping stack-switch assembly, counted once as elapsed time. |
+| `link` | Linking the executable, including any SDK lookup performed by the link driver and stack-switch assembly on Linux |
 | `debug` | Running `dsymutil` for the macOS debug bundle. Embedded ELF debug information needs no separate step. |
 | `other` | Remaining time through the timing snapshot, including compiler setup, diagnostic processing and artifact publication |
 | `total` | Sum of the preceding intervals for this command or request |

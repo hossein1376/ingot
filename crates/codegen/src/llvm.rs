@@ -4,7 +4,7 @@
 use ingot_diag::timings::{Phase, Timings};
 use ingot_sema::target::{Abi, CpuFlag, DebugFormat, HOST, LAYOUT, Linker, Object, Target};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 mod darwin;
 mod linux;
@@ -24,51 +24,72 @@ pub fn candidates() -> Vec<PathBuf> {
     ]
 }
 
-/// Find the pinned clang. The message names what was found, so a user can install
-/// the right toolchain.
-pub fn find() -> Result<PathBuf, String> {
-    let install = if cfg!(target_os = "linux") {
-        "install clang-22"
-    } else {
-        "install Homebrew's `llvm@22`"
-    };
+const INSTALL: &str = if cfg!(target_os = "linux") {
+    "install clang-22"
+} else {
+    "install Homebrew's `llvm@22`"
+};
+
+fn locate() -> Result<PathBuf, String> {
     let paths = candidates();
     for path in &paths {
         if path.is_file() {
-            let version = version_of(path)?;
-            if version.0 == 22 {
-                return Ok(path.clone());
-            }
-            return Err(format!(
-                "the LLVM 22 toolchain is required, but {} is LLVM {}.{}.{}; {install}",
-                path.display(),
-                version.0,
-                version.1,
-                version.2
-            ));
+            return Ok(path.clone());
         }
     }
     Err(format!(
-        "the LLVM 22 toolchain is required, but {} and {} were not found; {install}",
+        "the LLVM 22 toolchain is required, but {} and {} were not found; {INSTALL}",
         paths[0].display(),
         paths[1].display()
     ))
 }
 
-fn version_of(path: &Path) -> Result<(u32, u32, u32), String> {
-    let output = Command::new(path)
+/// Standalone discovery, including `ingot targets`. Builds check the same
+/// banner on the actual IR compilation instead of launching clang twice.
+pub fn find() -> Result<PathBuf, String> {
+    let path = locate()?;
+    let output = Command::new(&path)
         .arg("--version")
         .output()
         .map_err(|e| format!("could not run {}: {e}", path.display()))?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    for word in text.split_whitespace() {
-        let clean = word.trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
-        let mut parts = clean.split('.');
-        if let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next())
-            && let (Ok(a), Ok(b), Ok(c)) = (a.parse(), b.parse(), c.parse())
-        {
-            return Ok((a, b, c));
+    if !output.status.success() {
+        return Err(format!(
+            "{} --version failed with status {}",
+            path.display(),
+            output.status
+        ));
+    }
+    require_version(&path, &String::from_utf8_lossy(&output.stdout))?;
+    Ok(path)
+}
+
+fn driver_message(line: &str) -> bool {
+    line.contains("warning: ") || line.contains("error: ")
+}
+
+fn require_version(path: &Path, text: &str) -> Result<(), String> {
+    // Only the driver banner is authoritative. In particular, -v reports
+    // additional version strings for the target, installation and cc1.
+    let banner = text
+        .lines()
+        .find(|line| !driver_message(line))
+        .unwrap_or("");
+    if let Some((vendor, rest)) = banner.split_once("clang version ")
+        && (vendor.is_empty() || vendor.ends_with(' '))
+        && !vendor.split_whitespace().any(|word| word == "Apple")
+        && let Some(version) = rest.split_whitespace().next()
+        && version.split('.').count() == 3
+        && version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        if version.starts_with("22.") {
+            return Ok(());
         }
+        return Err(format!(
+            "the LLVM 22 toolchain is required, but {} is LLVM {version}; {INSTALL}",
+            path.display()
+        ));
     }
     Err(format!(
         "could not read the LLVM version of {}: {}",
@@ -242,8 +263,16 @@ impl Work {
             ] {
                 cmd.args(["-mllvm", flag]);
             }
+            return run(cmd.args(["-c", "module.ll", "-o", "module.o"]), "clang");
         }
-        run(cmd.args(["-c", "module.ll", "-o", "module.o"]), "clang")
+        // -v sends the same banner as --version to stderr. No staged
+        // object can be used for a link or published before validation.
+        let out = cmd
+            .args(["-v", "-c", "module.ll", "-o", "module.o"])
+            .output()
+            .map_err(|e| LinkError::Toolchain(format!("could not run {}: {e}", clang.display())))?;
+        check_compile(clang, out.status, &String::from_utf8_lossy(&out.stderr))?;
+        Ok(String::new())
     }
 }
 
@@ -258,12 +287,34 @@ fn run(cmd: &mut Command, tool: &str) -> Result<String, LinkError> {
         .output()
         .map_err(|e| LinkError::Link(format!("could not run {tool}: {e}")))?;
     let stderr = String::from_utf8_lossy(&result.stderr);
-    if result.status.success() && !stderr.contains("warning: ignoring invalid debug info") {
-        return Ok(stderr.into_owned());
+    check_status(tool, result.status, &stderr)?;
+    Ok(stderr.into_owned())
+}
+
+fn check_compile(clang: &Path, status: ExitStatus, stderr: &str) -> Result<(), LinkError> {
+    require_version(clang, stderr).map_err(LinkError::Toolchain)?;
+    // Keep driver diagnostics before cc1 (including pre-banner errors),
+    // and all backend diagnostics after its verbose command and version.
+    // Never spend our 12-line limit on search paths and command lines.
+    let (driver, backend) = stderr
+        .split_once("\nclang -cc1 version ")
+        .and_then(|(pre, version)| version.split_once('\n').map(|(_, body)| (pre, body)))
+        .unwrap_or((stderr, ""));
+    let mut messages = String::new();
+    for line in driver.lines().filter(|line| driver_message(line)) {
+        messages.push_str(line);
+        messages.push('\n');
+    }
+    messages.push_str(backend);
+    check_status("clang", status, &messages)
+}
+
+fn check_status(tool: &str, status: ExitStatus, stderr: &str) -> Result<(), LinkError> {
+    if status.success() && !stderr.contains("warning: ignoring invalid debug info") {
+        return Ok(());
     }
     Err(LinkError::Link(format!(
-        "{tool} failed with status {}: {}",
-        result.status,
+        "{tool} failed with status {status}: {}",
         stderr.lines().take(12).collect::<Vec<_>>().join("\n")
     )))
 }
@@ -273,6 +324,11 @@ pub(super) struct LinkInputs<'a> {
     pub objects: &'a [PathBuf],
     pub libs: &'a [String],
     pub frameworks: &'a [String],
+}
+
+pub(super) enum IrSource {
+    Generated,
+    Existing,
 }
 
 /// Link an existing IR file, e.g. against a separately compiled C object.
@@ -296,7 +352,7 @@ pub fn link(
         fast,
         target,
         inputs,
-        false,
+        IrSource::Existing,
         &mut Timings::default(),
     )
 }
@@ -310,7 +366,7 @@ pub(super) fn emit_object(
 ) -> Result<(), LinkError> {
     let parent = artifact_parent(output);
     timings.enter(Phase::Toolchain);
-    let clang = find().map_err(LinkError::Toolchain)?;
+    let clang = locate().map_err(LinkError::Toolchain)?;
     timings.enter(Phase::Other);
     std::fs::create_dir_all(parent)?;
     let work = Work::new(parent)?;
@@ -344,7 +400,7 @@ pub(super) fn link_module(
     fast: bool,
     target: NativeTarget,
     inputs: LinkInputs<'_>,
-    save_ir: bool,
+    source: IrSource,
     timings: &mut Timings,
 ) -> Result<(), LinkError> {
     use std::fs;
@@ -353,7 +409,7 @@ pub(super) fn link_module(
         .file_name()
         .ok_or_else(|| LinkError::Link("missing executable name".into()))?;
     timings.enter(Phase::Toolchain);
-    let clang = find().map_err(LinkError::Toolchain)?;
+    let clang = locate().map_err(LinkError::Toolchain)?;
     // Check the cross toolchain before creating the output directory.
     enum LinkPlan {
         Darwin,
@@ -367,7 +423,36 @@ pub(super) fn link_module(
     fs::create_dir_all(parent)?;
     let work = Work::new(parent)?;
     timings.enter(Phase::Llvm);
-    work.compile(&clang, ir, fast, target, false)?;
+    // Darwin launches a separate preprocessor and assembler for .s inputs.
+    // Overlap these with LLVM only for the ordinary std switch. External
+    // objects and other assembly inputs retain their usual driver invocation.
+    let switch = match (&source, &plan, inputs.objects) {
+        (IrSource::Generated, LinkPlan::Darwin, [path]) if path.ends_with("sys/switch.s") => {
+            darwin::start_switch(&clang, &work, target, path)?
+        }
+        _ => None,
+    };
+    let compiled = work.compile(&clang, ir, fast, target, false);
+    // Always reap the assembler before returning or removing the work dir,
+    // even if the module failed. Prefer the compiler's diagnostic.
+    let assembled = switch.map(std::process::Child::wait_with_output);
+    compiled?;
+    let object;
+    let inputs = if let Some(result) = assembled {
+        let result = result?;
+        check_status(
+            "clang",
+            result.status,
+            &String::from_utf8_lossy(&result.stderr),
+        )?;
+        object = [work.0.join("switch.o")];
+        LinkInputs {
+            objects: &object,
+            ..inputs
+        }
+    } else {
+        inputs
+    };
     timings.enter(Phase::Other);
     fs::create_dir(work.0.join("bin"))?;
     let result = Path::new("bin").join(name);
@@ -388,7 +473,7 @@ pub(super) fn link_module(
     if let Some(bundle) = debug {
         publish(&work.0.join("bin").join(&bundle), &parent.join(&bundle))?;
     }
-    if save_ir {
+    if matches!(source, IrSource::Generated) {
         publish_ir(&work, output)?;
     }
     fs::rename(work.0.join(result), output)?;
@@ -410,6 +495,62 @@ fn publish(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn require_the_driver_version_not_an_incidental_llvm_path_or_cc1_version() {
+        let clang = Path::new("/toolchain/clang");
+        for first in [
+            "Homebrew clang version 22.1.8",
+            "Debian clang version 22.1.1 (++2026)",
+            "Ubuntu clang version 22.1.2 (build)",
+            "Red Hat clang version 22.1.5",
+            "clang version 22.0.0",
+        ] {
+            require_version(clang, first).unwrap();
+        }
+        for first in [
+            "Homebrew clang version 21.1.8",
+            "Apple clang version 22.0.0",
+            "otherclang version 22.0.0",
+            "InstalledDir: /llvm/22.1.8/bin",
+            "Debian clang version 22.bad.8",
+            "",
+        ] {
+            let text =
+                format!("{first}\nTarget: arm64-apple-macosx14.0.0\nclang -cc1 version 22.1.8");
+            assert!(require_version(clang, &text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn verbose_compilation_checks_status_and_preserves_backend_diagnostics() {
+        use std::os::unix::process::ExitStatusExt;
+        let clang = Path::new("/toolchain/clang");
+        let header = format!(
+            "clang version 22.1.1\n{}clang -cc1 version 22.1.1 based upon LLVM 22.1.1\n",
+            "InstalledDir: /private/toolchain\n".repeat(14)
+        );
+        for (status, diagnostic) in [
+            (1, "module.ll:7:8: error: invalid element type"),
+            (0, "warning: ignoring invalid debug info in module.ll"),
+        ] {
+            let status = std::process::ExitStatus::from_raw(status << 8);
+            let err = check_compile(clang, status, &format!("{header}{diagnostic}")).unwrap_err();
+            assert!(matches!(err, LinkError::Link(msg)
+                if msg.contains(diagnostic) && !msg.contains("/private/toolchain")));
+        }
+        let early = format!("clang: error: missing sysroot\n{header}");
+        let err =
+            check_compile(clang, std::process::ExitStatus::from_raw(256), &early).unwrap_err();
+        assert!(
+            matches!(err, LinkError::Link(msg) if msg.contains("missing sysroot") && !msg.contains("/private/toolchain"))
+        );
+        assert!(matches!(
+            check_compile(clang, std::process::ExitStatus::from_raw(0), "clang version 21.2.3"),
+            Err(LinkError::Toolchain(msg)) if msg.contains("LLVM 21.2.3")
+        ));
+    }
 
     #[test]
     fn lowering_and_linking_require_a_native_backend() {

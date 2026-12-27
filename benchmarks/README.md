@@ -50,6 +50,57 @@ After the first check, each sample changes one exit code inside `linefreq`'s
 `main` with an overlay. The timer starts after the overlay acknowledgement
 and covers the subsequent check request through its summary.
 
+### Native startup and linking
+
+The [raw measurements](apple-m4-pro-native.json) cover Apple M4 Pro,
+macOS 27.3.1 and LLVM 22.1.8. The `probes_ms` section isolates native
+commands at `00fc4df` over 13 shuffled rounds after two warm-ups. We used
+the fast builds' LLVM IR, `--target=arm64-apple-macosx14.0.0 -mcpu=apple-m4`
+and the [usual debug-map settings](../COMPILER.md#reproducible-output).
+Times are medians in milliseconds. The empty program has no assembly,
+so both Clang link rows use the same measurement for it.
+
+| Command | Empty | bytehist |
+|---|---:|---:|
+| Compile IR with `clang -O0 -fPIC -c` | 44.3 | 136.1 |
+| Compile the same IR with `-v` added | 44.6 | 136.4 |
+| Link with Clang, passing the switch as source when needed | 69.7 | 132.5 |
+| Link with Clang, all inputs already assembled | 69.7 | 70.5 |
+| Run just the linker command printed by `clang -###` for those objects | 40.6 | 40.0 |
+
+- **Version check.** `clang --version` cost 30.9 ms. Using the banner from
+  `clang -v` during compilation added less than 1 ms and produced the same
+  objects.
+- **Stack switch.** Assembling `std/sys/switch.s` separately took 93.0 ms.
+  Overlapping it with IR compilation lets the linker use the finished
+  object. Serial preassembly would have cost more than the original link.
+- **SDK.** `xcrun --show-sdk-path` took 5.5 ms. Builds already let Clang
+  locate the SDK. Supplying that path via `-isysroot` changed the median
+  time to link prebuilt objects by less than 1 ms for either program.
+
+The phase benchmark rotated the release compiler at `00fc4df`, the revised
+compiler and a timed run of the revised compiler. Each pair below shows
+median wall time in ms for ordinary builds over nine rounds after one
+warm-up. Percentages use unrounded medians.
+
+| Program | Fast, before → after | Saved | Optimized, before → after | Saved |
+|---|---:|---:|---:|---:|
+| Empty | 226.5 → 198.4 | 12.4% | 239.4 → 213.1 | 11.0% |
+| linefreq | 354.1 → 321.5 | 9.2% | 473.3 → 438.2 | 7.4% |
+| bytehist | 432.4 → 341.3 | 21.1% | 606.8 → 516.7 | 14.8% |
+| mandel | 364.7 → 330.9 | 9.3% | 502.9 → 480.6 | 4.4% |
+
+All 80 sets of IR, executables and dSYM bundles matched byte for byte
+across the three commands, including warm-ups. The largest difference in
+fresh checks was `linefreq` (85.5 → 89.0 ms). In 32 additional alternating
+rounds it measured 84.75 → 84.61 ms (`linefreq_check_control_ms`).
+
+In the revised [timed builds](../docs/impl/tools.md#compiler-timings),
+locating Clang took under 0.04 ms and linking took 64–69 ms. The `llvm`
+phase includes version validation and any overlapping assembly. It took
+215–309 ms for optimized applications, making LLVM the next place to
+investigate.
+
 ### Standard-library body counts
 
 The harness also records [`std_bodies`](../docs/impl/tools.md#compiler-timings)
@@ -90,9 +141,9 @@ checks and the editor request changed by at most 1.1 ms in either direction.
 Separate comparisons with the eager compiler produced byte-identical IR,
 executables and debug files for all four programs in both modes.
 
-Toolchain discovery, linking and debug output took about 119 ms of the
-empty fast build. LLVM compilation alone took 198–302 ms for the three
-optimized applications. These costs now dominate their respective builds.
+Before the [native startup changes](#native-startup-and-linking), toolchain
+discovery, linking and debug output took about 119 ms of the empty fast
+build. LLVM compilation took 198–302 ms for the three optimized applications.
 
 ### Eager compiler phases on Apple M4 Pro
 
@@ -119,8 +170,8 @@ CFG construction, then check removal. Medians need not add up.
   Check removal alone took 152.4 ms.
 - **Native tools.** LLVM compilation led the optimized application builds.
   Linking `bytehist` took about twice as long as linking the other programs.
-  It also links stack-switch assembly. A controlled comparison would be
-  needed to isolate that cost.
+  The [link measurements](#native-startup-and-linking) isolate the cost
+  of passing stack-switch assembly to Clang.
 - **Editing.** A plain `linefreq` check took 94.7 ms from a fresh process
   and 56.1 ms after a one-body edit in `serve`. In the timed edit,
   resolution took 13.6 ms and ownership analysis took 12.8 ms.

@@ -196,6 +196,9 @@ check its root and all transitive calls, including generated helpers.
 Both native modes use the same LLVM IR. `--fast` selects `-O0` and the
 default selects `-O2`. Use upstream LLVM 22 from Homebrew's `llvm@22` on
 macOS or `clang-22` on Linux. Apple's system clang uses a different IR dialect.
+Native builds read Clang's version from the compilation itself (`-v`) and
+reject an unexpected version before linking or publishing an object.
+`ingot targets` still needs a separate `--version` probe.
 
 - Follow the [code generation requirements](docs/impl/pipeline.md#7-code-generation-requirements)
   for overflow, pointer arithmetic, floating point and aliasing. Avoid
@@ -249,10 +252,12 @@ results and floating results outside reductions must agree across executors.
 ### Linking and runtime
 
 The [build driver](crates/driver/src/build.rs) resolves assembly paths from
-[the standard library manifest](std/ingot.toml). On M4 the linker includes
-[the stack switch](std/sys/switch.s) when the program references it.
-The build summary lists manifest link inputs. User libraries and frameworks
-still need forwarding to the native linker.
+[the standard library manifest](std/ingot.toml). On M4 a program that
+references [the stack switch](std/sys/switch.s) assembles it alongside
+LLVM compilation. The linker gets both objects from the build's private
+directory. Each build reads the current assembly source. Linux keeps the
+assembly in the Clang link command. The build summary lists the manifest
+inputs, including libraries and frameworks for the selected target.
 
 The [runtime](std/sys/rt.ingot) supplies program, test and benchmark entry points,
 trap reporting and scheduler services. [Dispatchers](docs/std/sched.md#multiple-dispatchers)

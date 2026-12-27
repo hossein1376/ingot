@@ -6,14 +6,12 @@ Use the [phase benchmark](benchmarks/README.md#compiler-phases) to compare
 fresh checks, fast and optimized builds, and single-body editor changes
 on identical sources.
 
-1. **Shorten native startup and linking.** Isolate the cost of Clang version
-   checks, SDK lookup and linking an empty executable. Compare linking
-   `bytehist` with stack-switch assembly supplied as source and as a prebuilt
-   object. Preserve toolchain validation, reproducible artifacts and debugging.
-2. **Reduce LLVM compile time.** Profile optimized builds of `linefreq`,
-   `bytehist` and `mandel`. Identify expensive emitted functions and passes.
-   Check executable size and runtime against the same inputs after each change.
-3. **Speed up fresh checks.** Measure parsing and name resolution for the
+1. **Reduce LLVM compile time.** Replay the saved IR for the empty program,
+   `linefreq`, `bytehist` and `mandel` with Clang's pass timers. Separate
+   optimization from machine code and debug emission. Identify expensive
+   functions and passes, then measure changes to the IR in both build modes.
+   Compare executable size, runtime and debugger output on the same inputs.
+2. **Speed up fresh checks.** Measure parsing and name resolution for the
    implicit library separately from application code. Use editor checks as
    a control. Evaluate caching against the measured cost and verify invalidation
    for source edits, overlays and target changes.

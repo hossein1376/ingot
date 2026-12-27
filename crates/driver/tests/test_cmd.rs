@@ -2199,6 +2199,65 @@ fn isolated_std(label: &str) -> (PathBuf, PathBuf) {
     (std, app)
 }
 
+#[test]
+fn switch_assembly_uses_current_source_and_publishes_only_on_success() {
+    let (std, app) = isolated_std("switch");
+    let source = std.join(if cfg!(target_os = "macos") {
+        "sys/switch.s"
+    } else {
+        "sys/switch_linux.s"
+    });
+    let original = fs::read_to_string(&source).unwrap();
+    let build = || {
+        command(&["build", "--fast", "-o", "prog"], &app)
+            .env("INGOT_STD", &std)
+            .output()
+            .unwrap()
+    };
+    write(
+        &app,
+        "main.ingot",
+        include_str!("../../../conformance/concurrency/spawn_join.ingot"),
+    );
+    let built = build();
+    assert!(built.status.success(), "{built:?}");
+    let previous = fs::read(app.join("prog")).unwrap();
+    let ir = fs::read(app.join("prog.ll")).unwrap();
+
+    // Darwin preprocesses even lowercase .s. Preserve that behavior when
+    // building the switch object independently of the final link.
+    let bad = if cfg!(target_os = "macos") {
+        "#error broken_switch"
+    } else {
+        "broken_switch"
+    };
+    fs::write(&source, format!("{original}\n{bad}\n")).unwrap();
+    let failed = build();
+    assert!(!failed.status.success(), "{failed:?}");
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("broken_switch"),
+        "{failed:?}"
+    );
+    assert!(fs::read(app.join("prog")).unwrap() == previous);
+    assert!(fs::read(app.join("prog.ll")).unwrap() == ir);
+    assert!(fs::read_dir(&app).unwrap().all(|e| {
+        !e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".ingot-llvm-")
+    }));
+
+    // A scheduler-free program does not need the switch source at all.
+    write(
+        &app,
+        "main.ingot",
+        "import std.Env;\npub fn main(env: &Env) {}\n",
+    );
+    let built = build();
+    assert!(built.status.success(), "{built:?}");
+    fs::remove_dir_all(app.parent().unwrap()).unwrap();
+}
+
 // Replace syscall sites in an isolated std copy. EINTR, short transfers
 // and zero progress are otherwise timing- and OS-dependent.
 fn scripted_io(sites: &[(&str, &str)], script: &str) -> (PathBuf, PathBuf) {
