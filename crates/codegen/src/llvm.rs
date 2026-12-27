@@ -378,7 +378,11 @@ pub(super) fn emit_object(
     std::fs::create_dir_all(parent)?;
     let work = Work::new(parent)?;
     timings.enter(Phase::Llvm);
-    work.compile(&clang, ir, fast, target, false)?;
+    let mut clock = timings.llvm_start();
+    let object = work.compile(&clang, ir, fast, target, false);
+    clock.compile = clock.finish();
+    timings.llvm_finish(clock);
+    object?;
     timings.enter(Phase::Other);
     let lock = std::fs::File::open(parent)?;
     lock.lock()?;
@@ -433,25 +437,45 @@ pub(super) fn link_module(
     // Darwin launches a separate preprocessor and assembler for .s inputs.
     // Overlap these with LLVM only for the ordinary std switch. External
     // objects and other assembly inputs retain their usual driver invocation.
-    let switch = match (&source, &plan, inputs.objects) {
-        (IrSource::Generated | IrSource::Incremental(..), LinkPlan::Darwin, [path])
-            if path.ends_with("sys/switch.s") =>
+    use incremental::SwitchStage;
+    let mut staged = SwitchStage::Original;
+    let switch = match (&mut source, &plan, inputs.objects) {
+        (source, LinkPlan::Darwin, [path])
+            if !matches!(source, IrSource::Existing) && path.ends_with("sys/switch.s") =>
         {
-            darwin::start_switch(&clang, &work, target, path)?
+            if let IrSource::Incremental(cache, _) = source {
+                staged = cache.stage_switch(&work, &clang, target, path)?;
+            }
+            match staged {
+                SwitchStage::CachedObject => None,
+                SwitchStage::VerifiedSource => {
+                    darwin::start_switch(&clang, &work, target, &work.0.join("switch.s"), true)?
+                }
+                SwitchStage::Original => darwin::start_switch(&clang, &work, target, path, false)?,
+            }
         }
         _ => None,
     };
+    let mut clock = timings.llvm_start();
     let compiled = match &mut source {
         IrSource::Incremental(cache, groups) => {
-            cache.compile(&work, &clang, ir, fast, target, groups)
+            cache.compile(&work, &clang, (ir, groups), fast, target, &mut clock)
         }
-        _ => work
-            .compile(&clang, ir, fast, target, false)
-            .map(|_| Vec::new()),
+        _ => {
+            let result = work.compile(&clang, ir, fast, target, false);
+            clock.compile = clock.finish();
+            result.map(|_| Vec::new())
+        }
     };
     // Always reap the assembler before returning or removing the work dir,
     // even if the module failed. Prefer the compiler's diagnostic.
-    let assembled = switch.map(std::process::Child::wait_with_output);
+    let assembled = switch.map(|child| {
+        let mut wait = clock.start();
+        let result = child.wait_with_output();
+        clock.assembly = wait.finish();
+        result
+    });
+    timings.llvm_finish(clock);
     let mut objects = compiled?;
     if let Some(result) = assembled {
         let result = result?;
@@ -460,6 +484,14 @@ pub(super) fn link_module(
             result.status,
             &String::from_utf8_lossy(&result.stderr),
         )?;
+        if staged == SwitchStage::VerifiedSource
+            && let IrSource::Incremental(cache, _) = &mut source
+            && let Some(switch) = &mut cache.switch
+        {
+            switch.record(&work, &clang)?;
+        }
+        objects.push(work.0.join("switch.o"));
+    } else if staged == SwitchStage::CachedObject {
         objects.push(work.0.join("switch.o"));
     } else {
         objects.extend_from_slice(inputs.objects);

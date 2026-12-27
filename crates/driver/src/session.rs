@@ -147,7 +147,7 @@ impl Cache {
 // Body reuse is limited to edits within a stable package graph. Every
 // manifest, module set, dependency edge and file identity must still agree.
 // The body cache separately checks the resolved declarations and uses.
-fn same_packages(old: &LoadedGraph, new: &LoadedGraph) -> bool {
+pub(crate) fn same_packages(old: &LoadedGraph, new: &LoadedGraph) -> bool {
     old.root == new.root
         && old.workspace == new.workspace
         && old.checked == new.checked

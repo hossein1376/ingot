@@ -245,7 +245,7 @@ pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, B
 pub fn build_timed(
     program: Program<'_>,
     options: &BuildOptions,
-    incremental: Option<&mut llvm::Incremental>,
+    mut incremental: Option<&mut llvm::Incremental>,
     timings: &mut Timings,
 ) -> Result<Artifact, BuildError> {
     timings.enter(Phase::Ir);
@@ -273,8 +273,11 @@ pub fn build_timed(
     } else {
         &[]
     };
-    let source = match incremental {
-        Some(cache) => llvm::IrSource::Incremental(cache, llvm::partitions(&cg)),
+    let source = match incremental.as_deref_mut() {
+        Some(cache) => {
+            cache.link = None;
+            llvm::IrSource::Incremental(cache, llvm::partitions(&cg))
+        }
         None => llvm::IrSource::Generated,
     };
     let ir = cg.finish()?;
@@ -291,6 +294,12 @@ pub fn build_timed(
         source,
         timings,
     )?;
+    if let Some(cache) = incremental {
+        cache.link = Some(BuildOptions {
+            std_asm: asm.to_vec(),
+            ..options.clone()
+        });
+    }
     Ok(Artifact {
         ir,
         path: options.output.clone(),

@@ -1,4 +1,4 @@
-//! Server-only reuse of independent function checks. Resolution, declarations
+//! Reuse of independent function checks in editor and build sessions. Resolution, declarations
 //! and instance discovery run on the current graph. No ids from an old check
 //! may escape unless their arena is unchanged or they have been relocated.
 
@@ -16,6 +16,9 @@ use std::ops::Range;
 
 #[derive(Default)]
 pub(crate) struct BodyCache {
+    // Native builds must intern every type and lower every body afresh,
+    // in the same order as a cold build, for deterministic code generation.
+    ownership_only: bool,
     previous: Option<Snapshot>,
     #[cfg(test)]
     work: BodyWork,
@@ -80,6 +83,7 @@ pub(super) struct Pass {
     pub typed: Bodies,
     pub slots: BTreeMap<DefId, Option<CfgId>>,
     ownership_prefix: usize,
+    native_types: Option<TypeTable>,
     dirty: BTreeSet<DefId>,
 }
 
@@ -227,6 +231,13 @@ impl Inputs {
 }
 
 impl BodyCache {
+    pub(crate) fn ownership_only() -> Self {
+        Self {
+            ownership_only: true,
+            ..Self::default()
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn work(&self) -> BodyWork {
         self.work
@@ -241,7 +252,7 @@ impl BodyCache {
         decls: &mut Declarations,
     ) -> Pass {
         let Some(inputs) = Inputs::new(all, output, target, checked) else {
-            *self = Self::default();
+            self.previous = None;
             return Pass::default();
         };
         #[cfg(test)]
@@ -258,7 +269,9 @@ impl BodyCache {
         {
             // Bound the history of interned types, including keys from
             // deleted code. Only the function entries need those old IDs.
-            if old.age < 16 {
+            if self.ownership_only {
+                pass.native_types = Some(old.types);
+            } else if old.age < 16 {
                 for (id, mut entry) in old.entries {
                     if dirty.contains(&id) || decls.bodies.contains_key(&id) {
                         continue;
@@ -295,7 +308,7 @@ impl BodyCache {
         diagnostics: &[Diagnostic],
         all: &Sources,
     ) {
-        let Some(mut inputs) = pass.inputs else {
+        let Some(inputs) = pass.inputs else {
             return;
         };
         #[cfg(test)]
@@ -306,6 +319,18 @@ impl BodyCache {
         }
         let d = &bodies.declarations;
         if d.gave_up {
+            return;
+        }
+        let mut next = Snapshot {
+            inputs,
+            types: d.types.clone(),
+            evaluated: d.bodies.keys().copied().collect(),
+            entries: BTreeMap::new(),
+            age: pass.age,
+            clean: false,
+        };
+        if self.ownership_only {
+            self.previous = Some(next);
             return;
         }
         // The cold path owns these side tables. Do not reuse a body which
@@ -322,10 +347,10 @@ impl BodyCache {
                 .map(|(_, c)| c.key.owner),
         );
 
-        let mut entries = BTreeMap::new();
+        let entries = &mut next.entries;
         for (index, cfg) in raw.iter() {
             let id = cfg.key.owner;
-            let Some(f) = inputs.functions.get_mut(&id) else {
+            let Some(f) = next.inputs.functions.get_mut(&id) else {
                 continue;
             };
             if skip.contains(&id) {
@@ -375,14 +400,7 @@ impl BodyCache {
                 entry.costs.push(item.clone());
             }
         }
-        self.previous = Some(Snapshot {
-            inputs,
-            types: d.types.clone(),
-            evaluated: d.bodies.keys().copied().collect(),
-            entries,
-            age: pass.age,
-            clean: false,
-        });
+        self.previous = Some(next);
     }
 
     pub(super) fn certify(&mut self) {
@@ -396,7 +414,16 @@ impl Pass {
     /// Rechecking declarations rules out changed impls and global inputs.
     /// Phase 7 can also ask the interpreter to evaluate a changed body.
     pub(super) fn ownership_prefix(&mut self, decls: &Declarations, clean: bool) -> usize {
-        if !clean || decls.gave_up || self.dirty.iter().any(|id| decls.bodies.contains_key(id)) {
+        // Native code generation must also see every type a fresh
+        // ownership walk would intern, in the same order.
+        if !clean
+            || decls.gave_up
+            || self.dirty.iter().any(|id| decls.bodies.contains_key(id))
+            || self
+                .native_types
+                .take()
+                .is_some_and(|prior| !decls.types.extends(&prior))
+        {
             self.ownership_prefix = 0;
         }
         self.ownership_prefix

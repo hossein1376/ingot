@@ -797,12 +797,25 @@ These hold for any back end. With LLVM they translate as noted.
 
 ### Native build sessions
 
-[`build --incremental`](tools.md#incremental-builds) runs the normal
-front end and emits the same whole-program `.ll` on every request.
-Only native compilation changes. This path is independent of the editor
-caches. Ordinary builds still give Clang a single module to optimize.
+[`build --incremental`](tools.md#incremental-builds) keeps one revision
+in a [build session](../../crates/driver/src/build.rs). Each request
+reloads the package graph, manifests, source bytes and implicit standard
+library. An exact match with the last successful request can reuse its
+whole-program IR and link inputs. The session invalidates this association
+before replacing any objects, so a failed link cannot pair new code with
+an earlier source snapshot.
 
-The [session](../../crates/codegen/src/llvm/incremental.rs) first runs
+After an edit, the compiler can reuse unchanged parses and the
+[empty ownership report for unchanged dependencies](#incremental-editor-checks).
+Native builds recheck types and lower bodies in the usual order. They
+skip dependency ownership checks only when the current type and constant
+expression tables already contain the previous post-ownership tables as
+prefixes. This preserves the order of interned types used by code generation.
+Task checks still run across the graph. The editor and build sessions share
+no state.
+
+Ordinary builds give Clang a single module to optimize. For new IR,
+the [incremental backend](../../crates/codegen/src/llvm/incremental.rs) runs
 Clang 22 on the IR with `-O0 -emit-llvm`. This expands mandatory inline
 calls across module boundaries before splitting. For IR input this step
 preserves `noinline` and leaves functions eligible for optimization.
@@ -822,8 +835,8 @@ size and debugger stepping can differ from an ordinary build. The
 compares the executable, IR and debug information after edits with
 those of a new session on the same inputs.
 
-The process retains at most one set of compiler-produced inputs and
-objects, dropping it when the total payload exceeds 64 MiB. Reuse
+The LLVM cache retains at most one set of IR, bitcode and objects,
+dropping it when the total payload exceeds 64 MiB. Object reuse
 requires the same target, pipeline and tool identities (resolved path
 and file metadata). Restart after changing the toolchain, including
 shared libraries. Unit compilation disables implicit Clang config files.
@@ -834,9 +847,14 @@ A shifted source line or a renamed internal symbol can invalidate an
 object even when the source of its function has not changed.
 
 Every build stages its objects privately. The compiler never reads
-previously published products to recover an object. It still processes
-assembly inputs, links against current libraries and generates the
-matching debug output on every successful request.
+previously published products to recover an object. On macOS, the
+session can also reuse one stack-switch object. The driver checks the
+current bytes of `std/sys/switch.s` against a reviewed digest. That
+source has no includes or preprocessing dependencies, so Clang can
+assemble the verified copy directly. Reuse requires the same source,
+path, target and Clang identity. Other assembly takes the ordinary path.
+Every successful request links against current libraries and produces
+matching debug output, even when all objects are reused.
 
 ### M4 source debugging
 

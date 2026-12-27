@@ -1,7 +1,9 @@
 //! The back-end half of `ingot build` and `ingot run`: code generation and linking.
 
-use crate::pipeline::Analysis;
+use crate::loader::{LoadedGraph, LoadedPackage};
+use crate::pipeline::{self, Analysis, BodyCache};
 use ingot_codegen::{BuildError, BuildOptions};
+use ingot_diag::timings::Phase;
 use ingot_diag::timings::Timings;
 use std::path::{Path, PathBuf};
 
@@ -122,7 +124,7 @@ pub fn build_timed(
     output: Option<&Path>,
     fast: bool,
     kind: Kind,
-    incremental: Option<&mut ingot_codegen::llvm::Incremental>,
+    mut incremental: Option<&mut Session>,
     timings: &mut Timings,
 ) -> Result<Built, BuildError> {
     let package = package_name(analysis)?;
@@ -165,13 +167,125 @@ pub fn build_timed(
     let result = ingot_codegen::build_timed(
         program(analysis, kind == Kind::Test)?,
         &options,
-        incremental,
+        incremental.as_deref_mut().map(|s| &mut s.llvm),
         timings,
     )?;
+    if let Some(session) = incremental {
+        session.ready = Some(Summary::new(analysis, result.path.clone()));
+    }
     Ok(Built {
         artifact: result.path,
         ir: result.ir,
     })
+}
+
+/// One fixed build command. Retain one source graph, a certificate for
+/// clean ownership checks, and the matching successful output metadata.
+pub struct Session {
+    inputs: Option<(LoadedGraph, Option<LoadedPackage>)>,
+    ready: Option<Summary>,
+    bodies: BodyCache,
+    parses: pipeline::ParseCache,
+    pub llvm: ingot_codegen::llvm::Incremental,
+}
+
+#[derive(Clone)]
+pub struct Summary {
+    pub target: String,
+    pub files: usize,
+    pub link: crate::manifest::Link,
+    pub artifact: PathBuf,
+}
+
+impl Summary {
+    pub fn new(analysis: &Analysis, artifact: PathBuf) -> Self {
+        Self {
+            target: analysis.target.clone(),
+            files: analysis.files,
+            link: analysis
+                .link
+                .get(&analysis.target)
+                .cloned()
+                .unwrap_or_default(),
+            artifact,
+        }
+    }
+}
+
+pub enum Prepared {
+    Analyzed(Box<Analysis>),
+    Relinked(Summary),
+}
+
+/// This exact Darwin source uses neither preprocessor features nor
+/// external assembler inputs. A changed source takes the full driver
+/// path until reviewed. Never embed or trust the local compiler checkout.
+fn verified_switch(path: &Path) -> Option<Vec<u8>> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() != 1330 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let digest = crate::sha256::hex(&crate::sha256::digest(&bytes));
+    (digest == "9c3705a1e2a97f0d7b4e8992dd6c2c3f339d90860f72fd32e65cf31ac7c23502").then_some(bytes)
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            inputs: None,
+            ready: None,
+            bodies: BodyCache::ownership_only(),
+            parses: pipeline::ParseCache::default(),
+            llvm: ingot_codegen::llvm::Incremental::with_switch_verifier(verified_switch),
+        }
+    }
+}
+
+impl Session {
+    pub fn prepare(
+        &mut self,
+        path: &Path,
+        options: &pipeline::Options,
+        timings: &mut Timings,
+    ) -> Result<Prepared, String> {
+        debug_assert_eq!(options.roots, ingot_cfg::instances::Roots::Build);
+        timings.enter(Phase::Load);
+        let (graph, only) = pipeline::load_path(path, options).map_err(|e| e.to_string())?;
+        let std = pipeline::load_std_for_graph(&graph, options).map_err(|e| e.to_string())?;
+        timings.enter(Phase::Cache);
+        // Invalidate the association before anything can replace the
+        // object snapshot, including a build that later fails to link.
+        let ready = self.ready.take();
+        if let Some((prior, library)) = &self.inputs
+            && *library == std
+            && crate::session::same_packages(prior, &graph)
+        {
+            if let Some(report) = ready
+                && report.target == options.target
+                && *prior == graph
+                && let Some(result) = self.llvm.relink(timings)
+            {
+                result.map_err(|e| BuildError::from(e).to_string())?;
+                self.ready = Some(report.clone());
+                return Ok(Prepared::Relinked(report));
+            }
+        } else {
+            self.bodies = BodyCache::ownership_only();
+        }
+        self.inputs = Some((graph.clone(), std.clone()));
+        let mut analysis = pipeline::analyze_graph_incremental(
+            graph,
+            std,
+            options,
+            &mut self.bodies,
+            &mut self.parses,
+            timings,
+        )
+        .map_err(|e| e.to_string())?;
+        pipeline::select_file(&mut analysis, options, only);
+        Ok(Prepared::Analyzed(Box::new(analysis)))
+    }
 }
 
 /// The optimizer runs the same backend as a native build, without linking.
@@ -224,4 +338,65 @@ pub fn package_root(path: &Path) -> PathBuf {
     let files = crate::files::Files::default();
     crate::loader::manifest_dir(path, &files)
         .unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")).to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn native_edits_reuse_only_clean_dependency_ownership() {
+        let root =
+            std::env::temp_dir().join(format!("ingot-build-ownership-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("lib")).unwrap();
+        fs::write(
+            root.join("ingot.toml"),
+            "name = \"app\"\n[deps]\nlib = { path = \"lib\" }\n",
+        )
+        .unwrap();
+        fs::write(root.join("lib/ingot.toml"), "name = \"lib\"\n").unwrap();
+        let options = pipeline::Options {
+            roots: ingot_cfg::instances::Roots::Build,
+            ..Default::default()
+        };
+        let mut session = Session::default();
+        let mut check = |status: u8, closes: usize, prefix, error| {
+            let close = "f.close() catch _ => {};".repeat(closes);
+            let dep = format!("import std.fs.File; pub fn finish(f: File) {{ {close} }}");
+            fs::write(root.join("lib/main.ingot"), dep).unwrap();
+            let app =
+                format!("import std.Env; pub fn main(env: &Env) -> u8 {{ return {status}; }}");
+            fs::write(root.join("main.ingot"), app).unwrap();
+            let fresh = pipeline::analyze_path_with(&root, &options).unwrap();
+            let Prepared::Analyzed(edited) = session
+                .prepare(&root, &options, &mut Timings::default())
+                .unwrap()
+            else {
+                panic!("a changed source must run analysis")
+            };
+            assert_eq!(edited.diagnostics, fresh.diagnostics);
+            assert_eq!(edited.diagnostics.first().map(|d| d.code), error);
+            assert_eq!(session.bodies.ownership_prefix, prefix);
+            assert_eq!(session.bodies.work().reused, 0);
+        };
+        // Order is std, lib, app. An error in lib must survive the next app edit.
+        check(1, 1, 0, None);
+        check(2, 1, 2, None);
+        check(2, 2, 0, Some("E1001"));
+        check(3, 2, 0, Some("E1001"));
+        check(3, 1, 0, None);
+        check(4, 1, 2, None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shipped_switch_assembly_is_self_contained() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std/sys/switch.s");
+        assert!(
+            verified_switch(&path).is_some(),
+            "Review the changed switch source for external assembler inputs or preprocessing before updating verified_switch"
+        );
+    }
 }

@@ -48,7 +48,7 @@ Section 33 of the specification lists the commands. This file fixes their output
 * Without `--json` a command prints text meant for a person. That text is not specified
   and must not be parsed.
 * **Determinism.** The same inputs give the same lines in the same order, except for
-  measurements (`ms`, `timings_ns`, `ns_per_iter`, `cycles_per_iter` and `instructions_per_iter`)
+  measurements (`ms`, `timings_ns`, `llvm_ns`, `ns_per_iter`, `cycles_per_iter` and `instructions_per_iter`)
   and the `seed` that `ingot test` draws when `--seed` is not given.
 
 ### Compiler timings
@@ -69,7 +69,7 @@ fails, its summary includes work so far, including the incomplete phase.
 | Key | Work measured |
 |---|---|
 | `load` | Read package graphs, manifests, dependencies and standard library sources, verify the implicit library digest during builds and revalidate inputs for editor requests |
-| `cache` | Editor snapshot lookup and retention, validation of cached parses, preparation, restoration and saving of reusable bodies and graphs |
+| `cache` | Session snapshot lookup and retention, validation of cached parses, preparation, restoration and saving of reusable bodies and graphs |
 | `parse` | Lexing, parsing and preparing new or [shared syntax trees](pipeline.md#sharing-parsed-syntax) for resolution |
 | `resolve` | Matching and loading the [embedded standard library](pipeline.md#reusing-the-resolved-standard-library), selecting target branches, resolving names and imports, and building the resolved tree |
 | `declarations` | Signatures, properties, layouts and declaration checks across the graph |
@@ -84,9 +84,29 @@ fails, its summary includes work so far, including the incomplete phase.
 | `other` | Remaining time through the timing snapshot, including compiler setup, diagnostic processing and artifact publication |
 | `total` | Sum of the preceding intervals for this command or request |
 
+When a build reaches LLVM, the indented rows under `llvm` break down
+that phase. In JSON the sibling object `llvm_ns` sums to
+`timings_ns.llvm`. Count that time only once in the total.
+
+| Key | Elapsed time |
+|---|---|
+| `inline` | Run the mandatory inliner before splitting the module |
+| `extract` | Extract a unit and read its bitcode |
+| `reuse` | Match and stage retained object bytes |
+| `compile` | Compile a unit or the whole module |
+| `assembly` | Wait for macOS stack-switch assembly after object work finishes |
+| `other` | Remaining LLVM time, including tool checks, staging and worker coordination |
+
+For concurrent units, only the last unit to finish contributes its
+extraction, reuse and compilation times. For example, a build may reuse two
+objects and report zero reuse time if it waits longest for a third unit to
+compile. Read `objects` in the [session summary](#incremental-builds) for
+the actual counts. Linux stack-switch assembly runs in the link step.
+
 When a build checks the implicit standard library, `--timings` also reports
 body counts. With `--json` these are in a separate `std_bodies` object on
-the summary. Each source definition counts once per stage. Nested closure
+the summary. A request that skips checking omits this object. Each source
+definition counts once per stage. Nested closure
 and parallel-loop graphs count with their containing body. Different
 generic instantiations of the same definition share one count.
 
@@ -235,8 +255,10 @@ request reports an error with status 2. Both allow another request.
 EOF returns the status of the last request, or 0 if there were none.
 
 The path, flags and process environment stay fixed. Each request reads
-the current sources and manifests, rechecks the program, and links a
-fresh executable on success. [Object reuse](pipeline.md#native-build-sessions)
+the current sources and manifests. An exact match can skip checking and
+IR generation. A source edit can still reuse all objects if it produces
+the same IR. Each successful request links a fresh executable, even if
+all objects were reused. [Reuse](pipeline.md#native-build-sessions)
 lasts only for this process. Keep the toolchain installation stable for
 the session. The command needs the LLVM 22 `llvm-extract` tool alongside
 Clang. Both `--fast` and optimized builds work. `--emit=obj` and

@@ -51,6 +51,7 @@ target/release/ingot bench packages/isudoku --filter backtracking --iterations 1
 To find where the compiler spends time, add
 [`--timings`](docs/impl/tools.md#compiler-timings) to `check` or `build`.
 The table goes to stderr. With `--json`, read `timings_ns` in the summary.
+Native builds also report the breakdown of LLVM time in `llvm_ns`.
 
 ```sh
 target/release/ingot build --fast --timings examples/linefreq -o target/linefreq
@@ -58,7 +59,7 @@ target/release/ingot build --fast --timings examples/linefreq -o target/linefreq
 
 For repeated edits, start an [incremental build session](docs/impl/tools.md#incremental-builds).
 Press Enter for the first build and again after each edit. Ctrl-D ends the
-session and drops the cached objects. Use ordinary `ingot build` for release
+session and drops its cache. Use ordinary `ingot build` for release
 benchmarks so LLVM can optimize across the whole program.
 
 ```sh

@@ -162,21 +162,34 @@ python3 scripts/bench_incremental.py --rounds 6 --runtime-rounds 12 \
     --output target/incremental.json
 ```
 
-The benchmark rotates three builds of the [same application](dependencies)
-on one source snapshot. **Whole** runs ordinary `ingot build`.
+The benchmark rotates three builds of the [shared dependency graph](dependencies)
+and [linefreq](../examples/linefreq) on one source snapshot.
+**Whole** runs ordinary `ingot build`.
 **Cold** starts a new `ingot build --incremental` process for each request.
 **Warm** keeps one process per edit case. Comparing cold with warm separates
-the benefit of object reuse from compiling independent units in parallel.
+the benefit of session reuse from compiling independent units in parallel.
 Whole and cold timings include process startup and exit. Warm timings cover
 each request from writing `build` through reading its JSON summary.
 
+Pass `--compare-ingot PATH` to include a warm session of an earlier release
+compiler as `base`. Use this for changes expected to preserve generated code.
+The report records wall times in milliseconds and phase times in nanoseconds.
+Under `phases_ns`, `front` covers loading through specialization, including
+cache checks. Dotted keys such as `front.ownership` and `llvm.compile` break
+down their parent interval and count toward it only once.
+
 After one unmeasured build per variant, each round applies or reverts a
-source edit. The unchanged control leaves the files alone. Edits change
-the application's error handling, a `jsonfmt` exit code, the `jsonlcheck`
-line count, a digit accepted by the shared parser or the size of a read
-buffer. Every build runs output and exit-code checks outside the timer.
-All three must emit identical program IR for a given revision. Cold and
-warm sessions must also produce byte-identical binaries and debug data.
+source edit. The unchanged control leaves the files alone. A comment at
+the end of the file changes the source while preserving all IR and debug
+locations. Both controls must reuse every object. Other edits change
+each application's error handling or buffer size, a `jsonfmt` exit code, the `jsonlcheck`
+line count or a digit accepted by the shared parser. Every build runs
+output and exit-code checks outside the timer. All variants must emit
+identical program IR for a given revision. Cold and warm sessions,
+including the earlier compiler, must produce byte-identical binaries and debug data.
+
+**Initial object reuse measurements.** The original run covered the shared
+dependency graph without the comment control.
 
 The [raw samples](apple-m4-pro-incremental.json) come from an Apple M4 Pro
 with Homebrew LLVM 22.1.8. Times are medians in milliseconds. The LLVM
@@ -222,6 +235,71 @@ The optimized session binary took 18.9% longer to format and 20.1% longer
 to scan. Separating units limits optional inlining and other whole-program
 optimizations. Use [incremental builds](../docs/impl/tools.md#incremental-builds)
 for the edit cycle and ordinary builds for release measurements.
+
+### Native rebuilds
+
+Save the release compiler from `e467537` as `target/ingot-before`, then
+build the current release compiler. Run the comparison on an idle machine.
+
+```sh
+python3 scripts/bench_incremental.py --compare-ingot target/ingot-before \
+    --rounds 8 --runtime-rounds 12 --output target/rebuilds.json
+```
+
+The [paired run](apple-m4-pro-rebuilds.json) compares warm sessions on
+Apple M4 Pro with Homebrew LLVM 22.1.8. Each cell shows median wall time in
+milliseconds before and after the change. The [harness](#incremental-native-builds)
+rotated four variants over eight rounds after warm-up. The raw samples
+also include ordinary builds and cold sessions with the new compiler.
+
+| Program | Edit | Fast (ms) | Optimized (ms) |
+|---|---|---:|---:|
+| JSON graph | No edit | 343.9 → 111.6 | 354.1 → 115.2 |
+| JSON graph | Comment | 339.1 → 255.9 | 346.1 → 264.5 |
+| JSON graph | App body | 478.3 → 435.2 | 620.5 → 577.6 |
+| JSON graph | Formatter | 482.8 → 450.1 | 619.5 → 587.7 |
+| JSON graph | Line count | 481.5 → 450.1 | 616.6 → 585.8 |
+| JSON graph | Shared parser | 484.0 → 486.0 | 645.1 → 644.3 |
+| JSON graph | Buffer size | 500.9 → 496.4 | 689.7 → 689.1 |
+| linefreq | No edit | 172.1 → 110.0 | 172.6 → 109.2 |
+| linefreq | Comment | 171.6 → 170.9 | 171.7 → 171.9 |
+| linefreq | App body | 281.1 → 273.3 | 295.0 → 284.9 |
+| linefreq | Buffer size | 279.6 → 286.0 | 293.0 → 294.8 |
+
+**Unchanged inputs.** Both compilers reused all three objects. The new
+session reloaded and compared all sources, then skipped checking and
+IR generation. The JSON application uses tasks and also benefited from
+reusing the macOS stack-switch object. Its optimized LLVM time fell from
+89.3 to 1.6 ms. Linking and debug output now take 72.8 and 35.6 ms.
+`linefreq` doesn't need the switch. Its optimized rebuild still saved
+63.5 ms without repeating analysis and IR generation.
+
+**Source edits.** The comment changes the input bytes, so checking and
+IR emission run again. The resulting IR is identical, leaving all three
+objects reusable. Editing a function body can also save ownership work
+for earlier packages in dependency order. The shared parser is first in
+that order. Editing it requires checking the entire graph.
+
+On optimized app edits, ownership time fell from 41.7 to 0.2 ms for the
+JSON graph and from 12.1 to 1.0 ms for `linefreq`. Both edits finished
+faster in all eight pairs. The [LLVM breakdown](../docs/impl/tools.md#compiler-timings)
+for the JSON edit showed 99.1 ms in mandatory inlining, 30.2 ms in extraction
+and 229.9 ms compiling the changed unit. The two reused objects finished
+earlier.
+
+The fast `linefreq` buffer-size edit took 2.3% longer in the first run.
+A separate 24-round repeat with just the two warm sessions alternated
+their order and checked the artifacts again (`linefreq_fast_repeat` in
+the raw samples). The buffer edit took 282.8 → 282.2 ms and the body edit
+took 281.7 → 269.5 ms. Only the body edit improved consistently.
+
+**Build choice.** An ordinary fast build of `linefreq` took 266.1 ms
+against 273.3 ms for a warm body edit. Splitting the module can cost more
+than it saves on small programs. For release builds, the optimized JSON
+binary remained 102,176 bytes with whole-program optimization and 226,656
+bytes with incremental compilation. Formatting took 11.52 vs 13.60 ms and
+scanning took 8.96 vs 10.75 ms. The session binaries matched the previous
+compiler byte for byte.
 
 ### Phase 6 declaration checking
 

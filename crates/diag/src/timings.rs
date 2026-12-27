@@ -59,7 +59,44 @@ pub struct StdBodies {
     pub needed: usize,
 }
 
+/// Nested LLVM intervals. Concurrent units each get a timer. Only the
+/// last finisher's intervals contribute to the request's elapsed time.
+#[derive(Clone, Copy, Default)]
+pub struct Llvm {
+    last: Option<Instant>,
+    pub inline: u128,
+    pub extract: u128,
+    pub reuse: u128,
+    pub compile: u128,
+    pub assembly: u128,
+}
+
+impl Llvm {
+    pub fn start(&self) -> Self {
+        Self {
+            last: self.last.map(|_| Instant::now()),
+            ..Self::default()
+        }
+    }
+
+    pub fn finish(&mut self) -> u128 {
+        let Some(last) = self.last else { return 0 };
+        let now = Instant::now();
+        self.last = Some(now);
+        now.duration_since(last).as_nanos()
+    }
+
+    pub fn include_last(&mut self, units: impl Iterator<Item = Self>) {
+        if let Some(unit) = units.max_by_key(|unit| unit.last) {
+            self.extract = unit.extract;
+            self.reuse = unit.reuse;
+            self.compile = unit.compile;
+        }
+    }
+}
+
 struct Clock {
+    llvm: Llvm,
     std: StdBodies,
     last: Instant,
     phase: Phase,
@@ -79,8 +116,41 @@ impl Timings {
                 phase: Phase::Other,
                 ns: [0; PHASES.len()],
                 std: StdBodies::default(),
+                llvm: Llvm::default(),
             })
         }))
+    }
+
+    pub fn llvm_start(&self) -> Llvm {
+        Llvm {
+            last: self.0.as_ref().map(|_| Instant::now()),
+            ..Llvm::default()
+        }
+    }
+
+    pub fn llvm_finish(&mut self, llvm: Llvm) {
+        if let Some(clock) = &mut self.0 {
+            clock.llvm = llvm;
+        }
+    }
+
+    pub fn llvm_rows(&self, total: u128) -> Vec<(&'static str, u128)> {
+        let Some(clock) = &self.0 else {
+            return Vec::new();
+        };
+        if total == 0 {
+            return Vec::new();
+        }
+        let l = &clock.llvm;
+        let other = total - (l.inline + l.extract + l.reuse + l.compile + l.assembly);
+        vec![
+            ("inline", l.inline),
+            ("extract", l.extract),
+            ("reuse", l.reuse),
+            ("compile", l.compile),
+            ("assembly", l.assembly),
+            ("other", other),
+        ]
     }
 
     pub fn std_bodies(&self) -> Option<&StdBodies> {

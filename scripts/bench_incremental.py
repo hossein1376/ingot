@@ -9,14 +9,18 @@ import platform
 import subprocess
 import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from bench_baseline import ROOT, measure, sample_usage, snapshot_sources
 
 APP = Path("benchmarks/dependencies")
+SMALL = Path("examples/linefreq")
 SOURCES = [
     Path("std"),
     APP,
+    SMALL,
+    Path("packages/linefreq"),
     Path("examples/jsonfmt"),
     Path("examples/jsonlcheck"),
     Path("packages/json"),
@@ -24,6 +28,7 @@ SOURCES = [
 ]
 EDITS = {
     "unchanged": None,
+    "comment": None,
     "root": (
         APP,
         "return jsonfmt.main(env);",
@@ -35,7 +40,12 @@ EDITS = {
     "layout": (Path("examples/jsonfmt"), "[8192]u8", "[4096]u8"),
 }
 
-VARIANTS = ("whole", "cold", "incremental")
+SMALL_EDITS = {
+    "unchanged": None,
+    "comment": None,
+    "root": (SMALL, "report(env, 4,", "report(env, 7,"),
+    "layout": (SMALL, "[65536]u8", "[32768]u8"),
+}
 
 
 def artifacts(directory):
@@ -43,6 +53,31 @@ def artifacts(directory):
         path.relative_to(directory): hashlib.sha256(path.read_bytes()).digest()
         for path in directory.rglob("*")
         if path.is_file()
+    }
+
+
+def timings(row):
+    phases = row["timings_ns"]
+    if (
+        not all(type(n) is int and n >= 0 for n in phases.values())
+        or phases["total"] <= 0
+        or sum(phases.values()) != 2 * phases["total"]
+    ):
+        raise SystemExit(f"inconsistent phase totals: {phases}")
+    detail = row.get("llvm_ns", {})
+    if "llvm_ns" in row and (
+        not all(type(n) is int and n >= 0 for n in detail.values())
+        or sum(detail.values()) != phases["llvm"]
+    ):
+        raise SystemExit(f"inconsistent LLVM timings: {row}")
+    # The remaining phases cover input validation, checking and specialization.
+    backend = ("ir", "toolchain", "llvm", "link", "debug", "other")
+    front = phases["total"] - sum(phases[k] for k in backend)
+    return {
+        "front": front,
+        "front.ownership": phases["ownership"],
+        **{k: phases[k] for k in backend},
+        **{f"llvm.{k}": v for k, v in detail.items()},
     }
 
 
@@ -64,10 +99,7 @@ def compile_one(cmd, env, session=None):
     row = json.loads(line)
     if row.get("type") != "summary" or not row.get("ok"):
         raise SystemExit(f"unexpected build response: {row}")
-    phases = row["timings_ns"]
-    if phases["total"] <= 0 or sum(phases.values()) != 2 * phases["total"]:
-        raise SystemExit(f"inconsistent phase totals: {phases}")
-    sample = {"wall_ms": wall / 1e6, "llvm_ms": phases["llvm"] / 1e6}
+    sample = {"wall_ms": wall / 1e6, "timings": timings(row)}
     if "--incremental" in cmd:
         sample.update(row["objects"])
         if session is None and (sample["reused"] or not sample["compiled"]):
@@ -75,16 +107,22 @@ def compile_one(cmd, env, session=None):
     return sample
 
 
-def verify(app, case, root, env):
+def verify(app, case, root, env, small):
     # Check the effects of edits in both branches outside the build timer.
-    syntax = b"jsonfmt: syntax error at byte 0\n"
-    status = 7 if case in ("root", "branch") else 1
-    total = 4 if case == "middle" else 2
-    checks = [
-        ([], b"?", (status, b"", syntax)),
-        ([], b"9", (1, b"", syntax) if case == "shared" else (0, b"9\n", b"")),
-        (["pair"], b"", (0, f"pair\t{total}\t0\n".encode(), b"")),
-    ]
+    if small:
+        checks = [
+            ([], b"x\ny\nx", (0, b"2\tx\n1\ty\n", b"")),
+            (["?"], b"", (7 if case == "root" else 4, b"", b"usage: linefreq [-]\n")),
+        ]
+    else:
+        syntax = b"jsonfmt: syntax error at byte 0\n"
+        status = 7 if case in ("root", "branch") else 1
+        total = 4 if case == "middle" else 2
+        checks = [
+            ([], b"?", (status, b"", syntax)),
+            ([], b"9", (1, b"", syntax) if case == "shared" else (0, b"9\n", b"")),
+            (["pair"], b"", (0, f"pair\t{total}\t0\n".encode(), b"")),
+        ]
     for args, data, expected in checks:
         proc = subprocess.run(
             [app, *args],
@@ -99,68 +137,86 @@ def verify(app, case, root, env):
             raise SystemExit(f"wrong {case} result from {app}: {actual!r}")
 
 
-def benchmark_case(t, cmd, env, mode, case, rounds):
-    app = t / "source" / APP
-    outputs = {k: t / mode / case / k / "app" for k in VARIANTS}
-    edit = EDITS[case]
+def benchmark_case(t, cmd, env, label, project, case, rounds, base):
+    edit = (SMALL_EDITS if project == SMALL else EDITS)[case]
+    variants = ["whole", "cold", "incremental"]
+    if base:
+        variants.append("base")
+    outputs = {k: t / label / k / "app" for k in variants}
+    app = t / "source" / project
     file = (t / "source" / edit[0] if edit else app) / "main.ingot"
     original = file.read_text()
     if edit and original.count(edit[1]) != 1:
         raise SystemExit(f"update the {case} edit for the current sources")
     changed = original.replace(*edit[1:]) if edit else original
-    phases = {key: [] for key in VARIANTS}
+    if case == "comment":
+        # Force a source miss without moving any debug location.
+        changed += "\n// End of file.\n"
+    phases = {key: {} for key in variants}
     counts = []
     reference = {}
     commands = {
         k: [*cmd, *([] if k == "whole" else ["--incremental"]), "-o", exe, app]
         for k, exe in outputs.items()
     }
-    with subprocess.Popen(
-        commands["incremental"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE
-    ) as session:
+    if base:
+        commands["base"][0] = base
+    with ExitStack() as stack:
+        sessions = {
+            key: stack.enter_context(
+                subprocess.Popen(
+                    commands[key],
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                )
+            )
+            for key in variants
+            if key in ("incremental", "base")
+        }
 
         def run(name, i):
-            edited = bool(i % 2 and edit)
-            if edit:
+            edited = bool(i % 2 and changed != original)
+            if changed != original:
                 file.write_text(changed if edited else original)
             exe = outputs[name]
-            sample = compile_one(
-                commands[name], env, session if name == "incremental" else None
-            )
-            verify(exe, case if edited else "unchanged", t, env)
+            sample = compile_one(commands[name], env, sessions.get(name))
+            verify(exe, case if edited else "unchanged", t, env, project == SMALL)
             files = artifacts(exe.parent)
             if files != reference.setdefault((name, edited), files):
-                raise SystemExit(f"unstable artifacts for {mode}/{case}/{name}")
+                raise SystemExit(f"unstable artifacts for {label}/{name}")
             if i:
-                phases[name].append(sample["llvm_ms"])
+                for key, ns in sample["timings"].items():
+                    phases[name].setdefault(key, []).append(ns)
                 if name == "incremental":
                     counts.append([sample["compiled"], sample["reused"]])
 
             return sample["wall_ms"]
 
-        wall = measure(f"{mode}/{case}", list(VARIANTS), rounds, run)
-        session.stdin.close()
-        if session.wait():
-            raise SystemExit("build session failed")
+        wall = measure(label, variants, rounds, run)
+        for session in sessions.values():
+            session.stdin.close()
+            if session.wait():
+                raise SystemExit("build session failed")
 
     file.write_text(original)
-    for edited in (False, True) if edit else (False,):
-        if reference["cold", edited] != reference["incremental", edited]:
-            raise SystemExit(f"incremental and cold artifacts differ for {mode}/{case}")
+    for edited in (False, True) if changed != original else (False,):
+        for key in sessions:
+            if reference["cold", edited] != reference[key, edited]:
+                raise SystemExit(f"{key} and cold artifacts differ for {label}")
         if (
             reference["whole", edited][Path("app.ll")]
             != reference["incremental", edited][Path("app.ll")]
         ):
-            raise SystemExit(f"different input IR for {mode}/{case}")
-    if edit:
-        if (
-            reference["whole", True][Path("app.ll")]
-            == reference["whole", False][Path("app.ll")]
-        ):
-            raise SystemExit(f"{case} did not change the IR")
-    elif any(misses or not hits for misses, hits in counts):
-        raise SystemExit("identical rebuild did not reuse all objects")
-    return {"wall_ms": wall, "llvm_ms": phases, "compiled_reused": counts}
+            raise SystemExit(f"different input IR for {label}")
+    if changed != original:
+        ir = Path("app.ll")
+        changed_ir = reference["whole", True][ir] != reference["whole", False][ir]
+        if changed_ir != bool(edit):
+            raise SystemExit(f"unexpected IR change for {label}")
+    if not edit and any(misses or not hits for misses, hits in counts):
+        raise SystemExit(f"{label} did not reuse all objects")
+    return {"wall_ms": wall, "phases_ns": phases, "compiled_reused": counts}
 
 
 def runtime(t, env, mode, rounds):
@@ -194,6 +250,7 @@ def runtime(t, env, mode, rounds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ingot", type=Path, default=ROOT / "target/release/ingot")
+    parser.add_argument("--compare-ingot", type=Path, help="earlier session compiler")
     parser.add_argument(
         "--rounds", type=int, default=6, help="builds per case after the first"
     )
@@ -203,12 +260,15 @@ def main():
     if opts.rounds < 1 or opts.runtime_rounds < 1:
         parser.error("rounds must be positive")
     ingot = opts.ingot.resolve(strict=True)
+    base = opts.compare_ingot.resolve(strict=True) if opts.compare_ingot else None
     report = {
         "host": platform.platform(),
         "compiler": hashlib.sha256(ingot.read_bytes()).hexdigest(),
         "builds": {},
         "execution": {},
     }
+    if base:
+        report["base"] = hashlib.sha256(base.read_bytes()).hexdigest()
     print("Medians in ms. Edit rounds alternate applying and reverting each change.")
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp).resolve()
@@ -223,10 +283,16 @@ def main():
             cmd = [ingot, "build", "--json", "--timings"]
             if mode == "fast":
                 cmd.append("--fast")
-            for case in EDITS:
-                report["builds"][f"{mode}/{case}"] = benchmark_case(
-                    t, cmd, env, mode, case, opts.rounds
-                )
+            for project, cases in ((APP, EDITS), (SMALL, SMALL_EDITS)):
+                for case in cases:
+                    label = (
+                        f"{mode}/{case}"
+                        if project == APP
+                        else f"{mode}/linefreq/{case}"
+                    )
+                    report["builds"][label] = benchmark_case(
+                        t, cmd, env, label, project, case, opts.rounds, base
+                    )
             report["execution"][mode] = runtime(t, env, mode, opts.runtime_rounds)
     if opts.output:
         opts.output.write_text(json.dumps(report, indent=2) + "\n")

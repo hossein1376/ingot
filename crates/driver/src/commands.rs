@@ -34,15 +34,19 @@ pub struct Output {
 /// printed as separate protocol records or associated with diagnostics.
 pub fn timing_field(timings: &Timings) -> String {
     let mut out = String::new();
-    for (name, ns) in timings.rows() {
-        if out.is_empty() {
-            out.push_str(",\"timings_ns\":{");
-        } else {
-            out.push(',');
+    let rows = timings.rows();
+    let llvm = rows.iter().find(|r| r.0 == "llvm").map_or(0, |r| r.1);
+    for (key, fields) in [("timings_ns", rows), ("llvm_ns", timings.llvm_rows(llvm))] {
+        if fields.is_empty() {
+            continue;
         }
-        write!(out, "\"{name}\":{ns}").unwrap();
-    }
-    if !out.is_empty() {
+        write!(out, ",\"{key}\":{{").unwrap();
+        for (i, (name, ns)) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            write!(out, "\"{name}\":{ns}").unwrap();
+        }
         out.push('}');
     }
     if let Some(b) = timings.std_bodies() {

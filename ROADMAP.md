@@ -1,28 +1,6 @@
 # Roadmap
 
-## Next — Reduce the cost of a native rebuild
-
-1. Extend [compiler timings](docs/impl/tools.md#compiler-timings) to separate
-   mandatory inlining, bitcode extraction, object reuse, compilation and
-   stack-switch assembly. Show which work delays the next executable.
-   Account for overlapping jobs only once in elapsed time.
-2. Run the [native edit benchmark](benchmarks/README.md#incremental-native-builds)
-   on a small CLI and the shared dependency graph. Compare ordinary builds,
-   new sessions and warm sessions in fast and optimized modes. Include
-   unchanged sources, body edits and layout changes. Check how much time
-   remains in the front end, linking and debug output when all objects
-   are reused.
-3. Optimize the largest repeatable cost across projects. Keep the change
-   only if real edits get faster beyond run-to-run variation. Check that
-   cold and warm sessions agree on diagnostics, binaries and debug data,
-   including after an invalid edit and recovery.
-
-Track executable size and runtime alongside edit time. Keep incremental
-builds opt-in and use ordinary builds for release comparisons. Revisit
-partition boundaries only if profiling shows hot calls crossing them.
-Defer a persistent package cache until measurements justify its cost.
-
-## Then — Profile parsing and sorting
+## Next — Profile parsing and sorting
 
 Use the [four-language comparisons](benchmarks/README.md#sorting-and-json-parsing)
 to identify costs shared by multiple programs.
@@ -59,6 +37,10 @@ containers for correctness checks.
 
 ## Further work
 
+- **Compilation speed.** Use the [native edit benchmark](benchmarks/README.md#native-rebuilds)
+  to evaluate the cost of mandatory inlining after body edits. Check compile
+  time, runtime and binary size before changing partition boundaries.
+  Defer a persistent package cache until measurements justify it.
 - **Language and libraries.** Extend [parallel iterators, synchronization,
   containers, text, filesystem and networking](docs/std/plan.md#module-notes),
   including IPv6 and UDP.

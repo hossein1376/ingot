@@ -12,6 +12,37 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import bench_baseline as bench
+import bench_incremental as incremental
+
+
+class BuildMeasurements(unittest.TestCase):
+    def test_llvm_breakdown_is_nested_and_optional_for_baselines(self):
+        phases = {
+            "load": 1,
+            "ownership": 2,
+            "ir": 3,
+            "toolchain": 4,
+            "llvm": 5,
+            "link": 6,
+            "debug": 7,
+            "other": 8,
+            "total": 36,
+        }
+        earlier = incremental.timings({"timings_ns": phases})
+        self.assertEqual(earlier["front"], 3)
+        self.assertEqual(earlier["front.ownership"], 2)
+        row = {"timings_ns": phases, "llvm_ns": {"compile": 4, "assembly": 1}}
+        self.assertEqual(
+            incremental.timings(row),
+            {**earlier, "llvm.compile": 4, "llvm.assembly": 1},
+        )
+        for assembly in (2, -1):
+            row["llvm_ns"]["assembly"] = assembly
+            with self.assertRaisesRegex(SystemExit, "LLVM timings"):
+                incremental.timings(row)
+        phases["total"] += 1
+        with self.assertRaisesRegex(SystemExit, "phase totals"):
+            incremental.timings(row)
 
 
 class AppMeasurements(unittest.TestCase):

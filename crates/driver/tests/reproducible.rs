@@ -367,7 +367,7 @@ pub fn main(env: &Env) -> u8 {
     return start_tasks(input.load(.acquire));
 }
 "#;
-    const DEP: &str = "pub fn value(data: []u8) -> u8 { return data[0] - '0'; }\n";
+    const DEP: &str = "fn first[T: Copy](data: []T) -> T { return data[0]; }\npub fn value(data: []u8) -> u8 { return first(data) - '0'; }\n";
     let (base, project) = scratch("incremental", &["app"]);
     let out = base.join("hot");
     let fresh = base.join("cold");
@@ -426,7 +426,21 @@ pub fn main(env: &Env) -> u8 {
             }
         };
 
-        let (total, reused) = counts(&request("build", true));
+        let phase = |row: &Json, group: &str, key: &str| {
+            row.get(group).unwrap().get(key).unwrap().as_i64().unwrap()
+        };
+        let cold = request("build", true);
+        let Json::Object(fields) = cold.get("llvm_ns").unwrap() else {
+            panic!("{cold:?}")
+        };
+        assert_eq!(
+            phase(&cold, "timings_ns", "llvm"),
+            fields.iter().map(|(_, v)| v.as_i64().unwrap()).sum::<i64>()
+        );
+        for stage in ["inline", "extract", "compile"] {
+            assert!(phase(&cold, "llvm_ns", stage) > 0);
+        }
+        let (total, reused) = counts(&cold);
         assert!(total > 1 && reused == 0);
         let first = snapshot(&out);
         // A direct call crossing a partition still obeys `inline fn` even
@@ -450,8 +464,42 @@ pub fn main(env: &Env) -> u8 {
         // Existing products must never serve as object inputs.
         fs::write(&executable, "junk").unwrap();
         fs::write(out.join("prog.ll"), "junk").unwrap();
-        assert_eq!(counts(&request("", true)), (0, total));
+        let same = request("", true);
+        assert_eq!(counts(&same), (0, total));
+        for phase_name in ["declarations", "ownership", "ir"] {
+            assert_eq!(phase(&same, "timings_ns", phase_name), 0);
+        }
+        assert!(phase(&same, "llvm_ns", "reuse") > 0);
+        assert_eq!(phase(&same, "llvm_ns", "inline"), 0);
+        assert!(phase(&same, "timings_ns", "link") > 0);
         compare(&first, &snapshot(&out), "repeated", "incremental");
+
+        // A source edit can leave the LLVM input unchanged. It still
+        // requires a fresh check, even if all objects are reusable.
+        fs::write(&main, format!("{ROOT}// appended\n")).unwrap();
+        let comment = request("build", true);
+        assert_eq!(counts(&comment), (0, total));
+        assert!(phase(&comment, "timings_ns", "declarations") > 0);
+        fs::write(&main, ROOT).unwrap();
+
+        // A new object set followed by a failed link must never become
+        // associated with the previous successful build's inputs.
+        let manifest = project.join("ingot.toml");
+        let original = fs::read_to_string(&manifest).unwrap();
+        let target = cold.get("target").unwrap().as_str().unwrap();
+        fs::write(
+            &manifest,
+            format!("{original}\n[link.{target}]\nlibs = [\"ingot_test_missing_link_input\"]\n"),
+        )
+        .unwrap();
+        fs::write(&main, ROOT.replace("\"4\"", "\"8\"")).unwrap();
+        let rejected = request("build", false);
+        assert!(phase(&rejected, "timings_ns", "link") > 0);
+        compare(&first, &snapshot(&out), "link error", "incremental");
+        fs::write(&manifest, original).unwrap();
+        fs::write(&main, ROOT).unwrap();
+        request("build", true);
+        assert_eq!(status(), 4);
 
         request("invalid", false);
         fs::write(&leaf, DEP.replace("data[0]", "false")).unwrap();

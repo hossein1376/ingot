@@ -53,6 +53,11 @@ fn complete(
             eprintln!("Compiler timings (ms)");
             for (name, ns) in rows {
                 eprintln!("  {name:<16} {:>12.3}", ns as f64 / 1_000_000.0);
+                if name == "llvm" {
+                    for (step, part) in timings.llvm_rows(ns) {
+                        eprintln!("    {step:<14} {:>12.3}", part as f64 / 1_000_000.0);
+                    }
+                }
             }
         }
         if let Some(b) = timings.std_bodies() {
@@ -472,7 +477,7 @@ fn run(args: &[String], timings: &mut Timings) -> Result<u8, String> {
             }
             // Independent timing and diagnostics per request; never include stdin idle time.
             *timings = Timings::default();
-            let mut cache = ingot_codegen::llvm::Incremental::default();
+            let mut cache = build::Session::default();
             let mut last = 0;
             for line in std::io::stdin().lock().lines() {
                 let line = line.map_err(|e| e.to_string())?;
@@ -756,9 +761,7 @@ fn print_no_entry(analysis: &pipeline::Analysis, json: bool, timings: &Timings) 
 
 /// The `[link]` union of the build's packages for the target being built (05 §33.2),
 /// as the build summary's `link` object.
-fn link_json(analysis: &pipeline::Analysis) -> String {
-    let empty = ingot_driver::manifest::Link::default();
-    let link = analysis.link.get(&analysis.target).unwrap_or(&empty);
+fn link_json(link: &ingot_driver::manifest::Link) -> String {
     let mut out = String::from("{\"frameworks\":[");
     for (i, framework) in link.frameworks.iter().enumerate() {
         if i > 0 {
@@ -811,7 +814,7 @@ struct BuildCommand {
 
 fn build_command(
     request: &BuildCommand,
-    mut cache: Option<&mut ingot_codegen::llvm::Incremental>,
+    mut cache: Option<&mut build::Session>,
     timings: &mut Timings,
 ) -> Result<u8, String> {
     let started = Instant::now();
@@ -825,8 +828,16 @@ fn build_command(
     if let Some(name) = &request.target {
         options.target.clone_from(name);
     }
-    let mut analysis =
-        pipeline::analyze_path_timed(path, &options, timings).map_err(|e| e.to_string())?;
+    let mut analysis = match cache.as_deref_mut() {
+        None => pipeline::analyze_path_timed(path, &options, timings).map_err(|e| e.to_string())?,
+        Some(session) => match session.prepare(path, &options, timings)? {
+            build::Prepared::Analyzed(a) => *a,
+            build::Prepared::Relinked(summary) => {
+                report_build(summary, Some(&session.llvm), json, timings, started);
+                return Ok(0);
+            }
+        },
+    };
     print_analysis(&analysis, json);
     if analysis.workspace_root_without_package {
         return Err("this workspace root is not a package; build one of its members".to_string());
@@ -877,17 +888,37 @@ fn build_command(
         }
         Err(e) => return Err(e.to_string()),
     };
+    report_build(
+        build::Summary::new(&analysis, built.artifact),
+        cache.map(|s| &s.llvm),
+        json,
+        timings,
+        started,
+    );
+    Ok(0)
+}
+
+fn report_build(
+    summary: build::Summary,
+    cache: Option<&ingot_codegen::llvm::Incremental>,
+    json: bool,
+    timings: &Timings,
+    started: Instant,
+) {
     if json {
         println!(
             "{{\"type\":\"summary\",\"command\":\"build\",\"ok\":true,\"protocol\":1,\"errors\":0,\"files\":{},\"target\":\"{}\",\"artifact\":{},\"link\":{}{},\"ms\":{}{}}}",
-            analysis.files,
-            analysis.target,
+            summary.files,
+            summary.target,
             {
                 let mut s = String::new();
-                ingot_diag::diagnostic::json_string(&mut s, &built.artifact.display().to_string());
+                ingot_diag::diagnostic::json_string(
+                    &mut s,
+                    &summary.artifact.display().to_string(),
+                );
                 s
             },
-            link_json(&analysis),
+            link_json(&summary.link),
             cache
                 .map(|c| format!(
                     ",\"objects\":{{\"compiled\":{},\"reused\":{}}}",
@@ -898,12 +929,11 @@ fn build_command(
             commands::timing_field(timings)
         );
     } else {
-        println!("built {}", built.artifact.display());
+        println!("built {}", summary.artifact.display());
         if let Some(c) = cache {
             println!("objects: {} compiled, {} reused", c.compiled, c.reused);
         }
     }
-    Ok(0)
 }
 
 /// The command word as the user gave it: the first argument when it is not a flag.

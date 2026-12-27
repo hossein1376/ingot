@@ -43,9 +43,13 @@ pub(super) fn start_switch(
     work: &Work,
     target: NativeTarget,
     source: &Path,
+    standalone: bool,
 ) -> Result<Option<Child>, LinkError> {
     let mut assemble = Command::new(clang);
     target.configure(&mut assemble);
+    if standalone {
+        assemble.args(["--no-default-config", "-x", "assembler"]);
+    }
     Ok(assemble
         .current_dir(&work.0)
         .env("ZERO_AR_DATE", "1")

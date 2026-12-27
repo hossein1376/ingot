@@ -34,6 +34,18 @@ fn phases(output: &Output, status: i32) -> Json {
     }
     assert!(sum > 0);
     assert_eq!(values.get("total").and_then(Json::as_i64), Some(sum));
+    if ns(values, "llvm") > 0 {
+        let parts = summary.get("llvm_ns").unwrap();
+        let sum = ["inline", "extract", "reuse", "compile", "assembly", "other"]
+            .into_iter()
+            .map(|k| ns(parts, k))
+            .sum::<i64>();
+        assert_eq!(sum, ns(values, "llvm"));
+        assert!(ns(parts, "compile") > 0);
+        assert_eq!(ns(parts, "extract"), 0);
+    } else {
+        assert!(summary.get("llvm_ns").is_none());
+    }
     values.clone()
 }
 

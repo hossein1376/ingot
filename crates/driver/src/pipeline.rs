@@ -421,7 +421,7 @@ fn analyze_here(
         let evaluator = ingot_cfg::eval::EvaluatorFactory::default();
         let mut declarations =
             ingot_sema::check_declarations(&all, &output, &target, &checked_feed, Some(&evaluator));
-        let mut cache = cache.filter(|_| options.roots == Roots::Check);
+        let mut cache = cache.filter(|_| matches!(options.roots, Roots::Check | Roots::Build));
         let mut reuse = cache
             .as_deref_mut()
             .map(|cache| {
