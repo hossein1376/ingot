@@ -406,11 +406,20 @@ Moving elements requires `Send`, with no `Sync`, `Copy` or `Discard`
 requirement on the elements. The comparator itself must be `Sync`.
 
 The current implementation runs on the caller. It partitions around a
-median-of-three pivot, skips the equal band and recurses only on the
-smaller side. After twice the initial floor of log₂(length) partitions
-on a path it uses [heapsort](std/plan.md#sorting). Ranges of at most
-16 elements use insertion sort. This bounds worst-case comparisons by
-O(n log n) and stack use by O(log n). The sort makes no allocations.
+median-of-three pivot and skips the equal band. For inputs longer than
+1,024 elements it groups disjoint ranges into batches for up to six
+partition rounds. The caller checks that each batch is ordered, in
+bounds and nonoverlapping. It waits for the whole batch to finish
+before reusing the 64 stack slots for the next ranges. Empty and
+singleton children need no more work.
+
+Each remaining range finishes by recursing only on the smaller side
+and iterating over the larger one. All partitions on a path, including
+the batch rounds, count toward a limit of `2 × floor(log₂(n))` for
+initial length `n > 0`. At the limit the sort uses [heapsort](std/plan.md#sorting).
+Ranges of at most 16 elements use insertion sort. This bounds worst-case
+comparisons by O(n log n) and stack use by O(log n). The sort makes no
+allocations.
 
 ## 20. `Send` and `Sync`
 

@@ -73,6 +73,8 @@ The [enumeration proof](kernel-pool.md#numbering-remaining-items) checks
 stable indices through consumption, splitting and nested worker plans.
 The [fallible traversal proof](kernel-pool.md#fallible-traversal) checks
 admission, competing failures and error publication through the join.
+The [sort proof](kernel-pool.md#parallel-sorting) checks pivot placement,
+disjoint partition batches and conservation of every element.
 The [map_reduce proof](kernel-pool.md#deterministic-map_reduce) checks
 item coverage and the exact midpoint tree across parallel jobs.
 The [range proof](kernel-pool.md#chunk-and-lane-coverage) checks

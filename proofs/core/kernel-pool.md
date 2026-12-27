@@ -283,6 +283,47 @@ theirs. The model checks finite safety and the result conditional on
 normal completion. It does not prove callback termination, progress,
 payload layout, compiler lowering or rollback of earlier writes.
 
+## Parallel sorting
+
+[ParSort.v](ParSort.v) models the three-way partition in
+[`std.par`](../../std/par.ingot). The scan accepts any sequence of
+comparison answers. Its fuel is the number of unknown elements
+`gt − i`, which decreases on every branch. `partition_total` proves
+that every swap succeeds, the result is a permutation and the original
+pivot ends at `end − 1` inside a nonempty band `[lt, end)`. Until the
+final swap, all scan swaps leave the parked pivot untouched.
+
+`progress` translates the relative bounds into parent offsets. Both
+children shrink and the smaller child has at most `(n − 1) / 2` items.
+`depth` checks the halving loop and bounds its budget by 124 for signed
+64-bit lengths. `insertion`, `heap_step` and `descend` check the index
+bounds and decreasing loop measures for adjacent swaps and the
+[heapsort fallback](../../std/sort.ingot). `leaf` proves that any
+sequence of such checked swaps preserves the exact element multiset.
+
+The model keeps retired bands, empty pieces and singletons in slice
+order alongside the active descriptors. Only active descriptors receive
+tickets. A completed ticket reports a partition or a finished leaf.
+`wave` uses the pool barrier to obtain all reports and establish
+quiescence before the caller installs them. `frontier` proves that
+flattening all pieces still gives the original logical slot sequence
+and a permutation of the original elements. `workers` excludes duplicate
+tickets and overlapping slots across different descriptors.
+
+After `k` splitting rounds there are at most `2^k` jobs. Each of the
+six possible expansions starts with at most 32. `backward` checks that
+installing up to two children per descriptor in the suffix of a 64-slot
+table leaves every unread descriptor intact. `compact` checks the
+forward copy back to the start. The last wave only finishes leaves.
+`finish` proves there is no work left and unique ownership survives.
+
+The proof assumes a live exclusive slice, the pool protocol, returning
+comparisons that respect their borrows, and faithful execution of the
+modeled swaps, reports and descriptor order. It checks loop measures
+and safety even for inconsistent comparisons. It does not prove sorted
+order, termination of user code, raw pointer operations, implementation
+of the descriptor copies or compiler lowering.
+
 ## Deterministic map_reduce
 
 [ParReduce.v](ParReduce.v) numbers the remaining items of a

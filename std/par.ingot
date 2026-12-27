@@ -1,6 +1,5 @@
 // Parallel iteration (section 19).
 import std.sort.Compare;
-import std.sort.Order;
 import std.sort.heap_sort;
 import std.sync.Atomic;
 import std.sys.posix;
@@ -250,8 +249,133 @@ pub fn sort_by[T: Send, F: Sync + Fn(&T, &T) -> Ordering](
     xs: []mut T,
     compare: F,
 ) {
-    var order = Order[T, &F].{ compare: &compare };
-    intro_sort(xs, sort_depth(xs.len), &mut order);
+    var order = SharedOrder[T, F].{ compare: &compare };
+    let depth = sort_depth(xs.len);
+    if xs.len <= sort_leaf {
+        intro_sort(xs, depth, &mut order);
+    } else {
+        schedule_sort(xs, depth, order);
+    }
+}
+
+// Each job owns its adapter and borrows the same shared comparator.
+copy struct SharedOrder[T, F] {
+    compare: &F,
+}
+
+impl[T, F: Fn(&T, &T) -> Ordering] Compare[T] for SharedOrder[T, F] {
+    fn order(self: &mut SharedOrder[T, F], a: &T, b: &T) -> Ordering {
+        return (self.compare)(a, b);
+    }
+}
+
+const sort_leaf: i64 = 1024;
+
+// A job owns [lo, hi) in the original slice. Its result is the retired
+// band [lt, end) relative to that range, or the entire range for a leaf.
+copy struct SortJob {
+    lo: i64,
+    hi: i64,
+    lt: i64,
+    end: i64,
+}
+
+fn sort_range(lo: i64, hi: i64) -> SortJob {
+    return SortJob.{ lo: lo, hi: hi, lt: 0, end: 0 };
+}
+
+fn schedule_sort[T: Send, C: Compare[T] + Copy + Sync](
+    xs: []mut T,
+    depth: i64,
+    compare: C,
+) {
+    var jobs: [64]SortJob = @zero;
+    jobs[0] = sort_range(0, xs.len);
+    var count: i64 = 1;
+    var remaining = depth;
+    // Only children of a partition survive. They all inherit the same
+    // depth budget. At most six splits on a path give at most 64 leaves.
+    for round in 0..7 {
+        let split = round < 6 && remaining > 0;
+        check_ranges(&jobs[..count], xs.len);
+        sort_batch(xs, &mut jobs[..count], remaining, split, compare);
+        if !split {
+            return;
+        }
+        count = next_ranges(&mut jobs[..], count);
+        if count == 0 {
+            return;
+        }
+        remaining -= 1;
+    }
+}
+
+fn check_ranges(jobs: []SortJob, n: i64) {
+    @assert(jobs.len > 0 && jobs.len <= 64);
+    var prev: i64 = 0;
+    for job in jobs {
+        @assert(prev <= job.lo && job.lo < job.hi && job.hi <= n);
+        @assert(job.hi - job.lo >= 2);
+        prev = job.hi;
+    }
+}
+
+fn sort_batch[T: Send, C: Compare[T] + Copy + Sync](
+    xs: []mut T,
+    jobs: []mut SortJob,
+    depth: i64,
+    split: bool,
+    compare: C,
+) {
+    for i in 0..jobs.len {
+        let job = jobs[i];
+        let (lt, end) = sort_part(xs[job.lo..job.hi], depth, split, compare);
+        jobs[i].lt = lt;
+        jobs[i].end = end;
+    }
+}
+
+fn sort_part[T: Send, C: Compare[T] + Copy + Sync](
+    xs: []mut T,
+    depth: i64,
+    split: bool,
+    compare: C,
+) -> (i64, i64) {
+    var order = compare;
+    if split && xs.len > sort_leaf {
+        return partition(xs, &mut order);
+    }
+    intro_sort(xs, depth, &mut order);
+    return (0, xs.len);
+}
+
+// All jobs have finished before the caller reuses any descriptor. Expand
+// right to left into a suffix. After reading i the children occupy at
+// most 2 * (count - i) slots, leaving the unread prefix [0, i) intact.
+fn next_ranges(jobs: []mut SortJob, count: i64) -> i64 {
+    @assert(count <= jobs.len / 2);
+    var i = count;
+    var start = jobs.len;
+    while i > 0 {
+        i -= 1;
+        let job = jobs[i];
+        @assert(0 <= job.lt && job.lt < job.end && job.end <= job.hi - job.lo);
+        let left = job.lo + job.lt;
+        let right = job.lo + job.end;
+        if job.hi - right > 1 {
+            start -= 1;
+            jobs[start] = sort_range(right, job.hi);
+        }
+        if job.lt > 1 {
+            start -= 1;
+            jobs[start] = sort_range(job.lo, left);
+        }
+    }
+    // Compact toward the front, always reading at or ahead of the write.
+    for j in 0..jobs.len - start {
+        jobs[j] = jobs[start + j];
+    }
+    return jobs.len - start;
 }
 
 // Twice floor(log2(n)), at most 124 for a nonnegative i64 length.
@@ -660,7 +784,7 @@ test "sort handles empty and short ranges and preserves duplicate counts" {
 }
 
 test "sort_by finishes an all-equal slice in one partition" {
-    var xs: [257]i64 = @zero;
+    var xs: [1025]i64 = @zero;
     let calls = Atomic[i64].init(0);
     sort_by(
         &mut xs[..],
@@ -674,7 +798,7 @@ test "sort_by finishes an all-equal slice in one partition" {
 
 test "sort_by preserves a permutation when a bad order exhausts the depth budget" {
     @assert(sort_depth(9223372036854775807) == 124);
-    var xs: [257]i64 = @zero;
+    var xs: [1051]i64 = @zero;
     for i in 0..xs.len {
         xs[i] = i;
     }
@@ -687,6 +811,65 @@ test "sort_by preserves a permutation when a bad order exhausts the depth budget
     for i, x in xs {
         @assert(x == i);
     }
+}
+
+fn ascending(a: &i64, b: &i64) -> Ordering {
+    return a.cmp(b);
+}
+
+test "sort schedule matches direct introsort across leaf and depth boundaries" {
+    let cmp = ascending;
+    var order = SharedOrder[i64, fn(&i64, &i64) -> Ordering].{ compare: &cmp };
+    var xs: [4099]i64 = @zero;
+    var direct: [4099]i64 = @zero;
+    for n in [4]i64.{ 1024, 1025, 2049, 4097 } {
+        for trial in 0..4 {
+            xs[0] = 123;
+            xs[n + 1] = -123;
+            for i in 0..n {
+                let key = match trial {
+                    0 => i,
+                    1 => n - i,
+                    2 => (i * 53) % n,
+                    else => i % 7,
+                };
+                xs[i + 1] = key;
+                direct[i] = key;
+            }
+            intro_sort(&mut direct[..n], sort_depth(n), &mut order);
+            if trial == 2 {
+                // After one partition, all children must finish at depth zero.
+                schedule_sort(&mut xs[1..n + 1], 1, order);
+            } else {
+                sort(&mut xs[1..n + 1]);
+            }
+            @assert(xs[0] == 123 && xs[n + 1] == -123);
+            for i in 0..n {
+                @assert(xs[i + 1] == direct[i]);
+            }
+        }
+    }
+}
+
+test "sort schedule expands to capacity and retires completed bands and singletons" {
+    var jobs: [64]SortJob = @zero;
+    for i in 0..32 {
+        jobs[i] = SortJob.{ lo: 10 * i, hi: 10 * i + 9, lt: 4, end: 6 };
+    }
+    @assert(next_ranges(&mut jobs[..], 32) == 64);
+    check_ranges(&jobs[..], 320);
+    for i in 0..32 {
+        let left = jobs[2 * i];
+        let right = jobs[2 * i + 1];
+        @assert(left.lo == 10 * i && left.hi == 10 * i + 4);
+        @assert(right.lo == 10 * i + 6 && right.hi == 10 * i + 9);
+    }
+    jobs[0] = SortJob.{ lo: 0, hi: 4, lt: 1, end: 2 };
+    jobs[1] = SortJob.{ lo: 6, hi: 9, lt: 0, end: 3 };
+    jobs[2] = SortJob.{ lo: 10, hi: 14, lt: 2, end: 3 };
+    @assert(next_ranges(&mut jobs[..], 3) == 2);
+    @assert(jobs[0].lo == 2 && jobs[0].hi == 4);
+    @assert(jobs[1].lo == 10 && jobs[1].hi == 12);
 }
 
 test "sort_by orders borrowed views and releases the slice" {

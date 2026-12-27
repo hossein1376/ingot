@@ -1552,3 +1552,39 @@ Check ParTryEach.release.
 Print Assumptions ParTryEach.release.
 Check ParTryEach.Race.competition.
 Print Assumptions ParTryEach.Race.competition.
+
+Require ParSort.
+Check ParSort.move.
+Print Assumptions ParSort.move.
+Check ParSort.shrinking.
+Print Assumptions ParSort.shrinking.
+Check ParSort.partition_total.
+Print Assumptions ParSort.partition_total.
+Check ParSort.leaf.
+Print Assumptions ParSort.leaf.
+Check ParSort.progress.
+Print Assumptions ParSort.progress.
+Check ParSort.pivot_slots.
+Print Assumptions ParSort.pivot_slots.
+Check ParSort.depth.
+Print Assumptions ParSort.depth.
+Check ParSort.insertion.
+Print Assumptions ParSort.insertion.
+Check ParSort.heap_step.
+Print Assumptions ParSort.heap_step.
+Check ParSort.descend.
+Print Assumptions ParSort.descend.
+Check ParSort.reported.
+Print Assumptions ParSort.reported.
+Check ParSort.wave.
+Print Assumptions ParSort.wave.
+Check ParSort.backward.
+Print Assumptions ParSort.backward.
+Check ParSort.compact.
+Print Assumptions ParSort.compact.
+Check ParSort.frontier.
+Print Assumptions ParSort.frontier.
+Check ParSort.workers.
+Print Assumptions ParSort.workers.
+Check ParSort.finish.
+Print Assumptions ParSort.finish.

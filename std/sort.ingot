@@ -19,8 +19,8 @@ pub(pkg) interface Compare[T] {
     fn order(self: &mut Self, a: &T, b: &T) -> Ordering;
 }
 
-pub(pkg) struct Order[T, F] {
-    pub(pkg) compare: F,
+struct Order[T, F] {
+    compare: F,
 }
 
 impl[T, F: FnMut(&T, &T) -> Ordering] Compare[T] for Order[T, F] {
