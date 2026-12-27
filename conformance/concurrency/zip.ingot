@@ -1,0 +1,46 @@
+//! expect: run
+//! section: 7.1, 19, 19.1, 19.2, 19.3
+
+import std.Env;
+import std.par.for_each;
+import std.par.map_reduce;
+import std.par.zip;
+
+fn copy_first(pair: ([]u8, []mut u8)) {
+    let (src, dst) = pair;
+    dst[0] = src[0];
+}
+
+pub fn main(env: &Env) {
+    // Zip counts items. Neither the widths nor the tail lengths need match.
+    var input = "abCDefG".chunks(2);
+    _ = input.next();
+    var data: [12]u8 = @zero;
+    var pairs = zip(input, (&mut data[..]).chunks_mut(3));
+    @assert(pairs.len() == 3);
+    let head = pairs.next() orelse @panic("missing first pair");
+    let (middle, tail) = pairs.split_at(1);
+    for_each(tail, copy_first);
+    for_each(middle, copy_first);
+    copy_first(head);
+    @assert(data[0] == 'C' && data[3] == 'e' && data[6] == 'G');
+    @assert(data[9] == 0);
+
+    let a = "abc".chunks(1);
+    let b = "01234567".chunks(2);
+    let c = "ABCD".chunks(1);
+    par for i, triple in zip(zip(a, b), c) {
+        let ((x, y), z) = triple;
+        @assert(x[0] as i64 == 97 + i);
+        @assert(y[0] as i64 == 48 + 2 * i);
+        @assert(z[0] as i64 == 65 + i);
+    }
+
+    let map = fn [](pair: ([]u8, []u8)) -> i64 {
+        let (x, y) = pair;
+        return (x[0] as i64) - (y[0] as i64);
+    };
+    let add = fn [](x: i64, y: i64) -> i64 { return x + y; };
+    let xs = zip("bcdex".chunks(1), "aaaa".chunks(1));
+    @assert(map_reduce(xs, 0, map, add) == 10);
+}

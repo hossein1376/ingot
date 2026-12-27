@@ -1,0 +1,67 @@
+//! expect: run
+//! section: 7.1, 11, 19.1, 19.3
+
+import std.Env;
+import std.par.Split;
+import std.par.for_each;
+import std.par.zip;
+import std.sync.Atomic;
+
+linear struct Ticket {}
+
+struct Tickets {
+    n: i64,
+    calls: &Atomic[i64],
+}
+
+impl Iter for Tickets {
+    type Item = Ticket;
+
+    fn next(self: &mut Tickets) -> ?Ticket {
+        _ = self.calls.add(1, .relaxed);
+        if self.n == 0 {
+            return .none;
+        }
+        self.n -= 1;
+        return .some(Ticket.{});
+    }
+}
+
+impl Split for Tickets {
+    fn len(self: &Tickets) -> i64 {
+        return self.n;
+    }
+
+    fn split_at(self: Tickets, mid: i64) -> (Tickets, Tickets) from self {
+        @assert(mid >= 0 && mid <= self.n);
+        return (
+            Tickets.{ n: mid, calls: self.calls },
+            Tickets.{ n: self.n - mid, calls: self.calls },
+        );
+    }
+}
+
+pub fn main(env: &Env) {
+    for n in 0..=3 {
+        for m in 0..=3 {
+            let left = Atomic[i64].init(0);
+            let right = Atomic[i64].init(0);
+            let a = Tickets.{ n: n, calls: &left };
+            let b = Tickets.{ n: m, calls: &right };
+            let pairs = zip(a, b);
+            let count = if n < m { n } else { m };
+            @assert(pairs.len() == count);
+            for_each(
+                pairs,
+                fn [](pair: (Ticket, Ticket)) {
+                    let (a, b) = pair;
+                    let Ticket.{} = a;
+                    let Ticket.{} = b;
+                },
+            );
+            // Neither side may be probed for a surplus or terminal item.
+            @assert(left.load(.relaxed) == count);
+            @assert(right.load(.relaxed) == count);
+        }
+    }
+}

@@ -258,6 +258,30 @@ Callbacks that need the task scheduler also run there.
 shows the decision for each direct call. Both routes finish all callbacks
 before the caller can reuse the input.
 
+### 19.3 Pairing iterators
+
+[`std.par.zip(a, b)`](../std/par.ingot) consumes two `Split` iterators and
+returns a `Zip[A, B]` with item type `(A.Item, B.Item)`. The result can
+borrow from both inputs. Its length is the smaller **remaining item
+count**. A call to `next` advances both sides once if both have an item.
+Otherwise it returns `.none` without advancing either side.
+
+For example, pairing `"abcde".chunks(2)` with `"XYZW".chunks(1)` gives
+`("ab", "X")`, `("cd", "Y")` and `("e", "Z")`. The extra `"W"` is never
+requested. Chunk widths and final slice lengths can differ. Check the
+source lengths and use the same width when pairing element by element.
+
+`split_at(k)` splits **both** remaining iterators at item index `k`.
+The left iterator yields the first `k` pairs and the right yields the
+remaining pairs, retaining any unmatched suffix. Splitting outside
+`0..=len()` traps T08. The same rules apply after consuming a prefix
+of either input or of the pair iterator itself.
+
+`zip` places no `Copy` or `Discard` bound on the items. The usual
+[`par for` requirements](#19-par-for) apply to the iterator and tuple
+when used in parallel. Consume each linear component exactly once.
+See the [pairing examples](../conformance/concurrency/zip.ingot).
+
 ## 20. `Send` and `Sync`
 
 | Property | Meaning |

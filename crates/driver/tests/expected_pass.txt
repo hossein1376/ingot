@@ -186,6 +186,8 @@ concurrency/waitable_param_not_discard.ingot
 concurrency/waitable_try.ingot
 concurrency/waitable_two_types.ingot
 concurrency/waitable_without_self.ingot
+concurrency/zip.ingot
+concurrency/zip_linear.ingot
 consteval/accept_array_length.ingot
 consteval/accept_generic.ingot
 consteval/accept_struct.ingot

@@ -692,6 +692,7 @@ fn split_rejects_invalid_chunk_sizes_boundaries_and_iterator_lengths() {
         "main.ingot",
         r#"import std.par.Split;
 import std.par.map_reduce;
+import std.par.zip;
 
 struct Bad {
     n: i64,
@@ -759,17 +760,38 @@ test "invalid reduction halves" { reduce(2, 0); }
 test "false empty" { reduce(0, 1); }
 test "missing leaf" { reduce(1, 0); }
 test "extra leaf" { reduce(1, 2); }
+test "negative zip split" { _ = zip("".chunks(1), "a".chunks(1)).split_at(-1); }
+test "split past shorter remainder" {
+    var pairs = zip("abc".chunks(1), "de".chunks(1));
+    _ = pairs.next();
+    _ = pairs.split_at(2);
+}
+test "negative zip length beside empty input" {
+    _ = zip("".chunks(1), Bad.{ n: -1, remaining: 0 }).len();
+}
+test "missing first component" {
+    var pairs = zip(Bad.{ n: 1, remaining: 0 }, "x".chunks(1));
+    _ = pairs.next();
+}
+test "missing second component" {
+    var pairs = zip("x".chunks(1), Bad.{ n: 1, remaining: 0 });
+    _ = pairs.next();
+}
 "#,
     );
     for opt in BOTH {
         let run = ingot_test(&dir, &[], opt);
         assert_eq!(run.code, 1, "opt={opt}: {}{}", run.stdout, run.stderr);
-        assert_eq!(run.tests().len(), 17, "{}", run.stdout);
+        assert_eq!(run.tests().len(), 22, "{}", run.stdout);
         for case in run.tests() {
             assert_eq!(text(case, "status"), "trapped", "{case:?}");
             let trap = case.get("trap").expect("trap details");
             let code = match text(case, "name").as_str() {
-                "false empty" | "missing leaf" | "extra leaf" => "T09",
+                "false empty"
+                | "missing leaf"
+                | "extra leaf"
+                | "missing first component"
+                | "missing second component" => "T09",
                 _ => "T08",
             };
             assert_eq!(text(trap, "code"), code, "{case:?}");
