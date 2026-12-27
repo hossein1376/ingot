@@ -6,7 +6,20 @@ int main() {
     uint64_t total[256] = {};
     while (size_t n = std::fread(buf, 1, sizeof buf, stdin)) {
         uint64_t block[256] = {};
-        for (size_t i = 0; i < n; ++i) ++block[buf[i]];
+        size_t pos = 0;
+        if (n >= 4096) {
+            // A 64 KiB block contributes at most 8,192 counts per bank.
+            uint16_t banks[8][256] = {};
+            for (; pos + 8 <= n; pos += 8) {
+                for (size_t lane = 0; lane < 8; ++lane) {
+                    ++banks[lane][buf[pos + lane]];
+                }
+            }
+            for (int b = 0; b < 256; ++b) {
+                for (auto& bank : banks) block[b] += bank[b];
+            }
+        }
+        for (; pos < n; ++pos) ++block[buf[pos]];
         for (int i = 0; i < 256; ++i) {
             if (block[i] > UINT64_MAX - total[i]) return 2;
             total[i] += block[i];

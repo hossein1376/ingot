@@ -81,10 +81,14 @@ pub fn main(env: &Env) -> void ! CountErr {
 
 ## Choosing the scratch size
 
-`count(data)` makes one scalar pass. `count_partitioned(data, scratch)`
-uses one 2 KiB histogram per active partition. The three slots above
-take 6 KiB. Each extra active partition adds another 256 bins to
-initialize and merge.
+`count(data)` wraps [`std.mem.byte_counts`](../../docs/std/mem.md#9-bulk-operations).
+All three modes share this routine. It makes one pass and uses eight
+independent sets of counters on slices of at least 4 KiB. Consecutive
+equal bytes can then update different counters on the same thread.
+
+`count_partitioned(data, scratch)` uses one 2 KiB histogram per active
+partition. The three slots above take 6 KiB. Each extra active partition
+adds another 256 bins to initialize and merge.
 
 Empty input returns zero counts and leaves scratch untouched. Nonempty
 input with no slots returns `CountErr.no_scratch`. Otherwise the first
@@ -119,10 +123,10 @@ the tree, with depth logarithmic in the chunk count.
 
 ## Combining inputs
 
-A single slice has at most `i64::MAX` bytes. Each bin in `count` starts at
-zero and increases at most once per byte, so its `+%` cannot wrap.
-See the [performance baseline](../../benchmarks/README.md) for both input
-distributions. To combine multiple results, use
+A single slice has at most `i64::MAX` bytes. Each byte contributes to
+exactly one bin. The [counting proof](../../proofs/core/slice-operations.md#byte-histograms)
+covers both the temporary 16-bit counters and the final 64-bit counts.
+To combine multiple results, use
 `try total.merge(&more)`. It checks all additions before changing any
 counter. If any sum exceeds `u64::MAX`, it returns `CountErr.overflow`
 and leaves both histograms unchanged.
@@ -163,24 +167,20 @@ including cached file I/O, counting, merging and formatting. Compilation,
 input generation, file setup and comparisons are outside the timer. Every
 output, including warm-ups, matched Python's `collections.Counter`.
 
-These are median wall times in milliseconds from two runs on an Apple
-M4 Pro with macOS 27.3 and LLVM 22.1.8. Each cell covers six timed
-invocations.
+The [performance comparison](../../benchmarks/README.md#byte-histograms)
+includes C++, Rust and Go and the [raw timings](../../benchmarks/apple-m4-pro-histograms.json).
+A separate 24-round run compared each mode at `f3e9cf2` with the new
+library on an Apple M4 Pro. Each input contained 64 MiB plus the same
+8,193-byte tail. Each round shuffled the modes and alternated which
+build ran first. Times are medians in milliseconds.
 
-| Input before tail | Run | Scalar | Partitioned | Chunked |
-|---|---:|---:|---:|---:|
-| 1 MiB broad | 1 | 3.63 | 3.75 | 3.75 |
-| 1 MiB broad | 2 | 3.93 | 4.07 | 4.20 |
-| 1 MiB skewed | 1 | 4.87 | 4.83 | 4.90 |
-| 1 MiB skewed | 2 | 4.76 | 5.04 | 4.84 |
-| 128 MiB broad | 1 | 45.77 | 50.31 | 54.04 |
-| 128 MiB broad | 2 | 46.01 | 50.15 | 53.76 |
-| 128 MiB skewed | 1 | 225.60 | 229.66 | 231.54 |
-| 128 MiB skewed | 2 | 224.44 | 228.87 | 231.25 |
+| Input | Scalar | Partitioned | Chunked |
+|---|---:|---:|---:|
+| Broad | 32.12 → 30.76 | 35.06 → 34.29 | 34.72 → 35.70 |
+| Skewed | 143.08 → 38.13 | 151.27 → 39.80 | 147.03 → 40.26 |
+| Alternating 0x19 and 0xc3 | 31.71 → 32.55 | 36.86 → 37.57 | 32.84 → 36.93 |
 
-Scalar had the lowest median on both large inputs in both runs. Timings
-overlapped on the small inputs. These measurements used one thread, so
-partitioning and tree reduction added work without running any counts
-concurrently. The input distribution mattered more than the strategy.
-The scalar CLI took about five times as long on the large skewed input
-as on the large broad input.
+All modes took 73–74% less time on the skewed input. Broad results
+varied across runs. On alternating bytes the original loop could
+already update two counters independently, and the new tables added
+work. The default scalar mode had the lowest median on all three inputs.

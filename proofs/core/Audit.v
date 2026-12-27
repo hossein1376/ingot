@@ -967,6 +967,22 @@ Print Assumptions ByteCompare.first_word.
 Check ByteCompare.fast_correct.
 Print Assumptions ByteCompare.fast_correct.
 
+Require ByteCounts.
+Check ByteCounts.addition_fits.
+Print Assumptions ByteCounts.addition_fits.
+Check ByteCounts.window.
+Print Assumptions ByteCounts.window.
+Check ByteCounts.bank_exact.
+Print Assumptions ByteCounts.bank_exact.
+Check ByteCounts.merge_exact.
+Print Assumptions ByteCounts.merge_exact.
+Check ByteCounts.tail_exact.
+Print Assumptions ByteCounts.tail_exact.
+Check ByteCounts.byte_counts_exact.
+Print Assumptions ByteCounts.byte_counts_exact.
+Check ByteCounts.serial_equivalent.
+Print Assumptions ByteCounts.serial_equivalent.
+
 (* Streaming byte feeds and length-framed map keys. *)
 Require HashStream.
 Check HashStream.pairs_exact.

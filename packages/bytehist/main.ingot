@@ -1,3 +1,4 @@
+import std.mem.byte_counts;
 import std.par.map_reduce;
 
 /// Exact counts for all byte values. No text decoding or allocation.
@@ -27,12 +28,7 @@ impl Histogram {
 /// Count the bytes of one slice. Even a single repeated byte can occur
 /// at most i64::MAX times, which fits a u64 bin.
 pub fn count(data: []u8) -> Histogram {
-    var result: Histogram = @zero;
-    for byte in data {
-        let i = byte as i64;
-        result.bins[i] = result.bins[i] +% 1;
-    }
-    return result;
+    return Histogram.{ bins: byte_counts(data) };
 }
 
 /// Count consecutive chunks of up to width bytes. Width must be positive.

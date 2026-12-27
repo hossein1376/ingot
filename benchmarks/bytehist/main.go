@@ -20,7 +20,23 @@ func main() {
 			panic(err)
 		}
 		var block [256]uint64
-		for _, b := range buf[:n] {
+		data := buf[:n]
+		if n >= 4096 {
+			// A 64 KiB block contributes at most 8,192 counts per bank.
+			var banks [8][256]uint16
+			for len(data) >= 8 {
+				for lane, b := range data[:8] {
+					banks[lane][b]++
+				}
+				data = data[8:]
+			}
+			for b := range block {
+				for lane := range banks {
+					block[b] += uint64(banks[lane][b])
+				}
+			}
+		}
+		for _, b := range data {
 			block[b]++
 		}
 		for i, count := range block {

@@ -657,6 +657,41 @@ pub fn fill[T: Copy](dst: []mut T, value: T) -> void {
     }
 }
 
+/// Exact frequency of each byte, indexed by its value. No allocation.
+pub fn byte_counts(data: []u8) -> [256]u64 {
+    var result: [256]u64 = @zero;
+    var i: i64 = 0;
+    if data.len >= 4096 {
+        while i <= data.len - 8 {
+            // Eight independent banks let consecutive equal bytes update
+            // different counters. A bank gets at most one hit per group.
+            let groups = @min((data.len - i) / 8, 65535);
+            var bins: [8][256]u16 = @zero;
+            for _ in 0..groups {
+                let bytes = data[i..i + 8];
+                for lane in 0..8 {
+                    let b = bytes[lane] as i64;
+                    bins[lane][b] = bins[lane][b] +% 1;
+                }
+                i += 8;
+            }
+            // Each byte contributes exactly once. Even the cumulative
+            // count for a single repeated byte is bounded by data.len.
+            for b in 0..256 {
+                for lane in 0..8 {
+                    result[b] = result[b] +% bins[lane][b] as u64;
+                }
+            }
+        }
+    }
+    // The last incomplete group, or the whole slice on small inputs.
+    for byte in data[i..] {
+        let b = byte as i64;
+        result[b] = result[b] +% 1;
+    }
+    return result;
+}
+
 /// Element-wise equality. Different lengths are `false`, not an error.
 pub fn eq[T: Eq](a: []T, b: []T) -> bool {
     if a.len != b.len {
@@ -1444,6 +1479,36 @@ test "Box with Heap holds values of several sizes" {
     @assert(a.into_inner() == 1);
     let b = try Box[u64, Heap].init(heap, @wrap(u64, 2));
     @assert(b.into_inner() == 2);
+}
+
+test "byte_counts agrees with one accumulator across the cutoff and every tail" {
+    var input: [4105]u8 = @zero;
+    for i in 0..input.len {
+        input[i] = @wrap(u8, i * 37);
+    }
+    for n in 4095..4104 {
+        let data = &input[1..1 + n];
+        var expected: [256]u64 = @zero;
+        for byte in data {
+            expected[byte as i64] += 1;
+        }
+        let counts = byte_counts(data);
+        @assert(eq(&counts[..], &expected[..]));
+    }
+}
+
+test "byte_counts flushes full banks before another hot group" {
+    let full = 8 * 65535;
+    let arena = try Arena.init(@test_env().env.vm, full + 16);
+    defer { arena.deinit(); }
+    let hot = try arena.alloc_slice(full + 16, @wrap(u8, 243));
+    for n in [5]i64.{ full - 1, full, full + 1, full + 8, full + 15 } {
+        let counts = byte_counts(hot.shared()[..n]);
+        for b in 0..256 {
+            let expected: u64 = if b == 243 { @narrow(u64, n) } else { 0 };
+            @assert(counts[b] == expected);
+        }
+    }
 }
 
 test "copy copies a prefix of a longer destination and leaves the rest" {

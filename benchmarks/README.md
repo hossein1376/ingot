@@ -29,6 +29,8 @@ python3 scripts/bench_baseline.py --build-rounds 9 --rounds 15 --output target/b
   Use more rounds before drawing conclusions.
 - For [long byte keys](#long-byte-keys), add `--long-keys`. This runs
   `linefreq` alone with the four original inputs and six additional cases.
+- For [byte histograms](#byte-histograms), add `--histograms`. This runs
+  `bytehist` alone with six input distributions.
 
 ## Compiler phases
 
@@ -644,7 +646,7 @@ For the subsequent change to standard-library processing, see the
 ### Optimized executables
 
 Fifteen runs per executable from the same experiment, before the
-[long-key changes](#long-byte-keys).
+[long-key](#long-byte-keys) and [histogram](#byte-histograms) changes.
 
 | Workload | Ingot | C++ | Rust | Go |
 |---|---:|---:|---:|---:|
@@ -747,6 +749,74 @@ python3 scripts/bench_baseline.py --long-keys --compare-apps target/previous \
 target/release/ingot bench benchmarks/map.ingot --iterations 8 --json
 ```
 
+### Byte histograms
+
+The old loop incremented one counter for each byte value. On repeated
+bytes the next increment depended on the previous store. Unrolling still
+left both updates at the same address. A sweep on the M4 Pro using
+32 MiB plus an 8,193-byte tail measured the effect of separate tables
+for successive positions.
+
+| Tables of 256 counters | Broad, ms | Skewed, ms |
+|---|---:|---:|
+| One, 64-bit | 12.92 | 66.04 |
+| Two, 64-bit | 12.82 | 36.53 |
+| Four, 64-bit | 12.99 | 22.03 |
+| Eight, 64-bit | 13.04 | 15.03 |
+| Eight, 16-bit | 12.69 | 16.95 |
+
+These are medians of six runs of experimental builds. Eight 16-bit
+tables use 4 KiB of scratch space, a quarter of the 64-bit version.
+Initializing and combining the tables costs about 110 ns per broad
+slice. At 4 KiB, counting took 874 → 982 ns on broad data and
+5,709 → 1,523 ns on one repeated byte. These estimates used four
+alternating batches of 8,192 calls at offsets cycling through 0–30.
+
+[`std.mem.byte_counts`](../docs/std/mem.md#9-bulk-operations) keeps the
+original loop below 4 KiB. At larger sizes, eight tables collect up to
+65,535 groups of eight bytes before being added to 64-bit totals. A
+final loop counts any remaining bytes. The [proof](../proofs/core/slice-operations.md#byte-histograms)
+checks that every count fits and agrees with serial counting. Clang's
+`-fstack-usage` on optimized M4 IR reported a 2,096 → 8,336 byte frame
+for `bytehist.count`, including temporaries. Both executables were 58,216 bytes.
+
+The [comparison](apple-m4-pro-histograms.json) used the default CLI mode
+on 64 MiB plus an 8,193-byte tail. The C++, Rust and Go references use
+the same eight tables and 4 KiB cutoff. Each 64 KiB block needs at most
+8,192 updates per table. All four implementations check overflow between
+blocks. Medians in milliseconds cover 15 rounds after one warm-up.
+
+| Input | Ingot at `f3e9cf2` | Ingot | C++ | Rust | Go |
+|---|---:|---:|---:|---:|---:|
+| Broad | 28.13 | 26.82 | 25.85 | 25.96 | 39.01 |
+| Skewed | 147.05 | 36.32 | 37.54 | 36.00 | 50.68 |
+| Constant 0xff | 123.10 | 32.62 | 31.63 | 34.61 | 50.19 |
+| Alternating 0x19 and 0xc3 | 29.64 | 31.67 | 28.73 | 29.65 | 45.91 |
+| Four random bins | 84.99 | 34.44 | 27.02 | 27.76 | 39.49 |
+| About half 0x89 | 117.74 | 41.41 | 40.22 | 38.93 | 41.83 |
+
+Broad-input timings varied between runs. A separate 12-round comparison
+of all modes measured 26.61 → 31.29 ms for the default mode. A
+[24-round repeat](../packages/bytehist/README.md#benchmark) measured
+32.12 → 30.76 ms. There is no consistent broad-input speedup.
+Alternating bytes already use two independent counters. The extra
+tables slowed that case in both comparisons.
+
+To separate counting from file I/O, a local `ingot bench` control called
+`bytehist.count` 256 times per iteration, summing one successive bin per
+call and checking the total against the slice length. Ten alternating
+runs of four iterations on 64 KiB slices gave 119.84 → 21.40 µs per
+call on skewed data, 13.82 → 13.40 µs on broad data and 16.38 → 18.32 µs
+on alternating data. Input preparation is amortized over the 256 calls.
+
+To repeat the CLI comparison, save the optimized `f3e9cf2` build as
+`target/previous/bytehist` and rebuild the current release compiler.
+
+```sh
+python3 scripts/bench_baseline.py --histograms --compare-apps target/previous \
+  --build-rounds 1 --rounds 15 --output target/histograms.json
+```
+
 ## Method and limits
 
 Wall times include process launch through exit. Each command gets one
@@ -776,8 +846,9 @@ hash functions and code generation all affect the numbers.
   8 KiB input and 64 KiB buffered output. The default [fixtures](../scripts/bench_linefreq.py)
   use 16-byte keys except for the 1,024-byte case. Python checks every count
   and output byte. The Ingot implementation uses SIMD for delimiter search.
-- [Byte histograms](bytehist) use the scalar algorithm with 256 unsigned
-  64-bit bins and checked merging of 64 KiB blocks. The [generator](../scripts/bench_bytehist.py)
+- [Byte histograms](bytehist) use the [sequential algorithm](#byte-histograms)
+  with 256 unsigned 64-bit totals and checked merging of 64 KiB blocks.
+  The [generator](../scripts/bench_bytehist.py)
   repeats a 1 MiB seed-42 block 64 times and adds an 8,193-byte tail.
   The skewed input zeros all but one byte per 128. Python checks all 256 rows.
 - [Mandelbrot](mandel) uses the full view, 1,001 × 769 pixels, 256 iterations,

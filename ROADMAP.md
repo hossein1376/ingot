@@ -2,13 +2,11 @@
 
 ## Priority 1 — Runtime performance
 
-1. **Profile skewed histograms.** Test independent accumulators on skewed
-   `bytehist` inputs and check the cost on broad inputs.
-2. **Expand the comparisons.** Add sorting and parsing, then measure SIMD
+1. **Expand the comparisons.** Add sorting and parsing, then measure SIMD
    and parallel execution separately from scalar runs. Match inputs, output
    bytes, worker counts and floating-point rules. Include peak memory and
    executable size alongside wall time.
-3. **Track regressions.** Keep raw samples and toolchain versions. Repeat
+2. **Track regressions.** Keep raw samples and toolchain versions. Repeat
    on native Linux hardware and establish per-machine variability before
    setting budgets. Use local Linux containers for correctness checks.
 

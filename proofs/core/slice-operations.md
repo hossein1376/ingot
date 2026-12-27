@@ -1,4 +1,4 @@
-# Mutable slices and byte comparisons
+# Mutable slices and byte operations
 
 ## Splitting and swapping
 
@@ -59,3 +59,20 @@ of the first unequal pair's difference, or zero if the prefixes agree.
 No particular magnitude is required. The proof assumes a read-only call
 and a correct ABI. It does not verify libc, symbol resolution, the Rust
 emitter, LLVM or the target machine.
+
+## Byte histograms
+
+[ByteCounts.v](ByteCounts.v) projects [`std.mem.byte_counts`](../../std/mem.ingot)
+onto any one bin. `window` bounds each eight-byte group and its lane indices.
+Each bank starts at zero and receives at most one hit per group. At most
+65,535 groups run before a flush, so even repeated identical bytes fit in
+`u16` (`bank_exact`). Summing all eight banks advances the serial count by
+exactly those groups (`merge_exact`). The model takes a modulus after each
+addition. `addition_fits` bounds each intermediate sum under the same
+limits as `no_wrap`, including the `u64` merges and scalar tail.
+
+`byte_counts_exact` and `serial_equivalent` cover every nonnegative `i64`
+length, including the scalar path below 4,096 bytes and repeated flushes.
+They assume stable input bytes and independent array cells. The proof
+covers counting one slice, excluding machine lowering and merges of
+separately supplied histograms.

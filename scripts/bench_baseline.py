@@ -17,7 +17,7 @@ from collections import Counter
 from pathlib import Path
 from statistics import median
 
-from bench_bytehist import MIB, generate
+from bench_bytehist import blocks, generate
 from bench_linefreq import fixtures
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,31 +131,26 @@ def build(t, program, tools, rounds, env):
     return times, outputs
 
 
-def cases(t, program, long_keys=False):
+def cases(t, program, extended=False):
     src = t / "input"
     if program == "empty":
         yield "empty", b"", b""
     elif program == "linefreq":
-        for name, lines in fixtures(long_keys):
+        for name, lines in fixtures(extended):
             answer = b"".join(b"%d\t%s\n" % (v, k) for k, v in Counter(lines).items())
             yield "linefreq/" + name, b"\n".join(lines) + b"\n", answer
     elif program == "bytehist":
-        import random
-
-        block = random.Random(42).randbytes(MIB)
-        hot = bytearray(MIB)
-        hot[::128] = block[::128]
-        for label, data in [("broad", block), ("skewed", hot)]:
+        for label, data in blocks(extended):
             yield "bytehist/" + label, None, generate(src, data, 64)
     else:
         yield "mandel/scalar", b"", None
 
 
-def runtime(t, program, outputs, rounds, env, long_keys=False):
+def runtime(t, program, outputs, rounds, env, extended=False):
     results = {}
     src = t / "input"
     dest = t / "out"
-    for label, data, answer in cases(t, program, long_keys):
+    for label, data, answer in cases(t, program, extended):
         if data is not None:
             src.write_bytes(data)
 
@@ -237,10 +232,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ingot", type=Path, default=ROOT / "target/release/ingot")
     parser.add_argument("--ingot-only", action="store_true")
-    parser.add_argument(
+    focus = parser.add_mutually_exclusive_group()
+    focus.add_argument(
         "--long-keys",
-        action="store_true",
+        dest="focus",
+        action="store_const",
+        const="linefreq",
         help="run only linefreq and include extra key shapes",
+    )
+    focus.add_argument(
+        "--histograms",
+        dest="focus",
+        action="store_const",
+        const="bytehist",
+        help="run only bytehist and include extra input distributions",
     )
     parser.add_argument(
         "--compare-ingot",
@@ -289,7 +294,7 @@ def main():
             "GOTOOLCHAIN": "local",
             "GOPROXY": "off",
         }
-        programs = ("linefreq",) if opts.long_keys else PROGRAMS
+        programs = (opts.focus,) if opts.focus else PROGRAMS
         bins = {}
         for program in programs:
             report["build_ms"][program], bins[program] = build(
@@ -313,7 +318,7 @@ def main():
                     bins[program],
                     opts.rounds,
                     {**env, "GOMAXPROCS": "1"},
-                    long_keys=opts.long_keys,
+                    extended=bool(opts.focus),
                 )
             )
     if opts.output:

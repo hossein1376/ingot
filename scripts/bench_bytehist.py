@@ -21,6 +21,21 @@ MODES = ("scalar", "partitioned", "chunked")
 MIB = 1024 * 1024
 
 
+def blocks(extended=False):
+    broad = random.Random(42).randbytes(MIB)
+    yield "broad", broad
+    skewed = bytearray(MIB)
+    skewed[::128] = broad[::128]
+    yield "skewed", skewed
+    if extended:
+        # Vary the hot byte, its frequency and its position within a group.
+        yield "constant", b"\xff" * MIB
+        yield "alternating", b"\x19\xc3" * (MIB // 2)
+        yield "four bins", bytes(x & 3 for x in broad)
+        mask = random.Random(77).randbytes(MIB)
+        yield "half hot", bytes(137 if x < 128 else y for x, y in zip(mask, broad))
+
+
 def generate(source, block, mib):
     # The final 64 KiB buffer has one whole 8 KiB chunk and a single byte.
     tail = block[:8193]
@@ -101,13 +116,9 @@ def main():
         subprocess.run(
             [INGOT, "build", "examples/bytehist", "-o", exe], cwd=ROOT, check=True
         )
-        broad = random.Random(42).randbytes(MIB)
-        # Keep one random byte per 128, with all others in the same hot bin.
-        skewed = bytearray(MIB)
-        skewed[::128] = broad[::128]
         for mib in sizes:
-            compare(exe, "broad", broad, mib, args.rounds)
-            compare(exe, "skewed", skewed, mib, args.rounds)
+            for name, block in blocks():
+                compare(exe, name, block, mib, args.rounds)
 
 
 if __name__ == "__main__":

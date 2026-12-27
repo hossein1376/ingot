@@ -332,6 +332,9 @@ pub fn copy[T: Copy](dst: []mut T, src: []T) -> void
 /// Fills every element with `value`.
 pub fn fill[T: Copy](dst: []mut T, value: T) -> void
 
+/// Count occurrences of every byte value in one slice.
+pub fn byte_counts(data: []u8) -> [256]u64
+
 /// Element-wise equality. Different lengths are `false`, not an error.
 pub fn eq[T: Eq](a: []T, b: []T) -> bool
 ```
@@ -339,6 +342,19 @@ pub fn eq[T: Eq](a: []T, b: []T) -> bool
 `copy` and `fill` use the vector moves where the types allow it; their signatures are
 the portable ones. `copy` does not overlap: the borrow checker already rejects an
 exclusive destination slice and a shared source slice of the same place.
+
+`byte_counts` returns an owned array without allocating on the heap.
+Bin `b` holds the number of occurrences of byte `b`, including NUL and
+non-UTF-8 bytes. Empty input yields all zeros. A single slice has at most
+`i64::MAX` bytes, so every count fits in `u64`. Check for overflow when
+adding counts from separate slices.
+
+The [implementation](../../std/mem.ingot) uses a single counter per value
+below 4 KiB. For larger slices, eight independent tables use 4 KiB of
+temporary storage. Each table receives at most 65,535 updates before its
+16-bit counts are added to the result and reset. See the
+[counting proof](../../proofs/core/slice-operations.md#byte-histograms)
+and [streaming example](../../packages/bytehist/README.md).
 
 ## 10. Properties
 
