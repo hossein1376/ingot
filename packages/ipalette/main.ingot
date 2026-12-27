@@ -8,6 +8,7 @@ import std.mem.AllocErr;
 import std.mem.Allocator;
 import std.mem.FixedBuf;
 import std.mem.copy;
+import std.par.for_each;
 import std.str.Str;
 import std.text.append_i64;
 
@@ -84,7 +85,14 @@ pub fn quantize(pixels: []mut Rgb) {
     }
 }
 
+/// The parallel chunk size counts pixels, independently of image width.
+pub copy enum Mode {
+    scalar,
+    parallel: i64,
+}
+
 pub copy enum PaletteErr {
+    chunk,
     header,
     dimensions,
     maxval,
@@ -95,6 +103,24 @@ pub copy enum PaletteErr {
     alloc: from AllocErr,
 }
 
+fn validate(mode: Mode) -> void ! PaletteErr {
+    if let .parallel(width) = mode {
+        if width <= 0 {
+            fail .chunk;
+        }
+    }
+}
+
+/// Process disjoint chunks in place, returning after all pixels are ready.
+/// Invalid chunk sizes leave the slice unchanged.
+pub fn quantize_mode(pixels: []mut Rgb, mode: Mode) -> void ! PaletteErr {
+    try validate(mode);
+    match mode {
+        .scalar => { quantize(pixels); }
+        .parallel(width) => { for_each(pixels.chunks_mut(width), quantize); }
+    }
+}
+
 /// Convert exactly one P6 image through EOF, writing a canonical header
 /// followed by RGB triples. A late failure may leave a prefix. The caller
 /// owns both streams and is responsible for flushing any buffered output.
@@ -103,13 +129,24 @@ pub fn convert[A: Allocator](
     writer: &Writer,
     alloc: A,
 ) -> void ! PaletteErr {
+    try convert_mode(reader, writer, alloc, .scalar);
+}
+
+/// As convert, with a choice of scalar or parallel pixel processing.
+/// Reject a nonpositive chunk size before any I/O.
+pub fn convert_mode[A: Allocator](
+    reader: &Reader,
+    writer: &Writer,
+    alloc: A,
+    mode: Mode,
+) -> void ! PaletteErr {
     let read = fn [reader](dst: []mut u8) -> i64 ! ReadErr {
         return try reader.read(dst);
     };
     let write = fn [writer](src: []u8) -> void ! WriteErr {
         try writer.write_all(src);
     };
-    try convert_with(read, write, alloc);
+    try convert_with(read, write, alloc, mode);
 }
 
 fn space(c: u8) -> bool {
@@ -238,7 +275,8 @@ pub(pkg) fn convert_with[
     A: Allocator,
     R: FnMut([]mut u8) -> i64 ! ReadErr,
     W: FnMut([]u8) -> void ! WriteErr,
-](read: R, write: W, alloc: A) -> void ! PaletteErr {
+](read: R, write: W, alloc: A, mode: Mode) -> void ! PaletteErr {
+    try validate(mode);
     var input = Input[R].{ read: read, buf: @zero, at: 0, end: 0 };
     let (width, height) = try input.header();
     let count = width * height;
@@ -272,17 +310,17 @@ pub(pkg) fn convert_with[
             try header.append("\n255\n");
             try write(header.bytes());
         }
-        let row = pixels.items_mut()[..n];
+        let active = pixels.items_mut()[..n];
         for i in 0..n {
             let j = i * 3;
-            row[i] = Rgb.{ r: bytes[j], g: bytes[j + 1], b: bytes[j + 2] };
+            active[i] = Rgb.{ r: bytes[j], g: bytes[j + 1], b: bytes[j + 2] };
         }
-        quantize(row);
+        try quantize_mode(active, mode);
         for i in 0..n {
             let j = i * 3;
-            bytes[j] = row[i].r;
-            bytes[j + 1] = row[i].g;
-            bytes[j + 2] = row[i].b;
+            bytes[j] = active[i].r;
+            bytes[j + 1] = active[i].g;
+            bytes[j + 2] = active[i].b;
         }
         try write(bytes.shared());
         left -= n;

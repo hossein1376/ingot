@@ -41,6 +41,37 @@ The default entries in order, as hexadecimal RGB triples, are
 808080 ff0000 00ff00 ffff00 0000ff ff00ff 00ffff ffffff
 ```
 
+## Parallel conversion
+
+Use `ipalette.Mode.parallel(1024)` to request chunks of 1,024 **pixels**.
+The caller can set [the worker count](../../docs/std/sched.md#kernel-worker-count)
+before the first nonempty dispatch. It includes the calling thread.
+For example, to select four workers for a stream, use these imports and
+entry point in place of the scalar example.
+
+```ingot
+import ipalette.convert_mode;
+import ipalette.PaletteErr;
+import std.Env;
+import std.par.set_kernel_workers;
+
+pub fn main(env: &Env) -> void ! PaletteErr {
+    @assert(set_kernel_workers(4));
+    try convert_mode(env.stdin, env.stdout, env.heap, .parallel(1024));
+}
+```
+
+`quantize_mode(pixels, mode)` works on an existing mutable slice.
+Both functions also accept `.scalar` and reject nonpositive chunk sizes
+with `.chunk` before modifying pixels or touching either stream.
+Each `for_each` call joins all workers before the converter serializes
+the batch. Only the caller reads and writes the streams. A short final
+chunk or a chunk larger than the batch needs no padding.
+
+Check the [worker route](../../docs/impl/tools.md#split-loop-cost-details)
+with `ingot cost --fast --fn ipalette.quantize_mode packages/ipalette`.
+The named callback should report `route=pool-eligible reason=compute`.
+
 ## Stream contract
 
 The input starts with `P6`, positive decimal width and height, and

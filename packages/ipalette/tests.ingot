@@ -1,8 +1,10 @@
+import ipalette.Mode;
 import ipalette.PaletteErr;
 import ipalette.Rgb;
 import ipalette.convert_with;
 import ipalette.nearest;
 import ipalette.quantize;
+import ipalette.quantize_mode;
 import std.io.ReadErr;
 import std.io.WriteErr;
 import std.mem.Allocator;
@@ -11,6 +13,7 @@ import std.mem.FixedBuf;
 import std.mem.Heap;
 import std.mem.copy;
 import std.mem.eq;
+import std.par.set_kernel_workers;
 
 test "exact squared distance, first ties and empty pixel slices" {
     let black: Rgb = @zero;
@@ -34,6 +37,7 @@ fn run[A: Allocator](
     step: i64,
     read_error: bool,
     output: []mut u8,
+    mode: Mode,
 ) -> i64 ! PaletteErr {
     var at: i64 = 0;
     let read = fn [input, step, read_error, &mut at](
@@ -59,14 +63,14 @@ fn run[A: Allocator](
         copy(dst.*[used.*..], bytes);
         used.* += bytes.len;
     };
-    try convert_with(read, write, alloc);
+    try convert_with(read, write, alloc, mode);
     return used;
 }
 
 fn check(heap: Heap, input: []u8, expected: []u8) -> void ! PaletteErr {
     var output: [64]u8 = @zero;
     for step in 1..input.len + 1 {
-        let n = try run(heap, input, step, false, &mut output[..]);
+        let n = try run(heap, input, step, false, &mut output[..], .scalar);
         @assert(eq(&output[..n], expected));
     }
 }
@@ -98,13 +102,22 @@ test "one wide row crosses a batch with a one-pixel tail" {
     copy(input, header);
     input[size - 4] = 255;
     input[size - 3] = 128;
-    let n = try run(@test_env().env.heap, input.shared(), 4093, false, output);
+    let n = try run(
+        @test_env().env.heap,
+        input.shared(),
+        4093,
+        false,
+        output,
+        .scalar,
+    );
     @assert(n == size && eq(input.shared(), output.shared()));
 }
 
 fn rejected(heap: Heap, input: []u8) -> PaletteErr {
     var out: [64]u8 = @zero;
-    _ = run(heap, input, 1, false, &mut out[..]) catch e => { return e; };
+    _ = run(heap, input, 1, false, &mut out[..], .scalar) catch e => {
+        return e;
+    };
     @panic("expected rejection");
 }
 
@@ -164,21 +177,101 @@ test "failures preparing either workspace, probing EOF and writing header or ras
     var scratch: [3]u8 = @zero;
     for capacity in [2]i64.{ 0, 3 } {
         let a = FixedBuf.init(&mut scratch[..capacity]);
-        match run(&a, input, 1, false, &mut output[..]) {
+        match run(&a, input, 1, false, &mut output[..], .scalar) {
             .err(.alloc(e)) => {
                 @assert(e == .out_of_memory && a.used() == capacity);
             }
             else => { @panic("expected allocation failure"); }
         }
     }
-    match run(heap, input, 2, true, &mut output[..]) {
+    match run(heap, input, 2, true, &mut output[..], .scalar) {
         .err(.read(e)) => { @assert(e == .failed); }
         else => { @panic("expected read failure"); }
     }
     for limit in [2]i64.{ 0, 11 } {
-        match run(heap, input, 3, false, &mut output[..limit]) {
+        match run(heap, input, 3, false, &mut output[..limit], .scalar) {
             .err(.write(e)) => { @assert(e == .failed); }
             else => { @panic("expected write failure"); }
         }
+    }
+}
+
+test "invalid chunks fail before touching pixels or streams" {
+    var pixels = [1]Rgb.{ Rgb.{ r: 1, g: 2, b: 3 } };
+    for width in [2]i64.{ 0, -1 } {
+        let read = fn [](dst: []mut u8) -> i64 ! ReadErr {
+            _ = dst;
+            @panic("unexpected read");
+        };
+        let write = fn [](src: []u8) -> void ! WriteErr {
+            _ = src;
+            @panic("unexpected write");
+        };
+        let mode: Mode = .parallel(width);
+        match quantize_mode(&mut pixels[..], mode) {
+            .err(.chunk) => {}
+            else => { @panic("expected invalid chunk size"); }
+        }
+        @assert(pixels[0].r == 1 && pixels[0].g == 2 && pixels[0].b == 3);
+        match convert_with(read, write, @test_env().env.heap, mode) {
+            .err(.chunk) => {}
+            else => { @panic("expected invalid chunk size"); }
+        }
+    }
+}
+
+test "disjoint chunks dispatch through the pool and respect subslice boundaries" {
+    var src: [263]Rgb = @zero;
+    for i in 0..src.len {
+        src[i] = Rgb.{
+            r: @wrap(u8, 37 * i + 1),
+            g: @wrap(u8, 43 * i + 2),
+            b: @wrap(u8, 53 * i + 3),
+        };
+    }
+    var expected = src;
+    try quantize_mode(&mut expected[1..262], .scalar);
+    try quantize_mode(&mut src[..0], .parallel(1));
+    @assert(set_kernel_workers(2));
+    for width in [5]i64.{ 1, 17, 261, 262, 9223372036854775807 } {
+        var actual = src;
+        try quantize_mode(&mut actual[1..262], .parallel(width));
+        // A nonempty pool dispatch freezes worker configuration.
+        @assert(!set_kernel_workers(1));
+        for i in 0..actual.len {
+            let a = actual[i];
+            let b = expected[i];
+            @assert(a.r == b.r && a.g == b.g && a.b == b.b);
+        }
+    }
+}
+
+test "parallel raster matches scalar across unaligned rows, batches and chunks" {
+    let header = "P6\n257 257\n255\n";
+    let size = header.len + 257 * 257 * 3;
+    let env = @test_env().env;
+    let arena = try Arena.init(env.vm, 3 * size + 64);
+    defer { arena.deinit(); }
+    let zero: u8 = 0;
+    let input = try arena.alloc_slice(size, zero);
+    let scalar = try arena.alloc_slice(size, zero);
+    let parallel = try arena.alloc_slice(size, zero);
+    copy(input, header);
+    for i in header.len..size {
+        input[i] = @wrap(u8, 123 * i + i / 997);
+    }
+    let n = try run(env.heap, input.shared(), 8192, false, scalar, .scalar);
+    @assert(n == size);
+    @assert(set_kernel_workers(3));
+    for width in [2]i64.{ 509, 1024 } {
+        let m = try run(
+            env.heap,
+            input.shared(),
+            101,
+            false,
+            parallel,
+            .parallel(width),
+        );
+        @assert(m == n && eq(scalar.shared(), parallel.shared()));
     }
 }
