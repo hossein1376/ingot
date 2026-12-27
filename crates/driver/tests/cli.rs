@@ -2643,6 +2643,96 @@ fn mandel_matches_a_reference_pgm_on_every_executor_in_both_pipelines() {
 }
 
 #[test]
+fn ipalette_cli_filters_one_binary_image_in_both_pipelines() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ipalette");
+    let check = ingot(&["check", "--all-targets"], &source);
+    assert!(check.status.success(), "{check:?}");
+    let dir = scratch("ipalette-cli");
+    let exe = dir.join("ipalette");
+    let file = dir.join("input.ppm");
+    // The first pixel ties black and maroon. Reversing their order
+    // changes that decision. The final blue is a short chunk.
+    fs::write(
+        &file,
+        b"P6# comment\n05 1 255\n@\0\0\x80\0\0\xff\xff\xff\0\0\0\0\0\xff",
+    )
+    .unwrap();
+    let basic = b"P6\n5 1\n255\n\0\0\0\x80\0\0\xff\xff\xff\0\0\0\0\0\xff";
+    let custom = b"P6\n5 1\n255\n\x80\0\0\x80\0\0\xff\xff\xff\0\0\0\0\0\0";
+    let usage = "usage: ipalette [--mode scalar|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]\n";
+    for fast in [true, false] {
+        build_native(&source, &exe, fast);
+        let run = |args: &[&str]| {
+            let mut cmd = Command::new(&exe);
+            cmd.args(args).stdin(fs::File::open(&file).unwrap());
+            cmd
+        };
+        expect_filter(run(&[]).output().unwrap(), 0, basic, "");
+        let par = ["--mode", "parallel", "--workers", "2", "--chunk", "2"];
+        for options in [&[][..], &par] {
+            expect_filter(run(options).arg("-").output().unwrap(), 0, basic, "");
+            let timed = run(options)
+                .args(["--palette", "800000,000000,fFffFF", "--timing", "-"])
+                .output()
+                .unwrap();
+            assert!(timed.status.success(), "{timed:?}");
+            assert_eq!(timed.stdout, custom);
+            let ns = stderr(&timed);
+            let digits = ns
+                .strip_prefix("quantize_ns=")
+                .unwrap()
+                .strip_suffix('\n')
+                .unwrap();
+            assert!(
+                !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()),
+                "{ns:?}"
+            );
+        }
+        for (input, code, message) in [
+            (&b"P5 1 1 255\nx"[..], 1, "invalid P6 header"),
+            (b"P6 1 1 255\nxy", 1, "truncated raster"),
+            (b"P6 1 1 255\nxyz\n", 1, "trailing input"),
+            (b"P6 1 0 255\n", 2, "invalid dimensions"),
+            (b"P6 1 1 65535\n", 2, "maxval must be 255"),
+        ] {
+            expect_filter(
+                pipe_through(&exe, input),
+                code,
+                b"",
+                &format!("ipalette: {message}\n"),
+            );
+        }
+        for args in [
+            &["file"][..],
+            &["-", "--timing"],
+            &["-", "-"],
+            &["--unknown"],
+            &["--timing", "--timing"],
+            &["--palette"],
+            &["--palette", "aa00FF,"],
+            &["--mode", "other"],
+            &["--workers", "2"],
+            &["--mode", "scalar", "--chunk", "1"],
+            &["--mode", "parallel", "--workers", "65"],
+            &["--mode", "parallel", "--chunk", "0"],
+        ] {
+            let output = run(args)
+                .stdin(fs::File::create(dir.join("write-only")).unwrap())
+                .output()
+                .unwrap();
+            expect_filter(output, 4, b"", usage);
+        }
+        check_filter_stream_errors("ipalette", &exe, &["--timing"], &dir, &file);
+        let bad_timing = run(&["--timing"])
+            .stderr(fs::File::open(&file).unwrap())
+            .output()
+            .unwrap();
+        expect_filter(bad_timing, 5, basic, "");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn pgmblur_cli_filters_binary_pixels_and_reports_errors_in_both_pipelines() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pgmblur");
     let check = ingot(&["check", "--all-targets"], &source);

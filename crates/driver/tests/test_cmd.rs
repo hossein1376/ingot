@@ -1768,6 +1768,11 @@ fn mandel_runs_its_render_and_cli_tests_in_both_pipelines() {
 }
 
 #[test]
+fn ipalette_runs_its_stream_and_cli_tests_in_both_pipelines() {
+    check_package_tests(&[("packages/ipalette", 12), ("examples/ipalette", 3)]);
+}
+
+#[test]
 fn pgmblur_runs_its_stream_and_cli_tests_in_both_pipelines() {
     check_package_tests(&[("packages/pgmblur", 7), ("examples/pgmblur", 2)]);
 }

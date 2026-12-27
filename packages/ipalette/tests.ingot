@@ -15,6 +15,7 @@ import std.mem.Heap;
 import std.mem.copy;
 import std.mem.eq;
 import std.par.set_kernel_workers;
+import std.time.Duration;
 
 test "exact squared distance, first ties and empty pixel slices" {
     let black: Rgb = @zero;
@@ -65,7 +66,7 @@ fn run[A: Allocator](
         copy(dst.*[used.*..], bytes);
         used.* += bytes.len;
     };
-    try convert_with(read, write, alloc, palette, mode);
+    @assert((try convert_with(read, write, alloc, palette, mode, .none)) == 0);
     return used;
 }
 
@@ -216,7 +217,7 @@ fn no_io(heap: Heap, palette: ?[]Rgb, mode: Mode) -> void ! PaletteErr {
         _ = src;
         @panic("unexpected write");
     };
-    try convert_with(read, write, heap, palette, mode);
+    _ = try convert_with(read, write, heap, palette, mode, .none);
 }
 
 test "invalid chunks fail before touching pixels or streams" {
@@ -348,4 +349,37 @@ test "borrowed palettes keep first ties and all 256 entries through the barrier"
         .parallel(9223372036854775807),
     );
     @assert(px[0].b == 37);
+}
+
+test "kernel timing excludes all stream operations" {
+    let t = @test_env();
+    let clock = t.clock;
+    let start = t.env.clock.monotonic();
+    var sent = false;
+    let read = fn [clock, &mut sent](dst: []mut u8) -> i64 ! ReadErr {
+        clock.step(Duration.from_nanos(10));
+        if sent.* {
+            return 0;
+        }
+        sent.* = true;
+        let src = "P6 1 1 255\nabc";
+        copy(dst, src);
+        return src.len;
+    };
+    let write = fn [clock](src: []u8) -> void ! WriteErr {
+        @assert(src.len > 0);
+        clock.step(Duration.from_nanos(10));
+    };
+    let ns = try convert_with(
+        read,
+        write,
+        t.env.heap,
+        .none,
+        .scalar,
+        .some(t.env.clock),
+    );
+    @assert(
+        ns == 0 && t.env.clock.monotonic().duration_since(start).as_nanos()
+            == 40,
+    );
 }

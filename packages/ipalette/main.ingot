@@ -11,6 +11,7 @@ import std.mem.copy;
 import std.par.for_each;
 import std.str.Str;
 import std.text.append_i64;
+import std.time.Clock;
 
 pub copy struct Rgb {
     pub r: u8,
@@ -76,17 +77,19 @@ pub fn quantize(pixels: []mut Rgb) {
     let table = basic_colors;
     for i in 0..pixels.len {
         let p = pixels[i];
-        var best = unpack(table[0]);
-        var score = distance(p, best);
-        for j in 1..table.len {
-            let candidate = unpack(table[j]);
-            let d = distance(p, candidate);
+        // Keep a single packed winner. Even the farthest color beats
+        // the initial score, so the first entry always participates.
+        var best: i32 = 0;
+        var score: i32 = 3 * 255 * 255 + 1;
+        for j in 0..table.len {
+            let candidate = table[j];
+            let d = distance(p, unpack(candidate));
             if d < score {
                 best = candidate;
                 score = d;
             }
         }
-        pixels[i] = best;
+        pixels[i] = unpack(best);
     }
 }
 
@@ -178,7 +181,7 @@ pub fn convert_mode[A: Allocator](
     alloc: A,
     mode: Mode,
 ) -> void ! PaletteErr {
-    try stream(reader, writer, alloc, .none, mode);
+    _ = try convert_stream(reader, writer, alloc, .none, mode, .none);
 }
 
 /// Convert with 1..256 borrowed colors. Validate before reading the header.
@@ -189,23 +192,26 @@ pub fn convert_palette[A: Allocator](
     palette: []Rgb,
     mode: Mode,
 ) -> void ! PaletteErr {
-    try stream(reader, writer, alloc, .some(palette), mode);
+    _ = try convert_stream(reader, writer, alloc, .some(palette), mode, .none);
 }
 
-fn stream[A: Allocator](
+/// Convert with an optional palette and clock. Return the summed nanoseconds
+/// spent quantizing each batch, or zero without taking any clock readings.
+pub fn convert_stream[A: Allocator](
     reader: &Reader,
     writer: &Writer,
     alloc: A,
     palette: ?[]Rgb,
     mode: Mode,
-) -> void ! PaletteErr {
+    clock: ?&Clock,
+) -> i64 ! PaletteErr {
     let read = fn [reader](dst: []mut u8) -> i64 ! ReadErr {
         return try reader.read(dst);
     };
     let write = fn [writer](src: []u8) -> void ! WriteErr {
         try writer.write_all(src);
     };
-    try convert_with(read, write, alloc, palette, mode);
+    return try convert_with(read, write, alloc, palette, mode, clock);
 }
 
 fn space(c: u8) -> bool {
@@ -329,6 +335,17 @@ fn workspace[T: Copy, A: Allocator](
 
 const batch: i64 = 65536;
 
+fn transform(
+    pixels: []mut Rgb,
+    palette: ?[]Rgb,
+    mode: Mode,
+) -> void ! PaletteErr {
+    match palette {
+        .some(colors) => { try quantize_palette(pixels, colors, mode); }
+        .none => { try quantize_mode(pixels, mode); }
+    }
+}
+
 // Reader.read and Writer.write_all semantics, with injectable short reads.
 pub(pkg) fn convert_with[
     A: Allocator,
@@ -340,7 +357,8 @@ pub(pkg) fn convert_with[
     alloc: A,
     palette: ?[]Rgb,
     mode: Mode,
-) -> void ! PaletteErr {
+    clock: ?&Clock,
+) -> i64 ! PaletteErr {
     try validate(mode, palette);
     var input = Input[R].{ read: read, buf: @zero, at: 0, end: 0 };
     let (width, height) = try input.header();
@@ -353,6 +371,7 @@ pub(pkg) fn convert_with[
     var pixels = try workspace(capacity, blank, alloc);
     defer { pixels.deinit(); }
 
+    var elapsed: i64 = 0;
     var left = count;
     while left > 0 {
         let n = if left < capacity { left } else { capacity };
@@ -380,9 +399,12 @@ pub(pkg) fn convert_with[
             let j = i * 3;
             active[i] = Rgb.{ r: bytes[j], g: bytes[j + 1], b: bytes[j + 2] };
         }
-        match palette {
-            .some(colors) => { try quantize_palette(active, colors, mode); }
-            .none => { try quantize_mode(active, mode); }
+        if let .some(c) = clock {
+            let start = c.monotonic();
+            try transform(active, palette, mode);
+            elapsed = elapsed +| c.monotonic().duration_since(start).as_nanos();
+        } else {
+            try transform(active, palette, mode);
         }
         for i in 0..n {
             let j = i * 3;
@@ -393,4 +415,5 @@ pub(pkg) fn convert_with[
         try write(bytes.shared());
         left -= n;
     }
+    return elapsed;
 }

@@ -1,0 +1,4 @@
+name = "ipalette_cli"
+
+[deps]
+ipalette = { path = "../../packages/ipalette" }

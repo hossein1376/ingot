@@ -1,0 +1,262 @@
+import ipalette.Mode;
+import ipalette.PaletteErr;
+import ipalette.Rgb;
+import ipalette.convert_stream;
+import std.Env;
+import std.mem.eq;
+import std.par.set_kernel_workers;
+import std.text.parse_i64;
+import std.time.Clock;
+
+copy struct Options {
+    mode: Mode,
+    workers: i64,
+    colors: i64,
+    timing: bool,
+}
+
+fn positive(text: []u8) -> ?i64 {
+    if text.len == 0 || text[0] == '+' {
+        return .none;
+    }
+    let n = parse_i64(text) catch _ => { return .none; };
+    return if n > 0 { .some(n) } else { .none };
+}
+
+fn hex(c: u8) -> ?u8 {
+    if c >= '0' && c <= '9' {
+        return .some(c - '0');
+    }
+    if c >= 'a' && c <= 'f' {
+        return .some(c - 'a' + 10);
+    }
+    if c >= 'A' && c <= 'F' {
+        return .some(c - 'A' + 10);
+    }
+    return .none;
+}
+
+fn palette(text: []u8, dst: []mut Rgb) -> ?i64 {
+    // Six hex digits per color and one comma between adjacent colors.
+    if text.len % 7 != 6 || text.len > 7 * 256 - 1 {
+        return .none;
+    }
+    let n = text.len / 7 + 1;
+    if n > dst.len {
+        return .none;
+    }
+    for i in 0..n {
+        let start = i * 7;
+        if i != 0 && text[start - 1] != ',' {
+            return .none;
+        }
+        var rgb: [3]u8 = @zero;
+        for j in 0..3 {
+            let k = start + 2 * j;
+            let hi = hex(text[k]) orelse { return .none; };
+            let lo = hex(text[k + 1]) orelse { return .none; };
+            rgb[j] = hi * 16 + lo;
+        }
+        dst[i] = Rgb.{ r: rgb[0], g: rgb[1], b: rgb[2] };
+    }
+    return .some(n);
+}
+
+fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
+    var parallel = false;
+    var seen_mode = false;
+    // Zero means unspecified for options that must be positive.
+    var workers: i64 = 0;
+    var chunk: i64 = 0;
+    var colors: i64 = 0;
+    var timing = false;
+    var i: i64 = 1;
+    while i < args.len {
+        let flag = args[i];
+        i += 1;
+        if i == args.len && eq(flag, "-") {
+            break;
+        }
+        if eq(flag, "--timing") && !timing {
+            timing = true;
+            continue;
+        }
+        if i == args.len {
+            return .none;
+        }
+        let value = args[i];
+        i += 1;
+        if eq(flag, "--mode") && !seen_mode {
+            seen_mode = true;
+            parallel = eq(value, "parallel");
+            if !parallel && !eq(value, "scalar") {
+                return .none;
+            }
+        } else if eq(flag, "--workers") && workers == 0 {
+            workers = positive(value) orelse { return .none; };
+            if workers > 64 {
+                return .none;
+            }
+        } else if eq(flag, "--chunk") && chunk == 0 {
+            chunk = positive(value) orelse { return .none; };
+        } else if eq(flag, "--palette") && colors == 0 {
+            colors = palette(value, dst) orelse { return .none; };
+        } else {
+            return .none;
+        }
+    }
+    if !parallel && (workers != 0 || chunk != 0) {
+        return .none;
+    }
+    let mode: Mode = if parallel {
+        .parallel(if chunk == 0 { 1024 } else { chunk })
+    } else {
+        .scalar
+    };
+    return .some(Options.{
+        mode: mode,
+        workers: workers,
+        colors: colors,
+        timing: timing,
+    });
+}
+
+fn usage(env: &Env) -> u8 {
+    env.stderr.write_all(
+        "usage: ipalette [--mode scalar|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]\n",
+    ) catch _ => {};
+    return 4;
+}
+
+fn report(env: &Env, error: PaletteErr) -> u8 {
+    let (status, message): (u8, []u8) = match error {
+        .chunk | .palette => { return usage(env); }
+        .header => (1, "ipalette: invalid P6 header\n"),
+        .truncated => (1, "ipalette: truncated raster\n"),
+        .trailing => (1, "ipalette: trailing input\n"),
+        .dimensions => (2, "ipalette: invalid dimensions\n"),
+        .maxval => (2, "ipalette: maxval must be 255\n"),
+        .alloc(_) => (3, "ipalette: allocation failed\n"),
+        .write(_) => (5, "ipalette: failed to write stdout\n"),
+        .read(_) => (6, "ipalette: failed to read stdin\n"),
+    };
+    env.stderr.write_all(message) catch _ => {};
+    return status;
+}
+
+pub fn main(env: &Env) -> u8 {
+    var table: [256]Rgb = @zero;
+    let opts = options(env.args, &mut table[..]) orelse { return usage(env); };
+    if opts.workers != 0 && !set_kernel_workers(opts.workers) {
+        return usage(env);
+    }
+    let colors: ?[]Rgb = if opts.colors == 0 {
+        .none
+    } else {
+        .some(&table[..opts.colors])
+    };
+    let clock: ?&Clock = if opts.timing { .some(env.clock) } else { .none };
+    let ns = convert_stream(
+        env.stdin,
+        env.stdout,
+        env.heap,
+        colors,
+        opts.mode,
+        clock,
+    ) catch e => { return report(env, e); };
+    if opts.timing {
+        @format(env.stderr, "quantize_ns={}\n", ns) catch _ => { return 5; };
+    }
+    return 0;
+}
+
+test "defaults, explicit parallel settings and optional stdin marker" {
+    var dst: [256]Rgb = @zero;
+    let args = [4][]u8.{ "ipalette", "--mode", "parallel", "-" };
+    let defaults = options(&args[..1], &mut dst[..]) orelse @panic("default");
+    if let .scalar = defaults.mode {} else {
+        @panic("expected scalar");
+    }
+    @assert(defaults.workers == 0 && defaults.colors == 0 && !defaults.timing);
+    let par = options(&args[..], &mut dst[..]) orelse @panic("parallel");
+    match par.mode {
+        .parallel(n) => { @assert(n == 1024); }
+        else => { @panic("expected parallel"); }
+    }
+    let all = [11][]u8.{
+        "ipalette",
+        "--timing",
+        "--workers",
+        "64",
+        "--chunk",
+        "9223372036854775807",
+        "--mode",
+        "parallel",
+        "--palette",
+        "aA0180,0fFF00",
+        "-",
+    };
+    let custom = options(&all[..], &mut dst[..]) orelse @panic("all");
+    @assert(custom.workers == 64 && custom.colors == 2 && custom.timing);
+    @assert(dst[0].r == 170 && dst[0].g == 1 && dst[0].b == 128);
+    @assert(dst[1].r == 15 && dst[1].g == 255 && dst[1].b == 0);
+    match custom.mode {
+        .parallel(n) => { @assert(n == 9223372036854775807); }
+        else => { @panic("expected parallel"); }
+    }
+}
+
+test "reject malformed palettes and accept exactly 256 entries" {
+    var dst: [256]Rgb = @zero;
+    for text in [8][]u8.{
+        "",
+        "12345",
+        "1234567",
+        "#abcd0",
+        "abcedg",
+        "abcd00,",
+        ",000000",
+        "aabbcc:112233",
+    } {
+        if let .some(_) = palette(text, &mut dst[..]) {
+            @panic("invalid palette accepted");
+        }
+    }
+    var list: [1798]u8 = @zero;
+    for i in 0..list.len {
+        list[i] = if i % 7 == 6 { ',' } else { 'F' };
+    }
+    let n = palette(&list[..1791], &mut dst[..]) orelse @panic("256 colors");
+    @assert(n == 256 && dst[255].b == 255);
+    if let .some(_) = palette(&list[..], &mut dst[..]) {
+        @panic("257 colors accepted");
+    }
+}
+
+test "only one of each option and positive decimal sizes" {
+    var dst: [256]Rgb = @zero;
+    for value in [6][]u8.{ "", "+1", "-1", "0", "1.0", "9223372036854775808" } {
+        if let .some(_) = positive(value) {
+            @panic("invalid size accepted");
+        }
+    }
+    for pair in [4][2][]u8.{
+        [2][]u8.{ "--mode", "parallel" },
+        [2][]u8.{ "--palette", "0a0b0c" },
+        [2][]u8.{ "--workers", "1" },
+        [2][]u8.{ "--chunk", "32" },
+    } {
+        let args = [7][]u8.{
+            "ipalette",
+            "--mode",
+            "parallel",
+            pair[0],
+            pair[1],
+            pair[0],
+            pair[1],
+        };
+        if let .some(_) = options(&args[..], &mut dst[..]) {
+            @panic("duplicate accepted");
+        }
+    }
+}

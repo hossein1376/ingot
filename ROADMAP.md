@@ -2,10 +2,12 @@
 
 ## Compiler and runtime priorities
 
-**End-to-end measurement.** Build a complete program that uses
-[`std.par.for_each`](docs/03-concurrency.md#192-visiting-each-item) for
-disjoint writes. Check its worker route with `ingot cost` and compare
-results and throughput against its sequential version.
+**Parallel iterator composition.** Start with `zip` over
+[`Split` iterators](docs/03-concurrency.md#19-par-for). Specify how
+unequal lengths and partially consumed inputs behave. Check that splitting
+preserves pairing and exclusive access to each mutable item. Compare
+worker routes and output with a sequential loop before adding `enumerate`
+and fallible traversal.
 
 ## Further work
 
