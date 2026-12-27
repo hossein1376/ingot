@@ -1,3 +1,4 @@
+import ipalette.DitherMode;
 import ipalette.Output;
 import ipalette.PaletteErr;
 import ipalette.Rgb;
@@ -63,10 +64,10 @@ fn palette(text: []u8, dst: []mut Rgb) -> ?i64 {
 }
 
 fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
-    var parallel = false;
-    var zipped = false;
-    var indices = false;
+    var mode: []u8 = "scalar";
     var seen_mode = false;
+    var indices = false;
+    var dither = false;
     // Zero means unspecified for options that must be positive.
     var workers: i64 = 0;
     var chunk: i64 = 0;
@@ -83,6 +84,10 @@ fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
             indices = true;
             continue;
         }
+        if eq(flag, "--dither") && !dither {
+            dither = true;
+            continue;
+        }
         if eq(flag, "--timing") && !timing {
             timing = true;
             continue;
@@ -94,11 +99,7 @@ fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
         i += 1;
         if eq(flag, "--mode") && !seen_mode {
             seen_mode = true;
-            parallel = eq(value, "parallel");
-            zipped = eq(value, "zip");
-            if !parallel && !zipped && !eq(value, "scalar") {
-                return .none;
-            }
+            mode = value;
         } else if eq(flag, "--workers") && workers == 0 {
             workers = positive(value) orelse { return .none; };
             if workers > 64 {
@@ -112,13 +113,26 @@ fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
             return .none;
         }
     }
-    if (!parallel && workers != 0)
-        || (!parallel && !zipped && chunk != 0)
-        || (zipped && !indices) {
+    let parallel = eq(mode, "parallel");
+    let par_for = eq(mode, "par-for");
+    let zipped = eq(mode, "zip");
+    let scalar = eq(mode, "scalar");
+    if !(scalar || zipped || parallel || par_for)
+        || (workers != 0 && !parallel && !par_for)
+        || (chunk != 0 && scalar)
+        || (zipped && !indices && !dither)
+        || (par_for && !dither) {
         return .none;
     }
     let width = if chunk == 0 { 1024 } else { chunk };
-    let output: Output = if indices {
+    let strategy: DitherMode = if zipped {
+        .zip(width)
+    } else if par_for {
+        .par_for(width)
+    } else if parallel { .parallel(width) } else { .scalar };
+    let output: Output = if dither {
+        if indices { .dither_indices(strategy) } else { .dither_rgb(strategy) }
+    } else if indices {
         if zipped {
             .indices(.zip(width))
         } else if parallel {
@@ -137,7 +151,7 @@ fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
 
 fn usage(env: &Env) -> u8 {
     env.stderr.write_all(
-        "usage: ipalette [--indices] [--mode scalar|zip|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]\n",
+        "usage: ipalette [--indices] [--dither] [--mode scalar|zip|par-for|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]\n",
     ) catch _ => {};
     return 4;
 }
@@ -326,6 +340,60 @@ test "index modes accept chunks only for zip and parallel and workers only for p
     } {
         if let .some(_) = options(bad, &mut dst[..]) {
             @panic("invalid mode combination accepted");
+        }
+    }
+}
+
+test "dither enables sequential zip on RGB and par-for on both outputs" {
+    var dst: [256]Rgb = @zero;
+    let plain = [4][]u8.{ "ipalette", "--dither", "--mode", "zip" };
+    let zipped = options(&plain[..], &mut dst[..]) orelse @panic("zip");
+    match zipped.output {
+        .dither_rgb(.zip(n)) => { @assert(n == 1024); }
+        else => { @panic("expected sequential dither"); }
+    }
+    let flags = [9][]u8.{
+        "ipalette",
+        "--mode",
+        "par-for",
+        "--workers",
+        "3",
+        "--chunk",
+        "9223372036854775807",
+        "--dither",
+        "--indices",
+    };
+    let par = options(&flags[..8], &mut dst[..]) orelse @panic("par-for");
+    match par.output {
+        .dither_rgb(.par_for(n)) => {
+            @assert(n == 9223372036854775807 && par.workers == 3);
+        }
+        else => { @panic("expected indexed parallel RGB"); }
+    }
+    let raw = options(&flags[..], &mut dst[..]) orelse @panic("indices");
+    if let .dither_indices(.par_for(_)) = raw.output {} else {
+        @panic("expected indexed parallel indices");
+    }
+    let repeated = [3][]u8.{ "ipalette", "--dither", "--dither" };
+    let no_pool = [6][]u8.{
+        "ipalette",
+        "--dither",
+        "--mode",
+        "zip",
+        "--workers",
+        "2",
+    };
+    let raw_only = [4][]u8.{ "ipalette", "--indices", "--mode", "par-for" };
+    let scalar = [4][]u8.{ "ipalette", "--dither", "--chunk", "2" };
+    for bad in [5][][]u8.{
+        &flags[..3],
+        &repeated[..],
+        &no_pool[..],
+        &raw_only[..],
+        &scalar[..],
+    } {
+        if let .some(_) = options(bad, &mut dst[..]) {
+            @panic("invalid dither options accepted");
         }
     }
 }

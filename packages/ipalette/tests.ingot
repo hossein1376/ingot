@@ -1,9 +1,11 @@
+import ipalette.DitherMode;
 import ipalette.IndexMode;
 import ipalette.Mode;
 import ipalette.Output;
 import ipalette.PaletteErr;
 import ipalette.Rgb;
 import ipalette.convert_with;
+import ipalette.dither_indices;
 import ipalette.indices;
 import ipalette.nearest;
 import ipalette.quantize;
@@ -515,5 +517,180 @@ test "raw indices reuse two fixed workspaces across batches and propagate write 
     ) {
         .err(.write(e)) => { @assert(e == .failed); }
         else => { @panic("expected final write failure"); }
+    }
+}
+
+test "ordered dithering uses every Bayer rank, clamps and preserves the absolute pixel offset" {
+    var gray: [256]Rgb = @zero;
+    for i in 0..gray.len {
+        let c = @wrap(u8, i);
+        gray[i] = Rgb.{ r: c, g: c, b: c };
+    }
+    var src: [16]Rgb = @zero;
+    for i in 0..src.len {
+        src[i] = gray[128];
+    }
+    let expected = [16]u8.{
+        68,
+        132,
+        84,
+        148,
+        164,
+        100,
+        180,
+        116,
+        92,
+        156,
+        76,
+        140,
+        188,
+        124,
+        172,
+        108,
+    };
+    let huge: i64 = 9223372036854775807;
+    for mode in [7]DitherMode.{
+        .scalar,
+        .zip(3),
+        .par_for(3),
+        .parallel(3),
+        .zip(huge),
+        .par_for(huge),
+        .parallel(huge),
+    } {
+        var out: [16]u8 = @zero;
+        try dither_indices(&src[..0], &mut out[..0], &gray[..], 4, 0, mode);
+        try dither_indices(&src[..5], &mut out[..5], &gray[..], 4, 0, mode);
+        try dither_indices(&src[5..], &mut out[5..], &gray[..], 4, 5, mode);
+        @assert(eq(&out[..], &expected[..]));
+        try dither_indices(
+            &src[..1],
+            &mut out[..1],
+            &gray[..],
+            huge,
+            huge - 1,
+            mode,
+        );
+        @assert(out[0] == 84);
+        let ends = [2]Rgb.{ gray[0], gray[255] };
+        try dither_indices(&ends[..], &mut out[..2], &gray[..], 2, 0, mode);
+        @assert(out[0] == 0 && out[1] == 255);
+    }
+}
+
+test "invalid dither dimensions, lengths and chunk sizes fail before mapping" {
+    let src: [2]Rgb = @zero;
+    var dst = [2]u8.{ 17, 18 };
+    for dims in [3](i64, i64).{ (0, 0), (5, -1), (1, 9223372036854775806) } {
+        let (width, offset) = dims;
+        match dither_indices(
+            &src[..],
+            &mut dst[..],
+            &src[..],
+            width,
+            offset,
+            .scalar,
+        ) {
+            .err(.dimensions) => {}
+            else => { @panic("expected dimension error"); }
+        }
+    }
+    match dither_indices(
+        &src[..],
+        &mut dst[..1],
+        &src[..],
+        1,
+        0,
+        .parallel(1),
+    ) {
+        .err(.length) => {}
+        else => { @panic("expected length error"); }
+    }
+    match dither_indices(&src[..], &mut dst[..], &src[..0], 1, 0, .zip(1)) {
+        .err(.palette) => {}
+        else => { @panic("expected palette error"); }
+    }
+    for mode in [3]DitherMode.{ .zip(-1), .par_for(0), .parallel(0) } {
+        match dither_indices(&src[..], &mut dst[..], &src[..], 1, 0, mode) {
+            .err(.chunk) => {}
+            else => { @panic("expected chunk error"); }
+        }
+        match no_io(@test_env().env.heap, .none, .dither_rgb(mode)) {
+            .err(.chunk) => {}
+            else => { @panic("unexpected stream result"); }
+        }
+    }
+    @assert(dst[0] == 17 && dst[1] == 18);
+}
+
+test "dithered output keeps the pattern across rows, batches and partial chunks" {
+    let header = "P6\n257 257\n255\n";
+    let count: i64 = 257 * 257;
+    let size = header.len + 3 * count;
+    let workspace: i64 = 6 * 65536;
+    let arena = try Arena.init(
+        @test_env().env.vm,
+        workspace + 2 * size + count + 64,
+    );
+    defer { arena.deinit(); }
+    let zero: u8 = 0;
+    let middle: u8 = 128;
+    let input = try arena.alloc_slice(size, middle);
+    let bytes = try arena.alloc_slice(size, zero);
+    let reference = try arena.alloc_slice(count, zero);
+    let scratch = try arena.alloc_slice(workspace, zero);
+    copy(input, header);
+    // Each rank on middle gray has its own exact palette match.
+    var colors: [16]Rgb = @zero;
+    for i in 0..colors.len {
+        let c = @wrap(u8, 68 + 8 * i);
+        colors[i] = Rgb.{ r: c, g: c, b: c };
+    }
+    let palette = &colors[..];
+    for mode in [4]DitherMode.{
+        .scalar,
+        .zip(509),
+        .par_for(509),
+        .parallel(509),
+    } {
+        let a = FixedBuf.init(scratch);
+        let n = try run_to(
+            &a,
+            input.shared(),
+            4093,
+            false,
+            bytes,
+            .some(palette),
+            .dither_indices(mode),
+        );
+        @assert(n == count && a.used() == workspace);
+        // Batch two starts at x = 1, y = 255, not at (0, 0).
+        @assert(bytes[65535] == 15 && bytes[65536] == 7 && bytes[65537] == 13);
+        if let .scalar = mode {
+            copy(reference, bytes.shared()[..n]);
+        } else {
+            @assert(eq(reference.shared(), bytes.shared()[..n]));
+        }
+        let b = FixedBuf.init(scratch);
+        let m = try run_to(
+            &b,
+            input.shared(),
+            1021,
+            false,
+            bytes,
+            .some(palette),
+            .dither_rgb(mode),
+        );
+        @assert(
+            m == size && b.used() == workspace && eq(
+                bytes.shared()[..header.len],
+                header,
+            ),
+        );
+        for i in 0..count {
+            let c = palette[reference[i] as i64].r;
+            let j = header.len + 3 * i;
+            @assert(bytes[j] == c && bytes[j + 1] == c && bytes[j + 2] == c);
+        }
     }
 }

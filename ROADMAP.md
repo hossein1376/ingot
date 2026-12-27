@@ -2,13 +2,11 @@
 
 ## Compiler and runtime priorities
 
-**Parallel iterator composition.** Add `enumerate` to
-[`Split` iterators](docs/03-concurrency.md#19-par-for). Define where
-numbering starts for a partially consumed input and preserve those indices
-through subsequent calls to `next` and `split_at`. Check composition with
-[`zip`](docs/03-concurrency.md#193-pairing-iterators) and compare sequential
-and worker results. Then define error selection, cancellation and cleanup
-for fallible traversal with `try_each`.
+**Fallible parallel traversal.** Implement `std.par.try_each` for
+[`Split` iterators](docs/03-concurrency.md#19-par-for). Specify how
+concurrent failures select the first error, when new work stops and
+how started callbacks finish. Test cleanup of linear items and release
+of borrowed slices before returning to the caller.
 
 ## Further work
 

@@ -2659,7 +2659,20 @@ fn ipalette_cli_filters_one_binary_image_in_both_pipelines() {
     .unwrap();
     let basic = b"P6\n5 1\n255\n\0\0\0\x80\0\0\xff\xff\xff\0\0\0\0\0\xff";
     let custom = b"P6\n5 1\n255\n\x80\0\0\x80\0\0\xff\xff\xff\0\0\0\0\0\0";
-    let usage = "usage: ipalette [--indices] [--mode scalar|zip|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]\n";
+    let usage = "usage: ipalette [--indices] [--dither] [--mode scalar|zip|par-for|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]\n";
+    // With these grays, the output index of mid-gray is the Bayer rank.
+    let tile = dir.join("tile.ppm");
+    let header = &b"P6\n4 4\n255\n"[..];
+    fs::write(&tile, [header, &[128; 48]].concat()).unwrap();
+    let grays = (0..16)
+        .map(|i| format!("{:02x}", 68 + 8 * i).repeat(3))
+        .collect::<Vec<_>>()
+        .join(",");
+    let ranks = [0u8, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+    let mut rgb = header.to_vec();
+    for rank in ranks {
+        rgb.extend([68 + 8 * rank; 3]);
+    }
     for fast in [true, false] {
         build_native(&source, &exe, fast);
         let run = |args: &[&str]| {
@@ -2683,6 +2696,21 @@ fn ipalette_cli_filters_one_binary_image_in_both_pipelines() {
             );
         }
         let indices: &[u8] = &[0, 0, 2, 1, 1];
+        for mode in ["scalar", "zip", "par-for", "parallel"] {
+            for (extra, expected) in [(&[][..], &rgb[..]), (&["--indices"][..], &ranks[..])] {
+                let mut cmd = Command::new(&exe);
+                cmd.stdin(fs::File::open(&tile).unwrap())
+                    .args(["--mode", mode, "--dither", "--palette", &grays])
+                    .args(extra);
+                if mode != "scalar" {
+                    cmd.args(["--chunk", "3"]);
+                }
+                if matches!(mode, "par-for" | "parallel") {
+                    cmd.args(["--workers", "2"]);
+                }
+                expect_filter(cmd.output().unwrap(), 0, expected, "");
+            }
+        }
         for (options, expected) in [
             (&[][..], &custom[..]),
             (&par, custom),
@@ -2748,6 +2776,10 @@ fn ipalette_cli_filters_one_binary_image_in_both_pipelines() {
             &["--mode", "zip"],
             &["--indices", "--mode", "zip", "--workers", "2"],
             &["--indices", "--mode", "zip", "--chunk", "0"],
+            &["--dither", "--dither"],
+            &["--indices", "--mode", "par-for"],
+            &["--dither", "--mode", "zip", "--workers", "2"],
+            &["--dither", "--mode", "par-for", "--chunk", "0"],
         ] {
             let output = run(args)
                 .stdin(fs::File::create(dir.join("write-only")).unwrap())
@@ -2760,6 +2792,13 @@ fn ipalette_cli_filters_one_binary_image_in_both_pipelines() {
             "ipalette",
             &exe,
             &["--indices", "--mode", "zip"],
+            &dir,
+            &file,
+        );
+        check_filter_stream_errors(
+            "ipalette",
+            &exe,
+            &["--dither", "--mode", "parallel"],
             &dir,
             &file,
         );

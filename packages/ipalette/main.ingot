@@ -8,6 +8,7 @@ import std.mem.AllocErr;
 import std.mem.Allocator;
 import std.mem.FixedBuf;
 import std.mem.copy;
+import std.par.enumerate;
 import std.par.for_each;
 import std.par.zip;
 import std.str.Str;
@@ -39,8 +40,8 @@ pub fn nearest(pixel: Rgb, palette: []Rgb) -> Rgb {
 // Each entry point checks for a nonempty palette once before dispatch.
 fn closest_index(pixel: Rgb, palette: []Rgb) -> i64 {
     var best: i64 = 0;
-    var score = distance(pixel, palette[0]);
-    for i in 1..palette.len {
+    var score: i32 = 3 * 255 * 255 + 1;
+    for i in 0..palette.len {
         let d = distance(pixel, palette[i]);
         if d < score {
             best = i;
@@ -108,10 +109,20 @@ pub copy enum IndexMode {
     parallel: i64,
 }
 
+/// Ordered 4x4 dithering. Each chunked mode takes a positive pixel count.
+pub copy enum DitherMode {
+    scalar,
+    zip: i64,
+    par_for: i64,
+    parallel: i64,
+}
+
 /// A canonical P6 image or one raw palette index per pixel.
 pub copy enum Output {
     rgb: Mode,
     indices: IndexMode,
+    dither_rgb: DitherMode,
+    dither_indices: DitherMode,
 }
 
 pub copy enum PaletteErr {
@@ -128,11 +139,19 @@ pub copy enum PaletteErr {
     length,
 }
 
+fn dither_chunk(mode: DitherMode) -> i64 {
+    return match mode {
+        .scalar => 1,
+        .zip(n) | .par_for(n) | .parallel(n) => n,
+    };
+}
+
 fn validate(output: Output, palette: ?[]Rgb) -> void ! PaletteErr {
     let width: i64 = match output {
         .rgb(.parallel(n)) => n,
         .indices(.parallel(n)) => n,
         .indices(.zip(n)) => n,
+        .dither_rgb(mode) | .dither_indices(mode) => dither_chunk(mode),
         .rgb(.scalar) | .indices(.scalar) => 1,
     };
     if width <= 0 {
@@ -219,6 +238,93 @@ fn map_indices(pixels: []Rgb, dst: []mut u8, palette: []Rgb, mode: IndexMode) {
         .parallel(width) => {
             for_each(zip(pixels.chunks(width), dst.chunks_mut(width)), visit);
         }
+    }
+}
+
+/// Dither a contiguous section of an image, writing one index per pixel.
+/// The image width is positive. The absolute first pixel offset and the
+/// exclusive end must both fit nonnegative i64. Invalid inputs leave dst alone.
+pub fn dither_indices(
+    pixels: []Rgb,
+    dst: []mut u8,
+    palette: []Rgb,
+    width: i64,
+    offset: i64,
+    mode: DitherMode,
+) -> void ! PaletteErr {
+    try validate(.dither_indices(mode), .some(palette));
+    if pixels.len != dst.len {
+        fail .length;
+    }
+    if width <= 0 || offset < 0 || offset > 9223372036854775807 - pixels.len {
+        fail .dimensions;
+    }
+    map_dither(pixels, dst, palette, width, offset, mode);
+}
+
+const bayer: [4][4]i32 = [4][4]i32.{
+    [4]i32.{ 0, 8, 2, 10 },
+    [4]i32.{ 12, 4, 14, 6 },
+    [4]i32.{ 3, 11, 1, 9 },
+    [4]i32.{ 15, 7, 13, 5 },
+};
+
+fn dither_pixels(
+    pixels: []Rgb,
+    dst: []mut u8,
+    palette: []Rgb,
+    width: i64,
+    offset: i64,
+) {
+    for i in 0..pixels.len {
+        let p = offset + i;
+        let x = p % width;
+        let y = p / width;
+        let delta = 8 * bayer[y % 4][x % 4] - 60;
+        let c = pixels[i];
+        let adjusted = Rgb.{
+            r: @sat(u8, (c.r as i32) + delta),
+            g: @sat(u8, (c.g as i32) + delta),
+            b: @sat(u8, (c.b as i32) + delta),
+        };
+        dst[i] = @wrap(u8, closest_index(adjusted, palette));
+    }
+}
+
+fn map_dither(
+    pixels: []Rgb,
+    dst: []mut u8,
+    palette: []Rgb,
+    width: i64,
+    offset: i64,
+    mode: DitherMode,
+) {
+    if let .scalar = mode {
+        dither_pixels(pixels, dst, palette, width, offset);
+        return;
+    }
+    let chunk = dither_chunk(mode);
+    let pairs = zip(pixels.chunks(chunk), dst.chunks_mut(chunk));
+    // Every ordinal i starts inside this batch, even when chunk is i64::MAX.
+    if let .par_for(_) = mode {
+        par for i, pair in pairs {
+            let (src, out) = pair;
+            dither_pixels(src, out, palette, width, offset + i * chunk);
+        }
+        return;
+    }
+    let visit = fn [palette, width, offset, chunk](
+        item: (i64, ([]Rgb, []mut u8)),
+    ) {
+        let (i, (src, out)) = item;
+        dither_pixels(src, out, palette, width, offset + i * chunk);
+    };
+    if let .zip(_) = mode {
+        for item in enumerate(pairs) {
+            visit(item);
+        }
+    } else {
+        for_each(enumerate(pairs), visit);
     }
 }
 
@@ -423,17 +529,21 @@ pub(pkg) fn convert_with[
 ) -> i64 ! PaletteErr {
     try validate(output, palette);
     let rgb = match output {
-        .rgb(_) => true,
-        .indices(_) => false,
+        .rgb(_) | .dither_rgb(_) => true,
+        .indices(_) | .dither_indices(_) => false,
     };
     var basic: [16]Rgb = @zero;
-    if !rgb {
-        if let .none = palette {
-            for i in 0..basic.len {
-                basic[i] = unpack(basic_colors[i]);
+    if let .none = palette {
+        match output {
+            .rgb(_) => {}
+            else => {
+                for i in 0..basic.len {
+                    basic[i] = unpack(basic_colors[i]);
+                }
             }
         }
     }
+    let colors = palette orelse &basic[..];
     var input = Input[R].{ read: read, buf: @zero, at: 0, end: 0 };
     let (width, height) = try input.header();
     let count = width * height;
@@ -480,27 +590,47 @@ pub(pkg) fn convert_with[
         match output {
             .rgb(mode) => {
                 match palette {
-                    .some(colors) => {
-                        try quantize_palette(active, colors, mode);
+                    .some(custom) => {
+                        try quantize_palette(active, custom, mode);
                     }
                     .none => { try quantize_mode(active, mode); }
                 }
             }
             .indices(mode) => {
                 // The original bytes are no longer needed after decoding.
-                let colors = palette orelse &basic[..];
                 map_indices(active.shared(), bytes[..n], colors, mode);
+            }
+            .dither_indices(mode) | .dither_rgb(mode) => {
+                map_dither(
+                    active.shared(),
+                    bytes[..n],
+                    colors,
+                    width,
+                    count - left,
+                    mode,
+                );
             }
         }
         if let .some((c, start)) = timer {
             elapsed = elapsed +| c.monotonic().duration_since(start).as_nanos();
         }
         if rgb {
-            for i in 0..n {
-                let j = i * 3;
-                bytes[j] = active[i].r;
-                bytes[j + 1] = active[i].g;
-                bytes[j + 2] = active[i].b;
+            if let .dither_rgb(_) = output {
+                // Expanding backward leaves all unread indices intact.
+                for j in 0..n {
+                    let i = n - 1 - j;
+                    let color = colors[bytes[i] as i64];
+                    bytes[i * 3] = color.r;
+                    bytes[i * 3 + 1] = color.g;
+                    bytes[i * 3 + 2] = color.b;
+                }
+            } else {
+                for i in 0..n {
+                    let j = i * 3;
+                    bytes[j] = active[i].r;
+                    bytes[j + 1] = active[i].g;
+                    bytes[j + 2] = active[i].b;
+                }
             }
             try write(bytes.shared());
         } else {

@@ -16,10 +16,11 @@ target/ipalette < photo.ppm > basic.ppm
 target/ipalette --mode parallel --workers 4 --timing < photo.ppm > parallel.ppm
 target/ipalette --palette 000000,ffffff < photo.ppm > monochrome.ppm
 target/ipalette --indices --mode parallel --workers 4 < photo.ppm > photo.idx
+target/ipalette --dither --palette 000000,ffffff --mode parallel < photo.ppm > dither.ppm
 ```
 
 ```text
-ipalette [--indices] [--mode scalar|zip|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]
+ipalette [--indices] [--dither] [--mode scalar|zip|par-for|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]
 ```
 
 The command reads stdin with or without the dash and writes the image
@@ -28,9 +29,10 @@ to stdout. Use separate input and output files. Options may appear once.
 | Option | Behavior |
 |---|---|
 | `--indices` | Write one zero-based palette index per pixel in row order. The output has no header or trailing newline. |
-| `--mode` | `scalar` by default. `zip` visits paired chunks sequentially and requires `--indices`. `parallel` distributes chunks among native workers. |
-| `--workers` | Parallel only. Use 1–64 workers including the caller. Defaults to the [runtime setting](../../docs/std/sched.md#kernel-worker-count). |
-| `--chunk` | For `zip` and `parallel`. Positive pixel count, default 1,024. |
+| `--dither` | Apply [ordered dithering](#ordered-dithering) before palette lookup for either output format. |
+| `--mode` | `scalar` by default. `zip` visits paired chunks sequentially and requires `--indices` or `--dither`. `parallel` uses `for_each`. `par-for` uses an indexed parallel loop and requires `--dither`. |
+| `--workers` | For `parallel` and `par-for`. Use 1–64 workers including the caller. Defaults to the [runtime setting](../../docs/std/sched.md#kernel-worker-count). |
+| `--chunk` | For all modes except `scalar`. Positive pixel count, default 1,024. |
 | `--palette` | Supply 1–256 colors using six hexadecimal digits per entry, separated by commas. Order breaks ties. Omit for the 16 basic colors below. |
 | `--timing` | Print `quantize_ns=N` and LF to stderr on success. This sums the pixel processing intervals across all batches, including worker startup and joins. |
 
@@ -187,6 +189,44 @@ pub fn main(env: &Env) -> void ! PaletteErr {
 }
 ```
 
+## Ordered dithering
+
+With `--dither`, a solid gray can become a pattern of black and white
+pixels. Each pixel uses the rank at its position in this repeating 4×4
+Bayer matrix, starting at the top left of the image.
+
+```text
+ 0   8   2  10
+12   4  14   6
+ 3  11   1   9
+15   7  13   5
+```
+
+Add `8 * rank - 60` to each RGB channel, clamp to 0–255 and choose
+the closest palette entry as usual. The dithered P6 path expands the
+indices to RGB in reverse order in the same buffer, keeping unread
+indices intact.
+
+Use `dither_indices(pixels, dst, palette, width, offset, mode)` for a
+contiguous part of an image. The slice lengths must match. Pass the
+positive image width and the zero-based position of the first pixel
+in the full raster. Both `offset` and `offset + pixels.len` must fit
+nonnegative `i64`. For a stream, pass `.dither_rgb(mode)` or
+`.dither_indices(mode)` to `convert_to`.
+
+| `DitherMode` | How the traversal finds pixel positions |
+|---|---|
+| `.scalar` | Visit pixels directly starting at `offset`. |
+| `.zip(n)` | Iterate over [numbered](../../docs/03-concurrency.md#194-numbering-remaining-items) pairs of input and output chunks on the caller. |
+| `.par_for(n)` | Take the chunk number from `par for i, pair in zip(...)`. |
+| `.parallel(n)` | Pass the chunk number with each pair through `for_each(enumerate(zip(...)), visit)`. |
+
+For chunk `i` and pixel `j` within it, the absolute position is
+`p = offset + i * n + j`. The column is `p % width` and the row is
+`p / width`. For example, the [257×257 test](tests.ingot) starts its
+second batch at column 1 of row 255. The pattern continues across
+the boundary even though the next enumeration starts at zero.
+
 ## Stream contract
 
 The input starts with `P6`, positive decimal width and height, and
@@ -213,14 +253,16 @@ and `target/release/ingot test --opt packages/ipalette`.
 python3 scripts/bench_ipalette.py --rounds 5
 python3 scripts/bench_ipalette.py --size 1920x1080 --chunk 4096 --workers 1 2 4
 python3 scripts/bench_ipalette.py --indices --rounds 5
+python3 scripts/bench_ipalette.py --dither --indices --rounds 5
 ```
 
 The [benchmark](../../scripts/bench_ipalette.py) builds one optimized CLI
-and checks that `ingot cost` reports all three callbacks as eligible for the
-worker pool. The P6 benchmark exercises the named callback with the
+and checks that `ingot cost` reports all five dispatch sites as eligible
+for the worker pool. The P6 benchmark exercises the named callback with the
 default colors and the closure with the same colors passed explicitly.
 `--indices` compares a direct scalar loop, sequential `zip` and parallel
-`zip` with the same explicit palette. Numeric rows give the worker count.
+`zip` with the same explicit palette. Add `--dither` to either output
+format to compare the four dither modes with that palette.
 The script checks sampled pixels against a separate calculation and
 compares every output byte against the scalar result. It also translates
 the indices back to colors and compares all channels with the P6 output.
@@ -229,6 +271,24 @@ One warm-up per case precedes the timed rounds, which alternate order.
 The command time covers process launch through exit using cached files.
 The pixel time comes from `--timing` and excludes allocation, parsing,
 packing RGB triples and stream I/O. Throughput uses command time.
+
+### Dithered indices
+
+Median command time in milliseconds on an Apple M4 Pro running macOS.
+Each case used five measured runs and 1,024 pixels per chunk. Both
+parallel traversals used eight workers including the caller. Every
+output matched the scalar indices byte for byte.
+
+| Image | Scalar | Sequential `enumerate` | Indexed `par for` | `for_each` with `enumerate` | `for_each` vs scalar |
+|---|---:|---:|---:|---:|---:|
+| 64×64 | 2.568 | 2.396 | 2.813 | 2.635 | 0.97× |
+| 257×257 | 3.857 | 3.959 | 3.156 | 3.285 | 1.17× |
+| 1920×1080 | 35.300 | 35.245 | 9.587 | 9.641 | 3.66× |
+| 4097×2160 | 139.671 | 139.064 | 34.171 | 33.490 | 4.17× |
+
+The two worker traversals finished within 1 ms of each other on both
+large images. At 64×64 there are only four chunks to share. Starting
+helpers cost more than the time saved on pixel processing.
 
 ### Indexed results
 
@@ -283,3 +343,7 @@ macOS scalar result.
 | Indices | 38.086 | 38.082 | 25.062 |
 | P6, built-in | 45.316 | — | 28.978 |
 | P6, captured | 44.138 | — | 29.625 |
+
+For dithered indices at the same size, scalar took 54.919 ms and
+sequential `zip` took 54.690 ms. With four workers, indexed `par for`
+took 29.360 ms and `for_each` over `enumerate(zip(...))` took 29.236 ms.
