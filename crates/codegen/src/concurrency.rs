@@ -44,7 +44,7 @@ enum ParIter {
     },
 }
 
-/// Both direct loops and for_each flatten the checked tree in preorder
+/// Both direct loops and traversal calls flatten the checked tree in preorder
 /// after the captures. An enumeration contributes one base, a leaf its
 /// remaining slice and width. No iterator objects cross the barrier.
 fn chunk_fields(env: TypeId, source: &ChunkSource, i64_ty: TypeId) -> Vec<TypeId> {
@@ -67,7 +67,7 @@ fn chunk_fields(env: TypeId, source: &ChunkSource, i64_ty: TypeId) -> Vec<TypeId
     fields
 }
 
-/// A chunk callback for a loop body or a specialized for_each call.
+/// A chunk callback for a loop body or a specialized traversal.
 struct ChunkPlan {
     /// Captures followed by the range, slice or normalized chunk inputs.
     rec_ty: TypeId,
@@ -81,6 +81,9 @@ struct ChunkPlan {
     item_symbol: String,
     item_sig: FnSig,
     item_subst: Subst,
+    /// For try_each, the final record field holds a shared `void ! E`.
+    /// Its tag doubles as the admission flag. Only the winner writes E.
+    result_ty: Option<TypeId>,
 }
 
 /// Everything a spawn thunk needs.
@@ -769,13 +772,14 @@ impl<'a, 'p> FnGen<'a, 'p> {
         Some(plan)
     }
 
-    /// Keep the generic for_each implementation available for all other
+    /// Keep the generic traversal implementation available for all other
     /// callers. This block alone supplied a statically checked function.
     pub(super) fn pool_for_each(
         &mut self,
         source: ChunkSource,
         key: &InstanceKey,
         args: &[Operand],
+        dest: Option<&Place>,
         next: Block,
     ) -> Result<(), BuildError> {
         let item_symbol = self
@@ -800,9 +804,17 @@ impl<'a, 'p> FnGen<'a, 'p> {
 
         // The caller's snapshot is live until the synchronous barrier.
         // Borrow it once rather than copying any captures onto worker stacks.
+        let result_ty = item_sig.error.map(|err| {
+            let decls = &mut self.cg.program.decls;
+            let err = decls.instantiate(err, &key.subst);
+            decls.types.intern(TyKind::Result(decls.types.void, err))
+        });
         let types = &mut self.cg.program.decls.types;
         let env = env_ty.unwrap_or_else(|| types.intern(TyKind::Tuple(Vec::new())));
-        let rec_ty = types.intern(TyKind::Tuple(chunk_fields(env, &source, types.i64_)));
+        let mut fields = chunk_fields(env, &source, types.i64_);
+        let inputs_end = fields.len();
+        fields.extend(result_ty);
+        let rec_ty = types.intern(TyKind::Tuple(fields));
         let layout = self.cg.layout(rec_ty)?;
         let rec_ll = self.cg.llvm_ty(rec_ty)?;
         let rec = self.alloca(&rec_ll, layout.align);
@@ -816,11 +828,27 @@ impl<'a, 'p> FnGen<'a, 'p> {
             let field = self.ptr_at(&rec, layout.fields[0].offset);
             self.emit(format!("store ptr {address}, ptr {field}"));
         }
-        let count = self.prepare_chunks(&args[0], &source, &rec, &layout)?;
-        let chunk = format!(
-            "{}.{{for_each {} chunk}}",
-            self.body.symbol, self.block_index
-        );
+        let count = self.prepare_chunks(&args[0], &source, &rec, &layout.fields[1..inputs_end])?;
+        let result = if let Some(ty) = result_ty {
+            let dest =
+                dest.ok_or_else(|| BuildError::Internal("missing try_each result".into()))?;
+            if self.place_type(dest)? != ty {
+                return Err(BuildError::Internal("inconsistent try_each result".into()));
+            }
+            // Start each submission with .ok, including zero-length ones.
+            let field = &layout.fields[inputs_end];
+            let shared = self.ptr_at(&rec, field.offset);
+            self.clear_bytes(&shared, field.size);
+            Some((shared, field.size, dest))
+        } else {
+            None
+        };
+        let name = if result.is_some() {
+            "try_each"
+        } else {
+            "for_each"
+        };
+        let chunk = format!("{}.{{{name} {} chunk}}", self.body.symbol, self.block_index);
         let plan = ChunkPlan {
             rec_ty,
             env_ty,
@@ -830,9 +858,15 @@ impl<'a, 'p> FnGen<'a, 'p> {
             item_symbol,
             item_sig,
             item_subst: key.subst.clone(),
+            result_ty,
         };
         self.emit_chunk(&plan, &chunk)?;
         self.submit_chunks(&chunk, &count, "0", &rec)?;
+        if let Some((shared, size, dest)) = result {
+            // The barrier, not the earlier claim of the tag, publishes E.
+            let addr = self.place_addr(dest)?;
+            self.move_bytes(&shared, &addr, size);
+        }
         self.emit(format!("br label %{}", self.label_of(next)));
         Ok(())
     }
@@ -1006,7 +1040,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 self.par_for_count(*int, &ll, &lo_v, &hi_v, &step_v, *inclusive)
             }
             ParIterand::Value(op) if let ParIter::Chunks(source) = &iter => {
-                self.prepare_chunks(op, source, &rec, &layout)?
+                self.prepare_chunks(op, source, &rec, &layout.fields[1..])?
             }
             ParIterand::Value(op) => {
                 let (v, ll) = self.value(op)?;
@@ -1038,6 +1072,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
             item_symbol,
             item_sig,
             item_subst: item_key.subst,
+            result_ty: None,
         };
         self.emit_chunk(&plan, &chunk)?;
 
@@ -1070,6 +1105,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         locals.extend(plan.env_ty);
         locals.extend(plan.item_ty);
         locals.extend(plan.index_ty);
+        locals.extend(plan.result_ty);
         let cfg = self.cg.synthetic_cfg(
             self.body.cfg.key.owner,
             self.body.cfg.file,
@@ -1103,14 +1139,14 @@ impl<'a, 'p> FnGen<'a, 'p> {
         op: &Operand,
         source: &ChunkSource,
         rec: &str,
-        layout: &Layout,
+        inputs: &[ingot_sema::sigs::FieldLayout],
     ) -> Result<String, BuildError> {
         let Operand::Place(place, _) = op else {
             return Err(BuildError::Internal(
                 "chunk iterator without a snapshot".into(),
             ));
         };
-        let mut offsets = layout.fields[1..].iter().map(|f| f.offset);
+        let mut offsets = inputs.iter().map(|f| f.offset);
         let count = self.prepare_tree(place.clone(), source, rec, &mut offsets)?;
         debug_assert!(offsets.next().is_none());
         Ok(count)
@@ -1375,8 +1411,19 @@ impl<'a, 'p> FnGen<'a, 'p> {
             self.emit(format!("store {tuple_ll} {tuple}, ptr %l{CAPTURES}"));
         }
         // Load the iterator inputs once, outside the ordinal loop.
-        let TyKind::Tuple(fields) = self.cg.program.decls.types.kind(plan.rec_ty).clone() else {
+        let TyKind::Tuple(mut fields) = self.cg.program.decls.types.kind(plan.rec_ty).clone()
+        else {
             unreachable!("parallel loop record is a tuple")
+        };
+        // Exclude the shared, mutable result from the ordinary input loads.
+        let result = if let Some(ty) = plan.result_ty {
+            assert_eq!(fields.pop(), Some(ty));
+            let field = &layout.fields[fields.len()];
+            let shared = self.ptr_at(&rec, field.offset);
+            let slot = Place::local((self.body.cfg.locals.len() - 1) as Local);
+            Some((shared, slot))
+        } else {
+            None
         };
         let mut inputs = Vec::new();
         for (i, ty) in fields.into_iter().enumerate().skip(1) {
@@ -1410,6 +1457,18 @@ impl<'a, 'p> FnGen<'a, 'p> {
 
         // The body: the item, the index, the call.
         self.cur = 2;
+        if let Some((shared, _)) = &result {
+            // A zero read admits exactly this ordinal, even if another
+            // worker claims failure before this callback starts.
+            let tag = self.fresh_tmp();
+            self.emit(format!(
+                "{tag} = load atomic i8, ptr {shared} seq_cst, align 1"
+            ));
+            let stop = self.fresh_tmp();
+            self.emit(format!("{stop} = icmp ne i8 {tag}, 0"));
+            self.emit(format!("br i1 {stop}, label %bb4, label %admitted"));
+            self.cur = self.new_block("admitted".into());
+        }
         let k = self.fresh_tmp();
         self.emit(format!("{k} = load i64, ptr {k_slot}"));
         if let Some(local) = item_local {
@@ -1462,15 +1521,26 @@ impl<'a, 'p> FnGen<'a, 'p> {
         args.extend(plan.env_ty.map(|_| local(CAPTURES)));
         args.extend(item_local.map(local));
         args.extend(index_local.map(local));
+        let continuation = if result.is_some() {
+            let block = self.blocks.len() as Block;
+            self.new_block(self.label_of(block));
+            block
+        } else {
+            3
+        };
         self.call_direct_symbol(
             &plan.item_symbol,
             &plan.item_sig,
             &plan.item_subst,
             &args,
-            None,
-            3,
+            result.as_ref().map(|(_, slot)| slot),
+            continuation,
             false,
         )?;
+        if let Some((shared, slot)) = result {
+            self.cur = continuation as usize;
+            self.claim_failure(&shared, &slot)?;
+        }
 
         // The next index.
         self.cur = 3;
@@ -1483,6 +1553,45 @@ impl<'a, 'p> FnGen<'a, 'p> {
 
         self.cur = 4;
         self.emit("ret void");
+        Ok(())
+    }
+
+    /// The callback (including deferred cleanup) has returned to its
+    /// private reusable result slot. Only one failure can change the
+    /// shared tag. Losing failures are Discard and never touch the payload.
+    fn claim_failure(&mut self, shared: &str, slot: &Place) -> Result<(), BuildError> {
+        let ty = self.place_type(slot)?;
+        let layout = self.cg.layout(ty)?;
+        let LayoutKind::Enum {
+            tag_size: 1,
+            payload_offset,
+        } = layout.kind
+        else {
+            return Err(BuildError::Internal(
+                "unexpected try_each result layout".into(),
+            ));
+        };
+        let local = self.place_addr(slot)?;
+        let tag = self.fresh_tmp();
+        self.emit(format!("{tag} = load i8, ptr {local}"));
+        let failed = self.fresh_tmp();
+        self.emit(format!("{failed} = icmp ne i8 {tag}, 0"));
+        self.emit(format!("br i1 {failed}, label %claim, label %bb3"));
+        self.cur = self.new_block("claim".into());
+        let claim = self.fresh_tmp();
+        self.emit(format!(
+            "{claim} = cmpxchg ptr {shared}, i8 0, i8 1 seq_cst seq_cst, align 1"
+        ));
+        if layout.size > payload_offset {
+            let won = self.fresh_tmp();
+            self.emit(format!("{won} = extractvalue {{ i8, i1 }} {claim}, 1"));
+            self.emit(format!("br i1 {won}, label %winner, label %bb4"));
+            self.cur = self.new_block("winner".into());
+            let src = self.ptr_at(&local, payload_offset);
+            let dst = self.ptr_at(shared, payload_offset);
+            self.move_bytes(&src, &dst, layout.size - payload_offset);
+        }
+        self.emit("br label %bb4");
         Ok(())
     }
 }

@@ -356,10 +356,11 @@ inherit the loop's route.
 #### Split loop cost details
 
 In both modes the `park_point` at a direct [`par for` over a `Split`](pipeline.md#worker-eligibility-for-par-for)
-or a direct [`std.par.for_each` call](pipeline.md#worker-eligibility-for-for_each)
+or a direct [`std.par.for_each`](pipeline.md#worker-eligibility-for-for_each)
+or [`std.par.try_each`](pipeline.md#worker-eligibility-for-try_each) call
 reports the native route and reason. Each call has its own decision,
 including calls with the same iterator and callback types. For a direct
-`for_each` call inside a generic function, use the caller's linkage
+`for_each` or `try_each` call inside a generic function, use the caller's linkage
 `symbol` to distinguish concrete instances at the same source location.
 
 ```sh
@@ -368,6 +369,7 @@ ingot cost --fast --json --fn for_each.safe_same_instance crates/driver/tests/ir
 ingot cost --fast --json --fn for_each_generic.paint crates/driver/tests/ir/for_each_generic.ingot
 ingot cost --fast --json conformance/concurrency/zip.ingot
 ingot cost --fast --json crates/driver/tests/ir/zip_workers.ingot
+ingot cost --fast --json crates/driver/tests/ir/try_each.ingot
 ```
 
 * `route=pool-eligible reason=compute` allows a worker batch. Empty

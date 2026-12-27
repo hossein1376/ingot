@@ -548,6 +548,31 @@ several checks fail, which one reports is unspecified. The exit
 handler skips joins during an active submission so a helper never
 tries to join itself.
 
+### Fallible traversal
+
+An [eligible `try_each` call](../impl/pipeline.md#worker-eligibility-for-try_each)
+uses the same tickets and barrier. The last field of the dispatch
+record holds a fresh `void ! E`, initialized to success. Its one-byte
+tag controls admission. Workers load the immutable iterator inputs
+separately so they never copy a result another worker could be writing.
+
+1. Before constructing each item, the worker loads the tag. Zero admits
+   that ordinal. A nonzero tag ends the range. Remaining tickets can
+   drain without calling user code.
+2. A successful callback advances to the next ordinal. A failing one
+   attempts to change the tag from zero to one with compare-and-exchange.
+   Only the winner stores the payload. All failures end their range.
+3. Both the admission load and the claim are sequentially consistent.
+   The tag can be set while the payload is still unwritten. Only the
+   caller reads the payload, after all workers have joined.
+
+This protocol needs no additional allocation or task cancellation.
+The [Rocq proof](../../proofs/core/kernel-pool.md#fallible-traversal)
+checks admission, unique publication and the result at the barrier.
+The [worker regression](../../crates/driver/tests/test_cmd/try_each_workers.rs)
+delays the first ticket until the second has failed and checks that the
+same pool can immediately complete a fresh traversal.
+
 ### Deterministic reduction batches
 
 At a [worker-eligible call](../impl/pipeline.md#worker-eligibility-for-map_reduce)

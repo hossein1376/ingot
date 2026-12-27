@@ -551,3 +551,82 @@ pub fn main(env: &Env) {
 "#,
     );
 }
+
+#[test]
+fn try_each_routes_match_cost_and_return_typed_errors_after_the_barrier() {
+    let dir = scratch("try-each-callbacks");
+    let src = include_str!("../ir/try_each.ingot");
+    write(&dir, "cases.ingot", src);
+    let cases: &[(&str, &[&str])] = &[
+        ("forward", &["compute"]),
+        ("indirect", &["indirect"]),
+        ("named", &["yield_or_park", "compute"]),
+        ("sized", &["compute"]),
+        ("sized", &["unsupported_data"]),
+        ("small", &["polling", "compute"]),
+        ("unsafe_helper", &["unsafe_or_foreign"]),
+        ("zero", &["compute"]),
+    ];
+    for opt in BOTH {
+        let (ir, run) = build_and_run(&dir, "cases.ingot", opt);
+        let body = |suffix: &str| {
+            ir.split("\ndefine ")
+                .find(|b| b.lines().next().unwrap().contains(&format!("{suffix}\"(")))
+                .unwrap_or_else(|| panic!("missing function {suffix}"))
+        };
+        assert!(body("cases.check").contains(".pool_trap\"("));
+        assert!(body("cases.reject6:ci6431").contains(".pool_trap\"("));
+        assert!(!body("cases.reject6:ci6432").contains(".pool_trap\"("));
+        let mut rows = run.lines.iter().filter(|r| r.get("route").is_some());
+        for &(name, reasons) in cases {
+            let mut caller = String::new();
+            let mut expected = Vec::new();
+            for &reason in reasons {
+                let row = rows.next().unwrap_or_else(|| panic!("{}", run.stdout));
+                assert_eq!(text(row, "kind"), "park_point");
+                assert_eq!(text(row, "fn"), format!("cases.{name}"));
+                assert!(covered(row.get("span").unwrap(), src).starts_with("try visit("));
+                let pool = reason == "compute";
+                let route = if pool { "pool-eligible" } else { "inline" };
+                assert_eq!(text(row, "route"), route);
+                assert_eq!(text(row, "reason"), reason);
+                expected.push(format!("{route} reason={reason}"));
+                caller = if matches!(name, "forward" | "sized") {
+                    text(row, "symbol")
+                } else {
+                    format!("cases.{name}")
+                };
+            }
+            let caller = body(&caller);
+            let markers: Vec<_> = caller
+                .lines()
+                .filter_map(|l| l.split_once("; try_each: ").map(|(_, rest)| rest))
+                .collect();
+            assert_eq!(markers, expected);
+            let pooled = reasons.iter().filter(|&&r| r == "compute").count();
+            assert_eq!(caller.matches("std.sys.rt.par_for_pool").count(), pooled);
+            assert_eq!(
+                caller.matches("std.par.try_each").count(),
+                reasons.len() - pooled
+            );
+        }
+        assert!(rows.next().is_none(), "{}", run.stdout);
+        let chunks: Vec<_> = ir
+            .split("\ndefine ")
+            .filter(|b| b.lines().next().unwrap().contains(".{try_each "))
+            .collect();
+        assert_eq!(chunks.len(), 5);
+        for chunk in chunks {
+            // All callback storage, including the indirect payload slot,
+            // is reusable and allocated in the wrapper entry block.
+            let (_, loop_body) = chunk.split_once("\nbb1:").unwrap();
+            assert!(!loop_body.contains(" alloca "));
+            let (poll, callback) = loop_body.split_once("\nadmitted:").unwrap();
+            assert!(poll.contains("load atomic i8") && poll.contains("seq_cst"));
+            assert!(
+                callback.contains("cmpxchg ptr") && callback.contains("i8 0, i8 1 seq_cst seq_cst")
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

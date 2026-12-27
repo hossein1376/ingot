@@ -1,0 +1,146 @@
+import std.Env;
+import std.par.Split;
+import std.par.enumerate;
+import std.par.try_each as visit;
+import std.par.zip;
+import std.task;
+
+struct BadIndex {
+    position: i64,
+    value: u8,
+}
+
+fn validate(i: i64, byte: u8) -> void ! BadIndex {
+    if byte == '!' {
+        fail BadIndex.{ position: i, value: byte };
+    }
+}
+
+fn check(row: (i64, []u8)) -> void ! BadIndex {
+    let (i, src) = row;
+    try validate(i, src[0]);
+}
+
+fn indirect(
+    xs: []u8,
+    f: fn((i64, []u8)) -> void ! BadIndex,
+) -> void ! BadIndex {
+    try visit(enumerate(xs.chunks(1)), f);
+}
+
+fn pause(row: (i64, []u8)) -> void ! BadIndex {
+    task.yield();
+    try check(row);
+}
+
+fn named(xs: []u8) -> void ! BadIndex {
+    let (_, suffix) = enumerate(xs.chunks(1)).split_at(1);
+    // Both calls have the same generic instance but only one may dispatch.
+    try visit(enumerate(xs[..1].chunks(1)), pause);
+    try visit(suffix, check);
+}
+
+fn forward[
+    S: Split + Send + Discard,
+    S.Item: Send,
+    E: Owned + Send + Discard,
+    F: Sync + Fn(S.Item) -> void ! E,
+](xs: S, f: F) -> void ! E {
+    try visit(xs, f);
+}
+
+enum Bad {
+    end,
+    byte: u8,
+}
+
+fn scan(xs: []u8) -> void ! Bad {
+    if xs[0] == '!' {
+        fail .byte(xs[0]);
+    }
+}
+
+struct Empty {}
+
+fn stop(xs: []u8) -> void ! Empty {
+    fail Empty.{};
+}
+
+fn zero(xs: []u8) -> void ! Empty {
+    try visit(xs.chunks(9223372036854775807), stop);
+}
+
+fn reject[const n: i64](xs: []u8) -> void ! [n]i64 {
+    var error: [n]i64 = @zero;
+    error[n - 1] = xs[0] as i64;
+    fail error;
+}
+
+fn sized[const n: i64](xs: []u8) -> void ! [n]i64 {
+    try visit(xs.chunks(1), reject.[n]);
+}
+
+fn polling(xs: []u8) -> void ! Bad {
+    _ = task.canceled();
+}
+
+fn small(xs: []u8) -> void ! Bad {
+    try visit(xs.chunks(1), polling);
+    try visit(xs.chunks(1), scan);
+}
+
+fn unchecked(xs: []u8) -> void ! Bad {
+    unsafe("nonempty chunk") { _ = @unchecked_index(xs, 0); }
+}
+
+fn unsafe_helper(xs: []u8) -> void ! Bad {
+    try visit(
+        xs.chunks(1),
+        fn [](part: []u8) -> void ! Bad { try unchecked(part); },
+    );
+}
+
+pub fn main(env: &Env) {
+    unsafe_helper("x") catch _ => @panic("unexpected error");
+    zero("") catch _ => @panic("empty dispatch failed");
+    match zero("a") {
+        .err(_) => {}
+        else => { @panic("missed zero-size error"); }
+    }
+    match sized.[31]("a") {
+        .err(array) => { @assert(array[30] == 97); }
+        else => { @panic("missed in-budget error"); }
+    }
+    match sized.[32]("b") {
+        .err(array) => { @assert(array[31] == 98); }
+        else => { @panic("missed large error"); }
+    }
+    match small("ab!cd") {
+        .err(.byte('!')) => {}
+        else => { @panic("wrong enum payload"); }
+    }
+    for _ in 0..8 {
+        match named("ab!cd") {
+            .err(e) => { @assert(e.position == 2 && e.value == '!'); }
+            else => { @panic("wrong struct payload"); }
+        }
+        named("abcde") catch _ => @panic("stale error");
+    }
+    indirect("abcdefgh", check) catch _ => @panic("indirect");
+    var dst: [9]u8 = @zero;
+    let parts = enumerate(zip("abcd".chunks(1), (&mut dst[..]).chunks_mut(2)));
+    let (_, rest) = parts.split_at(1);
+    let base: u8 = 'a';
+    let update = fn [base](row: (i64, ([]u8, []mut u8))) -> void ! i64 {
+        let (i, (src, out)) = row;
+        defer { out[0] = src[0] - base; }
+        if i == 2 {
+            fail i;
+        }
+    };
+    match forward(rest, update) {
+        .err(2) => {}
+        else => { @panic("wrong callback error"); }
+    }
+    @assert(dst[0] == 0 && dst[4] == 2 && dst[8] == 0);
+}

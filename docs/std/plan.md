@@ -292,9 +292,10 @@ applies to `push`, `insert` and `reserve`.
 
 **`std.par`.** Eligible direct loops over ranges, slices, `Chunks` and
 `ChunksMut` use the [native worker pool](rt.md#indexed-worker-batches).
-Direct [`for_each(xs, f)`](../impl/pipeline.md#worker-eligibility-for-for_each)
+Direct [`for_each`](../impl/pipeline.md#worker-eligibility-for-for_each) and
+[`try_each`](../impl/pipeline.md#worker-eligibility-for-try_each)
 calls on the two standard chunk iterators can use the same workers.
-Both forms support nested [`zip`](../03-concurrency.md#193-pairing-iterators)
+All three forms support nested [`zip`](../03-concurrency.md#193-pairing-iterators)
 and [`enumerate`](../03-concurrency.md#194-numbering-remaining-items)
 over shared and mutable chunks within the [worker limits](../impl/pipeline.md#worker-eligibility-for-par-for).
 Other [`Split`](rt.md#4-par-for) loops run inline.

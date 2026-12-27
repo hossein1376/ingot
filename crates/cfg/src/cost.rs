@@ -320,6 +320,7 @@ fn park_path(q: &str) -> bool {
     matches!(
         q,
         "std.sys.rt.park"
+            | "std.par.try_each"
             | "std.sys.rt.park_channel"
             | "std.sys.rt.park_mutex"
             | "std.sync.Chan.send"
@@ -407,7 +408,7 @@ pub fn instance_call_costs(
             continue;
         };
         for block in &cfg.blocks {
-            // Annotate direct for_each calls here before deduplicating the
+            // Annotate direct traversal calls here before deduplicating the
             // transitive park row for the same call edge below.
             let split = workers.split(decls, cfg, block, &key.subst);
             if split.is_some() || term_park(decls, sema, cfg, &key.subst, &block.term) {

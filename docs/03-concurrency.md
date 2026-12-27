@@ -321,7 +321,7 @@ determines the number of pairs. Each [numbered item](../conformance/concurrency/
 keeps its borrow and ownership obligations. A linear item must be consumed
 even if the caller only needs its index.
 
-In eligible `par for` and `for_each` batches, workers compute each
+In eligible `par for`, `for_each` and `try_each` batches, workers compute each
 index from its own saved base and the item's position in the batch.
 Neither the worker count nor the grain changes the numbering.
 Reductions over numbered items run on the caller.
@@ -367,8 +367,11 @@ are `E: Owned + Send + Discard`. A worker can send the winning error back
 without retaining a borrow and discard any losing error. The caller must
 handle the [result](01-core.md#63-handling).
 
-The generic implementation visits items on the caller in iterator order.
-It returns immediately on failure without another call to `next`.
+[Eligible direct calls](impl/pipeline.md#worker-eligibility-for-try_each)
+over shared and mutable chunks, including nested `zip` and `enumerate`,
+can use the worker pool. The generic implementation visits items on the
+caller in iterator order. It returns immediately on failure without
+another call to `next`.
 
 ## 20. `Send` and `Sync`
 

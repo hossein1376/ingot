@@ -129,7 +129,7 @@ impl SplitRoute {
     }
 }
 
-/// A specialized for_each uses precisely this checked instance. Direct
+/// A specialized for_each or try_each uses this checked instance. Direct
 /// loops already identify their own item body in the terminator.
 #[derive(Clone)]
 pub struct SplitPlan {
@@ -155,6 +155,7 @@ pub struct WorkerBodies<'a> {
     checked: &'a [usize],
     bodies: BTreeMap<CfgKey, &'a Cfg>,
     for_each: Option<DefId>,
+    try_each: Option<DefId>,
     canceled: Option<DefId>,
     yield_task: Option<DefId>,
 }
@@ -170,6 +171,7 @@ impl<'a> WorkerBodies<'a> {
             checked,
             bodies: cfgs.map(|cfg| (cfg.key, cfg)).collect(),
             for_each: function("std.par", "for_each"),
+            try_each: function("std.par", "try_each"),
             canceled: function("std.task", "canceled"),
             yield_task: function("std.task", "yield"),
         }
@@ -212,7 +214,7 @@ impl<'a> WorkerBodies<'a> {
                 target: CallTarget::Fn { fn_ref, .. },
                 args,
                 ..
-            } if self.for_each == Some(fn_ref.def) => {
+            } if self.for_each == Some(fn_ref.def) || self.try_each == Some(fn_ref.def) => {
                 let [input, callback] = args.as_slice() else {
                     return None;
                 };
@@ -309,6 +311,7 @@ enum SplitTarget<'a> {
 enum Mode {
     Loop,
     ForEach,
+    TryEach,
     Spawn,
 }
 
@@ -389,6 +392,10 @@ impl CheckBody<'_> {
                     left -= self.shape(ty, left, shape)?;
                 }
             }
+            TyKind::Result(ok, err) if self.mode == Mode::TryEach && shape == Shape::Local => {
+                left -= self.shape(ok, left, shape)?;
+                left -= self.shape(err, left, shape)?;
+            }
             TyKind::Adt(def, args) if self.user_code(def) => {
                 if !args.is_empty() && self.mode == Mode::Loop
                     || self.decls.generics_of(def).len() != args.len()
@@ -396,14 +403,25 @@ impl CheckBody<'_> {
                 {
                     return None;
                 }
-                let s = self.decls.struct_sig(def)?;
-                if s.align.is_some()
-                    || s.fields.len() > left
-                    || s.fields.iter().any(|f| f.align.is_some())
-                {
+                let fields = if let Some(s) = self.decls.struct_sig(def) {
+                    if s.align.is_some()
+                        || s.fields.len() > left
+                        || s.fields.iter().any(|f| f.align.is_some())
+                    {
+                        return None;
+                    }
+                    s.fields.iter().map(|f| f.ty).collect::<Vec<_>>()
+                } else if self.mode == Mode::TryEach {
+                    // Bound all possible payloads together, including
+                    // intermediate values used to propagate a helper error.
+                    let e = self.decls.enum_sig(def)?;
+                    if e.variants.len() > MAX_PARTS {
+                        return None;
+                    }
+                    e.variants.iter().filter_map(|v| v.payload).collect()
+                } else {
                     return None;
-                }
-                let fields = s.fields.iter().map(|f| f.ty).collect::<Vec<_>>();
+                };
                 let subst = self.decls.subst_for(def, &args);
                 for ty in fields {
                     let ty = if subst.is_empty() {
@@ -439,7 +457,11 @@ impl CheckBody<'_> {
             {
                 return Err(Generic);
             }
-            self.mode = Mode::ForEach;
+            self.mode = if self.workers.try_each == Some(f.def) {
+                Mode::TryEach
+            } else {
+                Mode::ForEach
+            };
             self.subst = subst.clone();
         } else if !subst.is_empty() || !self.decls.generics_of(owner).is_empty() {
             return Err(Generic);
@@ -450,8 +472,15 @@ impl CheckBody<'_> {
         if !self.user_code(owner) {
             return Err(Unavailable);
         }
-        let [GenericArg::Ty(iterator), GenericArg::Ty(arg)] = f.args.as_slice() else {
-            return Err(Abi);
+        use GenericArg::Ty;
+        let (iterator, arg, error) = match f.args.as_slice() {
+            [Ty(it), Ty(arg)] if self.mode != Mode::TryEach => (it, arg, None),
+            [Ty(it), Ty(e), Ty(arg)] if self.mode == Mode::TryEach => {
+                let err = self.resolve(*e);
+                self.error_parts(err).ok_or(UnsupportedData)?;
+                (it, arg, Some(err))
+            }
+            _ => return Err(Abi),
         };
         let Operand::Place(place, _) = operand else {
             return Err(Abi);
@@ -487,7 +516,7 @@ impl CheckBody<'_> {
             }
             SplitTarget::ForEach(block, op) => {
                 let arg = self.resolve(*arg);
-                Some(self.check_callback(caller, block, op, arg, source.item)?)
+                Some(self.check_callback(caller, block, op, arg, source.item, error)?)
             }
         };
         if self.decision.reason != Compute {
@@ -503,6 +532,7 @@ impl CheckBody<'_> {
         op: &Operand,
         arg: TypeId,
         item_ty: TypeId,
+        error: Option<TypeId>,
     ) -> Result<InstanceKey, WorkerReason> {
         use WorkerReason::*;
         let sema = self.workers.sema;
@@ -514,13 +544,16 @@ impl CheckBody<'_> {
                 let [param] = sig.params.as_slice() else {
                     return Err(Abi);
                 };
+                let param = param.ty;
+                let ret = sig.ret;
+                let err = sig.error.map(|e| self.decls.instantiate(e, &key.subst));
                 if ptr.ext
-                    || ptr.error.is_some()
+                    || ptr.error != error
                     || ptr.params != [item_ty]
                     || ptr.ret != self.decls.types.void
-                    || sig.error.is_some()
-                    || sig.ret != ptr.ret
-                    || self.decls.instantiate(param.ty, &key.subst) != item_ty
+                    || err != error
+                    || self.decls.instantiate(ret, &key.subst) != ptr.ret
+                    || self.decls.instantiate(param, &key.subst) != item_ty
                 {
                     return Err(Abi);
                 }
@@ -571,8 +604,8 @@ impl CheckBody<'_> {
                 if self.resolve(body.closure_ty.ok_or(Abi)?) != arg
                     || self.resolve(body.local(*env).ty) != shared
                     || self.resolve(body.local(*item).ty) != item_ty
-                    || body.error.is_some()
-                    || body.ret != self.decls.types.void
+                    || body.error.map(|e| self.resolve(e)) != error
+                    || self.resolve(body.ret) != self.decls.types.void
                 {
                     return Err(Abi);
                 }
@@ -757,6 +790,17 @@ impl CheckBody<'_> {
         }
     }
 
+    // A losing error can be dropped by its worker. A winning error
+    // outlives the callback, and may be read on a different thread.
+    fn error_parts(&mut self, ty: TypeId) -> Option<usize> {
+        if self.mode != Mode::TryEach {
+            return None;
+        }
+        let parts = self.shape(ty, MAX_PARTS, Shape::Owned)?;
+        let props = self.decls.props(ty);
+        (props.send.is_yes() && props.owned().is_yes() && props.discard().is_yes()).then_some(parts)
+    }
+
     // Keep inspecting calls after a rejection so a poll and a blocking
     // operation are reported independently of their order. Bound the walk
     // even for recursive call graphs, repeated calls and partial programs.
@@ -767,14 +811,26 @@ impl CheckBody<'_> {
             return;
         }
         self.left -= FRAME;
-        if cfg.error.is_some() || self.parts(cfg.ret, MAX_PARTS).is_none() {
+        if let Some(err) = cfg.error {
+            let err = self.resolve(err);
+            if let Some(parts) = self.error_parts(err) {
+                // Reserve the tagged result and its ABI spill/copy.
+                let Some(left) = self.left.checked_sub(2 * (1 + parts)) else {
+                    return self.reject(Budget);
+                };
+                self.left = left;
+            } else {
+                self.reject(UnsupportedData);
+            }
+        }
+        if self.parts(cfg.ret, MAX_PARTS).is_none() {
             self.reject(UnsupportedData);
         }
         for (i, local) in cfg.locals.iter().enumerate() {
             let ty = self.resolve(local.ty);
             // check_callback verified this shared capture-record pointer and
             // bounded its fields. It occupies just one slot on a worker.
-            let env = self.mode == Mode::ForEach
+            let env = matches!(self.mode, Mode::ForEach | Mode::TryEach)
                 && cfg.closure_ty.is_some()
                 && cfg.params.first() == Some(&(i as Local));
             let parts = if env {
@@ -813,6 +869,8 @@ impl CheckBody<'_> {
             match &block.term {
                 Terminator::Goto(_) | Terminator::Unreachable => {}
                 Terminator::Branch { cond, .. } if self.operand(cond) => {}
+                Terminator::Switch { value, .. }
+                    if self.mode == Mode::TryEach && self.operand(value) => {}
                 Terminator::Return { value, .. } if value.iter().all(|v| self.operand(v)) => {}
                 Terminator::Call {
                     target: CallTarget::Fn { fn_ref, .. },
@@ -942,6 +1000,7 @@ impl CheckBody<'_> {
             StmtKind::Assign { place, value } => self.place(place) && self.value(value),
             StmtKind::Use(op) => self.operand(op),
             StmtKind::IterConsumed(p) => self.place(p),
+            StmtKind::Variant { place, .. } if self.mode == Mode::TryEach => self.place(place),
             StmtKind::Check(c) => {
                 matches!(
                     c.kind,
@@ -971,6 +1030,7 @@ impl CheckBody<'_> {
             | Rvalue::Reborrow { place, .. }
             | Rvalue::SliceLen(place) => self.place(place),
             Rvalue::SliceElem { base, index } => self.place(base) && self.operand(index),
+            Rvalue::Discriminant(p) if self.mode == Mode::TryEach => self.place(p),
             Rvalue::Slice { base, lo, hi, .. } => {
                 self.place(base) && self.operand(lo) && self.operand(hi)
             }
@@ -1007,6 +1067,7 @@ impl CheckBody<'_> {
             && p.proj.iter().all(|proj| match proj {
                 Projection::Index(op) => self.operand(op),
                 Projection::Deref | Projection::Field { .. } | Projection::TupleField(_) => true,
+                Projection::Payload { .. } => self.mode == Mode::TryEach,
                 _ => false,
             })
     }

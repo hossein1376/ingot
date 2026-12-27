@@ -27,6 +27,8 @@ mod scheduler_workers;
 mod stream_io;
 #[path = "test_cmd/task_workers.rs"]
 mod task_workers;
+#[path = "test_cmd/try_each_workers.rs"]
+mod try_each_workers;
 
 fn scratch(label: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);

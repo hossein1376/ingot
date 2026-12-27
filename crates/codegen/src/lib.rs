@@ -722,6 +722,9 @@ impl<'p> Codegen<'p> {
         let park_io = find_module_item(self.program.sema, "std.sys.rt", "park_io");
         let park_read = find_module_item(self.program.sema, "std.sys.rt", "park_read");
         let task_yield = find_module_item(self.program.sema, "std.sys.rt", "task_yield");
+        // The sequential fallback has no ParFor terminator of its own.
+        // Its specialized call sites use par_for_pool, which requires a task.
+        let try_each = find_module_item(self.program.sema, "std.par", "try_each");
         let mut bodies = Vec::new();
         let mut at = 0;
         while at < queue.len() {
@@ -759,6 +762,7 @@ impl<'p> Codegen<'p> {
                     || Some(key.owner) == park_io
                     || Some(key.owner) == park_read
                     || Some(key.owner) == task_yield
+                    || Some(key.owner) == try_each
                     || waitable
                     || Self::cfg_uses_scheduler(&cfg))
             {
@@ -7755,13 +7759,18 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     return self.dyn_interface_call(fn_ref, args, dest, next);
                 }
                 let (mut symbol, external, mut sig, subst) = self.cg.resolve_fn(fn_ref)?;
-                if let Some(plan) = self.split_plan("for_each")
+                let traversal = if sig.error.is_some() {
+                    "try_each"
+                } else {
+                    "for_each"
+                };
+                if let Some(plan) = self.split_plan(traversal)
                     && let ingot_cfg::worker::SplitRoute::Pool(source) = plan.route
                 {
                     let key = plan.callback.ok_or_else(|| {
                         BuildError::Internal("missing checked for_each callback".into())
                     })?;
-                    return self.pool_for_each(source, &key, args, next);
+                    return self.pool_for_each(source, &key, args, dest, next);
                 }
                 if self.cg.pool.map_reduce == Some(sig.def) {
                     if let Some(&types) = self

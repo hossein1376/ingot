@@ -821,6 +821,24 @@ site calls the ordinary library function, whose generic loop stays on the
 current task. The [native tests](../../crates/driver/tests/test_cmd/chunk_workers.rs)
 check overlap, inline execution and trap reporting.
 
+### Worker eligibility for `try_each`
+
+Direct [`std.par.try_each`](../03-concurrency.md#195-fallible-traversal)
+calls use the same iterator plans, concrete callback resolution and
+shared capture checks as `for_each`. The callback must return `void ! E`
+with the exact instantiated error type. The worker checker accepts
+bounded, owned, sendable and discardable errors, including user structs
+and small enums. It counts all variant payloads against the aggregate
+budget. Unsupported layouts, indirect calls and scheduler effects use
+the sequential implementation. The [route tests](../../crates/driver/tests/ir/try_each.ingot)
+exercise both paths, including generic callers.
+
+The generated wrapper reuses a private callback result slot for every
+ordinal in a range. The caller lends a separate result slot until the
+[batch joins](../std/rt.md#fallible-traversal). Both use the ordinary
+result layout. The callback returns through its usual native ABI and
+finishes deferred cleanup before the wrapper attempts to claim the error.
+
 ### Worker eligibility for `map_reduce`
 
 The compiler classifies each direct call to `std.par.map_reduce`
