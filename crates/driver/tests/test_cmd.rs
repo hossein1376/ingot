@@ -2329,6 +2329,25 @@ pub fn main(env: &Env) {
 }
 
 #[test]
+fn enumerate_worker_reports_one_bounds_trap_with_an_advanced_base() {
+    check_concurrent_traps(
+        "par_for",
+        "main.ingot:8:9",
+        r#"import std.Env;
+import std.par.enumerate;
+
+pub fn main(env: &Env) {
+    var dst: [4097]i64 = @zero;
+    let (_, tail) = enumerate((&mut dst[..]).chunks_mut(1)).split_at(1);
+    par for i, item in tail {
+        item.1[item.0 - i] = 1;
+    }
+}
+"#,
+    );
+}
+
+#[test]
 fn positional_read_pool_is_lazy_bounded_and_recovers_notification_failures() {
     // There is no scope, spawn or other scheduler entry here. Stall pread
     // until the scheduler tries to poll, break the queue once, then lose

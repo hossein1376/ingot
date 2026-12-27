@@ -15,7 +15,7 @@
 
 use super::*;
 use ingot_cfg::model::{BodyKey, CfgKey, CfgLocal, Local, PlaceUse, SelectOp, SelectOperation};
-use ingot_cfg::worker::{ChunkLeaf, ChunkSource, SplitPlan, SplitRoute};
+use ingot_cfg::worker::{ChunkKind, ChunkLeaf, ChunkSource, SplitPlan, SplitRoute};
 
 pub(super) mod worker;
 
@@ -34,7 +34,7 @@ const SCHEDULER_ROOTS: [&str; 5] = [
 enum ParIter {
     /// `lo..hi` or `lo..=hi`, with a step: the loop variable is `lo + index * step`.
     Range { ty: TypeId, int: IntTy },
-    /// A slice and width per remaining chunk source, in ordinal order.
+    /// A checked tree of chunks, paired or numbered by ordinal.
     Chunks(ChunkSource),
     /// A slice: the item is the element at the index, or a borrow of it.
     Slice {
@@ -44,12 +44,27 @@ enum ParIter {
     },
 }
 
-/// Both direct loops and for_each pass one (slice, width) per leaf after
-/// the captures. Use the ordinary tuple layout for every field access.
-fn chunk_fields(env: TypeId, source: ChunkSource, i64_ty: TypeId) -> Vec<TypeId> {
-    std::iter::once(env)
-        .chain(source.leaves().flat_map(|(_, leaf)| [leaf.slice, i64_ty]))
-        .collect()
+/// Both direct loops and for_each flatten the checked tree in preorder
+/// after the captures. An enumeration contributes one base, a leaf its
+/// remaining slice and width. No iterator objects cross the barrier.
+fn chunk_fields(env: TypeId, source: &ChunkSource, i64_ty: TypeId) -> Vec<TypeId> {
+    fn append(fields: &mut Vec<TypeId>, source: &ChunkSource, i64_ty: TypeId) {
+        match &source.kind {
+            ChunkKind::Leaf(leaf) => fields.extend([leaf.slice, i64_ty]),
+            ChunkKind::Zip(pair) => {
+                for part in pair.iter() {
+                    append(fields, part, i64_ty);
+                }
+            }
+            ChunkKind::Enumerate(xs) => {
+                fields.push(i64_ty);
+                append(fields, xs, i64_ty);
+            }
+        }
+    }
+    let mut fields = vec![env];
+    append(&mut fields, source, i64_ty);
+    fields
 }
 
 /// A chunk callback for a loop body or a specialized for_each call.
@@ -745,7 +760,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
             .get(&self.body.symbol)?
             .get(&self.block_index)?
             .clone();
-        let route = plan.route;
+        let route = &plan.route;
         self.emit(format!(
             "; {site}: {} reason={}",
             route.route(),
@@ -787,7 +802,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         // Borrow it once rather than copying any captures onto worker stacks.
         let types = &mut self.cg.program.decls.types;
         let env = env_ty.unwrap_or_else(|| types.intern(TyKind::Tuple(Vec::new())));
-        let rec_ty = types.intern(TyKind::Tuple(chunk_fields(env, source, types.i64_)));
+        let rec_ty = types.intern(TyKind::Tuple(chunk_fields(env, &source, types.i64_)));
         let layout = self.cg.layout(rec_ty)?;
         let rec_ll = self.cg.llvm_ty(rec_ty)?;
         let rec = self.alloca(&rec_ll, layout.align);
@@ -801,7 +816,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
             let field = self.ptr_at(&rec, layout.fields[0].offset);
             self.emit(format!("store ptr {address}, ptr {field}"));
         }
-        let count = self.prepare_chunks(&args[0], source, &rec, &layout)?;
+        let count = self.prepare_chunks(&args[0], &source, &rec, &layout)?;
         let chunk = format!(
             "{}.{{for_each {} chunk}}",
             self.body.symbol, self.block_index
@@ -809,8 +824,8 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let plan = ChunkPlan {
             rec_ty,
             env_ty,
-            iter: ParIter::Chunks(source),
             item_ty: Some(source.item),
+            iter: ParIter::Chunks(source),
             index_ty: None,
             item_symbol,
             item_sig,
@@ -911,9 +926,15 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let item_ty = take(binds_item || split.is_some());
         let index_ty = take(binds_index || split.is_some());
 
+        let pool = match route {
+            Some(SplitRoute::Pool(_)) => true,
+            Some(SplitRoute::Inline(_)) => unreachable!("inline Split already emitted"),
+            None => self.cg.pool.contains(item_cfg, &Subst::new()),
+        };
+
         // What is iterated, and the record that carries it to the chunk function.
-        let (iter, mut record_tys) = match iterand {
-            ParIterand::Range { lo, .. } => {
+        let (iter, record_tys) = match (iterand, route) {
+            (ParIterand::Range { lo, .. }, _) => {
                 let ty = self.operand_ty(lo)?;
                 let Some(int) = int_of(self.cg.program.decls.types.kind(ty)) else {
                     return Err(BuildError::Internal(
@@ -922,11 +943,11 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 };
                 (ParIter::Range { ty, int }, vec![tuple_ty, ty, ty])
             }
-            ParIterand::Value(_) if let Some(SplitRoute::Pool(source)) = route => (
-                ParIter::Chunks(source),
-                chunk_fields(tuple_ty, source, self.cg.program.decls.types.i64_),
-            ),
-            ParIterand::Value(op) => {
+            (ParIterand::Value(_), Some(SplitRoute::Pool(source))) => {
+                let fields = chunk_fields(tuple_ty, &source, self.cg.program.decls.types.i64_);
+                (ParIter::Chunks(source), fields)
+            }
+            (ParIterand::Value(op), _) => {
                 let slice_ty = self.operand_ty(op)?;
                 match self.cg.program.decls.types.kind(slice_ty).clone() {
                     TyKind::Slice(m, elem) => (
@@ -950,7 +971,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
             .program
             .decls
             .types
-            .intern(TyKind::Tuple(std::mem::take(&mut record_tys)));
+            .intern(TyKind::Tuple(record_tys));
         let layout = self.cg.layout(rec_ty)?;
         let rec_ll = self.cg.llvm_ty(rec_ty)?;
         let rec = self.alloca(&rec_ll, layout.align);
@@ -984,7 +1005,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 self.emit(format!("store {ll} {step_v}, ptr {at}"));
                 self.par_for_count(*int, &ll, &lo_v, &hi_v, &step_v, *inclusive)
             }
-            ParIterand::Value(op) if let ParIter::Chunks(source) = iter => {
+            ParIterand::Value(op) if let ParIter::Chunks(source) = &iter => {
                 self.prepare_chunks(op, source, &rec, &layout)?
             }
             ParIterand::Value(op) => {
@@ -1020,11 +1041,6 @@ impl<'a, 'p> FnGen<'a, 'p> {
         };
         self.emit_chunk(&plan, &chunk)?;
 
-        let pool = match route {
-            Some(SplitRoute::Pool(_)) => true,
-            Some(SplitRoute::Inline(_)) => unreachable!("inline Split already emitted"),
-            None => self.cg.pool.contains(item_cfg, &Subst::new()),
-        };
         if pool {
             if split.is_none() {
                 self.emit("; par_for: pool-eligible");
@@ -1080,12 +1096,12 @@ impl<'a, 'p> FnGen<'a, 'p> {
         Ok(())
     }
 
-    /// Compute the common ordinal range before dispatch. Neither side
-    /// can produce an item beyond the shorter remaining count.
+    /// Unpack the snapshot into the flat record, computing the ordinal
+    /// count for each subtree before dispatch.
     fn prepare_chunks(
         &mut self,
         op: &Operand,
-        source: ChunkSource,
+        source: &ChunkSource,
         rec: &str,
         layout: &Layout,
     ) -> Result<String, BuildError> {
@@ -1094,21 +1110,86 @@ impl<'a, 'p> FnGen<'a, 'p> {
                 "chunk iterator without a snapshot".into(),
             ));
         };
-        let mut count: Option<String> = None;
-        for (i, (field, leaf)) in source.leaves().enumerate() {
-            let mut src = place.clone();
-            if let Some(index) = field {
-                src = src.field(index, None);
+        let mut offsets = layout.fields[1..].iter().map(|f| f.offset);
+        let count = self.prepare_tree(place.clone(), source, rec, &mut offsets)?;
+        debug_assert!(offsets.next().is_none());
+        Ok(count)
+    }
+
+    fn prepare_tree(
+        &mut self,
+        place: Place,
+        source: &ChunkSource,
+        rec: &str,
+        offsets: &mut impl Iterator<Item = u64>,
+    ) -> Result<String, BuildError> {
+        match &source.kind {
+            ChunkKind::Leaf(leaf) => {
+                let dst = self.ptr_at(rec, offsets.next().expect("slice field"));
+                let width = self.ptr_at(rec, offsets.next().expect("width field"));
+                self.prepare_leaf(place, *leaf, &dst, &width)
             }
-            let dst = self.ptr_at(rec, layout.fields[1 + 2 * i].offset);
-            let width = self.ptr_at(rec, layout.fields[2 + 2 * i].offset);
-            let n = self.prepare_leaf(src, leaf, &dst, &width)?;
-            count = Some(match count {
-                None => n,
-                Some(prev) => self.chunk_min(&prev, &n),
-            });
+            ChunkKind::Zip(pair) => {
+                let a = self.prepare_tree(place.clone().field(0, None), &pair[0], rec, offsets)?;
+                let b = self.prepare_tree(place.field(1, None), &pair[1], rec, offsets)?;
+                Ok(self.chunk_min(&a, &b))
+            }
+            ChunkKind::Enumerate(xs) => {
+                let (base, _) = self.value(&Operand::Place(
+                    place.clone().field(1, None),
+                    PlaceUse::Copy,
+                ))?;
+                let dst = self.ptr_at(rec, offsets.next().expect("base field"));
+                self.emit(format!("store i64 {base}, ptr {dst}"));
+                let n = self.prepare_tree(place.field(0, None), xs, rec, offsets)?;
+                // Validate this subtree's exclusive end, even if an outer
+                // zip will shorten it. Unsigned comparison rejects negatives.
+                let limit = self.fresh_tmp();
+                self.emit(format!("{limit} = sub i64 {}, {n}", i64::MAX));
+                let invalid = self.fresh_tmp();
+                self.emit(format!("{invalid} = icmp ugt i64 {base}, {limit}"));
+                let span = self.body.cfg.blocks[self.block_index].term_span;
+                self.guard(&invalid, Trap::T08, b"invalid enumeration base", span, &[])?;
+                Ok(n)
+            }
         }
-        Ok(count.expect("at least one chunk source"))
+    }
+
+    /// Write the item at local dispatch ordinal k. A Zip sends the same
+    /// ordinal down both sides. Each Enumerate adds its own saved base
+    /// only to the index field, leaving k unchanged for all descendants.
+    fn store_item(
+        &mut self,
+        source: &ChunkSource,
+        inputs: &mut std::slice::Iter<'_, String>,
+        k: &str,
+        dst: &str,
+    ) -> Result<(), BuildError> {
+        match &source.kind {
+            ChunkKind::Leaf(leaf) => {
+                let slice = inputs.next().expect("slice input");
+                let width = inputs.next().expect("width input");
+                self.store_chunk(*leaf, slice, width, k, dst)
+            }
+            ChunkKind::Zip(pair) => {
+                let layout = self.cg.layout(source.item)?;
+                for (part, field) in pair.iter().zip(&layout.fields) {
+                    let at = self.ptr_at(dst, field.offset);
+                    self.store_item(part, inputs, k, &at)?;
+                }
+                Ok(())
+            }
+            ChunkKind::Enumerate(xs) => {
+                let layout = self.cg.layout(source.item)?;
+                let base = inputs.next().expect("base input");
+                let index = self.fresh_tmp();
+                self.emit(format!("{index} = add i64 {base}, {k}"));
+                let at = self.ptr_at(dst, layout.fields[0].offset);
+                self.emit(format!("store i64 {index}, ptr {at}"));
+                let item = self.ptr_at(dst, layout.fields[1].offset);
+                self.store_item(xs, inputs, k, &item)
+            }
+        }
     }
 
     fn chunk_min(&mut self, a: &str, b: &str) -> String {
@@ -1350,13 +1431,9 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     self.emit(format!("store {ll} {v}, ptr %l{local}"));
                 }
                 ParIter::Chunks(source) => {
-                    let item = self.cg.layout(source.item)?;
-                    let dst = format!("%l{local}");
-                    for (i, (field, leaf)) in source.leaves().enumerate() {
-                        let offset = field.map_or(0, |index| item.fields[index].offset);
-                        let at = self.ptr_at(&dst, offset);
-                        self.store_chunk(leaf, &inputs[2 * i], &inputs[2 * i + 1], &k, &at)?;
-                    }
+                    let mut values = inputs.iter();
+                    self.store_item(source, &mut values, &k, &format!("%l{local}"))?;
+                    debug_assert!(values.next().is_none());
                 }
                 ParIter::Slice {
                     elem, exclusive, ..

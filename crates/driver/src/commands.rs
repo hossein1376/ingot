@@ -476,7 +476,7 @@ impl<'a> CostRow<'a> {
                     line.push_str(",\"allocator\":");
                     json_string(&mut line, allocator);
                 }
-                if let Some(split) = item.split {
+                if let Some(split) = &item.split {
                     line.push_str(",\"route\":");
                     json_string(&mut line, split.route());
                     line.push_str(",\"reason\":");

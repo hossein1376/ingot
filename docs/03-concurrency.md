@@ -166,8 +166,9 @@ fn histogram(data: []u8, bins: &[256]Atomic[i64]) {
   of each slice stays the same regardless of the grain or worker count.
 
   The [worker pool](std/rt.md#indexed-worker-batches) distributes eligible
-  range and slice loops, standard chunk loops and [pairs of chunk
-  iterators](#193-pairing-iterators) using a shared ticket counter.
+  range and slice loops, standard chunk loops and compositions of
+  [`zip`](#193-pairing-iterators) and [`enumerate`](#194-numbering-remaining-items)
+  over chunks using a shared ticket counter.
   Other bodies and user-defined `Split` iterators execute
   on the caller. [Work stealing](std/sched.md#multiple-dispatchers)
   applies to fresh cooperative tasks.
@@ -231,7 +232,8 @@ The iterator requires `S: Split + Send + Discard`, the item requires
 An item may borrow from the source or be [linear](../conformance/concurrency/par_for_split.ingot).
 The callback takes it by value and must consume a linear item on every path.
 
-Direct calls over `chunks`, `chunks_mut` and pairs of these iterators can use the
+Direct calls over `chunks`, `chunks_mut` and their compositions with
+`zip` and `enumerate` can use the
 [worker pool](std/rt.md#indexed-worker-batches) when the compiler can
 check the callback and its callees. For example, each call to
 `invert` below writes only its own slice.
@@ -288,9 +290,9 @@ standard chunk iterators over workers. Either side can be shared or
 mutable. Two mutable inputs can be [disjoint parts of one allocation](../conformance/concurrency/zip_disjoint.ingot).
 The grain and loop index count pairs. Each worker constructs both
 components at the same index, using each side's own width and remainder.
-Nested pairs, user-defined iterators and reductions over pairs run on
-the caller. The [worker checks](impl/pipeline.md#worker-eligibility-for-par-for)
-apply to the whole operation.
+Pairs may nest. The [worker checks](impl/pipeline.md#worker-eligibility-for-par-for)
+apply to the whole operation. User-defined iterators and reductions over
+pairs run on the caller.
 
 ### 19.4 Numbering remaining items
 
@@ -318,6 +320,11 @@ independent calls to `next` or `split_at`. The shorter remainder still
 determines the number of pairs. Each [numbered item](../conformance/concurrency/enumerate.ingot)
 keeps its borrow and ownership obligations. A linear item must be consumed
 even if the caller only needs its index.
+
+In eligible `par for` and `for_each` batches, workers compute each
+index from its own saved base and the item's position in the batch.
+Neither the worker count nor the grain changes the numbering.
+Reductions over numbered items run on the caller.
 
 ## 20. `Send` and `Sync`
 

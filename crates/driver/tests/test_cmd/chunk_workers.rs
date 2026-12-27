@@ -264,6 +264,7 @@ fn zip_workers_preserve_pairing_and_agree_with_cost_per_instance() {
                 .unwrap_or_else(|| panic!("missing {suffix}"))
         };
         assert!(body("pairs.set").contains(".pool_trap\"("));
+        assert!(body("pairs.stamp").contains(".pool_trap\"("));
         let mut rows = run.lines.iter().filter(|r| r.get("route").is_some());
         for (name, reason) in [
             ("check", "compute"),
@@ -273,10 +274,15 @@ fn zip_workers_preserve_pairing_and_agree_with_cost_per_instance() {
             ("fallback", "unsupported_split"),
             ("fallback", "unsupported_split"),
             ("fallback", "unsupported_data"),
+            ("fallback", "unsupported_data"),
+            ("fallback", "yield_or_park"),
             ("fallback", "polling"),
             ("fallback", "unsafe_or_foreign"),
             ("forward", "compute"),
             ("forward", "yield_or_park"),
+            ("nested", "compute"),
+            ("number", "compute"),
+            ("suffix", "compute"),
         ] {
             let row = rows.next().unwrap_or_else(|| panic!("{}", run.stdout));
             let pool = reason == "compute";
@@ -286,7 +292,7 @@ fn zip_workers_preserve_pairing_and_agree_with_cost_per_instance() {
             assert_eq!(text(row, "fn"), function);
             assert_eq!(text(row, "route"), route);
             assert_eq!(text(row, "reason"), reason);
-            let caller = if name == "forward" {
+            let caller = if matches!(name, "forward" | "suffix") {
                 body(&text(row, "symbol"))
             } else {
                 body(&function)
@@ -301,7 +307,7 @@ fn zip_workers_preserve_pairing_and_agree_with_cost_per_instance() {
             assert_eq!(caller.contains(".par_for_pool\"("), pool, "{caller}");
         }
         assert!(rows.next().is_none(), "{}", run.stdout);
-        assert_eq!(body("pairs.fallback").matches(".par_for_split").count(), 5);
+        assert_eq!(body("pairs.fallback").matches(".par_for_split").count(), 7);
         assert_eq!(
             body("pairs.fallback").matches("std.par.for_each").count(),
             1
@@ -339,6 +345,7 @@ fn run_range(ctx: *mut u8, id: i64) {
         &app,
         "main.ingot",
         r#"import std.Env;
+import std.par.enumerate;
 import std.par.for_each;
 import std.par.probe_count;
 import std.par.set_kernel_workers;
@@ -389,6 +396,17 @@ fn pair_chunks(src: []i64, dst: []mut i64) {
     for_each(zip(src.chunks(1), dst.chunks_mut(2)), fn [src](item: ([]i64, []mut i64)) {
         let (x, y) = item;
         y[1] = x[0] + src[0];
+    });
+}
+
+fn numbered(src: []i64, dst: []mut i64) {
+    // Two independent bases survive dispatch, including below a nested zip.
+    let (_, out) = enumerate(dst.chunks_mut(1)).split_at(2);
+    let matrix = zip(zip(src.chunks(1), src.chunks(1)), out);
+    let (_, rows) = enumerate(matrix).split_at(1);
+    for_each(rows, fn [](row: (i64, (([]i64, []i64), (i64, []mut i64)))) {
+        let (i, ((a, b), (j, d))) = row;
+        d[0] = a[0] + b[0] + i + 10 * j;
     });
 }
 
@@ -448,6 +466,12 @@ pub fn main(env: &Env) {
     @assert(storage[0] == 4 && storage[1] == 11);
     @assert(storage[2] == 1 && storage[3] == 10);
     @assert(storage[4] == -1 && storage[5] == 13 && storage[6] == 0);
+
+    let numbers = [3]i64.{ 11, 13, 19 };
+    numbered(&numbers[..], &mut storage[..]);
+    @assert(probe_count() == before + 6);
+    @assert(storage[2] == 1 && storage[3] == 57 && storage[4] == 80);
+    @assert(storage[5] == 13);
 }
 "#,
     );

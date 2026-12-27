@@ -503,6 +503,14 @@ unvisited elements. Its length still uses that source's own remaining
 length. The [pairing proof](../../proofs/core/kernel-pool.md#zipping-remaining-items)
 relates each visit to both sources and checks the permitted accesses.
 
+For [`enumerate`](../03-concurrency.md#194-numbering-remaining-items),
+keep the child count. Before dispatch, check that each base is between
+zero and `i64::MAX - child_count`, even if an enclosing pair takes fewer
+items. At ordinal `i`, build `(base + i, child_item(i))` recursively.
+All children use the same local ordinal. The [numbering proof](../../proofs/core/kernel-pool.md#numbering-remaining-items)
+relates this construction to sequential iteration and covers permissions
+across nested pairs and enumerations.
+
 The `for_each` wrapper uses the default grain. It passes the slice or tuple to
 the callback and, for a closure, borrows its shared environment.
 Both paths use the same ticket ranges and barrier. The

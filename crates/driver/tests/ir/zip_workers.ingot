@@ -1,5 +1,6 @@
 import std.Env;
 import std.par.Split;
+import std.par.enumerate;
 import std.par.for_each;
 import std.par.zip;
 import std.task;
@@ -49,6 +50,36 @@ fn forward[F: Sync + Fn(([]mut i64, []u8))](a: []mut i64, b: []u8, f: F) {
     for_each(zip(a.chunks_mut(1), b.chunks(2)), f);
 }
 
+fn nested(dst: []mut i64, grain: i64) {
+    var a = enumerate(dst.chunks_mut(2));
+    let (_, head) = a.next() orelse @panic("missing head");
+    let (_, b) = enumerate("abcdefghijklmnopqrst".chunks(3)).split_at(2);
+    let triple = zip(zip(a, b), "012345".chunks(1));
+    let (_, rest) = enumerate(triple).split_at(1);
+    // Four independent ordinals and two different short final chunks.
+    par (grain: grain) for i, row in rest {
+        let (j, (((k, x), (l, y)), z)) = row;
+        let key = 1000 * i + 100 * j + 10 * k + l;
+        x[x.len - 1] = key * 100 + 10 * y.len + (z[0] as i64 - 48);
+    }
+    head[0] = 8;
+}
+
+fn stamp(entry: (i64, []mut i64)) {
+    let (i, x) = entry;
+    x[0] = i + 1;
+}
+
+fn number(dst: []mut i64, width: i64) {
+    for_each(enumerate(dst.chunks_mut(width)), stamp);
+}
+
+fn suffix[F: Sync + Fn((i64, ([]u8, []mut i64)))](dst: []mut i64, f: F) {
+    let rows = enumerate(zip("abcde".chunks(2), dst.chunks_mut(1)));
+    let (_, rest) = rows.split_at(1);
+    for_each(rest, f);
+}
+
 struct Other {}
 
 impl Iter for Other {
@@ -72,9 +103,18 @@ impl Split for Other {
 fn fallback(xs: []u8, big: [][15]u8) {
     par for _ in zip(Other.{}, xs.chunks(1)) {}
     par for _ in zip(xs.chunks(1), Other.{}) {}
-    par for _ in zip(zip(xs.chunks(1), xs.chunks(1)), xs.chunks(1)) {}
+    par for _ in enumerate(zip(Other.{}, xs.chunks(1))) {}
     // Each leaf fits the data bound separately, but the pair does not.
     par for _ in zip(big.chunks(1), big.chunks(2)) {}
+    // Two leaves with 13 elements each and the pair fit (31 parts).
+    // The extra tuple and its index exceed the same 32-part total.
+    let smaller: [1][13]u8 = @zero;
+    let x = (&smaller[..]).chunks(1);
+    let y = (&smaller[..]).chunks(1);
+    par for _ in enumerate(zip(x, y)) {}
+    par for _ in enumerate(xs.chunks(1)) {
+        task.yield();
+    }
     par for _ in zip(xs.chunks(1), xs.chunks(1)) {
         _ = task.canceled();
     }
@@ -106,6 +146,12 @@ pub fn main(env: &Env) {
         @assert(a[12] == 0 && b[15] == 0);
         let sizes = [4]u8.{ 3, 3, 2, 0 };
         check(&a[7..12], &sizes[..]);
+
+        var numbered: [11]i64 = @zero;
+        nested(&mut numbered[..], grain);
+        @assert(numbered[0] == 8 && numbered[2] == 0);
+        @assert(numbered[5] == 12331 && numbered[7] == 123432);
+        @assert(numbered[9] == 234533 && numbered[10] == 345624);
     }
 
     var out: [7]i64 = @zero;
@@ -133,6 +179,17 @@ pub fn main(env: &Env) {
         },
     );
     @assert(out[0] == 16 && out[1] == 120);
+    number(&mut out[..0], 1);
+    number(&mut out[..], huge);
+    @assert(out[0] == 1 && out[1] == 120);
+    suffix(
+        &mut out[..],
+        fn [bias](row: (i64, ([]u8, []mut i64))) {
+            let (i, (x, y)) = row;
+            y[0] = bias + i * 10 + x.len;
+        },
+    );
+    @assert(out[0] == 1 && out[1] == 16 && out[2] == 25 && out[3] == 51);
     let big: [2][15]u8 = @zero;
     fallback("xy", &big[..]);
 }

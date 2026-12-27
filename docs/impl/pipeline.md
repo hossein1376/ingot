@@ -773,15 +773,20 @@ heuristic. LLVM chooses the actual frame sizes and spills.
 
 For a direct `Split` loop, [`ingot cost`](tools.md#split-loop-cost-details)
 and code generation use the same classifier. It recognizes the declarations
-of `std.par.Chunks[T]`, `std.par.ChunksMut[T]` and one level of `std.par.Zip`
-over those iterators. It checks the private fields, the concrete item
-type and the callback signature. Each source contributes a remaining
-slice and a positive width to the [indexed job](../std/rt.md#indexed-worker-batches).
-Pairs use the shorter item count and one common ordinal. A worker
-constructs the tuple from the two slices without materializing a collection.
-It uses the same index space for loops that omit the index or item.
-Generic loops, nested pairs and user-defined `Split` implementations use
-`par_for_split` on the caller.
+of `std.par.Chunks[T]` and `std.par.ChunksMut[T]` under nested
+`std.par.Zip` and `std.par.Enumerate`. It checks the private fields,
+concrete item type and callback signature. The entire item must fit
+the 32-component limit. Each pair costs one tuple component in addition
+to its children. Each enumeration adds a tuple and an `i64`. The check
+charges these components before descending into the children.
+
+The [indexed job](../std/rt.md#indexed-worker-batches) stores the
+captures followed by each enumeration base and each remaining slice
+and width in preorder. The worker constructs a single item at a time
+using the concrete tuple layouts. The loop index stays local to the
+batch even when an enumeration has advanced. Omitting either binding
+leaves the index space unchanged. Generic loops, oversized items and
+user-defined `Split` implementations use `par_for_split` on the caller.
 
 The [test cases](../../crates/driver/tests/ir/par_for.ingot) include a
 large local array in a callee and a call that reaches `task.yield`
@@ -795,8 +800,8 @@ even when one callback uses the scheduler. The [classifier](../../crates/cfg/src
 checks the resolved library function, the standard chunk representation
 and the callback at the call site. Import aliases preserve this identity.
 
-An eligible callback takes a chunk slice or a pair of chunk slices as
-one argument and returns `void`. Its body
+An eligible callback takes the entire item as one argument and returns
+`void`. Its body
 and callees must pass the [`par for` worker checks](#worker-eligibility-for-par-for)
 under the concrete type arguments of that instance. The compiler resolves
 each generic caller separately. A direct named function can be recovered

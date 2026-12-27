@@ -4,7 +4,7 @@
 
 use crate::instances::{InstanceKey, callee_key, closure_instance_key};
 use crate::model::*;
-use ingot_sema::defs::{DefId, Sema};
+use ingot_sema::defs::{DefId, ModuleData, Sema};
 use ingot_sema::sigs::{Declarations, FnSig, ItemSig};
 use ingot_sema::ty::{ConstArg, FnKind, GenericArg, Mutability, Subst, TyKind, TypeId};
 use ingot_sema::typed::{FnRef, FnSource, InterfaceVia};
@@ -92,44 +92,39 @@ pub struct ChunkLeaf {
     pub optional_rest: bool,
 }
 
-/// An ordinal maps either to one chunk or to the corresponding pair of
-/// chunks in a standard Zip. `item` is the complete callback argument.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Checked mapping from a dispatch ordinal to one complete item. Every
+/// node records its own item type for layout-driven tuple construction.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChunkSource {
     pub item: TypeId,
-    first: ChunkLeaf,
-    second: Option<ChunkLeaf>,
+    pub kind: ChunkKind,
 }
 
-impl ChunkSource {
-    /// Each leaf with its field index in the source and in the item.
-    /// A single leaf is the source itself, with no projections.
-    pub fn leaves(self) -> impl Iterator<Item = (Option<usize>, ChunkLeaf)> {
-        std::iter::once(self.first)
-            .chain(self.second)
-            .enumerate()
-            .map(move |(i, leaf)| (self.second.map(|_| i), leaf))
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChunkKind {
+    Leaf(ChunkLeaf),
+    Zip(Box<[ChunkSource; 2]>),
+    Enumerate(Box<ChunkSource>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SplitRoute {
     Pool(ChunkSource),
     Inline(WorkerReason),
 }
 
 impl SplitRoute {
-    pub fn route(self) -> &'static str {
+    pub fn route(&self) -> &'static str {
         match self {
             Self::Pool(_) => "pool-eligible",
             Self::Inline(_) => "inline",
         }
     }
 
-    pub fn reason(self) -> WorkerReason {
+    pub fn reason(&self) -> WorkerReason {
         match self {
             Self::Pool(_) => WorkerReason::Compute,
-            Self::Inline(reason) => reason,
+            Self::Inline(reason) => *reason,
         }
     }
 }
@@ -606,40 +601,96 @@ impl CheckBody<'_> {
         use WorkerReason::*;
         let sema = self.workers.sema;
         let module = sema.module(*sema.module_paths.get("std.par").ok_or(Unavailable)?);
-        let source = if let TyKind::Adt(def, args) = self.decls.types.kind(iterator).clone()
-            && module.types.get("Zip") == Some(&def)
-        {
-            let [GenericArg::Ty(a), GenericArg::Ty(b)] = args.as_slice() else {
-                return Err(Abi);
-            };
-            if self.split_fields(def, &args, ["a", "b"])? != [*a, *b] {
-                return Err(Abi);
-            }
-            let first = self.chunk_leaf(*a)?;
-            let second = self.chunk_leaf(*b)?;
-            let item = self
-                .decls
-                .types
-                .intern(TyKind::Tuple(vec![first.slice, second.slice]));
-            ChunkSource {
-                item,
-                first,
-                second: Some(second),
-            }
-        } else {
-            let first = self.chunk_leaf(iterator)?;
-            ChunkSource {
-                item: first.slice,
-                first,
-                second: None,
-            }
-        };
-        if !self.decls.props(source.item).send.is_yes()
-            || self.shape(source.item, MAX_PARTS, Shape::Local).is_none()
-        {
+        let mut remaining = MAX_PARTS;
+        let source = self.chunk_tree(module, iterator, &mut remaining)?;
+        if !self.decls.props(source.item).send.is_yes() {
             return Err(UnsupportedData);
         }
         Ok(source)
+    }
+
+    // Charge exactly the item shape as we build it. Reserve each tuple
+    // and index before descending, so both depth and total work are bounded
+    // even when generic substitutions repeat the same large subtree.
+    fn chunk_tree(
+        &mut self,
+        module: &ModuleData,
+        iterator: TypeId,
+        remaining: &mut usize,
+    ) -> Result<ChunkSource, WorkerReason> {
+        use WorkerReason::*;
+        let TyKind::Adt(def, args) = self.decls.types.kind(iterator).clone() else {
+            return Err(UnsupportedSplit);
+        };
+        if module.types.get("Zip") == Some(&def) {
+            let [GenericArg::Ty(a), GenericArg::Ty(b)] = args.as_slice() else {
+                return Err(Abi);
+            };
+            *remaining = remaining.checked_sub(1).ok_or(UnsupportedData)?;
+            if self.split_fields(def, &args, ["a", "b"])? != [*a, *b] {
+                return Err(Abi);
+            }
+            let first = self.chunk_tree(module, *a, remaining)?;
+            let second = self.chunk_tree(module, *b, remaining)?;
+            let item = self
+                .decls
+                .types
+                .intern(TyKind::Tuple(vec![first.item, second.item]));
+            return Ok(ChunkSource {
+                item,
+                kind: ChunkKind::Zip(Box::new([first, second])),
+            });
+        }
+        if module.types.get("Enumerate") == Some(&def) {
+            let [GenericArg::Ty(xs)] = args.as_slice() else {
+                return Err(Abi);
+            };
+            *remaining = remaining.checked_sub(2).ok_or(UnsupportedData)?;
+            let index = self.decls.types.i64_;
+            if self.split_fields(def, &args, ["xs", "base"])? != [*xs, index] {
+                return Err(Abi);
+            }
+            let inner = self.chunk_tree(module, *xs, remaining)?;
+            let item = self
+                .decls
+                .types
+                .intern(TyKind::Tuple(vec![index, inner.item]));
+            return Ok(ChunkSource {
+                item,
+                kind: ChunkKind::Enumerate(Box::new(inner)),
+            });
+        }
+        let m = if module.types.get("Chunks") == Some(&def) {
+            Mutability::Shared
+        } else if module.types.get("ChunksMut") == Some(&def) {
+            Mutability::Mut
+        } else {
+            return Err(UnsupportedSplit);
+        };
+        let [GenericArg::Ty(elem)] = args.as_slice() else {
+            return Err(Abi);
+        };
+        let [rest, width] = self.split_fields(def, &args, ["rest", "width"])?;
+        let slice = self.decls.types.intern(TyKind::Slice(m, *elem));
+        let optional_rest = m == Mutability::Mut;
+        let expected = if optional_rest {
+            self.decls.types.intern(TyKind::Optional(slice))
+        } else {
+            slice
+        };
+        if rest != expected || width != self.decls.types.i64_ {
+            return Err(Abi);
+        }
+        *remaining -= self
+            .shape(slice, *remaining, Shape::Local)
+            .ok_or(UnsupportedData)?;
+        Ok(ChunkSource {
+            item: slice,
+            kind: ChunkKind::Leaf(ChunkLeaf {
+                slice,
+                optional_rest,
+            }),
+        })
     }
 
     fn split_fields(
@@ -666,40 +717,6 @@ impl CheckBody<'_> {
         let fields = [first.ty, second.ty];
         let subst = self.decls.subst_for(def, args);
         Ok(fields.map(|ty| self.decls.instantiate(ty, &subst)))
-    }
-
-    fn chunk_leaf(&mut self, iterator: TypeId) -> Result<ChunkLeaf, WorkerReason> {
-        use WorkerReason::*;
-        let sema = self.workers.sema;
-        let module = sema.module(*sema.module_paths.get("std.par").ok_or(Unavailable)?);
-        let TyKind::Adt(def, args) = self.decls.types.kind(iterator).clone() else {
-            return Err(UnsupportedSplit);
-        };
-        let m = if module.types.get("Chunks") == Some(&def) {
-            Mutability::Shared
-        } else if module.types.get("ChunksMut") == Some(&def) {
-            Mutability::Mut
-        } else {
-            return Err(UnsupportedSplit);
-        };
-        let [GenericArg::Ty(elem)] = args.as_slice() else {
-            return Err(Abi);
-        };
-        let [rest, width] = self.split_fields(def, &args, ["rest", "width"])?;
-        let slice = self.decls.types.intern(TyKind::Slice(m, *elem));
-        let optional_rest = m == Mutability::Mut;
-        let expected = if optional_rest {
-            self.decls.types.intern(TyKind::Optional(slice))
-        } else {
-            slice
-        };
-        if rest != expected || width != self.decls.types.i64_ {
-            return Err(Abi);
-        }
-        Ok(ChunkLeaf {
-            slice,
-            optional_rest,
-        })
     }
 
     fn spawn_abi(&mut self, sig: &FnSig) -> bool {

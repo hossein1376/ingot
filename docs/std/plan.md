@@ -294,8 +294,9 @@ applies to `push`, `insert` and `reserve`.
 `ChunksMut` use the [native worker pool](rt.md#indexed-worker-batches).
 Direct [`for_each(xs, f)`](../impl/pipeline.md#worker-eligibility-for-for_each)
 calls on the two standard chunk iterators can use the same workers.
-Both forms support [`zip`](../03-concurrency.md#193-pairing-iterators)
-of two standard chunk iterators in any combination of shared and mutable views.
+Both forms support nested [`zip`](../03-concurrency.md#193-pairing-iterators)
+and [`enumerate`](../03-concurrency.md#194-numbering-remaining-items)
+over shared and mutable chunks within the [worker limits](../impl/pipeline.md#worker-eligibility-for-par-for).
 Other [`Split`](rt.md#4-par-for) loops run inline.
 For a generic `par for`, write
 [`S: Split + Send + Discard, S.Item: Send`](../01-core.md#8-generics).
