@@ -83,14 +83,13 @@ fn feed[A: Allocator](
 
 /// Exact byte keys and their counts in first-seen order.
 pub linear struct Table[A: Allocator] {
-    allocator: A,
     counts: Map[Str[A], u64, A],
 }
 
 impl[A: Allocator] Table[A] {
     /// An empty table. The first insertion allocates its storage.
     pub fn init(a: A) -> Table[A] {
-        return Table[A].{ allocator: a, counts: Map[Str[A], u64, A].init(a) };
+        return Table[A].{ counts: Map[Str[A], u64, A].init(a) };
     }
 
     /// The number of distinct keys.
@@ -113,27 +112,12 @@ impl[A: Allocator] Table[A] {
     /// Return the new count. Hits never allocate. A miss copies the key once.
     /// An error leaves the previous counts and insertion order unchanged.
     pub fn increment(self: &mut Table[A], key: []u8) -> u64 ! CountErr {
-        if let .some(count) = self.counts.get_bytes_mut(key) {
-            if count.* == 0xffff_ffff_ffff_ffff {
-                fail .overflow;
-            }
-            count.* += 1;
-            return count.*;
+        let count = try self.counts.get_or_insert_bytes(key, 0);
+        if count.* == 0xffff_ffff_ffff_ffff {
+            fail .overflow;
         }
-
-        let owned = if key.len == 0 {
-            Str[A].init(self.allocator)
-        } else {
-            try Str[A].from_bytes(self.allocator, key)
-        };
-        self.counts.insert_or_return(owned, 1) catch f => {
-            f.key.deinit();
-            match f.error {
-                .alloc(e) => { fail .alloc(e); }
-                .duplicate => { @panic("byte lookup missed a stored key"); }
-            }
-        };
-        return 1;
+        count.* += 1;
+        return count.*;
     }
 
     pub fn deinit(self: Table[A]) {

@@ -37,6 +37,9 @@ leaves every source slot vacant.
 `insert_exact` proves that a fresh insertion either returns the entry
 unchanged on reservation failure or fills the first unused dense slot.
 It reuses the initial probe only when the index stays unchanged.
+`reserve_width` connects the implementation's width check to the model.
+A successful reservation for one entry changes width exactly when the
+old index was half full. Otherwise all slots stay unchanged.
 `owners_exact` projects any list of owner IDs from each key/value pair.
 The stored entries followed by the returned entry, if any, preserve
 the full input inventory in order and hence preserve uniqueness.
@@ -49,6 +52,21 @@ in-bounds index. `borrowed_search` proves that a query by byte slice
 stops at the same slot as a query by owned string, assuming the
 digests agree and the borrowed comparison recognizes exactly the same
 semantic key.
+
+`get_or_insert_bytes` returns the existing value on a hit, without copying
+the key or storing the initial value. On a miss, the owned copy must have
+the query's semantic key and digest. `borrowed_insert` then proves the key
+is absent and `insert_absent(entry, -1)` agrees with ordinary insertion.
+It scans for a vacancy using that digest after reservation, even when the
+index did not grow. `borrowed_insert_exact` transfers `insert_exact` and
+rules out a duplicate failure. Equality of the results also lets
+`owners_exact` apply to the copied entry.
+
+Copy failure precedes reservation. Reservation failure returns the
+complete entry with the map unchanged. The wrapper releases the temporary
+key and can discard the initial value because it is `Copy`. The proof
+assumes the string copy and cleanup contracts, and exclusive access keeps
+the map unchanged between lookup and insertion.
 
 On a hit, `remove_exact` returns the stored pair and uses the
 [List shift proof](ListTakeSlots.v) to preserve survivor order.

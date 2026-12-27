@@ -15,6 +15,7 @@ before storing it. See the [nested bucket example](../../conformance/programs/ma
 | `reserve(extra)` | Make room for this many additional distinct keys or return `AllocErr`. Nonpositive requests do nothing. |
 | `get(&key)`, `get_mut(&key)` | Return `?&V` or `?&mut V` borrowed from the map. The query can die immediately. |
 | `get_bytes(bytes)`, `get_bytes_mut(bytes)` | Look up a `Str[B]` key with a `[]u8` query. Both methods borrow only the map in the result. |
+| `get_or_insert_bytes(bytes, initial)` | Borrow the existing value or insert a copy of the key and the initial value. Returns `&mut V ! AllocErr from self`. |
 | `entry(i)` | Borrow `(&K, &V)` in insertion order. Requires `0 <= i < len()`. |
 | `insert_or_return(key, value)` | Move both inputs on success. On failure return `InsertFail[K, V]` with `key`, `value` and `error`. |
 | `replace(&key, value)` | Return `.ok(old)` if present, preserving the original key and position. A miss returns `.err(value)`. |
@@ -22,7 +23,7 @@ before storing it. See the [nested bucket example](../../conformance/programs/ma
 | `deinit_with(f)` | Pass each live pair by value to `f: FnMut(K, V)` in insertion order and release both backing lists. |
 | `deinit()` | Release the lists when both types implement `Discard`. |
 
-Insertion checks for a duplicate before growing. On `.duplicate` the
+`insert_or_return` checks for a duplicate before growing. On `.duplicate` the
 map still holds the original key and value. On `.alloc(reason)` the
 caller also recovers both arguments and the map remains usable. The
 caller must dispose of or reuse any returned linear values. The
@@ -31,9 +32,25 @@ growth and destruction while a borrowed value is still in use.
 
 Lookup, replacement and removal need no new map storage. In particular,
 the byte query uses the same length-prefixed hash as the owned key and
-checks the bytes on a digest match. [`linefreq`](../../packages/linefreq/README.md)
-increments a count in place, copying the line only on a miss. No method
-hands out a mutable reference to a stored key.
+checks the bytes on a digest match. No method hands out a mutable
+reference to a stored key.
+
+## Counting by borrowed bytes
+
+`get_or_insert_bytes` is available on `Map[Str[A], V, A]` for
+`V: Owned + Copy`. The map uses its own allocator for new keys.
+On a hit it ignores `initial` and allocates nothing. On a miss it copies
+the bytes, appends the new pair and returns a mutable reference to the
+stored value. The query buffer can be reused immediately. If copying
+or reservation fails, the map releases any temporary key and keeps the
+original entries in order.
+
+For example, [`linefreq`](../../packages/linefreq/main.ingot) calls
+`try self.counts.get_or_insert_bytes(key, 0)` and increments the returned
+count after checking for overflow. Each call hashes the query once and
+performs one key lookup. On a miss the map uses the same digest to
+find a vacancy after reservation. This scan reads only slot indices
+and works even when reservation rebuilt the index.
 
 ## Representation and growth
 

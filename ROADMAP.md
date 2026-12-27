@@ -2,11 +2,10 @@
 
 ## Compiler and runtime priorities
 
-**Map insertion.** Investigate the [second hash and probe on a miss](packages/linefreq/README.md#lookup-cost)
-in `linefreq`. Test whether a borrowed-key insertion path can reuse the
-first lookup while preserving allocation-free hits, key ownership on
-failure and insertion order. Compare ordinary builds on duplicate-heavy
-and all-distinct inputs before changing the API.
+**Output costs.** Measure the cost of [writing a row per distinct key](examples/linefreq/main.ingot)
+in `linefreq`. Compare direct formatting with `std.io.BufferedWriter` on
+the [same inputs](packages/linefreq/README.md#hash-reuse-benchmark).
+Check exact output and write failures, including errors at the final flush.
 
 ## Further work
 

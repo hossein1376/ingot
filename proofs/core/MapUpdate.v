@@ -17,7 +17,7 @@ Context {A V K : Type} (view : A -> K) (hash : K -> nat)
 Implicit Types (xs ys pre post : list (A * V)) (b : header) (k : K) (v : V).
 
 Definition key (e : A * V) := view (fst e).
-Local Abbreviation ok := (valid key hash eq).
+Local Notation "'ok'" := (valid key hash eq).
 Definition search b xs k := probe key hash eq (width b) xs (cells b) k.
 
 Theorem entry_at b xs i :
@@ -99,6 +99,59 @@ Proof.
   - destruct (lookup_miss _ _ _ _ _ _ W D) as [[_ P]|(i & P & _ & T)].
     + now rewrite P.
     + now rewrite P, T.
+Qed.
+
+(* A miss includes the unallocated table as well as a vacant slot. *)
+Definition borrowed_index b xs digest same :=
+  match borrowed b xs digest same with Some i => cells b i | None => None end.
+
+(* insert_absent(entry,-1) always scans the post-reservation index
+   from the borrowed digest, without comparing keys or hashing again. *)
+Definition insert_absent b xs x digest p :=
+  match reserve key hash b xs 1 p with
+  | None => None
+  | Some (false,y) => Some (Done y xs (Some (Allocation,x)))
+  | Some (true,y) => option_map (store y xs x)
+      (scan (fun _ => false) (cells y) (walk (width y) digest))
+  end.
+
+Theorem borrowed_insert b xs x digest same p :
+  ok b xs -> digest = hash (key x) ->
+  (forall a, same a = true <-> key x = view a) ->
+  borrowed_index b xs digest same = None ->
+  ~ In (key x) (map key xs) /\
+  insert_absent b xs x digest p = insert key hash eq b xs x p.
+Proof.
+  intros W D Law Miss. unfold borrowed_index in Miss.
+  rewrite (borrowed_search b xs _ _ _ D Law) in Miss.
+  assert (Fresh : ~ In (key x) (map key xs)).
+  { pose proof (focus_exact b xs (key x) W) as F. unfold focus in F.
+    destruct (search b xs (key x)); [now rewrite Miss in F|exact F]. }
+  split; [exact Fresh|]. unfold insert_absent, insert. fold (search b xs (key x)).
+  assert (Free : match search b xs (key x) with
+    | Some i => match cells b i with Some _ => true | None => false end
+    | None => false end = false).
+  { destruct (search b xs (key x)); [now rewrite Miss|reflexivity]. }
+  rewrite Free, D. unfold search. rewrite (absent _ _ _ _ _ _ _ Fresh).
+  destruct (reserve_exact _ _ _ _ _ 1 p W) as [[success y] [R Post]]. rewrite R.
+  destruct success; [|reflexivity].
+  pose proof (reserve_width _ _ _ _ _ _ W Post) as Width.
+  destruct (length xs =? width b / 2); [reflexivity|].
+  destruct Width as [-> ->]. reflexivity.
+Qed.
+
+Corollary borrowed_insert_exact b xs x digest same p :
+  ok b xs -> digest = hash (key x) ->
+  (forall a, same a = true <-> key x = view a) ->
+  borrowed_index b xs digest same = None ->
+  exists r, insert_absent b xs x digest p = Some r /\ ok (after r) (kept r) /\
+    outcome key hash b xs x p r /\ (forall y, failed r <> Some (Duplicate,y)).
+Proof.
+  intros W D Law Miss.
+  destruct (borrowed_insert _ _ _ _ _ p W D Law Miss) as [Fresh ->].
+  destruct (insert_exact _ _ _ _ _ x p W) as [r [R [Q O]]].
+  exists r. split; [exact R|]. split; [exact Q|]. split; [exact O|].
+  intros y Dup. unfold outcome in O. rewrite Dup in O. tauto.
 Qed.
 
 Definition remove b xs k :=

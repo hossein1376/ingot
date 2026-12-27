@@ -139,10 +139,10 @@ inputs. On a hit, `increment` updates the count without allocating.
 A count at the `u64` maximum stays there and another increment returns
 `CountErr.overflow`.
 
-On a miss, `increment` copies the input. Failed insertion returns the key
-to the table, which releases it. On `CountErr.alloc(e)` all prior keys,
-counts and positions are intact. A bump allocator can still retain space
-until reset.
+On a miss, [`get_or_insert_bytes(key, 0)`](../../docs/std/map.md#counting-by-borrowed-bytes)
+copies the input and initializes the count to zero. The map releases the
+copy if insertion fails. On `CountErr.alloc(e)` all prior keys, counts and
+positions are intact. A bump allocator can still retain space until reset.
 
 ## Lookup cost
 
@@ -151,40 +151,40 @@ separate work on hits and misses. Generate 32,768 newline-terminated
 keys by writing `i % n` as eight lowercase hexadecimal digits for
 `i` from 0 through 32,767. Sum `function` counts across specializations.
 
-| Distinct keys (`n`) | `Table.increment` | `digest` | `Map.probe_by` | `reindex` |
+| Distinct keys (`n`) | `digest` calls | `probe_by` calls | Index rebuilds | Heap requests |
 |---:|---:|---:|---:|---:|
-| 64 | 32,768 | 32,832 | 32,832 | 5 |
-| 32,768 | 32,768 | 65,536 | 65,536 | 14 |
+| 64 | 32,768 | 32,768 | 5 | 75 |
+| 32,768 | 32,768 | 32,768 | 14 | 32,797 |
 
-Every line goes through `get_bytes_mut`. On a miss,
-`insert_or_return` hashes and probes again with the newly owned key.
-This second lookup occurs even when the map has room to grow.
+Each line takes one hash and one key lookup. At `6bd6036`, inserting
+a new key repeated both operations. The all-distinct input took
+65,536 hashes and 65,536 key lookups. Reusing the hash leaves heap
+traffic and rebuilds unchanged. Placement still scans slot indices
+for a vacancy on a miss.
 
-## Map migration benchmark
+## Hash reuse benchmark
 
-The [comparison script](../../scripts/bench_linefreq.py) takes paths to
-two optimized CLI builds. It feeds both the same cached files, checks
-each output against Python's `Counter` in first-seen order and checks
-status and stderr outside the timer. Each median includes process startup
-and output to a fresh regular file. After one warm-up per build, six
-rounds alternate which executable runs first.
+The [comparison script](../../scripts/bench_linefreq.py) feeds two
+optimized, unprofiled builds the same cached files. It checks status,
+stderr and exact output against Python's `Counter` outside the timer.
+These Apple M4 Pro medians include startup and output to a fresh regular
+file. After one warm-up per build, 18 rounds alternate which runs first.
+Short keys are 16 arbitrary bytes.
 
-On an Apple M4 Pro, the specialized table at `25d4443` and the shared
-map gave these results. All short keys are 16 arbitrary bytes.
-
-| Input | Lines | Specialized | Shared map |
+| Input | Lines | `6bd6036` | Hash reuse |
 |---|---:|---:|---:|
-| 64 repeated keys | 262,144 | 9.56 ms | 9.70 ms |
-| Distinct | 16,384 | 79.97 ms | 80.51 ms |
-| Mixed | 131,072 | 84.23 ms | 84.38 ms |
-| Distinct, 1,024 bytes each | 16,384 | 123.77 ms | 139.07 ms |
+| 64 repeated keys | 262,144 | 9.41 ms | 9.37 ms |
+| Distinct | 16,384 | 82.34 ms | 82.81 ms |
+| Mixed | 131,072 | 83.63 ms | 84.01 ms |
+| Distinct, 1,024 bytes each | 16,384 | 147.49 ms | 129.30 ms |
 
-On a miss the shared version hashes the borrowed query and then hashes
-the owned key again for insertion. The long-key case took about 12%
-longer here. A single-probe insertion API could avoid that second scan.
+For long distinct keys the CLI took 12% less time. Timing just
+`count_lines` with `env.clock.monotonic()` on the same input gave
+50.32 ms before and 33.81 ms after. All short-key CLI medians moved
+by less than 1%.
 
 ```sh
-python3 scripts/bench_linefreq.py /path/to/previous/linefreq target/linefreq
+python3 scripts/bench_linefreq.py /path/to/previous/linefreq target/linefreq --rounds 18
 ```
 
 ## Verification

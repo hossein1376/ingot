@@ -3,6 +3,7 @@
 import std.hash.Hasher;
 import std.list.List;
 import std.mem.AllocErr;
+import std.mem.AllocFail;
 import std.mem.Allocator;
 import std.mem.FixedBuf;
 import std.mem.Heap;
@@ -42,7 +43,7 @@ fn digest[K: Hash](key: &K) -> u64 {
     return h.finish();
 }
 
-// Add a known-distinct entry during rebuild, without calling user code.
+// Place a known-distinct entry by its cached hash, without calling user code.
 fn place(slots: []mut i64, hash: u64, index: i64) {
     let mask = slots.len - 1;
     var slot = @wrap(i64, hash) & mask;
@@ -180,13 +181,8 @@ impl[K: Hash + Eq, V, A: Allocator] Map[K, V, A] {
         if index >= 0 {
             fail InsertFail[K, V].{ error: .duplicate, key: key, value: value };
         }
-        let n = self.len();
-        let grow = n == self.slots.len() / 2;
-        self.reserve(1) catch e => {
-            fail InsertFail[K, V].{ error: .alloc(e), key: key, value: value };
-        };
         let entry = Entry[K, V].{ hash: hash, key: key, value: value };
-        self.entries.push_or_return(entry) catch f => {
+        self.insert_absent(entry, slot) catch f => {
             let failed = f.value;
             fail InsertFail[K, V].{
                 error: .alloc(f.error),
@@ -194,7 +190,24 @@ impl[K: Hash + Eq, V, A: Allocator] Map[K, V, A] {
                 value: failed.value,
             };
         };
-        if grow {
+    }
+
+    // The most recent lookup under this exclusive borrow missed. The
+    // slot is either its vacancy or -1 to place by cached hash.
+    // A rebuild always invalidates the previous vacancy.
+    fn insert_absent(
+        self: &mut Map[K, V, A],
+        entry: Entry[K, V],
+        slot: i64,
+    ) -> void ! AllocFail[Entry[K, V]] {
+        let n = self.len();
+        let hash = entry.hash;
+        let old_slots = self.slots.len();
+        self.reserve(1) catch e => {
+            fail AllocFail[Entry[K, V]].{ error: e, value: entry };
+        };
+        try self.entries.push_or_return(entry);
+        if slot < 0 || self.slots.len() != old_slots {
             place(self.slots.items_mut(), hash, n);
         } else {
             self.slots.items_mut()[slot] = n;
@@ -248,9 +261,9 @@ impl[K: Hash + Eq + Discard, V: Discard, A: Allocator] Map[K, V, A] {
 
 impl[B: Allocator, V, A: Allocator] Map[Str[B], V, A] {
     // Str and []u8 use the same length-framed byte hash and equality.
-    fn find_bytes(self: &Map[Str[B], V, A], bytes: []u8) -> i64 {
+    fn find_bytes(self: &Map[Str[B], V, A], bytes: []u8, hash: u64) -> i64 {
         let (_, index) = self.probe_by(
-            digest(&bytes),
+            hash,
             fn [bytes](stored: &Str[B]) -> bool { return stored.eq(bytes); },
         );
         return index;
@@ -258,7 +271,7 @@ impl[B: Allocator, V, A: Allocator] Map[Str[B], V, A] {
 
     /// Look up an owned string by its bytes, with no allocation.
     pub fn get_bytes(self: &Map[Str[B], V, A], bytes: []u8) -> ?&V from self {
-        let index = self.find_bytes(bytes);
+        let index = self.find_bytes(bytes, digest(&bytes));
         if index < 0 {
             return .none;
         }
@@ -269,11 +282,40 @@ impl[B: Allocator, V, A: Allocator] Map[Str[B], V, A] {
         self: &mut Map[Str[B], V, A],
         bytes: []u8,
     ) -> ?&mut V from self {
-        let index = self.find_bytes(bytes);
+        let index = self.find_bytes(bytes, digest(&bytes));
         if index < 0 {
             return .none;
         }
         return .some(&mut self.entries.get_mut(index).value);
+    }
+}
+
+impl[V: Owned + Copy, A: Allocator] Map[Str[A], V, A] {
+    /// Return the existing value without allocating or using initial. On a
+    /// miss, copy the bytes with the map allocator and append initial. Failure
+    /// leaves the map unchanged. The result borrows only the map.
+    pub fn get_or_insert_bytes(
+        self: &mut Map[Str[A], V, A],
+        bytes: []u8,
+        initial: V,
+    ) -> &mut V ! AllocErr from self {
+        let hash = digest(&bytes);
+        let index = self.find_bytes(bytes, hash);
+        if index >= 0 {
+            return &mut self.entries.get_mut(index).value;
+        }
+        let key = if bytes.len == 0 {
+            Str[A].init(self.allocator)
+        } else {
+            try Str[A].from_bytes(self.allocator, bytes)
+        };
+        let n = self.len();
+        let entry = Entry[Str[A], V].{ hash: hash, key: key, value: initial };
+        self.insert_absent(entry, -1) catch f => {
+            f.value.key.deinit();
+            fail f.error;
+        };
+        return &mut self.entries.get_mut(n).value;
     }
 }
 
@@ -531,4 +573,56 @@ test "Str keys borrow arbitrary bytes without retaining the query or allocating"
     }
     @assert((map.get_bytes("a\0\xff") orelse @panic("missing bytes")).* == 3);
     @assert(a.used() == used);
+}
+
+test "a miss copies bytes and a hit leaves both storage and prior value intact" {
+    var storage: [4096]u8 = @zero;
+    let a = FixedBuf.init(&mut storage[..]);
+    var map = Map[Str[&FixedBuf], i64, &FixedBuf].init(&a);
+    defer {
+        map.deinit_with(fn [](key: Str[&FixedBuf], n: i64) { key.deinit(); });
+    }
+    var query = [3]u8.{ 'a', 0, 255 };
+    let v = try map.get_or_insert_bytes(&query[..], 42);
+    query[1] = 7;
+    v.* += 2;
+    let before = a.used();
+    let w = try map.get_or_insert_bytes("a\0\xff", 10);
+    @assert(w.* == 44 && before == a.used());
+    @assert((try map.get_or_insert_bytes(&query[..], 22)).* == 22);
+    @assert((try map.get_or_insert_bytes("", 99)).* == 99);
+    @assert((try map.get_or_insert_bytes("", 12)).* == 99);
+    @assert(map.len() == 3);
+}
+
+test "byte insertion and owning insertion share colliding keys across growth" {
+    let heap = @test_env().env.heap;
+    var map = Map[Str[Heap], i64, Heap].init(heap);
+    defer {
+        map.deinit_with(fn [](key: Str[Heap], n: i64) { key.deinit(); });
+    }
+    for i in 0..10 {
+        // These keys all start in the last slot at sizes 8 and 16.
+        let key = [1]u8.{ @wrap(u8, 1 + 16 * i) };
+        if i == 4 || i == 7 {
+            // Exercise ordinary insertion both with and without a rebuild.
+            let owned = try Str[Heap].from_bytes(heap, &key[..]);
+            map.insert_or_return(owned, i) catch f => {
+                f.key.deinit();
+                @panic("owning insert");
+            };
+        } else {
+            @assert((try map.get_or_insert_bytes(&key[..], i)).* == i);
+        }
+    }
+    for i in 0..10 {
+        let key = [1]u8.{ @wrap(u8, 1 + 16 * i) };
+        let v = try map.get_or_insert_bytes(&key[..], -1);
+        @assert(v.* == i);
+        v.* += 1;
+        let (stored, value) = map.entry(i);
+        @assert(stored.eq(&key[..]) && value.* == i + 1);
+        @assert((map.get(stored) orelse @panic("lost key")).* == value.*);
+    }
+    @assert(map.len() == 10);
 }

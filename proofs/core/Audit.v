@@ -987,6 +987,8 @@ Check MapInsert.lookup_miss.
 Print Assumptions MapInsert.lookup_miss.
 Check MapInsert.reserve_exact.
 Print Assumptions MapInsert.reserve_exact.
+Check MapInsert.reserve_width.
+Print Assumptions MapInsert.reserve_width.
 Check MapInsert.reserve_dense.
 Print Assumptions MapInsert.reserve_dense.
 Check MapInsert.duplicate.
@@ -1002,6 +1004,10 @@ Check MapUpdate.entry_at.
 Print Assumptions MapUpdate.entry_at.
 Check MapUpdate.borrowed_search.
 Print Assumptions MapUpdate.borrowed_search.
+Check MapUpdate.borrowed_insert.
+Print Assumptions MapUpdate.borrowed_insert.
+Check MapUpdate.borrowed_insert_exact.
+Print Assumptions MapUpdate.borrowed_insert_exact.
 Check MapUpdate.same_keys.
 Print Assumptions MapUpdate.same_keys.
 Check MapUpdate.focus_exact.

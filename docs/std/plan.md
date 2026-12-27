@@ -338,8 +338,9 @@ dependency. No language gap.
 **`std.hash`.** The [bootstrap hasher](hash.md) accepts fixed-width words
 and length-prefixed byte slices. A table can look up a borrowed slice
 against an owned `Str` using the same hash. It must check equality on a
-candidate match. [`std.map`](map.md) provides this lookup for
-[`linefreq`](../../packages/linefreq/README.md).
+candidate match. [`std.map`](map.md#counting-by-borrowed-bytes) reuses
+the query hash when [`linefreq`](../../packages/linefreq/README.md)
+inserts a new key.
 Seeded hashing remains open.
 
 **`std.rand`.** The [module](../../std/rand.ingot) declares the `Rand`

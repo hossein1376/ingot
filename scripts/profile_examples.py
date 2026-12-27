@@ -98,13 +98,14 @@ def linefreq(run, _directory):
     def verify(h, _):
         check(h["linefreq.feed", "loop_iteration"] == len(data)
               and h["linefreq.impl.increment", "function"] == len(keys), "wrong linefreq totals")
-        # All records probe by borrowed bytes. Each new key also probes on
-        # insertion. Pool both concrete predicate instances by source name.
+        # Each input line performs a single key lookup. Index placement
+        # on a miss uses the cached hash without calling probe_by again.
+        digests = h["std.map.digest", "function"]
         probes = h["std.map.impl.probe_by", "function"]
         growth = h["std.map.reindex", "function"]
-        check(probes == len(keys) + len(set(keys)) and 0 < growth <= len(set(keys)).bit_length(),
-              f"unexpected map totals: {probes} probes, {growth} rebuilds")
-        return f"{len(keys)} increments, {probes} probes, {growth} rebuilds"
+        check(digests == probes == len(keys) and 0 < growth <= len(set(keys)).bit_length(),
+              f"unexpected map totals: {digests} digests, {probes} probes, {growth} rebuilds")
+        return f"{len(keys)} increments, {digests} digests, {probes} probes, {growth} rebuilds"
 
     run("repeated", [], data, expected, "linefreq.feed", verify)
 

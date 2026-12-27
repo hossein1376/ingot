@@ -78,6 +78,19 @@ Proof.
       apply commit_ok; [exact S|exact J|lia].
 Qed.
 
+(* The old half-full test and the post-reserve width check agree.
+   The original vacancy can be reused only in the unchanged case. *)
+Theorem reserve_width b xs y :
+  valid b xs -> reserved b xs (length xs + 1) (true,y) ->
+  if length xs =? width b / 2 then width y <> width b
+  else width y = width b /\ cells y = cells b.
+Proof.
+  intros [[_ L] _] Post. cbn [reserved fst snd] in Post.
+  destruct Post as [[_ B] [_ [_ Same]]]. destruct (_ =? _) eqn:H.
+  - apply Nat.eqb_eq in H. intro W. rewrite W in B. lia.
+  - apply Nat.eqb_neq in H. apply Same. lia.
+Qed.
+
 (* Both ways of growing the dense List preserve the entire prefix. In
    the relocating case every slot at the old address becomes vacant. *)
 Theorem reserve_dense b xs extra p r :

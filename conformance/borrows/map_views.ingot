@@ -58,3 +58,13 @@ fn removed_value_retains_loan(heap: Heap) -> u8 {
     buf[0] = 1; //~ E1101
     return value[0];
 }
+
+fn insert_while_live(m: &mut Map[Str[Heap], i64, Heap]) -> i64 {
+    let v = m.get_or_insert_bytes("a", 1) catch _ => { return 0; };
+    _ = m.get_or_insert_bytes("b", 2) catch _ => { return 0; }; //~ E1102
+    return v.*;
+}
+
+fn borrowed_initial(m: &mut Map[Str[Heap], []u8, Heap], value: []u8) {
+    _ = m.get_or_insert_bytes("a", value) catch _ => { return; }; //~ E0801
+}
