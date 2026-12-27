@@ -118,12 +118,23 @@ fn vector_op(inst: &str) -> Option<(u32, bool, u32)> {
     let opcode = prefix.split_whitespace().next()?;
     if matches!(
         opcode,
-        "phi" | "shufflevector" | "insertelement" | "extractelement" | "getelementptr"
+        "phi" | "insertelement" | "extractelement" | "getelementptr"
     ) {
         return None;
     }
     let (lanes, elem) = ty.split_once(" x ")?;
-    let lanes: u32 = lanes.parse().ok()?;
+    let mut lanes: u32 = lanes.parse().ok()?;
+    if opcode == "shufflevector" {
+        // Interleaved fields may use a single wide load and store. The
+        // narrowing shuffle between them exposes the per-field vector.
+        // Its mask gives the result length, but not the data element type.
+        let mask = op.rsplit_once(" x i32> ")?.0;
+        let result: u32 = mask.rsplit_once('<')?.1.parse().ok()?;
+        if result == 0 || result >= lanes || !lanes.is_multiple_of(result) {
+            return None;
+        }
+        lanes = result;
+    }
     let bits = match elem.split_once('>')?.0 {
         "float" | "i32" => 32,
         "double" | "i64" => 64,
@@ -141,6 +152,24 @@ fn vector_op(inst: &str) -> Option<(u32, bool, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interleaved_fields_use_the_shuffle_result_length_and_data_type() {
+        let ir = r#"*** IR Dump After LoopVectorizePass on unpack ***
+vector.body:
+  %rgb = load <12 x i8>, ptr %base
+  %g = shufflevector <12 x i8> %rgb, <12 x i8> poison, <4 x i32> <i32 1, i32 4, i32 7, i32 10>
+  br i1 %done, label %exit, label %vector.body, !llvm.loop !2 ; image.ingot:9:3
+}
+"#;
+        let w = Widths::parse(ir);
+        assert_eq!(w.bits("unpack", "image.ingot", 9, 3, 4), Some(32));
+        assert_eq!(w.bits("unpack", "image.ingot", 9, 3, 2), None);
+        assert_eq!(
+            vector_op("shufflevector <4 x i32> %x, <4 x i32> poison, <8 x i32> zeroinitializer"),
+            None
+        );
+    }
 
     #[test]
     fn widths_distinguish_data_from_accumulators_epilogues_and_other_loops() {

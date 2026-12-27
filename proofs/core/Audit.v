@@ -1450,3 +1450,17 @@ Check ChunksMut.exclusive.
 Print Assumptions ChunksMut.exclusive.
 Check ChunksMut.workers.
 Print Assumptions ChunksMut.workers.
+
+Require SharedChunks.
+Check SharedChunks.separate.
+Print Assumptions SharedChunks.separate.
+Check SharedChunks.same_read.
+Print Assumptions SharedChunks.same_read.
+Check SharedChunks.read_write.
+Print Assumptions SharedChunks.read_write.
+Check SharedChunks.concurrent.
+Print Assumptions SharedChunks.concurrent.
+Check SharedChunks.released.
+Print Assumptions SharedChunks.released.
+Check SharedChunks.end_leaf.
+Print Assumptions SharedChunks.end_leaf.

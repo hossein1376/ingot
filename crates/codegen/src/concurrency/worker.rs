@@ -11,7 +11,7 @@ pub(crate) struct PoolPlan {
     /// Any bodies that may run concurrently need the shared trap guard.
     bodies: BTreeMap<CfgKey, BTreeSet<Subst>>,
     pub spawns: BTreeMap<String, BTreeMap<usize, SpawnEligibility>>,
-    pub splits: BTreeMap<String, BTreeMap<usize, SplitRoute>>,
+    pub splits: BTreeMap<String, BTreeMap<usize, SplitPlan>>,
     pub map_reduce: Option<DefId>,
     /// A single map_reduce instance can serve both safe and ineligible
     /// callback pairs. Key by caller instance symbol and call-site block.

@@ -147,6 +147,36 @@ to the callback. The proof uses the same valid exclusive slice, consuming
 splits, callback restrictions and worker protocol as above. It does
 not verify raw addresses, compiler lowering or the callback body.
 
+## Shared reads beside mutable chunks
+
+[SharedChunks.v](SharedChunks.v) composes the mutable chunk proof with
+the [storage permissions](Storage.v). Each captured read lies inside a
+live shared grant. The remaining mutable slice lies inside a live
+exclusive grant. A read permitted through an exclusive tag alone does
+not establish a shared capture.
+
+`same_read` permits two participants to read the same palette element
+through the same grant. `separate` derives disjoint ranges for a shared
+read and the output, using grant coherence for two views of one allocation
+and heap separation for distinct allocations. `concurrent` proves pairwise
+compatibility for different running participants. It uses unique job
+claims and chunk ownership for writes, reserving the entire element even
+when a callback touches only a field.
+
+At normal join, `released` excludes further worker access or steps in
+this job. The caller can continue using its original shared loan.
+Separately, `end_leaf` proves that a dedicated shared loan with no live
+descendants can be revoked, preserving the loan book.
+
+The proof assumes one submitting caller, the pool publication and join
+protocol, and checked lifetimes and effects. The caller keeps the grants
+valid throughout the job and leaves mutable elements to the workers.
+Callbacks may read shared captures and read or write their assigned
+output elements. They retain no pointers after return. The byte ranges
+assume a positive element stride and a nonempty output. Empty
+loops issue no jobs and zero-sized elements have only logical indices.
+The proof does not check the compiler, raw addresses or callback bodies.
+
 ## Deterministic map_reduce
 
 [ParReduce.v](ParReduce.v) numbers the remaining items of a

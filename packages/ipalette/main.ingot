@@ -30,6 +30,11 @@ fn distance(p: Rgb, q: Rgb) -> i32 {
 /// First entry minimizing squared RGB distance. An empty palette traps T08.
 pub fn nearest(pixel: Rgb, palette: []Rgb) -> Rgb {
     @assert(palette.len > 0);
+    return closest(pixel, palette);
+}
+
+// Each entry point checks for a nonempty palette once before dispatch.
+fn closest(pixel: Rgb, palette: []Rgb) -> Rgb {
     var best = palette[0];
     var score = distance(pixel, best);
     for i in 1..palette.len {
@@ -43,7 +48,7 @@ pub fn nearest(pixel: Rgb, palette: []Rgb) -> Rgb {
 }
 
 // The sixteen basic colors in index order, packed as 0xRRGGBB.
-const colors: [16]i32 = [16]i32.{
+const basic_colors: [16]i32 = [16]i32.{
     0x000000,
     0x800000,
     0x008000,
@@ -68,7 +73,7 @@ fn unpack(x: i32) -> Rgb {
 
 /// Replace each pixel with its nearest basic color. Earlier colors win ties.
 pub fn quantize(pixels: []mut Rgb) {
-    let table = colors;
+    let table = basic_colors;
     for i in 0..pixels.len {
         let p = pixels[i];
         var best = unpack(table[0]);
@@ -93,6 +98,7 @@ pub copy enum Mode {
 
 pub copy enum PaletteErr {
     chunk,
+    palette,
     header,
     dimensions,
     maxval,
@@ -103,10 +109,15 @@ pub copy enum PaletteErr {
     alloc: from AllocErr,
 }
 
-fn validate(mode: Mode) -> void ! PaletteErr {
+fn validate(mode: Mode, palette: ?[]Rgb) -> void ! PaletteErr {
     if let .parallel(width) = mode {
         if width <= 0 {
             fail .chunk;
+        }
+    }
+    if let .some(colors) = palette {
+        if colors.len == 0 || colors.len > 256 {
+            fail .palette;
         }
     }
 }
@@ -114,11 +125,38 @@ fn validate(mode: Mode) -> void ! PaletteErr {
 /// Process disjoint chunks in place, returning after all pixels are ready.
 /// Invalid chunk sizes leave the slice unchanged.
 pub fn quantize_mode(pixels: []mut Rgb, mode: Mode) -> void ! PaletteErr {
-    try validate(mode);
+    try validate(mode, .none);
     match mode {
         .scalar => { quantize(pixels); }
         .parallel(width) => { for_each(pixels.chunks_mut(width), quantize); }
     }
+}
+
+// F carries the concrete closure type, including its shared palette view.
+fn apply[F: Sync + Fn([]mut Rgb)](pixels: []mut Rgb, mode: Mode, f: F) {
+    match mode {
+        .scalar => { f(pixels); }
+        .parallel(width) => { for_each(pixels.chunks_mut(width), f); }
+    }
+}
+
+/// Quantize with 1..256 borrowed colors. The first nearest entry wins.
+/// Invalid settings leave the input unchanged.
+pub fn quantize_palette(
+    pixels: []mut Rgb,
+    palette: []Rgb,
+    mode: Mode,
+) -> void ! PaletteErr {
+    try validate(mode, .some(palette));
+    apply(
+        pixels,
+        mode,
+        fn [palette](part: []mut Rgb) {
+            for i in 0..part.len {
+                part[i] = closest(part[i], palette);
+            }
+        },
+    );
 }
 
 /// Convert exactly one P6 image through EOF, writing a canonical header
@@ -140,13 +178,34 @@ pub fn convert_mode[A: Allocator](
     alloc: A,
     mode: Mode,
 ) -> void ! PaletteErr {
+    try stream(reader, writer, alloc, .none, mode);
+}
+
+/// Convert with 1..256 borrowed colors. Validate before reading the header.
+pub fn convert_palette[A: Allocator](
+    reader: &Reader,
+    writer: &Writer,
+    alloc: A,
+    palette: []Rgb,
+    mode: Mode,
+) -> void ! PaletteErr {
+    try stream(reader, writer, alloc, .some(palette), mode);
+}
+
+fn stream[A: Allocator](
+    reader: &Reader,
+    writer: &Writer,
+    alloc: A,
+    palette: ?[]Rgb,
+    mode: Mode,
+) -> void ! PaletteErr {
     let read = fn [reader](dst: []mut u8) -> i64 ! ReadErr {
         return try reader.read(dst);
     };
     let write = fn [writer](src: []u8) -> void ! WriteErr {
         try writer.write_all(src);
     };
-    try convert_with(read, write, alloc, mode);
+    try convert_with(read, write, alloc, palette, mode);
 }
 
 fn space(c: u8) -> bool {
@@ -275,8 +334,14 @@ pub(pkg) fn convert_with[
     A: Allocator,
     R: FnMut([]mut u8) -> i64 ! ReadErr,
     W: FnMut([]u8) -> void ! WriteErr,
-](read: R, write: W, alloc: A, mode: Mode) -> void ! PaletteErr {
-    try validate(mode);
+](
+    read: R,
+    write: W,
+    alloc: A,
+    palette: ?[]Rgb,
+    mode: Mode,
+) -> void ! PaletteErr {
+    try validate(mode, palette);
     var input = Input[R].{ read: read, buf: @zero, at: 0, end: 0 };
     let (width, height) = try input.header();
     let count = width * height;
@@ -315,7 +380,10 @@ pub(pkg) fn convert_with[
             let j = i * 3;
             active[i] = Rgb.{ r: bytes[j], g: bytes[j + 1], b: bytes[j + 2] };
         }
-        try quantize_mode(active, mode);
+        match palette {
+            .some(colors) => { try quantize_palette(active, colors, mode); }
+            .none => { try quantize_mode(active, mode); }
+        }
         for i in 0..n {
             let j = i * 3;
             bytes[j] = active[i].r;

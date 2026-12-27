@@ -15,7 +15,7 @@
 
 use super::*;
 use ingot_cfg::model::{BodyKey, CfgKey, CfgLocal, Local, PlaceUse, SelectOp, SelectOperation};
-use ingot_cfg::worker::{ChunkSource, SplitRoute};
+use ingot_cfg::worker::{ChunkSource, SplitPlan, SplitRoute};
 
 pub(super) mod worker;
 
@@ -49,14 +49,16 @@ struct ChunkPlan {
     /// The capture record: a tuple of the capture tuple, then the range's start and step
     /// or the slice.
     rec_ty: TypeId,
-    /// A loop body takes a capture tuple first, a named function takes only the item.
-    tuple_ty: Option<TypeId>,
+    /// A loop body takes its capture tuple first. A closure takes a shared
+    /// pointer to its environment. A named function takes just the item.
+    env_ty: Option<TypeId>,
     iter: ParIter,
     /// The types of the item and the index parameters, when the body takes them.
     item_ty: Option<TypeId>,
     index_ty: Option<TypeId>,
     item_symbol: String,
     item_sig: FnSig,
+    item_subst: Subst,
 }
 
 /// Everything a spawn thunk needs.
@@ -728,19 +730,21 @@ impl<'a, 'p> FnGen<'a, 'p> {
 
     // ---------------------------------------------------------------- par for
 
-    pub(super) fn split_route(&mut self, site: &str) -> Option<SplitRoute> {
-        let route = *self
+    pub(super) fn split_plan(&mut self, site: &str) -> Option<SplitPlan> {
+        let plan = self
             .cg
             .pool
             .splits
             .get(&self.body.symbol)?
-            .get(&self.block_index)?;
+            .get(&self.block_index)?
+            .clone();
+        let route = plan.route;
         self.emit(format!(
             "; {site}: {} reason={}",
             route.route(),
             route.reason().name()
         ));
-        Some(route)
+        Some(plan)
     }
 
     /// Keep the generic for_each implementation available for all other
@@ -748,22 +752,48 @@ impl<'a, 'p> FnGen<'a, 'p> {
     pub(super) fn pool_for_each(
         &mut self,
         source: ChunkSource,
+        key: &InstanceKey,
         args: &[Operand],
         next: Block,
     ) -> Result<(), BuildError> {
-        let cfg = &self.body.cfg;
-        let callback =
-            ingot_cfg::worker::named_function(cfg, &cfg.blocks[self.block_index], &args[1])
-                .ok_or_else(|| BuildError::Internal("missing checked for_each callback".into()))?;
-        let (item_symbol, _, item_sig, _) = self.cg.resolve_fn(callback)?;
+        let item_symbol = self
+            .cg
+            .symbols
+            .get(key)
+            .cloned()
+            .ok_or_else(|| BuildError::Internal("missing checked for_each instance".into()))?;
+        let item_sig = self
+            .cg
+            .bodies
+            .get(&item_symbol)
+            .ok_or_else(|| BuildError::Internal("missing checked for_each body".into()))?
+            .sig
+            .clone();
+        let env_ty = matches!(key.body, InstanceBody::Closure(_)).then(|| {
+            self.cg
+                .program
+                .decls
+                .instantiate(item_sig.params[0].ty, &key.subst)
+        });
 
-        // Same record and partition as par for, with an empty environment.
+        // The caller's snapshot is live until the synchronous barrier.
+        // Borrow it once rather than copying any captures onto worker stacks.
         let types = &mut self.cg.program.decls.types;
-        let empty = types.intern(TyKind::Tuple(Vec::new()));
-        let rec_ty = types.intern(TyKind::Tuple(vec![empty, source.slice, types.i64_]));
+        let env = env_ty.unwrap_or_else(|| types.intern(TyKind::Tuple(Vec::new())));
+        let rec_ty = types.intern(TyKind::Tuple(vec![env, source.slice, types.i64_]));
         let layout = self.cg.layout(rec_ty)?;
         let rec_ll = self.cg.llvm_ty(rec_ty)?;
         let rec = self.alloca(&rec_ll, layout.align);
+        if env_ty.is_some() {
+            let Operand::Place(p, _) = &args[1] else {
+                return Err(BuildError::Internal(
+                    "missing for_each closure snapshot".into(),
+                ));
+            };
+            let address = self.place_addr(p)?;
+            let field = self.ptr_at(&rec, layout.fields[0].offset);
+            self.emit(format!("store ptr {address}, ptr {field}"));
+        }
         let dst = self.ptr_at(&rec, layout.fields[1].offset);
         let width = self.ptr_at(&rec, layout.fields[2].offset);
         let count = self.prepare_chunks(&args[0], source, &dst, &width)?;
@@ -773,12 +803,13 @@ impl<'a, 'p> FnGen<'a, 'p> {
         );
         let plan = ChunkPlan {
             rec_ty,
-            tuple_ty: None,
+            env_ty,
             iter: ParIter::Chunks(source),
             item_ty: Some(source.slice),
             index_ty: None,
             item_symbol,
             item_sig,
+            item_subst: key.subst.clone(),
         };
         self.emit_chunk(&plan, &chunk)?;
         self.submit_chunks(&chunk, &count, "0", &rec)?;
@@ -817,7 +848,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let item_sig = item_body.sig.clone();
         let param_ty = |i: usize| item_sig.params[i].ty;
         let tuple_ty = self.cg.resolve_ty(param_ty(0));
-        let route = self.split_route("par_for");
+        let route = self.split_plan("par_for").map(|p| p.route);
         if let Some(f) = split
             && !matches!(route, Some(SplitRoute::Pool(_)))
         {
@@ -976,12 +1007,13 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let chunk = mangle_key(self.cg.program.decls, self.cg.program.sema, &chunk_key);
         let plan = ChunkPlan {
             rec_ty,
-            tuple_ty: Some(tuple_ty),
+            env_ty: Some(tuple_ty),
             iter,
             item_ty: item_ty.map(|t| self.cg.resolve_ty(t)),
             index_ty: index_ty.map(|t| self.cg.resolve_ty(t)),
             item_symbol,
             item_sig,
+            item_subst: item_key.subst,
         };
         self.emit_chunk(&plan, &chunk)?;
 
@@ -1016,7 +1048,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let rec_local_ty = self.cg.u8_ptr_ty();
         let i64_ty = self.cg.program.decls.types.i64_;
         let mut locals = vec![rec_local_ty, i64_ty, i64_ty];
-        locals.extend(plan.tuple_ty);
+        locals.extend(plan.env_ty);
         locals.extend(plan.item_ty);
         locals.extend(plan.index_ty);
         let cfg = self.cg.synthetic_cfg(
@@ -1156,8 +1188,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         n
     }
 
-    /// Form the requested arguments for each index in `lo..hi`. Loop bodies
-    /// take a capture tuple first. A specialized for_each takes just the item.
+    /// Form the requested arguments for each index in `lo..hi`.
     fn generate_chunk(&mut self, plan: &ChunkPlan) -> Result<(), BuildError> {
         // Locals 0..3 hold the record and bounds. Additional locals
         // match the item function's parameters in order.
@@ -1165,7 +1196,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         const LO: usize = 1;
         const HI: usize = 2;
         const CAPTURES: usize = 3;
-        let start = CAPTURES + usize::from(plan.tuple_ty.is_some());
+        let start = CAPTURES + usize::from(plan.env_ty.is_some());
         let item_local = plan.item_ty.map(|_| start);
         let index_local = plan
             .index_ty
@@ -1183,7 +1214,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         let rec = self.fresh_tmp();
         self.emit(format!("{rec} = load ptr, ptr %l{REC}"));
         let layout = self.cg.layout(plan.rec_ty)?;
-        if let Some(ty) = plan.tuple_ty {
+        if let Some(ty) = plan.env_ty {
             let tuple_ll = self.cg.llvm_ty(ty)?;
             let at = self.ptr_at(&rec, layout.fields[0].offset);
             let tuple = self.fresh_tmp();
@@ -1317,14 +1348,13 @@ impl<'a, 'p> FnGen<'a, 'p> {
         }
         let local = |i: usize| Operand::Place(Place::local(i as Local), PlaceUse::Copy);
         let mut args = Vec::new();
-        args.extend(plan.tuple_ty.map(|_| local(CAPTURES)));
+        args.extend(plan.env_ty.map(|_| local(CAPTURES)));
         args.extend(item_local.map(local));
         args.extend(index_local.map(local));
-        let subst = self.cg.subst.clone();
         self.call_direct_symbol(
             &plan.item_symbol,
             &plan.item_sig,
-            &subst,
+            &plan.item_subst,
             &args,
             None,
             3,

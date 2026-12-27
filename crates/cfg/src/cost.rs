@@ -72,6 +72,14 @@ pub fn cost_items(decls: &mut Declarations, sema: &Sema, cfgs: &Cfgs) -> Vec<Cos
     items
 }
 
+fn generic_owner(decls: &Declarations, sema: &Sema, owner: DefId) -> bool {
+    // A non-generic impl may have a substitution for Self alone.
+    !decls.generics_of(owner).is_empty()
+        || sema.def(owner).parent.is_some_and(|p| {
+            !decls.generics_of(p).is_empty() || sema.def(p).kind == DefKind::Interface
+        })
+}
+
 /// Each concrete generic caller can make a different choice at the
 /// same source location. Use the checked roots (also for optimized cost)
 /// and preserve their deterministic symbol order. An unused template
@@ -97,17 +105,13 @@ pub fn spawn_costs(
                 continue;
             };
             let owner = cfg.key.owner;
-            // A non-generic impl may have a substitution for Self alone.
-            let generic = !decls.generics_of(owner).is_empty()
-                || sema.def(owner).parent.is_some_and(|p| {
-                    !decls.generics_of(p).is_empty() || sema.def(p).kind == DefKind::Interface
-                });
+            let generic = generic_owner(decls, sema, owner);
             let unsafe_ = cfg.key.body == BodyKey::Item
                 && decls.fn_sig(owner).is_some_and(|sig| sig.mods.unsafe_);
             let mut add = |subst, symbol| {
                 let mut row = item(id, cfg, CostKind::TaskSpawn, block.term_span);
                 row.spawn = Some(workers.spawn(decls, target, subst, unsafe_).0);
-                row.spawn_symbol = symbol;
+                row.worker_symbol = symbol;
                 items.push(row);
             };
             if let Some(instances) = callers.get(&cfg.key) {
@@ -137,7 +141,7 @@ fn item(id: CfgId, cfg: &Cfg, kind: CostKind, span: Span) -> CostItem {
         allocator: None,
         spawn: None,
         split: None,
-        spawn_symbol: None,
+        worker_symbol: None,
     }
 }
 
@@ -393,7 +397,12 @@ pub fn instance_call_costs(
             }
         }
     }
-    for key in &park {
+    // Deterministic symbol order for multiple instances of a source call.
+    for instance in &instances.instances {
+        let key = &instance.key;
+        if !park.contains(key) {
+            continue;
+        }
         let Some((id, cfg)) = cfg_for_key(cfgs, key) else {
             continue;
         };
@@ -403,7 +412,13 @@ pub fn instance_call_costs(
             let split = workers.split(decls, cfg, block, &key.subst);
             if split.is_some() || term_park(decls, sema, cfg, &key.subst, &block.term) {
                 let mut row = item(id, cfg, CostKind::ParkPoint, block.term_span);
-                row.split = split.map(|(route, _)| route);
+                row.split = split.map(|(plan, _)| plan.route);
+                if row.split.is_some()
+                    && matches!(block.term, Terminator::Call { .. })
+                    && generic_owner(decls, sema, key.owner)
+                {
+                    row.worker_symbol = Some(instance.mangled.clone());
+                }
                 items.push(row);
             }
         }
@@ -418,7 +433,12 @@ pub fn instance_call_costs(
         items.push(item(id, cfg, CostKind::ParkPoint, *span));
     }
     let mut seen = BTreeSet::new();
-    items.retain(|i| seen.insert((i.fn_name.clone(), i.file, i.span.start, i.kind, i.through)));
+    // Each concrete route is reported once above. Still mark its source
+    // span as seen so the unannotated call edge does not add a duplicate.
+    items.retain(|i| {
+        seen.insert((i.fn_name.clone(), i.file, i.span.start, i.kind, i.through))
+            || i.worker_symbol.is_some()
+    });
     items
 }
 

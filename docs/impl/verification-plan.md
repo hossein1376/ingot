@@ -22,6 +22,7 @@ obligations.
 | Resource transfer and retention | [Owned calls](../../proofs/core/calls.md), [borrowed calls](../../proofs/core/borrowed-calls.md) and [aggregates](../../proofs/core/aggregates.md) | Check each exit, including failed insertion, returned arguments and deferred cleanup. |
 | Collection operations | [Dynamic list bounds](../../proofs/core/list-dynamic.md) and [slice operations](../../proofs/core/slice-operations.md) | Relate live slots and loans to raw slice construction, relocation and allocator behavior. |
 | Task execution | [Queue ownership, I/O and cancellation](../../proofs/core/scheduler.md), [kernel worker barriers](../../proofs/core/kernel-pool.md) | Identify who may wake, retire and reuse each record and when borrowed buffers become available again. |
+| Parallel chunk callbacks | [Shared captures and exclusive writes](../../proofs/core/kernel-pool.md#shared-reads-beside-mutable-chunks) | Check concrete callback effects, capture lifetime and disjointness at each call. Compare the reported route with native dispatch and test reuse after join. |
 
 ## Check a compiler change
 

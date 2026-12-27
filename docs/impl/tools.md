@@ -349,22 +349,23 @@ results. Output is ordered by function and source position. The summary's
 `checks` field counts all displayed cost rows.
 
 A `park_point` marks a place where execution may park. It follows call
-edges across packages. For example, calling
-[`std.par.for_each`](../03-concurrency.md#192-visiting-each-item) reaches
-a `par for` loop. A generic caller can have several concrete instances
-and a single `park_point` at the shared source location. A call that
-reaches a loop indirectly does not inherit its route.
+edges across packages. An indirect caller of a loop can have a single
+`park_point` across multiple generic instances. That caller does not
+inherit the loop's route.
 
 #### Split loop cost details
 
 In both modes the `park_point` at a direct [`par for` over a `Split`](pipeline.md#worker-eligibility-for-par-for)
 or a direct [`std.par.for_each` call](pipeline.md#worker-eligibility-for-for_each)
 reports the native route and reason. Each call has its own decision,
-including calls with the same iterator and callback types.
+including calls with the same iterator and callback types. For a direct
+`for_each` call inside a generic function, use the caller's linkage
+`symbol` to distinguish concrete instances at the same source location.
 
 ```sh
 ingot cost --fast --json crates/driver/tests/ir/chunk_loops.ingot
 ingot cost --fast --json --fn for_each.safe_same_instance crates/driver/tests/ir/for_each.ingot
+ingot cost --fast --json --fn for_each_generic.paint crates/driver/tests/ir/for_each_generic.ingot
 ```
 
 * `route=pool-eligible reason=compute` allows a worker batch. Empty
@@ -393,9 +394,12 @@ functions are roots, including functions that instantiate generics.
 * `loop` groups LLVM decisions by the innermost enclosing source loop. A
   vectorized instance takes precedence over misses at the same source span.
   `bits` is the width of the widest vector load or store matching LLVM's
-  lane count, falling back to vector computation when needed. This is measured
-  just after loop vectorization, before target legalization. Interleaving
-  does not multiply the width. An unmeasurable vector width is a report error.
+  lane count, falling back to vector computation when needed. This includes
+  the per-field width of a deinterleaving shuffle. For example, separating
+  16 RGB triples into three vectors of 16 bytes each gives 128 bits.
+  Measurement happens just after loop vectorization, before target
+  legalization. Interleaving does not multiply the width. An unmeasurable
+  vector width is a report error.
   A loop without a vectorizer decision gets an explicit reason. For example,
   an earlier pass may have unrolled or eliminated the loop.
 

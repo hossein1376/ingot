@@ -646,9 +646,8 @@ fn for_each_split_instances_run_inline_and_report_both_callers() {
         }
         assert!(!ir.contains(".par_for_pool"));
 
-        // Cost rows are per source use. The wrapper's single call to
-        // for_each can park, as can each concrete call to the wrapper.
-        // Only the direct call has a route, shared by both instances.
+        // The wrapper's direct call has one route per instance. Both
+        // closures capture atomics outside the worker data subset.
         let run = Run::of(&cost.output().unwrap(), true);
         assert_eq!(run.code, 0, "{} {}", run.stdout, run.stderr);
         let mut parks = Vec::new();
@@ -658,7 +657,13 @@ fn for_each_split_instances_run_inline_and_report_both_callers() {
             if kind == "park_point" {
                 if text(row, "fn") == "for_each.visit" {
                     assert_eq!(text(row, "route"), "inline");
-                    assert_eq!(text(row, "reason"), "generic");
+                    assert_eq!(text(row, "reason"), "unsupported_data");
+                    let part = if parks.len() == 2 {
+                        "u8"
+                    } else {
+                        "for_each.Record[]"
+                    };
+                    assert!(text(row, "symbol").contains(&format!("std.par.Chunks[[{part}]]")));
                 } else {
                     assert!(row.get("route").is_none() && row.get("reason").is_none());
                 }
@@ -666,13 +671,14 @@ fn for_each_split_instances_run_inline_and_report_both_callers() {
                 parks.push((text(row, "fn"), call));
             }
         }
-        assert_eq!(parks.len(), 3, "{}", run.stdout);
+        assert_eq!(parks.len(), 4, "{}", run.stdout);
         assert_eq!(parks[0].0, "for_each.main");
         assert!(parks[0].1.starts_with("visit(") && parks[0].1.contains("parts,"));
         assert_eq!(parks[1].0, "for_each.main");
         assert!(parks[1].1.starts_with("visit(") && parks[1].1.contains("&records"));
         assert_eq!(parks[2].0, "for_each.visit");
         assert_eq!(parks[2].1, "for_each(xs, f);");
+        assert_eq!(parks[3], parks[2]);
     }
     fs::remove_dir_all(dir).unwrap();
 }

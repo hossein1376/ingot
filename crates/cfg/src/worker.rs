@@ -2,10 +2,11 @@
 //! Cost queries can inspect an unlinked library. Native emission supplies
 //! only the bodies of instances that made it through discovery.
 
+use crate::instances::{InstanceKey, callee_key, closure_instance_key};
 use crate::model::*;
 use ingot_sema::defs::{DefId, Sema};
 use ingot_sema::sigs::{Declarations, FnSig, ItemSig};
-use ingot_sema::ty::{ConstArg, GenericArg, Mutability, Subst, TyKind, TypeId};
+use ingot_sema::ty::{ConstArg, FnKind, GenericArg, Mutability, Subst, TyKind, TypeId};
 use ingot_sema::typed::{FnRef, FnSource, InterfaceVia};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -113,6 +114,14 @@ impl SplitRoute {
     }
 }
 
+/// A specialized for_each uses precisely this checked instance. Direct
+/// loops already identify their own item body in the terminator.
+#[derive(Clone)]
+pub struct SplitPlan {
+    pub route: SplitRoute,
+    pub callback: Option<InstanceKey>,
+}
+
 /// Trap routing can differ between instances of the same source body.
 pub type WorkerInstance = (CfgKey, Subst);
 
@@ -156,7 +165,7 @@ impl<'a> WorkerBodies<'a> {
             workers: self,
             decls,
             left: BUDGET,
-            spawn: false,
+            mode: Mode::Loop,
             subst: Subst::new(),
             active: BTreeSet::new(),
             helpers: BTreeSet::new(),
@@ -176,7 +185,7 @@ impl<'a> WorkerBodies<'a> {
         caller: &Cfg,
         block: &BlockData,
         subst: &Subst,
-    ) -> Option<(SplitRoute, BTreeSet<WorkerInstance>)> {
+    ) -> Option<(SplitPlan, BTreeSet<WorkerInstance>)> {
         let (f, operand, target) = match &block.term {
             Terminator::ParFor {
                 stmt,
@@ -195,17 +204,21 @@ impl<'a> WorkerBodies<'a> {
                 (
                     fn_ref.as_ref(),
                     input,
-                    SplitTarget::ForEach(named_function(caller, block, callback)),
+                    SplitTarget::ForEach(block, callback),
                 )
             }
             _ => return None,
         };
         let mut check = self.check(decls);
         let result = check.check_split(caller, subst, f, operand, target);
-        Some(match result {
-            Ok(source) => (SplitRoute::Pool(source), check.helpers),
-            Err(reason) => (SplitRoute::Inline(reason), BTreeSet::new()),
-        })
+        let (route, callback) = match result {
+            Ok((source, callback)) => (SplitRoute::Pool(source), callback),
+            Err(reason) => {
+                check.helpers.clear();
+                (SplitRoute::Inline(reason), None)
+            }
+        };
+        Some((SplitPlan { route, callback }, check.helpers))
     }
 
     /// After Send/Sync and lifetime checks, admit only bounded thunk records.
@@ -217,7 +230,7 @@ impl<'a> WorkerBodies<'a> {
         unsafe_: bool,
     ) -> (SpawnEligibility, BTreeSet<WorkerInstance>) {
         let mut check = self.check(decls);
-        check.spawn = true;
+        check.mode = Mode::Spawn;
         check.left = SPAWN_BUDGET;
         if unsafe_ {
             check.reject(WorkerReason::UnsafeOrForeign);
@@ -274,14 +287,28 @@ pub fn named_function<'a>(cfg: &Cfg, block: &'a BlockData, op: &'a Operand) -> O
 
 enum SplitTarget<'a> {
     Loop(ingot_sema::hir::StmtId),
-    ForEach(Option<&'a FnRef>),
+    ForEach(&'a BlockData, &'a Operand),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Loop,
+    ForEach,
+    Spawn,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Local,
+    Owned,
+    Capture,
 }
 
 pub struct CheckBody<'a> {
     workers: &'a WorkerBodies<'a>,
     decls: &'a mut Declarations,
     left: usize,
-    spawn: bool,
+    mode: Mode,
     subst: Subst,
     active: BTreeSet<DefId>,
     pub helpers: BTreeSet<WorkerInstance>,
@@ -321,31 +348,34 @@ impl CheckBody<'_> {
     // the limit on descent also rules out recursive aggregate types.
     pub fn parts(&mut self, ty: TypeId, limit: usize) -> Option<usize> {
         let ty = self.resolve(ty);
-        self.shape(ty, limit, false)
+        self.shape(ty, limit, Shape::Local)
     }
 
     // The type at this point already has the current function's arguments.
     // Data constructors have their own, independent field substitutions.
-    fn shape(&mut self, ty: TypeId, limit: usize, owned: bool) -> Option<usize> {
+    fn shape(&mut self, ty: TypeId, limit: usize, shape: Shape) -> Option<usize> {
         let mut left = limit.checked_sub(1)?;
         match self.decls.types.kind(ty).clone() {
             TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool => {}
-            TyKind::Void if !owned => {}
-            TyKind::Ref(_, ty) | TyKind::Slice(_, ty) if !owned => {
-                left -= self.shape(ty, left, owned)?;
+            TyKind::Void if shape == Shape::Local => {}
+            TyKind::Ref(m, ty) | TyKind::Slice(m, ty)
+                if shape == Shape::Local
+                    || (shape == Shape::Capture && m == Mutability::Shared) =>
+            {
+                left -= self.shape(ty, left, shape)?;
             }
             TyKind::Array(ty, count) => {
                 let n = usize::try_from(count.as_len()?).ok()?;
-                let size = self.shape(ty, left, owned)?;
+                let size = self.shape(ty, left, shape)?;
                 left = left.checked_sub(size.checked_mul(n)?)?;
             }
             TyKind::Tuple(types) => {
                 for ty in types {
-                    left -= self.shape(ty, left, owned)?;
+                    left -= self.shape(ty, left, shape)?;
                 }
             }
             TyKind::Adt(def, args) if self.user_code(def) => {
-                if !args.is_empty() && !self.spawn
+                if !args.is_empty() && self.mode == Mode::Loop
                     || self.decls.generics_of(def).len() != args.len()
                     || !args.iter().all(|a| concrete(self.decls, a))
                 {
@@ -366,7 +396,7 @@ impl CheckBody<'_> {
                     } else {
                         self.decls.instantiate(ty, &subst)
                     };
-                    left -= self.shape(ty, left, owned)?;
+                    left -= self.shape(ty, left, shape)?;
                 }
             }
             _ => return None,
@@ -381,10 +411,22 @@ impl CheckBody<'_> {
         f: &FnRef,
         operand: &Operand,
         target: SplitTarget<'_>,
-    ) -> Result<ChunkSource, WorkerReason> {
+    ) -> Result<(ChunkSource, Option<InstanceKey>), WorkerReason> {
         use WorkerReason::*;
         let owner = caller.key.owner;
-        if !subst.is_empty() || !self.decls.generics_of(owner).is_empty() {
+        if matches!(target, SplitTarget::ForEach(..)) {
+            if !self
+                .decls
+                .generics_of(owner)
+                .iter()
+                .all(|g| subst.get(g.def).is_some())
+                || !subst.map.values().all(|a| concrete(self.decls, a))
+            {
+                return Err(Generic);
+            }
+            self.mode = Mode::ForEach;
+            self.subst = subst.clone();
+        } else if !subst.is_empty() || !self.decls.generics_of(owner).is_empty() {
             return Err(Generic);
         }
         if self.decls.fn_sig(owner).is_some_and(|s| s.mods.unsafe_) {
@@ -399,11 +441,14 @@ impl CheckBody<'_> {
         let Operand::Place(place, _) = operand else {
             return Err(Abi);
         };
-        if !place.proj.is_empty() || caller.local(place.root().ok_or(Abi)?).ty != *iterator {
+        let iterator = self.resolve(*iterator);
+        if !place.proj.is_empty()
+            || self.resolve(caller.local(place.root().ok_or(Abi)?).ty) != iterator
+        {
             return Err(Abi);
         }
-        let source = self.chunk_source(*iterator)?;
-        match target {
+        let source = self.chunk_source(iterator)?;
+        let callback = match target {
             SplitTarget::Loop(stmt) => {
                 // A package-local child index is not stable across dependencies.
                 let key = CfgKey {
@@ -423,37 +468,115 @@ impl CheckBody<'_> {
                 }
                 self.helpers.insert((key, Subst::new()));
                 self.body(body);
+                None
             }
-            SplitTarget::ForEach(callback) => {
-                let callback = callback.ok_or(Indirect)?;
-                if !callback.args.is_empty() {
-                    return Err(Generic);
-                }
-                let TyKind::FnPtr(ptr) = self.decls.types.kind(*arg) else {
-                    return Err(Indirect);
-                };
-                let sig = self.decls.fn_sig(callback.def).ok_or(Unavailable)?;
-                if ptr.ext
-                    || ptr.error.is_some()
-                    || ptr.params != [source.slice]
-                    || ptr.ret != self.decls.types.void
-                    || sig.error.is_some()
-                    || sig.ret != ptr.ret
-                    || sig
-                        .params
-                        .iter()
-                        .map(|p| p.ty)
-                        .ne(ptr.params.iter().copied())
-                {
-                    return Err(Abi);
-                }
-                self.callee(callback);
+            SplitTarget::ForEach(block, op) => {
+                let arg = self.resolve(*arg);
+                Some(self.check_callback(caller, block, op, arg, source.slice)?)
             }
-        }
+        };
         if self.decision.reason != Compute {
             return Err(self.decision.reason);
         }
-        Ok(source)
+        Ok((source, callback))
+    }
+
+    fn check_callback(
+        &mut self,
+        caller: &Cfg,
+        block: &BlockData,
+        op: &Operand,
+        arg: TypeId,
+        slice: TypeId,
+    ) -> Result<InstanceKey, WorkerReason> {
+        use WorkerReason::*;
+        let sema = self.workers.sema;
+        match self.decls.types.kind(arg).clone() {
+            TyKind::FnPtr(ptr) => {
+                let f = named_function(caller, block, op).ok_or(Indirect)?;
+                let key = self.checked_callee(f)?;
+                let sig = self.decls.fn_sig(f.def).ok_or(Unavailable)?;
+                let [param] = sig.params.as_slice() else {
+                    return Err(Abi);
+                };
+                if ptr.ext
+                    || ptr.error.is_some()
+                    || ptr.params != [slice]
+                    || ptr.ret != self.decls.types.void
+                    || sig.error.is_some()
+                    || sig.ret != ptr.ret
+                    || self.decls.instantiate(param.ty, &key.subst) != slice
+                {
+                    return Err(Abi);
+                }
+                Ok(key)
+            }
+            TyKind::Closure(owner, index, args) => {
+                // A concrete closure type identifies one body even when passed
+                // through a generic F. Its actual captured values remain in
+                // the caller's snapshot until the synchronous barrier.
+                let Operand::Place(p, _) = op else {
+                    return Err(Abi);
+                };
+                if !p.proj.is_empty() || self.resolve(caller.local(p.root().ok_or(Abi)?).ty) != arg
+                {
+                    return Err(Abi);
+                }
+                let key = closure_instance_key(sema, self.decls, arg).ok_or(Unavailable)?;
+                let sig = self
+                    .decls
+                    .closure_sigs
+                    .get(&(owner, index))
+                    .ok_or(Unavailable)?;
+                if sig.kind != FnKind::Fn
+                    || sig.params.len() != args.len()
+                    || key.subst.map.len() != args.len()
+                {
+                    return Err(Abi);
+                }
+                if !args.iter().all(|a| concrete(self.decls, a)) {
+                    return Err(Generic);
+                }
+                if !self.user_code(owner) {
+                    return Err(Unavailable);
+                }
+                if self.decls.fn_sig(owner).is_some_and(|s| s.mods.unsafe_) {
+                    return Err(UnsafeOrForeign);
+                }
+                let cfg_key = key.cfg_key().ok_or(Abi)?;
+                let body = *self.workers.bodies.get(&cfg_key).ok_or(Unavailable)?;
+                self.subst = key.subst.clone();
+                let [env, item] = body.params.as_slice() else {
+                    return Err(Abi);
+                };
+                let shared = self
+                    .decls
+                    .types
+                    .intern(TyKind::Ref(Mutability::Shared, arg));
+                if self.resolve(body.closure_ty.ok_or(Abi)?) != arg
+                    || self.resolve(body.local(*env).ty) != shared
+                    || self.resolve(body.local(*item).ty) != slice
+                    || body.error.is_some()
+                    || body.ret != self.decls.types.void
+                {
+                    return Err(Abi);
+                }
+                let mut remaining = MAX_PARTS - 1;
+                for field in &body.closure_fields {
+                    let ty = self.resolve(field.ty);
+                    if !self.decls.props(ty).sync.is_yes() {
+                        return Err(UnsupportedData);
+                    }
+                    remaining -= self
+                        .shape(ty, remaining, Shape::Capture)
+                        .ok_or(UnsupportedData)?;
+                }
+                self.helpers.insert((cfg_key, key.subst.clone()));
+                self.body(body);
+                Ok(key)
+            }
+            _ => Err(Indirect),
+        }
     }
 
     // Verify both nominal identity and the exact private record the native
@@ -516,13 +639,16 @@ impl CheckBody<'_> {
     fn spawn_abi(&mut self, sig: &FnSig) -> bool {
         sig.error.is_none()
             && sig.params.len() <= 16
-            && (sig.ret == self.decls.types.void || self.shape(sig.ret, MAX_PARTS, true).is_some())
+            && (sig.ret == self.decls.types.void
+                || self.shape(sig.ret, MAX_PARTS, Shape::Owned).is_some())
             && sig
                 .params
                 .iter()
                 .all(|p| match *self.decls.types.kind(p.ty) {
-                    TyKind::Slice(_, elem) => self.shape(elem, MAX_PARTS - 1, true).is_some(),
-                    _ => self.shape(p.ty, MAX_PARTS, true).is_some(),
+                    TyKind::Slice(_, elem) => {
+                        self.shape(elem, MAX_PARTS - 1, Shape::Owned).is_some()
+                    }
+                    _ => self.shape(p.ty, MAX_PARTS, Shape::Owned).is_some(),
                 })
     }
 
@@ -536,7 +662,7 @@ impl CheckBody<'_> {
                 self.decls.types.kind(ty),
                 TyKind::Adt(..) | TyKind::Tuple(_) | TyKind::Array(..)
             ) {
-                let Some(n) = self.shape(ty, MAX_PARTS, false) else {
+                let Some(n) = self.shape(ty, MAX_PARTS, Shape::Local) else {
                     return self.reject(WorkerReason::UnsupportedData);
                 };
                 if self.left < 2 * n {
@@ -561,15 +687,25 @@ impl CheckBody<'_> {
         if cfg.error.is_some() || self.parts(cfg.ret, MAX_PARTS).is_none() {
             self.reject(UnsupportedData);
         }
-        for local in &cfg.locals {
+        for (i, local) in cfg.locals.iter().enumerate() {
             let ty = self.resolve(local.ty);
-            let mut n = self.shape(ty, MAX_PARTS, false).unwrap_or_else(|| {
+            // check_callback verified this shared capture-record pointer and
+            // bounded its fields. It occupies just one slot on a worker.
+            let env = self.mode == Mode::ForEach
+                && cfg.closure_ty.is_some()
+                && cfg.params.first() == Some(&(i as Local));
+            let parts = if env {
+                Some(1)
+            } else {
+                self.shape(ty, MAX_PARTS, Shape::Local)
+            };
+            let mut n = parts.unwrap_or_else(|| {
                 self.reject(UnsupportedData);
                 1
             });
             // The element shape must pass the same bound, but a slice
             // local holds only its pointer and length.
-            if self.spawn && matches!(self.decls.types.kind(ty), TyKind::Slice(..)) {
+            if self.mode == Mode::Spawn && matches!(self.decls.types.kind(ty), TyKind::Slice(..)) {
                 n = 2;
             }
             if n > self.left {
@@ -617,19 +753,27 @@ impl CheckBody<'_> {
     }
 
     fn callee(&mut self, f: &FnRef) {
+        if let Err(reason) = self.checked_callee(f) {
+            self.reject(reason);
+        }
+    }
+
+    // Return the exact key used for transitive checks. A named for_each
+    // callback must also use it for ABI validation and native dispatch.
+    fn checked_callee(&mut self, f: &FnRef) -> Result<InstanceKey, WorkerReason> {
         use WorkerReason::*;
         let def = f.def;
         let Some(sig) = self.decls.fn_sig(def) else {
-            return self.reject(Unavailable);
+            return Err(Unavailable);
         };
         if sig.mods.unsafe_ || sig.mods.export || sig.abi.is_some() {
-            return self.reject(UnsafeOrForeign);
+            return Err(UnsafeOrForeign);
         }
         if sig.mods.waitable
             || Some(def) == self.workers.yield_task
             || crate::cost::park_call(self.decls, self.workers.sema, def)
         {
-            return self.reject(YieldOrPark);
+            return Err(YieldOrPark);
         }
         if matches!(
             f.source,
@@ -638,39 +782,31 @@ impl CheckBody<'_> {
                 ..
             }
         ) {
-            return self.reject(Indirect);
+            return Err(Indirect);
         }
-        if !self.spawn && !f.args.is_empty() {
-            return self.reject(Generic);
+        if self.mode == Mode::Loop && !f.args.is_empty() {
+            return Err(Generic);
         }
         if !matches!(f.source, FnSource::Free) || sig.mods.kernel || !sig.has_body {
-            return self.reject(Unsupported);
+            return Err(Unsupported);
         }
         let mut sig = sig.clone();
         // Use phase 11a's exact substitution. Calls in the callee must
         // resolve against its own arguments, then restore the caller's.
-        let subst = if self.spawn {
-            let Some(key) =
-                crate::instances::callee_key(self.workers.sema, self.decls, f, &self.subst)
-            else {
-                return self.reject(Unavailable);
-            };
-            if key.subst.map.len() != self.decls.generics_of(def).len()
-                || !key.subst.map.values().all(|a| concrete(self.decls, a))
-            {
-                return self.reject(Generic);
-            }
-            key.subst
-        } else {
-            Subst::new()
-        };
-        let saved = std::mem::replace(&mut self.subst, subst);
-        if self.spawn {
+        let mut key =
+            callee_key(self.workers.sema, self.decls, f, &self.subst).ok_or(Unavailable)?;
+        if key.subst.map.len() != self.decls.generics_of(def).len()
+            || !key.subst.map.values().all(|a| concrete(self.decls, a))
+        {
+            return Err(Generic);
+        }
+        std::mem::swap(&mut self.subst, &mut key.subst);
+        if self.mode != Mode::Loop {
             sig.ret = self.resolve(sig.ret);
             for p in &mut sig.params {
                 p.ty = self.resolve(p.ty);
             }
-            if self.active.is_empty() {
+            if self.mode == Mode::Spawn && self.active.is_empty() {
                 if self.spawn_abi(&sig) {
                     // The runtime reserve covers scalar/descriptor staging.
                     // Charge aggregate locals and record copies separately.
@@ -681,7 +817,8 @@ impl CheckBody<'_> {
             }
         }
         self.function(def, &sig);
-        self.subst = saved;
+        std::mem::swap(&mut self.subst, &mut key.subst);
+        Ok(key)
     }
 
     fn function(&mut self, def: DefId, sig: &FnSig) {
@@ -708,7 +845,7 @@ impl CheckBody<'_> {
         if !self.active.insert(def) {
             return self.reject(Recursion);
         }
-        if self.spawn {
+        if self.mode != Mode::Loop {
             self.aggregate_copies(sig);
         }
         self.helpers.insert((body.key, self.subst.clone()));
@@ -803,10 +940,12 @@ impl CheckBody<'_> {
                     };
                     self.parts(c.ty, MAX_PARTS).is_some()
                 }
-                Const::Param { def, .. } if self.spawn => self.subst.get(*def).is_some_and(|arg| {
-                    matches!(arg, GenericArg::Const(_)) && concrete(self.decls, arg)
-                }),
-                Const::Expr { id, .. } if self.spawn => {
+                Const::Param { def, .. } if self.mode != Mode::Loop => {
+                    self.subst.get(*def).is_some_and(|arg| {
+                        matches!(arg, GenericArg::Const(_)) && concrete(self.decls, arg)
+                    })
+                }
+                Const::Expr { id, .. } if self.mode != Mode::Loop => {
                     let arg = self
                         .decls
                         .types

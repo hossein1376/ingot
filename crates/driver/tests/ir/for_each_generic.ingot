@@ -1,0 +1,83 @@
+import std.Env;
+import std.par.for_each;
+import std.task;
+
+fn fill[T: Copy + Owned](part: []mut T, value: T) {
+    for i in 0..part.len {
+        part[i] = value;
+    }
+}
+
+fn paint[T: Copy + Owned + Send + Sync](dst: []mut T, value: T) {
+    for_each(
+        dst.chunks_mut(3),
+        fn [value](part: []mut T) { fill(part, value); },
+    );
+}
+
+fn offset[const n: i64](i: i64) -> i64 {
+    var table: [n]i64 = @zero;
+    table[i] = n + i;
+    return table[i];
+}
+
+fn update[const m: i64](part: []mut i64) {
+    part[0] += offset.[{ m + 1 }](0);
+}
+
+fn apply[const m: i64](dst: []mut i64) {
+    for_each(dst.chunks_mut(2), update.[m]);
+    for_each(dst.chunks_mut(2), fn [](part: []mut i64) { update.[m](part); });
+}
+
+fn forward[F: Sync + Fn([]mut i64)](dst: []mut i64, f: F) {
+    for_each(dst.chunks_mut(3), f);
+}
+
+fn reject(xs: []mut i64, f: fn([]mut i64), view: []mut i64) {
+    for_each(
+        xs.chunks_mut(3),
+        fn [&view](part: []mut i64) { part[0] += view.*[0]; },
+    );
+    for_each(xs.chunks_mut(3), fn [f](part: []mut i64) { f(part); });
+    for_each(
+        xs.chunks_mut(3),
+        fn [](part: []mut i64) {
+            task.yield();
+            part[0] += 2;
+        },
+    );
+    for_each(
+        xs.chunks_mut(3),
+        fn [](part: []mut i64) {
+            _ = task.canceled();
+            part[0] += 3;
+        },
+    );
+    for_each(
+        xs.chunks_mut(3),
+        fn [](part: []mut i64) {
+            unsafe("chunks are nonempty") { @unchecked_index(part, 0) += 4; }
+        },
+    );
+}
+
+pub fn main(env: &Env) {
+    var a: [10]i64 = @zero;
+    var b: [10][32]u8 = @zero;
+    var big: [32]u8 = @zero;
+    big[15] = 19;
+    paint(&mut b[..], big);
+    paint(&mut a[..], 5);
+    apply.[30](&mut a[..]);
+    apply.[31](&mut a[..]);
+    let x: i64 = 7;
+    forward(&mut a[..], fn [&x](part: []mut i64) { part[0] += x.*; });
+    var view = [1]i64.{ 1 };
+    reject(&mut a[..], update.[0], &mut view[..]);
+    for i in 0..10 {
+        let even: i64 = if i % 2 == 0 { 126 } else { 0 };
+        let third: i64 = if i % 3 == 0 { 18 } else { 0 };
+        @assert(a[i] == 5 + even + third && b[i][15] == 19);
+    }
+}

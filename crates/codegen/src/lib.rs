@@ -7755,10 +7755,13 @@ impl<'a, 'p> FnGen<'a, 'p> {
                     return self.dyn_interface_call(fn_ref, args, dest, next);
                 }
                 let (mut symbol, external, mut sig, subst) = self.cg.resolve_fn(fn_ref)?;
-                if let Some(ingot_cfg::worker::SplitRoute::Pool(source)) =
-                    self.split_route("for_each")
+                if let Some(plan) = self.split_plan("for_each")
+                    && let ingot_cfg::worker::SplitRoute::Pool(source) = plan.route
                 {
-                    return self.pool_for_each(source, args, next);
+                    let key = plan.callback.ok_or_else(|| {
+                        BuildError::Internal("missing checked for_each callback".into())
+                    })?;
+                    return self.pool_for_each(source, &key, args, next);
                 }
                 if self.cg.pool.map_reduce == Some(sig.def) {
                     if let Some(&types) = self

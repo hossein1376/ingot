@@ -364,7 +364,7 @@ The [kernel pool](rt.md#41-parallel-kernel-workers) counts the
 submitting thread as one worker. The default is the online logical CPU
 count capped at 64, or one if unavailable. Set `INGOT_KERNEL_WORKERS`
 to a decimal integer from 1 to 64. An invalid setting traps T09 at the
-first nonempty pool submission from `exec.par`, `par for` or `map_reduce`.
+first nonempty pool submission from `exec.par`, `par for`, `for_each` or `map_reduce`.
 
 `std.par.set_kernel_workers(n)` returns true for an accepted override.
 Values outside 1 through 64 are rejected without changing the setting.

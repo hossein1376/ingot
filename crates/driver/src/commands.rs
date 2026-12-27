@@ -502,11 +502,11 @@ impl<'a> CostRow<'a> {
                         decision.reason.name(),
                         decision.polls_cancellation
                     ));
-                    if let Some(symbol) = &item.spawn_symbol {
-                        line.push_str(",\"symbol\":");
-                        json_string(&mut line, symbol);
-                        human.push_str(&format!(" symbol={symbol}"));
-                    }
+                }
+                if let Some(symbol) = &item.worker_symbol {
+                    line.push_str(",\"symbol\":");
+                    json_string(&mut line, symbol);
+                    human.push_str(&format!(" symbol={symbol}"));
                 }
             }
             Detail::Native(OptimizedKind::Frame { bytes, symbol }) => {

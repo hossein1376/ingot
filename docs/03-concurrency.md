@@ -232,7 +232,7 @@ The callback takes it by value and must consume a linear item on every path.
 
 Direct calls over `chunks` and `chunks_mut` can use the
 [worker pool](std/rt.md#indexed-worker-batches) when the compiler can
-check a named callback and its callees. For example, each call to
+check the callback and its callees. For example, each call to
 `invert` below writes only its own slice.
 
 ```ingot
@@ -247,8 +247,14 @@ fn invert_bytes(bytes: []mut u8) {
 }
 ```
 
-The closure in `count_newlines` runs on the caller, as do callbacks that
-need the task scheduler. [`ingot cost`](impl/tools.md#split-loop-cost-details)
+Workers can also share a read-only closure environment. For example, a
+callback can read the same [color palette](../packages/ipalette/README.md)
+while changing its own chunk of pixels. The usual `Sync` and borrow
+checks apply. No worker can keep using the palette after the call returns.
+
+The atomic counter in `count_newlines` keeps that closure on the caller.
+Callbacks that need the task scheduler also run there.
+[`ingot cost`](impl/tools.md#split-loop-cost-details)
 shows the decision for each direct call. Both routes finish all callbacks
 before the caller can reuse the input.
 

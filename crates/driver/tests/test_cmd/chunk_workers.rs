@@ -105,15 +105,15 @@ fn direct_chunk_loop_workers_match_cost_and_preserve_remainders() {
 }
 
 #[test]
-fn for_each_specializes_only_checked_named_callbacks_per_call_site() {
+fn for_each_specializes_checked_callbacks_per_call_site() {
     let dir = scratch("for-each-callbacks");
     let src = include_str!("../ir/for_each.ingot");
     write(&dir, "each.ingot", src);
     let cases: &[(&str, &[&str])] = &[
         ("custom", &["unsupported_split"]),
-        ("generic", &["generic"]),
+        ("generic", &["indirect"]),
         ("indirect", &["indirect", "indirect"]),
-        ("opaque", &["generic", "unsafe_or_foreign", "indirect"]),
+        ("opaque", &["compute", "unsafe_or_foreign", "compute"]),
         (
             "safe_same_instance",
             &["compute", "yield_or_park", "compute", "polling"],
@@ -180,6 +180,78 @@ fn for_each_specializes_only_checked_named_callbacks_per_call_site() {
 }
 
 #[test]
+fn for_each_routes_and_traps_follow_each_concrete_callback_instance() {
+    let dir = scratch("for-each-generic");
+    let src = include_str!("../ir/for_each_generic.ingot");
+    write(&dir, "gen.ingot", src);
+    let rejected = [
+        "unsupported_data", // shared reference to a mutable view
+        "unsupported_data", // function pointer field
+        "yield_or_park",
+        "polling",
+        "unsafe_or_foreign",
+    ];
+    for opt in BOTH {
+        let (ir, run) = build_and_run(&dir, "gen.ingot", opt);
+        let body = |suffix: &str| {
+            ir.split("\ndefine ")
+                .find(|b| b.lines().next().unwrap().contains(&format!("{suffix}\"(")))
+                .unwrap_or_else(|| panic!("missing {suffix}"))
+        };
+        // Both a direct generic callback and a closure calling it
+        // transitively need the same specialization's guarded traps.
+        assert!(body("gen.offset6:ci6431").contains(".pool_trap\"("));
+        assert!(body("gen.offset6:ci6432").contains(".trap\"("));
+        assert!(!body("gen.offset6:ci6432").contains(".pool_trap\"("));
+        let mut rows = run.lines.iter().filter(|r| r.get("route").is_some());
+        for (name, suffix, reason) in [
+            ("apply", "6:ci6430", "compute"),
+            ("apply", "6:ci6431", "unsupported_data"),
+            ("apply", "6:ci6430", "compute"),
+            ("apply", "6:ci6431", "unsupported_data"),
+            ("forward", "c[gen.main]", "compute"),
+            ("paint", "12:a[i6432][u8]", "unsupported_data"),
+            ("paint", "3:i64", "compute"),
+        ] {
+            let row = rows.next().unwrap();
+            assert_eq!(text(row, "kind"), "park_point");
+            assert_eq!(text(row, "fn"), format!("gen.{name}"));
+            assert_eq!(text(row, "reason"), reason);
+            let symbol = text(row, "symbol");
+            assert!(symbol.contains(suffix), "{symbol}");
+            let caller = body(&symbol);
+            let n = if name == "apply" { 2 } else { 1 };
+            let pool = reason == "compute";
+            let route = if pool { "pool-eligible" } else { "inline" };
+            assert_eq!(text(row, "route"), route);
+            let marker = format!("; for_each: {route} reason={reason}");
+            assert_eq!(caller.matches(&marker).count(), n, "{caller}");
+            assert_eq!(
+                caller.matches(".par_for_pool\"(").count(),
+                if pool { n } else { 0 }
+            );
+            assert_eq!(
+                caller.matches("std.par.for_each").count(),
+                if pool { 0 } else { n }
+            );
+        }
+        let caller = body("gen.reject");
+        assert_eq!(caller.matches("std.par.for_each").count(), rejected.len());
+        assert!(!caller.contains("par_for_pool"));
+        for expected in rejected {
+            let row = rows.next().unwrap();
+            assert_eq!(text(row, "fn"), "gen.reject");
+            assert!(row.get("symbol").is_none());
+            assert_eq!(text(row, "route"), "inline");
+            assert_eq!(text(row, "reason"), expected);
+            assert!(caller.contains(&format!("; for_each: inline reason={expected}")));
+        }
+        assert!(rows.next().is_none(), "{}", run.stdout);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn shared_and_mutable_chunk_workers_overlap() {
     let (std, app) = isolated_std("chunk-overlap");
     // Each eligible nonempty submission has two jobs. Hold the first range callback
@@ -238,6 +310,21 @@ fn suspend(part: []mut i64) {
     part[0] += 1;
 }
 
+fn recolor(xs: []mut i64, palette: []i64, bias: i64) {
+    let before = probe_count();
+    for_each(xs.chunks_mut(3), fn [palette](part: []mut i64) {
+        task.yield();
+        part[0] = palette[0];
+    });
+    @assert(probe_count() == before);
+    for_each(xs.chunks_mut(3), fn [palette, bias](part: []mut i64) {
+        for j in 0..part.len {
+            part[j] += palette[j % palette.len] + bias;
+        }
+    });
+    @assert(probe_count() == before + 2);
+}
+
 pub fn main(env: &Env) {
     var data: [5]i64 = @zero;
     let src = [2]i64.{ 7, 11 };
@@ -260,6 +347,23 @@ pub fn main(env: &Env) {
     @assert(probe_count() == 8 && data[2] == 3 && data[4] == 2);
     for_each((&mut data[..]).chunks_mut(3), suspend);
     @assert(probe_count() == 8 && data[0] == 9 && data[3] == 13);
+
+    // Shared input and exclusive output can occupy one allocation.
+    // Reuse the same call site with fresh captures after each barrier.
+    var storage: [7]i64 = @zero;
+    let (colors, work) = (&mut storage[..]).split_at_mut(2);
+    colors[1] = 11;
+    for k in 1..5 {
+        colors[0] = k;
+        recolor(work, colors.shared(), 3 * k);
+        for j in 0..work.len {
+            let color = if j % 3 == 1 { 11 } else { k };
+            let initial = if j % 3 == 0 { k } else { 0 };
+            @assert(work[j] == initial + color + 3 * k);
+            work[j] = 0;
+        }
+    }
+    @assert(storage[0] == 4 && storage[1] == 11);
 }
 "#,
     );
@@ -312,6 +416,29 @@ fn fail_chunk(part: []mut i64) {
 pub fn main(env: &Env) {
     var data: [8192]i64 = @zero;
     for_each((&mut data[..]).chunks_mut(1), fail_chunk);
+}
+"#,
+    );
+}
+
+#[test]
+fn for_each_worker_traps_report_the_captured_read_once() {
+    check_concurrent_traps(
+        "for_each",
+        "main.ingot:6:19",
+        r#"import std.Env;
+import std.par.for_each;
+
+fn fill(xs: []mut i64, colors: []i64) {
+    for_each(xs.chunks_mut(1), fn [colors](part: []mut i64) {
+        part[0] = colors[1];
+    });
+}
+
+pub fn main(env: &Env) {
+    var data: [8192]i64 = @zero;
+    let one = [1]i64.{ 1 };
+    fill(&mut data[..], &one[..]);
 }
 "#,
     );

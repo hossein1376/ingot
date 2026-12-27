@@ -494,8 +494,11 @@ and covers `min(w, m - p)` elements. This avoids multiplying the exclusive
 end index by the width, which could overflow for a short final slice.
 A consumed prefix stays outside the batch. The [partition proof](../../proofs/core/kernel-pool.md#mutable-chunks)
 connects these indices to the original elements through splits and yields.
-The `for_each` wrapper uses the default grain and passes just the slice
-to the callback. Both paths use the same ticket ranges and barrier.
+The `for_each` wrapper uses the default grain. It passes the slice to
+the callback and, for a closure, borrows its shared environment.
+Both paths use the same ticket ranges and barrier. The
+[shared capture proof](../../proofs/core/kernel-pool.md#shared-reads-beside-mutable-chunks)
+checks that authorized reads remain compatible with the disjoint writes.
 
 The runtime checks for a current task even on an empty loop. A zero
 count returns without starting workers or freezing the configuration.

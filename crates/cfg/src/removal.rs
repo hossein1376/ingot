@@ -78,7 +78,7 @@ pub struct CostItem {
     /// Direct Split loops and for_each calls carry their route on the existing park point.
     pub split: Option<crate::worker::SplitRoute>,
     /// Linkage name of the enclosing generic instance, when known.
-    pub spawn_symbol: Option<String>,
+    pub worker_symbol: Option<String>,
 }
 
 /// The result of phase 10 for a package.
@@ -315,7 +315,7 @@ impl Engine<'_> {
                     allocator: None,
                     spawn: None,
                     split: None,
-                    spawn_symbol: None,
+                    worker_symbol: None,
                 });
             }
             analysis.diagnostics.extend(step.diagnostics);

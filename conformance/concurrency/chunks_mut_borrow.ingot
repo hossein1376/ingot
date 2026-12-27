@@ -2,6 +2,14 @@
 //! section: 12, 13.1, 19
 
 import std.par.ChunksMut;
+import std.par.for_each;
+
+fn alias_capture(xs: []mut i64) {
+    let colors = xs.shared();
+    for_each(xs.chunks_mut(2), fn [colors](part: []mut i64) { //~ E1102
+        part[0] = colors[0];
+    });
+}
 
 fn keep(xs: []mut i64) -> i64 {
     var chunks = xs.chunks_mut(2);

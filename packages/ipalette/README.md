@@ -1,8 +1,9 @@
 # ipalette
 
 [`ipalette`](main.ingot) maps each RGB pixel to the closest color in a
-16-color palette. It processes a single binary PPM image in bounded
-batches. The output dimensions match the input.
+fixed 16-color palette or one supplied by the caller. It processes a
+single binary PPM image in bounded batches. The output dimensions match
+the input.
 
 ## Library
 
@@ -71,6 +72,35 @@ chunk or a chunk larger than the batch needs no padding.
 Check the [worker route](../../docs/impl/tools.md#split-loop-cost-details)
 with `ingot cost --fast --fn ipalette.quantize_mode packages/ipalette`.
 The named callback should report `route=pool-eligible reason=compute`.
+
+## User palettes
+
+`quantize_palette(pixels, colors, mode)` borrows a slice of 1 to 256
+`Rgb` values. `convert_palette(reader, writer, alloc, colors, mode)`
+does the same for a stream. Both return `.palette` for an empty or
+overlong palette before touching the image. For example, to convert
+to black and white, use
+
+```ingot
+import ipalette.PaletteErr;
+import ipalette.Rgb;
+import ipalette.convert_palette;
+import std.Env;
+
+pub fn main(env: &Env) -> void ! PaletteErr {
+    let colors = [2]Rgb.{
+        Rgb.{ r: 0, g: 0, b: 0 },
+        Rgb.{ r: 255, g: 255, b: 255 },
+    };
+    try convert_palette(env.stdin, env.stdout, env.heap, &colors[..], .parallel(1024));
+}
+```
+
+The closure in `quantize_palette` captures a shared slice. The generic
+`apply` function forwards it to `for_each`. Workers can read the same
+palette entry while writing [disjoint pixel ranges](../../proofs/core/kernel-pool.md#shared-reads-beside-mutable-chunks).
+`ingot cost --fast --json --fn ipalette.apply packages/ipalette`
+shows the selected route and the concrete caller symbol.
 
 ## Stream contract
 

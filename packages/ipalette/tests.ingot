@@ -5,6 +5,7 @@ import ipalette.convert_with;
 import ipalette.nearest;
 import ipalette.quantize;
 import ipalette.quantize_mode;
+import ipalette.quantize_palette;
 import std.io.ReadErr;
 import std.io.WriteErr;
 import std.mem.Allocator;
@@ -37,6 +38,7 @@ fn run[A: Allocator](
     step: i64,
     read_error: bool,
     output: []mut u8,
+    palette: ?[]Rgb,
     mode: Mode,
 ) -> i64 ! PaletteErr {
     var at: i64 = 0;
@@ -63,14 +65,22 @@ fn run[A: Allocator](
         copy(dst.*[used.*..], bytes);
         used.* += bytes.len;
     };
-    try convert_with(read, write, alloc, mode);
+    try convert_with(read, write, alloc, palette, mode);
     return used;
 }
 
 fn check(heap: Heap, input: []u8, expected: []u8) -> void ! PaletteErr {
     var output: [64]u8 = @zero;
     for step in 1..input.len + 1 {
-        let n = try run(heap, input, step, false, &mut output[..], .scalar);
+        let n = try run(
+            heap,
+            input,
+            step,
+            false,
+            &mut output[..],
+            .none,
+            .scalar,
+        );
         @assert(eq(&output[..n], expected));
     }
 }
@@ -108,6 +118,7 @@ test "one wide row crosses a batch with a one-pixel tail" {
         4093,
         false,
         output,
+        .none,
         .scalar,
     );
     @assert(n == size && eq(input.shared(), output.shared()));
@@ -115,7 +126,7 @@ test "one wide row crosses a batch with a one-pixel tail" {
 
 fn rejected(heap: Heap, input: []u8) -> PaletteErr {
     var out: [64]u8 = @zero;
-    _ = run(heap, input, 1, false, &mut out[..], .scalar) catch e => {
+    _ = run(heap, input, 1, false, &mut out[..], .none, .scalar) catch e => {
         return e;
     };
     @panic("expected rejection");
@@ -177,43 +188,47 @@ test "failures preparing either workspace, probing EOF and writing header or ras
     var scratch: [3]u8 = @zero;
     for capacity in [2]i64.{ 0, 3 } {
         let a = FixedBuf.init(&mut scratch[..capacity]);
-        match run(&a, input, 1, false, &mut output[..], .scalar) {
+        match run(&a, input, 1, false, &mut output[..], .none, .scalar) {
             .err(.alloc(e)) => {
                 @assert(e == .out_of_memory && a.used() == capacity);
             }
             else => { @panic("expected allocation failure"); }
         }
     }
-    match run(heap, input, 2, true, &mut output[..], .scalar) {
+    match run(heap, input, 2, true, &mut output[..], .none, .scalar) {
         .err(.read(e)) => { @assert(e == .failed); }
         else => { @panic("expected read failure"); }
     }
     for limit in [2]i64.{ 0, 11 } {
-        match run(heap, input, 3, false, &mut output[..limit], .scalar) {
+        match run(heap, input, 3, false, &mut output[..limit], .none, .scalar) {
             .err(.write(e)) => { @assert(e == .failed); }
             else => { @panic("expected write failure"); }
         }
     }
 }
 
+fn no_io(heap: Heap, palette: ?[]Rgb, mode: Mode) -> void ! PaletteErr {
+    let read = fn [](dst: []mut u8) -> i64 ! ReadErr {
+        _ = dst;
+        @panic("unexpected read");
+    };
+    let write = fn [](src: []u8) -> void ! WriteErr {
+        _ = src;
+        @panic("unexpected write");
+    };
+    try convert_with(read, write, heap, palette, mode);
+}
+
 test "invalid chunks fail before touching pixels or streams" {
     var pixels = [1]Rgb.{ Rgb.{ r: 1, g: 2, b: 3 } };
     for width in [2]i64.{ 0, -1 } {
-        let read = fn [](dst: []mut u8) -> i64 ! ReadErr {
-            _ = dst;
-            @panic("unexpected read");
-        };
-        let write = fn [](src: []u8) -> void ! WriteErr {
-            _ = src;
-            @panic("unexpected write");
-        };
         let mode: Mode = .parallel(width);
         match quantize_mode(&mut pixels[..], mode) {
             .err(.chunk) => {}
             else => { @panic("expected invalid chunk size"); }
         }
         @assert(pixels[0].r == 1 && pixels[0].g == 2 && pixels[0].b == 3);
-        match convert_with(read, write, @test_env().env.heap, mode) {
+        match no_io(@test_env().env.heap, .none, mode) {
             .err(.chunk) => {}
             else => { @panic("expected invalid chunk size"); }
         }
@@ -260,18 +275,77 @@ test "parallel raster matches scalar across unaligned rows, batches and chunks" 
     for i in header.len..size {
         input[i] = @wrap(u8, 123 * i + i / 997);
     }
-    let n = try run(env.heap, input.shared(), 8192, false, scalar, .scalar);
-    @assert(n == size);
+    let table = [3]Rgb.{
+        Rgb.{ r: 3, g: 1, b: 7 },
+        Rgb.{ r: 193, g: 44, b: 22 },
+        Rgb.{ r: 37, g: 222, b: 249 },
+    };
     @assert(set_kernel_workers(3));
-    for width in [2]i64.{ 509, 1024 } {
-        let m = try run(
+    for palette in [2]?[]Rgb.{ .none, .some(&table[..]) } {
+        let n = try run(
             env.heap,
             input.shared(),
-            101,
+            8192,
             false,
-            parallel,
-            .parallel(width),
+            scalar,
+            palette,
+            .scalar,
         );
-        @assert(m == n && eq(scalar.shared(), parallel.shared()));
+        @assert(n == size);
+        for width in [2]i64.{ 509, 1024 } {
+            let m = try run(
+                env.heap,
+                input.shared(),
+                101,
+                false,
+                parallel,
+                palette,
+                .parallel(width),
+            );
+            @assert(m == n && eq(scalar.shared(), parallel.shared()));
+        }
     }
+}
+
+test "invalid palettes fail before touching pixels or streams" {
+    let table: [257]Rgb = @zero;
+    var pixels = [1]Rgb.{ Rgb.{ r: 1, g: 2, b: 3 } };
+    for n in [2]i64.{ 0, 257 } {
+        for mode in [2]Mode.{ .scalar, .parallel(2) } {
+            match quantize_palette(&mut pixels[..], &table[..n], mode) {
+                .err(.palette) => {}
+                else => { @panic("expected invalid palette length"); }
+            }
+            @assert(pixels[0].r == 1 && pixels[0].g == 2 && pixels[0].b == 3);
+            match no_io(@test_env().env.heap, .some(&table[..n]), mode) {
+                .err(.palette) => {}
+                else => { @panic("expected invalid palette length"); }
+            }
+        }
+    }
+}
+
+test "borrowed palettes keep first ties and all 256 entries through the barrier" {
+    var table: [256]Rgb = @zero;
+    table[0] = Rgb.{ r: 128, g: 0, b: 0 };
+    let white = Rgb.{ r: 255, g: 255, b: 255 };
+    table[255] = white;
+    let halfway = Rgb.{ r: 64, g: 0, b: 0 };
+    @assert(set_kernel_workers(2));
+    for mode in [2]Mode.{ .scalar, .parallel(1) } {
+        var px = [3]Rgb.{ halfway, white, table[1] };
+        try quantize_palette(&mut px[..], &table[..], mode);
+        @assert(px[0].r == 128 && px[1].g == 255 && px[2].r == 0);
+        try quantize_palette(&mut px[..], &table[..1], mode);
+        @assert(px[0].r == 128 && px[1].r == 128 && px[2].r == 128);
+    }
+    @assert(!set_kernel_workers(1));
+    table[0].b = 37;
+    var px: [1]Rgb = @zero;
+    try quantize_palette(
+        &mut px[..],
+        &table[..1],
+        .parallel(9223372036854775807),
+    );
+    @assert(px[0].b == 37);
 }

@@ -792,12 +792,19 @@ even when one callback uses the scheduler. The [classifier](../../crates/cfg/src
 checks the resolved library function, the standard chunk representation
 and the callback at the call site. Import aliases preserve this identity.
 
-An eligible callback is a named, nongeneric Ingot function taking exactly
-one chunk slice and returning `void`. Its body and callees must pass the
-[`par for` worker checks](#worker-eligibility-for-par-for). The compiler
-follows only whole compiler temporaries within the call's basic block.
-Closures, callback parameters and function values read from user locals
-take the generic path.
+An eligible callback takes one chunk slice and returns `void`. Its body
+and callees must pass the [`par for` worker checks](#worker-eligibility-for-par-for)
+under the concrete type arguments of that instance. The compiler resolves
+each generic caller separately. A direct named function can be recovered
+through whole compiler temporaries in the call's basic block. A function
+pointer read from a parameter or user local stays indirect.
+
+A concrete closure type identifies its body even when passed through
+a generic parameter. The worker borrows the evaluated closure record
+until the batch joins. Captures must be bounded, read-only data and
+satisfy `Sync`. For example, the [image quantizer](../../packages/ipalette/main.ingot)
+shares a slice of colors across all workers. Mutable views, unsupported
+layouts and calls into the scheduler keep the callback on the caller.
 
 At a `for_each: pool-eligible` site, the generated worker calls the
 selected function directly for each remaining chunk. A `for_each: inline`
