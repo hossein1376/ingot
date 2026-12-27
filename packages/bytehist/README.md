@@ -119,8 +119,10 @@ the tree, with depth logarithmic in the chunk count.
 
 ## Combining inputs
 
-A single slice has at most `i64::MAX` bytes, so even a repeated byte
-fits in one `u64` bin. To combine multiple results, use
+A single slice has at most `i64::MAX` bytes. Each bin in `count` starts at
+zero and increases at most once per byte, so its `+%` cannot wrap.
+See the [performance baseline](../../benchmarks/README.md) for both input
+distributions. To combine multiple results, use
 `try total.merge(&more)`. It checks all additions before changing any
 counter. If any sum exceeds `u64::MAX`, it returns `CountErr.overflow`
 and leaves both histograms unchanged.

@@ -96,7 +96,10 @@ def linefreq(run, _directory):
     expected = b"".join(str(n).encode() + b"\t" + k + b"\n" for k, n in Counter(keys).items())
 
     def verify(h, _):
-        check(h["linefreq.feed", "loop_iteration"] == len(data)
+        # One segment per line, plus at most one split per read boundary.
+        segments = h["linefreq.feed", "loop_iteration"]
+        reads = h["linefreq.feed", "function"]
+        check(len(keys) <= segments <= len(keys) + reads - 1
               and h["linefreq.impl.increment", "function"] == len(keys), "wrong linefreq totals")
         # Each input line performs a single key lookup. Index placement
         # on a miss uses the cached hash without calling probe_by again.

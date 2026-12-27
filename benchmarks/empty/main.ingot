@@ -1,0 +1,3 @@
+import std.Env;
+
+pub fn main(env: &Env) {}

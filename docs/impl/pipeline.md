@@ -469,11 +469,17 @@ from:
 | 6 | an identical check on the same operands dominates it with no assignment to them in between |
 | 7 | it is a division check whose divisor is a constant (as in rule 5) other than 0 and, for a signed type, other than -1 |
 
-The analysis is a forward dataflow; at a join each bound is the weaker of the two, and
-a fact missing on one side is dropped. It does not need widening: bounds are only ever
-taken from the listed sources, never computed by iterating arithmetic around a loop, so
-the set of facts is finite. Generic bodies are analysed uninstantiated, with constant
-generic parameters as symbols, so `ingot cost` agrees for a generic and its instances.
+The first reachable edge initializes a block's input. Each later edge
+intersects the bounds and available checks with that input in place.
+This works because the input already contains only facts common to all
+earlier arrivals. A transfer can reintroduce a type bound, but a back edge
+cannot restore a fact dropped from the block's input. After initialization
+each change drops a fact from the finite set above. Once the worklist
+converges, the compiler decides each check and emits diagnostics in block
+order. See the [join and loop cases](../../conformance/cost/join_and_back_edge.ingot).
+
+Generic bodies are analysed uninstantiated, with constant generic parameters
+as symbols, so `ingot cost` agrees for a generic and its instances.
 
 `ingot cost` reports each check statement that survives, with the span of the
 expression. Because phase 10 is the same in both pipelines, so is that part of the

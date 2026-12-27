@@ -94,11 +94,14 @@ bytes belong to the key, including the CR in a CRLF pair.
 | `"dog\ncat\ndog"` | `"dog"` × 2, `"cat"` × 1 |
 | `"x\r\nx\n"` | `"x\r"` × 1, `"x"` × 1 |
 
-The reader fills an 8 KiB buffer. Each read processes only the bytes it
-returned. A complete line goes straight to the table. A suffix without
+The reader fills an 8 KiB buffer. The scanner handles an immediate LF
+directly, then searches complete vectors for the first LF and checks
+the short tail byte by byte. Each load stays within the returned bytes.
+A complete line goes straight to the table. A suffix without
 an LF goes into a reusable scratch list until the next LF or EOF. Peak
 storage depends on the distinct keys and longest split line. Repeated
 occurrences of an existing key need no new table space.
+See the [performance baseline](../../benchmarks/README.md) for short and long keys.
 
 On success, the caller owns the table and must release it with `deinit`.
 The table retains its allocator. It can outlive the reader. On failure,

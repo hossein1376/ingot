@@ -180,6 +180,7 @@ Each guide covers the command line and the reusable package.
 |---|---|
 | Write Ingot | [Primer](docs/primer.md), [language rules](docs/README.md) and [standard library](std/) |
 | Change the compiler | [Compiler guide](COMPILER.md), [implementation reference](docs/impl/README.md) and [source](crates/) |
+| Compare build and runtime performance | [Baseline, reference programs and measurements](benchmarks/README.md) |
 | Add a regression test | [Conformance guide](conformance/README.md) and [driver tests](crates/driver/tests/) |
 | Check a safety argument | [Ingot Core](docs/impl/core.md) and [Rocq proofs](proofs/core/README.md) |
 | Set up an editor | [Language server](LSP.md) and [editor integrations](editors/README.md) |

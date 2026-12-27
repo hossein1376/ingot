@@ -4,7 +4,8 @@ Start with the [language specification](docs/README.md) for semantics and
 the [implementation reference](docs/impl/README.md) for algorithms and
 diagnostics. This guide maps those rules to the Rust compiler and its tests.
 See [supported targets](README.md#platforms) and the [roadmap](ROADMAP.md)
-for platform support and priorities.
+for platform support and priorities. Use the [performance baseline](benchmarks/README.md)
+to compare compiler changes and native programs on the same machine.
 
 ## Working rules
 

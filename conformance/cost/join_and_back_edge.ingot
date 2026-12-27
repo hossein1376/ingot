@@ -1,0 +1,42 @@
+//! expect: cost
+//! section: 31
+
+// A check on just one arm cannot justify removal at the join. Once both
+// arms have checked the same access, it is safe to reuse it.
+fn branch(xs: []i64, i: i64, flag: bool) -> i64 {
+    var result: i64 = 0;
+    if flag {
+        result = xs[i]; //~ bounds_check
+    }
+    result = result +% xs[i]; //~ bounds_check
+    return result +% xs[i];
+}
+
+fn both(xs: []i64, i: i64, flag: bool) -> i64 {
+    var result: i64 = 0;
+    if flag {
+        result = xs[i]; //~ bounds_check
+    } else {
+        result = 1 +% xs[i]; //~ bounds_check
+    }
+    return result +% xs[i];
+}
+
+// Initial length and index facts do not survive a back edge that can
+// replace either operand. A repeated read within one iteration still can.
+fn loop_read(xs: []i64, other: []i64, n: i64, change: bool) -> i64 {
+    var data = xs;
+    var i: i64 = 0;
+    var total: i64 = 0;
+    @assert(data.len > 0);
+    for j in 0..n {
+        let v = data[i]; //~ bounds_check
+        total = total +% v +% data[i];
+        if change {
+            data = other;
+        } else {
+            i = j;
+        }
+    }
+    return total;
+}

@@ -7,6 +7,7 @@ import std.map.Map;
 import std.mem.AllocErr;
 import std.mem.Allocator;
 import std.mem.Heap;
+import std.simd.U8;
 import std.str.Str;
 
 pub copy enum CountErr {
@@ -56,6 +57,21 @@ pub(pkg) fn count_with[A: Allocator, F: FnMut([]mut u8) -> i64 ! ReadErr](
     return table;
 }
 
+fn next_lf(chunk: []u8, start: i64) -> i64 {
+    var i = start;
+    while i <= chunk.len - @lanes(U8) {
+        let hits = @load(U8, chunk, i) == @splat(U8, 10);
+        if @any(hits) {
+            return i + @first(hits);
+        }
+        i += @lanes(U8);
+    }
+    while i < chunk.len && chunk[i] != 10 {
+        i += 1;
+    }
+    return i;
+}
+
 // Only the unfinished suffix needs to survive the next read. A line
 // wholly within this chunk goes straight to the table.
 fn feed[A: Allocator](
@@ -64,20 +80,24 @@ fn feed[A: Allocator](
     chunk: []u8,
 ) -> void ! CountErr {
     var start: i64 = 0;
-    for i in 0..chunk.len {
-        if chunk[i] == 10 {
-            if partial.len() == 0 {
-                _ = try table.increment(chunk[start..i]);
-            } else {
-                try partial.extend(chunk[start..i]);
-                _ = try table.increment(partial.items());
-                partial.clear();
-            }
-            start = i + 1;
+    while start < chunk.len {
+        let i = if chunk[start] == 10 {
+            start
+        } else {
+            next_lf(chunk, start + 1)
+        };
+        if i == chunk.len {
+            try partial.extend(chunk[start..]);
+            break;
         }
-    }
-    if start < chunk.len {
-        try partial.extend(chunk[start..]);
+        if partial.len() == 0 {
+            _ = try table.increment(chunk[start..i]);
+        } else {
+            try partial.extend(chunk[start..i]);
+            _ = try table.increment(partial.items());
+            partial.clear();
+        }
+        start = i + 1;
     }
 }
 

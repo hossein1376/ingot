@@ -288,6 +288,7 @@ cost/guarded_increment_has_no_check.ingot
 cost/indirect_dyn.ingot
 cost/indirect_extern.ingot
 cost/indirect_fn.ingot
+cost/join_and_back_edge.ingot
 cost/len_plus_one_keeps_bound.ingot
 cost/load_has_no_check.ingot
 cost/lock.ingot

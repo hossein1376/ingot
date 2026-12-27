@@ -2268,6 +2268,16 @@ fn linefreq_cli_preserves_bytes_and_reports_stream_failures() {
             b"2\tz\n2\t\n2\t\xff\0\t\n1\tz\r\n",
             "",
         );
+        // Exercise the first matching lane, unaligned loads and the short
+        // tail with a final unterminated key in both build modes.
+        let keys: Vec<_> = (0..=65).map(|len| "x".repeat(len)).collect();
+        let expected: String = keys.iter().map(|k| format!("1\t{k}\n")).collect();
+        expect_filter(
+            pipe_through(&exe, keys.join("\n").as_bytes()),
+            0,
+            expected.as_bytes(),
+            "",
+        );
         let redirected = Command::new(&exe)
             .arg("-")
             .stdin(fs::File::open(&file).unwrap())

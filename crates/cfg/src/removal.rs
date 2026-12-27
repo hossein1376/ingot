@@ -201,17 +201,6 @@ impl Engine<'_> {
         let two_phase = two_phase_borrows(cfg);
         let n = cfg.blocks.len();
         let mut ins: Vec<Option<State>> = vec![None; n];
-        let mut incoming: Vec<Vec<(Block, usize)>> = vec![Vec::new(); n];
-        for (block, data) in cfg.blocks.iter().enumerate() {
-            for (slot, succ) in self.successors(&data.term).into_iter().enumerate() {
-                incoming[succ as usize].push((block as Block, slot));
-            }
-        }
-        let mut edge_states: Vec<Vec<Option<State>>> = cfg
-            .blocks
-            .iter()
-            .map(|block| vec![None; self.successors(&block.term).len()])
-            .collect();
         let entry = cfg.entry as usize;
         if entry < n {
             ins[entry] = Some(State::seed(cfg, self.decls));
@@ -233,49 +222,26 @@ impl Engine<'_> {
                 continue;
             };
             let step = self.transfer(cfg, block, state, &two_phase, false);
-            let mut touched = Vec::new();
-            for (slot, (succ, edge)) in step.edges.into_iter().enumerate() {
-                if step.skipped.contains(&slot) {
-                    // A branch on a constant condition: the untaken edge is dead.
-                    // Nothing it reaches is reported, and its checks are removed.
-                    if let Some(cell) = edge_states[block as usize].get_mut(slot) {
-                        *cell = None;
+            // Entry facts only shrink, even when transfer reintroduces a type
+            // bound on a back edge. The old entry is already a subset of every
+            // previously delivered edge, so intersecting it with just the new
+            // edges gives the same result as meeting all predecessors again.
+            let mut changed = Vec::new();
+            for (succ, edge) in step.edges {
+                let entry = &mut ins[succ as usize];
+                let shrank = match entry {
+                    None => {
+                        *entry = Some(edge);
+                        true
                     }
-                    continue;
-                }
-                if let Some(cell) = edge_states[block as usize].get_mut(slot) {
-                    *cell = Some(edge);
-                }
-                touched.push(succ);
-            }
-            for succ in touched {
-                let available: Vec<State> = incoming[succ as usize]
-                    .iter()
-                    .filter_map(|(pred, slot)| {
-                        edge_states[*pred as usize].get(*slot).cloned().flatten()
-                    })
-                    .collect();
-                let Some((first, rest)) = available.split_first() else {
-                    continue;
+                    Some(old) => old.intersect(&edge),
                 };
-                let merged = rest
-                    .iter()
-                    .fold(first.clone(), |current, edge| current.join(edge));
-                // A block's entry facts only ever shrink. The transfer is not monotone
-                // (a local with no facts can come out of a block with its type range,
-                // one with facts can come out with none), so without this two states can
-                // feed each other forever around nested loops. Each change now drops at
-                // least one fact from a finite set, so the loop ends; dropping facts is
-                // always sound.
-                let merged = match &ins[succ as usize] {
-                    Some(old) => old.join(&merged),
-                    None => merged,
-                };
-                if ins[succ as usize].as_ref() != Some(&merged) {
-                    ins[succ as usize] = Some(merged);
-                    queue.push_back(succ);
+                // A branch may send two different refinements to one block.
+                if shrank && !changed.contains(&succ) {
+                    changed.push(succ);
                 }
             }
+            queue.extend(changed);
         }
         let mut analysis = CfgAnalysis {
             items: Vec::new(),
@@ -307,8 +273,8 @@ impl Engine<'_> {
                 analysis.removed.push((block as Block, removed));
             }
         }
-        for (block, state) in ins.iter().enumerate() {
-            let Some(state) = state.clone() else {
+        for (block, state) in ins.into_iter().enumerate() {
+            let Some(state) = state else {
                 continue;
             };
             let step = self.transfer(cfg, block as Block, state, &two_phase, true);
@@ -341,31 +307,6 @@ impl Engine<'_> {
         analysis
     }
 
-    fn successors(&self, term: &Terminator) -> Vec<Block> {
-        match term {
-            Terminator::Goto(next) => vec![*next],
-            Terminator::Branch {
-                then_block,
-                else_block,
-                ..
-            } => vec![*then_block, *else_block],
-            Terminator::Switch { cases, default, .. } => {
-                let mut out = vec![*default];
-                out.extend(cases.iter().map(|(_, block)| *block));
-                out
-            }
-            Terminator::Call { next, .. }
-            | Terminator::Spawn { next, .. }
-            | Terminator::ScopeWait { next, .. }
-            | Terminator::ParFor { next, .. }
-            | Terminator::Dispatch { next, .. } => vec![*next],
-            Terminator::Select { ops } => ops.iter().map(|op| op.successor).collect(),
-            Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {
-                Vec::new()
-            }
-        }
-    }
-
     fn transfer(
         &self,
         cfg: &Cfg,
@@ -383,11 +324,14 @@ impl Engine<'_> {
                     self.apply_assign(cfg, &mut state, &mut defs, place, value);
                 }
                 StmtKind::Check(check) => {
-                    let key = self.check_key(cfg, check, &defs);
-                    let first = match &key {
-                        Some(k) => state.avail.insert(k.clone()),
-                        None => true,
-                    };
+                    let first = self
+                        .check_key(cfg, check, &defs)
+                        .is_none_or(|key| state.avail.insert(key));
+                    // Only availability feeds later statements. Decide the
+                    // fate of a check once, with the converged entry facts.
+                    if !report {
+                        continue;
+                    }
                     match self.decide(cfg, check, &state, &defs, first) {
                         Decision::Keep => {
                             if let Some(item) = check.kind.cost() {
@@ -397,7 +341,7 @@ impl Engine<'_> {
                         Decision::Remove => step.removed.push(index),
                         Decision::Trap(message) => {
                             step.removed.push(index);
-                            if report && let Some(source) = self.sources.files.get(cfg.file) {
+                            if let Some(source) = self.sources.files.get(cfg.file) {
                                 step.diagnostics
                                     .push(Diagnostic::new("E0806", message, source, check.span));
                             }
@@ -414,8 +358,9 @@ impl Engine<'_> {
                 | StmtKind::IterConsumed(_) => {}
             }
         }
-        self.terminator(cfg, block, &mut state, &mut step, &defs, two_phase);
-        step.out = state;
+        if !report {
+            self.terminator(cfg, block, state, &mut step, &defs, two_phase);
+        }
         step
     }
 
@@ -795,7 +740,7 @@ impl Engine<'_> {
         &self,
         cfg: &Cfg,
         block: Block,
-        state: &mut State,
+        mut state: State,
         step: &mut Step,
         defs: &BTreeMap<Local, Rvalue>,
         two_phase: &BTreeMap<Local, Place>,
@@ -816,7 +761,7 @@ impl Engine<'_> {
             _ => {}
         }
         for place in &activated {
-            self.kill_exclusive_borrow(cfg, state, place);
+            self.kill_exclusive_borrow(cfg, &mut state, place);
         }
         // A `dispatch` borrow has no `Borrow` statement of its own: the terminator is
         // the borrow. Its exclusive outputs can change a length.
@@ -825,19 +770,19 @@ impl Engine<'_> {
                 if arg.borrow == Some(Mutability::Mut)
                     && let Some(place) = &arg.place
                 {
-                    self.kill_exclusive_borrow(cfg, state, place);
+                    self.kill_exclusive_borrow(cfg, &mut state, place);
                 }
             }
         }
         match term {
-            Terminator::Goto(next) => step.edges.push((*next, state.clone())),
+            Terminator::Goto(next) => step.edges.push((*next, state)),
             Terminator::Branch {
                 cond,
                 then_block,
                 else_block,
             } => {
                 let mut yes = state.clone();
-                let mut no = state.clone();
+                let mut no = state;
                 let mut constant = None;
                 if let Some((op, lhs, rhs)) = self.comparison(cfg, cond, defs) {
                     self.edge_facts(cfg, &mut yes, op, &lhs, &rhs, true);
@@ -852,12 +797,12 @@ impl Engine<'_> {
                 } else if let Some(value) = self.bool_constant(cfg, cond, defs) {
                     constant = Some(value);
                 }
-                step.edges.push((*then_block, yes));
-                step.edges.push((*else_block, no));
-                // Rule 5: a branch on a constant condition is folded first. The
-                // untaken edge is unreachable in the dataflow.
-                if let Some(value) = constant {
-                    step.skipped.push(if value { 1 } else { 0 });
+                // Rule 5: only propagate taken edges of constant branches.
+                if constant != Some(false) {
+                    step.edges.push((*then_block, yes));
+                }
+                if constant != Some(true) {
+                    step.edges.push((*else_block, no));
                 }
             }
             Terminator::Switch { cases, default, .. } => {
@@ -870,7 +815,7 @@ impl Engine<'_> {
             | Terminator::Spawn { next, .. }
             | Terminator::ScopeWait { next, .. }
             | Terminator::ParFor { next, .. }
-            | Terminator::Dispatch { next, .. } => step.edges.push((*next, state.clone())),
+            | Terminator::Dispatch { next, .. } => step.edges.push((*next, state)),
             Terminator::Select { ops } => {
                 for op in ops {
                     step.edges.push((op.successor, state.clone()));
@@ -1941,36 +1886,29 @@ impl State {
         self.lens.entry(key).or_default().hi.insert(value);
     }
 
-    fn join(&self, other: &State) -> State {
-        let mut locals = BTreeMap::new();
-        for (local, a) in &self.locals {
-            let b = other.locals.get(local).cloned().unwrap_or_default();
-            let lo: BTreeSet<Val> = a.lo.intersection(&b.lo).cloned().collect();
-            let hi: BTreeSet<Val> = a.hi.intersection(&b.hi).cloned().collect();
-            if !lo.is_empty() || !hi.is_empty() {
-                locals.insert(*local, Bounds { lo, hi });
-            }
+    /// Intersect in place. No component can gain a fact, so a lost fact
+    /// or a removed key is sufficient to detect a change.
+    fn intersect(&mut self, other: &State) -> bool {
+        fn bounds<K: Ord>(dst: &mut BTreeMap<K, Bounds>, src: &BTreeMap<K, Bounds>) -> bool {
+            let keys = dst.len();
+            let mut changed = false;
+            dst.retain(|key, a| {
+                let Some(b) = src.get(key) else {
+                    return false;
+                };
+                let before = (a.lo.len(), a.hi.len());
+                a.lo.retain(|v| b.lo.contains(v));
+                a.hi.retain(|v| b.hi.contains(v));
+                changed |= before != (a.lo.len(), a.hi.len());
+                !a.lo.is_empty() || !a.hi.is_empty()
+            });
+            changed || keys != dst.len()
         }
-        let mut lens = BTreeMap::new();
-        for (key, a) in &self.lens {
-            let b = other.lens.get(key).cloned().unwrap_or_default();
-            let lo: BTreeSet<Val> = a.lo.intersection(&b.lo).cloned().collect();
-            let hi: BTreeSet<Val> = a.hi.intersection(&b.hi).cloned().collect();
-            if !lo.is_empty() || !hi.is_empty() {
-                lens.insert(key.clone(), Bounds { lo, hi });
-            }
-        }
-        let avail = self
-            .avail
-            .iter()
-            .filter(|check| other.avail.contains(*check))
-            .cloned()
-            .collect();
-        State {
-            locals,
-            lens,
-            avail,
-        }
+        let locals = bounds(&mut self.locals, &other.locals);
+        let lens = bounds(&mut self.lens, &other.lens);
+        let before = self.avail.len();
+        self.avail.retain(|key| other.avail.contains(key));
+        locals || lens || before != self.avail.len()
     }
 }
 
@@ -2381,10 +2319,7 @@ impl Lx {
 
 #[derive(Clone, Debug, Default)]
 struct Step {
-    out: State,
     edges: Vec<(Block, State)>,
-    /// Successor slots a constant branch does not take (rule 5).
-    skipped: Vec<usize>,
     items: Vec<(usize, CostKind, Span)>,
     diagnostics: Vec<Diagnostic>,
     removed: Vec<usize>,

@@ -1,0 +1,132 @@
+# Native performance baseline
+
+Use [the harness](../scripts/bench_baseline.py) to measure the cost of building
+an application and running the resulting executable. The Ingot programs are
+the actual [line counter](../examples/linefreq), [histogram](../examples/bytehist)
+and [Mandelbrot renderer](../examples/mandel). The adjacent C++, Rust and Go
+sources implement the measured paths for valid input. The [empty program](empty)
+helps isolate work common to every build.
+
+## Reproduce
+
+Build the compiler once. Run on an idle machine with Python 3.9+, LLVM 22,
+Rust with edition 2024 support and Go. Set `CXX` if necessary. The defaults
+are Homebrew's `llvm@22` on M4 and `clang++-22` on x86-64 Linux.
+
+```sh
+cargo build --locked --release --bin ingot
+python3 scripts/bench_baseline.py --build-rounds 9 --rounds 15 --output target/baseline.json
+```
+
+- To compare compilers, save the earlier release binary and pass
+  `--compare-ingot PATH`. Both use the same snapshot of the current programs
+  and standard library. The `base` columns isolate the compiler change.
+- To compare application revisions, build the older programs with the same
+  compiler and put the optimized executables in one directory, named
+  `linefreq`, `bytehist` or `mandel`. Pass `--compare-apps DIR`. The
+  `previous` column measures those binaries on the same inputs.
+- For a quick local comparison, add `--ingot-only --build-rounds 1 --rounds 3`.
+  Use more rounds before drawing conclusions.
+
+## Measurements
+
+Apple M4 Pro, macOS 27.3.1 arm64. Both Ingot compilers were release builds
+using LLVM 22.1.8. References used Clang 22.1.8, Rust 1.101.0 and Go 1.27.5.
+The [raw samples](apple-m4-pro.json) contain two experiments. All times below
+are medians in milliseconds. Lower is better.
+
+### Compiler and toolchain comparison
+
+Nine fresh builds per command. Each Ingot pair compares the compiler at
+`0c999aa` with the revised check-removal pass on identical application sources.
+The last three columns include compilation and linking.
+
+| Program | Ingot check | Ingot fast | Ingot optimized | C++ | Rust | Go |
+|---|---:|---:|---:|---:|---:|---:|
+| Empty | 48 → 47 | 883 → 420 | 907 → 432 | 109 | 77 | 83 |
+| linefreq | 124 → 92 | 1,002 → 532 | 1,129 → 646 | 495 | 186 | 101 |
+| bytehist | 71 → 63 | 1,089 → 619 | 1,286 → 805 | 122 | 124 | 107 |
+| mandel | 115 → 89 | 1,036 → 543 | 1,186 → 700 | 382 | 141 | 104 |
+
+The [check-removal pass](../docs/impl/pipeline.md#6-check-removal-phase-10)
+now intersects incoming facts directly and decides checks once after
+convergence. The old and new compilers emitted byte-identical LLVM IR for
+all four programs in both modes. This saved 474–486 ms per optimized build.
+An empty fast build still took 420 ms. The first place to investigate is
+work shared across builds, particularly processing standard-library bodies.
+
+### Optimized executables
+
+Fifteen runs per executable from the same experiment. These timings use
+the revised compiler and current programs.
+
+| Workload | Ingot | C++ | Rust | Go |
+|---|---:|---:|---:|---:|
+| linefreq, 262,144 lines cycling 64 keys | 6.89 | 6.25 | 7.17 | 7.32 |
+| linefreq, 16,384 distinct keys | 3.60 | 3.94 | 3.87 | 4.42 |
+| linefreq, 131,072 mixed lines | 7.11 | 6.92 | 6.94 | 7.32 |
+| linefreq, 16,384 distinct 1,024-byte keys | 32.43 | 13.34 | 24.52 | 13.56 |
+| bytehist, broad | 22.71 | 21.01 | 20.78 | 27.21 |
+| bytehist, skewed | 127.76 | 125.29 | 115.81 | 126.52 |
+| mandel, scalar | 76.32 | 76.92 | 77.11 | 78.61 |
+
+Long keys take 2.4 times as long as the fastest reference. Separating
+scanning, hashing, key ownership and output costs should tell us where
+to spend effort. Scalar Mandelbrot times are within 3% of each other.
+
+### Application changes
+
+A separate 20-round run alternated the programs at `0c999aa` and the new
+versions, both built with the revised compiler. Compare **within each row**.
+The two experiments ran at different times and have different absolute timings.
+
+| Workload | Previous | Current | Time saved |
+|---|---:|---:|---:|
+| linefreq, 64 frequent keys | 9.50 | 8.15 | 14% |
+| linefreq, distinct | 4.48 | 4.39 | 2% |
+| linefreq, mixed | 9.17 | 8.61 | 6% |
+| linefreq, long distinct | 43.61 | 35.46 | 19% |
+| bytehist, broad | 26.96 | 24.06 | 11% |
+| bytehist, skewed | 126.86 | 126.47 | <1% |
+
+`linefreq` searches complete vectors for LF and handles the tail within
+each read. `bytehist` uses wrapping addition only where the slice length
+proves the counter cannot wrap. Stream merges still check overflow.
+Treat the short distinct and skewed results as effectively unchanged.
+
+## Method and limits
+
+Wall times include process launch through exit. Each command gets one
+discarded warm-up. The harness rotates command order within each round.
+It records every timed sample in milliseconds, compiler identities and a
+digest of the source snapshot. Compare medians within a run. Small differences
+can be noise, especially for programs that finish in a few milliseconds.
+
+**Builds.** Each invocation gets a fresh output directory. Ingot runs
+`check`, `build --fast` (O0) and `build` (O2) with JSON diagnostics.
+Both builds include check removal, LLVM IR, linking and source debug output.
+C++17 and Rust use O2 and the same CPU target as Ingot on M4. Go uses
+`go build -buildvcs=false` with a warm, isolated standard-library cache
+and a fresh source path to recompile the main package. The comparison excludes
+building the compilers, fetching dependencies and warming the filesystem.
+The reference programs have fewer CLI modes and use installed or cached
+libraries. Ingot processes standard-library source. The build columns
+measure developer wait time for these programs, with unequal amounts of work.
+
+**Runtime.** One application thread, optimized binaries, cached regular files,
+no instrumentation. Go runs with `GOMAXPROCS=1`. Input generation, file setup
+and output validation are outside the timer. A nonzero status, stderr or
+incorrect output fails the run. Library choices, allocation, buffering,
+hash functions and code generation all affect the numbers.
+
+- [Line counting](linefreq) uses LF-delimited binary keys, first-seen order,
+  8 KiB input and 64 KiB buffered output. The [fixtures](../scripts/bench_linefreq.py)
+  use 16-byte keys except for the 1,024-byte case. Python checks every count
+  and output byte. The Ingot implementation uses SIMD for delimiter search.
+- [Byte histograms](bytehist) use the scalar algorithm with 256 unsigned
+  64-bit bins and checked merging of 64 KiB blocks. The [generator](../scripts/bench_bytehist.py)
+  repeats a 1 MiB seed-42 block 64 times and adds an 8,193-byte tail.
+  The skewed input zeros all but one byte per 128. Python checks all 256 rows.
+- [Mandelbrot](mandel) uses the full view, 1,001 × 769 pixels, 256 iterations,
+  scalar single-precision arithmetic and a binary PGM. Every run must match
+  the same whole-file SHA-256 digest. C++ disables floating-point contraction.
