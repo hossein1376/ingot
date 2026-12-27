@@ -1,0 +1,18 @@
+[package]
+name = "jsonparse"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Only the benchmark uses this dependency. Keep the compiler workspace separate.
+[workspace]
+
+[[bin]]
+name = "jsonparse"
+path = "main.rs"
+
+[dependencies]
+serde_json = "=1.0.157"
+
+[profile.release]
+opt-level = 2

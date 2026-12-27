@@ -2,10 +2,10 @@
 
 ## Priority 1 — Runtime performance
 
-1. **Expand the comparisons.** Add sorting and parsing, then measure SIMD
-   and parallel execution separately from scalar runs. Match inputs, output
-   bytes, worker counts and floating-point rules. Include peak memory and
-   executable size alongside wall time.
+1. **Compare SIMD and parallel execution.** Measure each separately from
+   scalar runs. Match inputs, output bytes, worker counts and floating-point
+   rules. Record wall time, peak memory and executable size as in the
+   [sorting and parsing benchmarks](benchmarks/README.md#sorting-and-json-parsing).
 2. **Track regressions.** Keep raw samples and toolchain versions. Repeat
    on native Linux hardware and establish per-machine variability before
    setting budgets. Use local Linux containers for correctness checks.

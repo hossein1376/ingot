@@ -1,0 +1,4 @@
+name = "jsonparse"
+
+[deps]
+json = { path = "../../packages/json" }

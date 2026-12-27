@@ -119,6 +119,9 @@ target/release/ingot test --opt packages/isort
 
 ## Benchmarks
 
+The [cross-language comparison](../../benchmarks/README.md#sorting-and-json-parsing)
+runs `--mode intro` alongside sequential C++, Rust and Go sorters on seven inputs.
+
 ### Parallel sorting
 
 Run the [benchmark](../../scripts/bench_isort.py) from the repository

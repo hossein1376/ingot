@@ -17,7 +17,9 @@ from collections import Counter
 from pathlib import Path
 from statistics import median
 
+import bench_jsonparse
 from bench_bytehist import blocks, generate
+from bench_isort import fixtures as sort_fixtures
 from bench_linefreq import fixtures
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,6 +77,29 @@ def sample(cmd, env, **streams):
     return ms
 
 
+def sample_app(cmd, env, src, dest):
+    # wait4 reports this child alone. RUSAGE_CHILDREN would keep the largest
+    # high-water mark from earlier runs, including the compilers.
+    args = [os.fspath(arg) for arg in cmd]
+    with src.open("rb") as inp, dest.open("wb") as out, tempfile.TemporaryFile() as err:
+        actions = [
+            (os.POSIX_SPAWN_DUP2, stream.fileno(), fd)
+            for fd, stream in enumerate((inp, out, err))
+        ]
+        start = time.perf_counter_ns()
+        pid = os.posix_spawn(args[0], args, env, file_actions=actions)
+        _, status, usage = os.wait4(pid, 0)
+        ms = (time.perf_counter_ns() - start) / 1e6
+        code = os.waitstatus_to_exitcode(status)
+        err.seek(0)
+        stderr = err.read(4096)
+        if code or stderr:
+            raise SystemExit(f"{cmd} returned {code}: {stderr!r}")
+    # Darwin reports bytes and Linux reports KiB.
+    rss = usage.ru_maxrss * (1 if platform.system() == "Darwin" else 1024)
+    return ms, rss
+
+
 def measure(label, names, rounds, run):
     # Discard one warm-up per command. Rotate positions within each round.
     for name in names:
@@ -91,11 +116,13 @@ def measure(label, names, rounds, run):
     return times
 
 
-def build(t, program, tools, rounds, env):
+def build(t, program, tools, rounds, env, link_flags=None):
     source = t / "source/benchmarks" / program
-    ingot_source = (
-        source / "main.ingot" if program == "empty" else t / "source/examples" / program
-    )
+    ingot_source = t / "source/examples" / program
+    if program == "empty":
+        ingot_source = source / "main.ingot"
+    elif program == "jsonparse":
+        ingot_source = source
     folders = t / program
     outputs = {}
 
@@ -117,6 +144,8 @@ def build(t, program, tools, rounds, env):
             suffix = {"cpp": "cpp", "rust": "rs", "go": "go"}[mode]
             src = Path(shutil.copy(source / ("main." + suffix), dest))
             cmd = [*tools[mode], "-o", exe, src]
+            if link_flags:
+                cmd.extend(link_flags.get(mode, []))
         ms = sample(cmd, env, stdout=subprocess.PIPE)
         if not mode.endswith("check"):
             if not exe.is_file():
@@ -142,19 +171,38 @@ def cases(t, program, extended=False):
     elif program == "bytehist":
         for label, data in blocks(extended):
             yield "bytehist/" + label, None, generate(src, data, 64)
+    elif program == "isort":
+        for name, rows in sort_fixtures(131072):
+            data = b"\n".join(rows) + b"\n"
+            answer = b"\n".join(sorted(rows)) + b"\n"
+            yield "isort/" + name, data, answer
+    elif program == "jsonparse":
+        for name, data in bench_jsonparse.fixtures():
+            yield "jsonparse/" + name, data, bench_jsonparse.summary(data)
     else:
         yield "mandel/scalar", b"", None
 
 
-def runtime(t, program, outputs, rounds, env, extended=False):
+def runtime(
+    t, program, outputs, rounds, env, extended=False, *, peak_rss=None, inputs=None
+):
     results = {}
+    if program == "jsonparse":
+        bench_jsonparse.reject_invalid(outputs, env)
     src = t / "input"
     dest = t / "out"
     for label, data, answer in cases(t, program, extended):
         if data is not None:
             src.write_bytes(data)
+        if inputs is not None:
+            # Record the actual input, including fixtures generated directly on disk.
+            digest = hashlib.sha256()
+            with src.open("rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    digest.update(block)
+            inputs[label] = {"bytes": src.stat().st_size, "sha256": digest.hexdigest()}
 
-        def run(name, _, answer=answer, label=label):
+        def run(name, iteration, answer=answer, label=label):
             cmd = [outputs[name]]
             if program == "mandel":
                 w, h, n = DIMENSIONS
@@ -173,8 +221,9 @@ def runtime(t, program, outputs, rounds, env, extended=False):
                     )
                 else:
                     cmd.extend(DIMENSIONS)
-            with src.open("rb") as inp, dest.open("wb") as out:
-                ms = sample(cmd, env, stdin=inp, stdout=out)
+            elif program == "isort" and name in ("ingot", "base", "previous"):
+                cmd.extend(["--mode", "intro"])
+            ms, rss = sample_app(cmd, env, src, dest)
             actual = dest.read_bytes()
             ok = (
                 hashlib.sha256(actual).hexdigest() == IMAGE
@@ -183,6 +232,8 @@ def runtime(t, program, outputs, rounds, env, extended=False):
             )
             if not ok:
                 raise SystemExit(f"wrong output for {name} on {label}")
+            if iteration and peak_rss is not None:
+                peak_rss.setdefault(label, {}).setdefault(name, []).append(rss)
             return ms
 
         if program == "empty":
@@ -195,11 +246,13 @@ def runtime(t, program, outputs, rounds, env, extended=False):
     return results
 
 
-def snapshot(dest, std=ROOT / "std"):
+def snapshot(dest, std=ROOT / "std", programs=PROGRAMS):
     dirs = [Path("std")]
-    for program in PROGRAMS:
+    for program in programs:
         dirs.append(Path("benchmarks") / program)
-        if program != "empty":
+        if program == "jsonparse":
+            dirs.append(Path("packages/json"))
+        elif program != "empty":
             dirs.extend([Path("examples") / program, Path("packages") / program])
     return snapshot_sources(dest, dirs, std)
 
@@ -211,7 +264,9 @@ def snapshot_sources(dest, dirs, std=ROOT / "std"):
         source = std if folder == Path("std") else ROOT / folder
         for path in sorted(source.rglob("*")):
             relative = folder / path.relative_to(source)
-            if "target" in relative.parts or path.suffix not in (
+            if "target" in relative.parts:
+                continue
+            if path.name != "Cargo.lock" and path.suffix not in (
                 ".toml",
                 ".ingot",
                 ".s",
@@ -247,6 +302,20 @@ def main():
         const="bytehist",
         help="run only bytehist and include extra input distributions",
     )
+    focus.add_argument(
+        "--sorting",
+        dest="focus",
+        action="store_const",
+        const="isort",
+        help="compare sequential line sorting (isort --mode intro)",
+    )
+    focus.add_argument(
+        "--parsing",
+        dest="focus",
+        action="store_const",
+        const="jsonparse",
+        help="compare JSON DOM parsing (references require simdjson and cached serde_json)",
+    )
     parser.add_argument(
         "--compare-ingot",
         type=Path,
@@ -255,7 +324,7 @@ def main():
     parser.add_argument(
         "--compare-apps",
         type=Path,
-        help="also time previous optimized Ingot binaries named linefreq, bytehist or mandel in DIR",
+        help="also time previous optimized Ingot binaries named after the selected programs in DIR",
         metavar="DIR",
     )
     parser.add_argument("--build-rounds", type=int, default=6)
@@ -277,14 +346,30 @@ def main():
         },
         "build_ms": {},
         "runtime_ms": {},
+        "inputs": {},
+        "peak_rss_bytes": {},
+        "executable_bytes": {},
     }
-    print(versions, flush=True)
-    print(
-        "Wall time in ms, median after one warm-up. Runtime uses optimized executables."
-    )
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp).resolve()
-        report["sources"] = snapshot(t / "source")
+        programs = (opts.focus,) if opts.focus else PROGRAMS
+        sources = programs if opts.focus in ("isort", "jsonparse") else PROGRAMS
+        report["sources"] = snapshot(t / "source", programs=sources)
+        link_flags = {}
+        if opts.focus == "jsonparse" and not opts.ingot_only:
+            link_flags["cpp"] = bench_jsonparse.simdjson(versions)
+            rust, cargo, flags = bench_jsonparse.serde_json(t, tools["rust"], versions)
+            link_flags["rust"] = rust
+            report["commands"]["serde_json"] = cargo
+            report["commands"]["serde_rustflags"] = flags
+            for mode, args in link_flags.items():
+                report["commands"][mode] += ["<source>"] + [
+                    a.replace(str(t), "<tmp>") for a in args
+                ]
+        print(versions, flush=True)
+        print(
+            "Wall time in ms, median after one warm-up. Runtime uses optimized executables."
+        )
         env = {
             **os.environ,
             "INGOT_STD": str(t / "source/std"),
@@ -294,11 +379,10 @@ def main():
             "GOTOOLCHAIN": "local",
             "GOPROXY": "off",
         }
-        programs = (opts.focus,) if opts.focus else PROGRAMS
         bins = {}
         for program in programs:
             report["build_ms"][program], bins[program] = build(
-                t, program, tools, opts.build_rounds, env
+                t, program, tools, opts.build_rounds, env, link_flags
             )
         if opts.compare_apps:
             previous = {}
@@ -311,6 +395,9 @@ def main():
                 parser.error("no previous Ingot application binaries found in DIR")
             report["previous"] = previous
         for program in programs:
+            report["executable_bytes"][program] = {
+                name: path.stat().st_size for name, path in bins[program].items()
+            }
             report["runtime_ms"].update(
                 runtime(
                     t,
@@ -319,6 +406,8 @@ def main():
                     opts.rounds,
                     {**env, "GOMAXPROCS": "1"},
                     extended=bool(opts.focus),
+                    peak_rss=report["peak_rss_bytes"],
+                    inputs=report["inputs"],
                 )
             )
     if opts.output:

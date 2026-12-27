@@ -1,11 +1,12 @@
 # Native performance baseline
 
 Use [the harness](../scripts/bench_baseline.py) to measure the cost of building
-an application and running the resulting executable. The Ingot programs are
-the actual [line counter](../examples/linefreq), [histogram](../examples/bytehist)
-and [Mandelbrot renderer](../examples/mandel). The adjacent C++, Rust and Go
-sources implement the measured paths for valid input. The [empty program](empty)
-helps isolate work common to every build.
+an application and running the resulting executable. The default suite runs
+the [line counter](../examples/linefreq), [histogram](../examples/bytehist)
+and [Mandelbrot renderer](../examples/mandel). The [empty program](empty)
+helps isolate work common to every build. Separate runs cover the
+[line sorter](../examples/isort) and [JSON parser](../packages/json).
+The adjacent C++, Rust and Go sources implement the measured paths.
 
 ## Reproduce
 
@@ -23,7 +24,7 @@ python3 scripts/bench_baseline.py --build-rounds 9 --rounds 15 --output target/b
   and standard library. The `base` columns isolate the compiler change.
 - To compare application revisions, build the older programs with the same
   compiler and put the optimized executables in one directory, named
-  `linefreq`, `bytehist` or `mandel`. Pass `--compare-apps DIR`. The
+  `linefreq`, `bytehist`, `mandel`, `isort` or `jsonparse`. Pass `--compare-apps DIR`. The
   `previous` column measures those binaries on the same inputs.
 - For a quick local comparison, add `--ingot-only --build-rounds 1 --rounds 3`.
   Use more rounds before drawing conclusions.
@@ -31,6 +32,16 @@ python3 scripts/bench_baseline.py --build-rounds 9 --rounds 15 --output target/b
   `linefreq` alone with the four original inputs and six additional cases.
 - For [byte histograms](#byte-histograms), add `--histograms`. This runs
   `bytehist` alone with six input distributions.
+- For [sorting and JSON parsing](#sorting-and-json-parsing), use `--sorting`
+  and `--parsing` in separate runs. Only the parsing references need additional
+  dependencies. Install simdjson with its `pkg-config` file and populate Cargo's
+  cache once. Skip both steps for `--ingot-only`.
+
+```sh
+python3 scripts/bench_baseline.py --sorting --build-rounds 6 --rounds 16 --output target/sorting.json
+cargo fetch --locked --manifest-path benchmarks/jsonparse/Cargo.toml
+python3 scripts/bench_baseline.py --parsing --build-rounds 6 --rounds 16 --output target/parsing.json
+```
 
 ## Compiler phases
 
@@ -817,13 +828,81 @@ python3 scripts/bench_baseline.py --histograms --compare-apps target/previous \
   --build-rounds 1 --rounds 15 --output target/histograms.json
 ```
 
+### Sorting and JSON parsing
+
+On the Apple M4 Pro, Rust led on random byte lines. Ingot took 1.67× as
+long there but came within 5% of Rust on sorted and reverse inputs. For
+nested JSON, Ingot used 34.2 MiB and finished in 17.27 ms, ahead of Rust
+and Go. Rust pulled ahead of Ingot on integers and escaped strings. C++
+with simdjson was fastest on all three documents.
+
+Each cell shows **wall time in ms / peak RSS in MiB**, medians of 16 runs
+after one warm-up. The [sorting samples](apple-m4-pro-sorting.json) and
+[parsing samples](apple-m4-pro-parsing.json) include every measurement.
+Both runs used the release compiler at `2f34e63` on macOS 27.3.1 arm64,
+Clang 22.1.8, Rust 1.101.0 and Go 1.27.5.
+
+| Input | Ingot | C++ | Rust | Go |
+|---|---:|---:|---:|---:|
+| Sort, random | 20.58 / 9.6 | 21.14 / 7.5 | 12.34 / 10.3 | 21.72 / 13.6 |
+| Sort, sorted | 6.85 / 9.6 | 7.23 / 7.5 | 6.54 / 10.3 | 9.58 / 13.6 |
+| Sort, reverse | 6.91 / 9.6 | 7.41 / 7.5 | 6.68 / 10.3 | 9.54 / 13.7 |
+| Sort, 64 distinct keys | 10.65 / 9.6 | 12.23 / 7.5 | 9.55 / 10.3 | 14.68 / 13.8 |
+| Sort, common suffix | 5.53 / 7.1 | 4.28 / 7.3 | 4.04 / 7.3 | 4.73 / 8.9 |
+| Sort, common prefix | 7.00 / 7.1 | 5.34 / 7.3 | 4.96 / 7.3 | 5.80 / 8.9 |
+| Sort, binary | 26.87 / 12.6 | 31.55 / 12.0 | 20.54 / 11.5 | 28.40 / 13.4 |
+| JSON, nested events | 17.27 / 34.2 | 6.64 / 21.8 | 24.27 / 59.6 | 68.76 / 45.6 |
+| JSON, integers | 11.23 / 21.9 | 7.10 / 20.2 | 8.92 / 16.2 | 39.58 / 27.5 |
+| JSON, escaped strings | 14.95 / 16.8 | 7.62 / 17.0 | 10.43 / 10.7 | 23.44 / 17.5 |
+
+**Sorting.** The [Ingot CLI](../examples/isort) uses `--mode intro` on the
+calling thread. The [references](isort) use `std::sort`, `sort_unstable`
+and `sort.Strings`. Each reads LF-delimited rows, sorts by unsigned bytes
+and writes every row with LF. Python verifies the full output against
+`sorted`. The first four [fixtures](../scripts/bench_isort.py) have 131,072
+16-byte rows each. The suffix and prefix cases append or prepend 512 equal
+bytes to the same 8,192 keys. Ingot trailed all three references in both
+cases, even when comparisons could usually stop at the first byte. The
+binary case has 131,072 rows of 0–64 bytes, including CR, NUL and invalid UTF-8.
+
+**Parsing.** The [drivers](jsonparse) read a full document, build a tree
+using Ingot's [`parse_value`](../packages/json), simdjson 5.5.0 DOM,
+serde_json 1.0.157 or Go's `encoding/json`, then visit it once. The timer
+includes input, traversal, summary output and process exit. Libraries can
+use SIMD internally. The [fixtures](../scripts/bench_jsonparse.py) contain
+32,768 nested events, 262,144 signed integers or 32,768 escaped strings
+with control characters and Unicode surrogate pairs. Keys are unique and
+all numbers are integers exactly representable by Go's default `float64`.
+
+Python independently parses the document and checks the value count,
+decoded UTF-8 byte count including keys and a 64-bit tree checksum. The
+checksum preserves array order and ignores object member order. Before
+timing, all parsers must reject a trailing comma and a second top-level value.
+
+**Builds.** Six fresh builds per command. The first two columns give Ingot
+check and fast build times in ms. The rest show **median optimized build
+time in ms / executable size in KiB**.
+
+| Program | Check | Fast | Ingot | C++ | Rust | Go |
+|---|---:|---:|---:|---:|---:|---:|
+| isort | 36.7 | 306.4 | 552.3 / 55.5 | 441.6 / 37.7 | 183.5 / 485.6 | 94.7 / 2,101.2 |
+| jsonparse | 68.3 | 313.1 | 546.1 / 54.6 | 827.3 / 230.2 | 173.2 / 523.9 | 115.3 / 3,695.6 |
+
+Ingot builds its package dependencies from source. The C++ parser linked
+a prebuilt static simdjson archive. When only a shared library is available,
+the harness uses `pkg-config` and records the link mode. Cargo prepares
+locked dependencies offline before timed `rustc` invocations. Go reuses
+its warmed library cache. These differences affect both time and file size.
+
 ## Method and limits
 
 Wall times include process launch through exit. Each command gets one
 discarded warm-up. The harness rotates command order within each round.
 It records every timed sample in milliseconds, compiler identities and a
-digest of the source snapshot. Compare medians within a run. Small differences
-can be noise, especially for programs that finish in a few milliseconds.
+digest of the source snapshot. New runs also record input byte counts and
+SHA-256 digests, executable sizes and peak resident memory. Compare medians
+within a run. Small differences can be noise, especially for programs that
+finish in a few milliseconds.
 
 **Builds.** Each invocation gets a fresh output directory. Ingot runs
 `check`, `build --fast` (O0) and `build` (O2) with JSON diagnostics.
@@ -841,6 +920,13 @@ no instrumentation. Go runs with `GOMAXPROCS=1`. Input generation, file setup
 and output validation are outside the timer. A nonzero status, stderr or
 incorrect output fails the run. Library choices, allocation, buffering,
 hash functions and code generation all affect the numbers.
+
+**Memory and size.** Each timed application runs as a fresh child. The
+harness uses `wait4` to pair that child's peak RSS with its wall time and
+converts Linux KiB or macOS bytes to bytes. RSS includes runtime and mapped
+pages. It does not measure total allocations. Executable size is the last
+build's file size with the toolchain's usual symbols, excluding separate
+debug bundles and shared libraries.
 
 - [Line counting](linefreq) uses LF-delimited binary keys, first-seen order,
   8 KiB input and 64 KiB buffered output. The default [fixtures](../scripts/bench_linefreq.py)

@@ -1,0 +1,75 @@
+// Parse one complete document with integer-valued numbers. Traverse the tree
+// once, mixing array entries in order and summing object member hashes.
+import json.Value;
+import json.parse_value;
+import std.Env;
+import std.list.List;
+import std.mem.Heap;
+
+struct Summary {
+    nodes: u64,
+    bytes: u64,
+}
+
+fn mix(h: u64, n: u64) -> u64 {
+    return (h ^ n) *% 1099511628211;
+}
+
+fn text(s: &mut Summary, data: []u8) -> u64 {
+    s.bytes += @narrow(u64, data.len);
+    var h: u64 = 5;
+    for b in data {
+        h = mix(h, b as u64);
+    }
+    return h;
+}
+
+fn visit(s: &mut Summary, v: &Value[Heap]) -> u64 {
+    s.nodes += 1;
+    match v {
+        .null => { return 1; }
+        .boolean(b) => {
+            return if b.* { 3 } else { 2 };
+        }
+        .int(n) => { return mix(4, @wrap(u64, n.*)); }
+        .float(_) => { @panic("expected integers"); }
+        .string(t) => { return text(s, t.bytes()); }
+        .array(items) => {
+            var h: u64 = 6;
+            for i in 0..items.len() {
+                h = mix(h, visit(s, items.get(i)));
+            }
+            return h;
+        }
+        .object(items) => {
+            var h: u64 = 7;
+            for i in 0..items.len() {
+                let member = items.get(i);
+                let key = text(s, member.key.bytes());
+                h = h +% mix(key, visit(s, &member.value));
+            }
+            return h;
+        }
+    }
+}
+
+pub fn main(env: &Env) -> u8 {
+    var input = List[u8, Heap].init(env.heap);
+    defer { input.deinit(); }
+    var buf: [8192]u8 = @zero;
+    loop {
+        let n = env.stdin.read(&mut buf[..]) catch _ => { return 6; };
+        if n == 0 {
+            break;
+        }
+        input.extend(&buf[..n]) catch _ => { return 3; };
+    }
+    let root = parse_value(input.items(), env.heap) catch _ => { return 1; };
+    defer { root.deinit(); }
+    var s: Summary = @zero;
+    let digest = visit(&mut s, &root);
+    @format(env.stdout, "{}\t{}\t{}\n", s.nodes, s.bytes, digest) catch _ => {
+        return 5;
+    };
+    return 0;
+}
