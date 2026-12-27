@@ -350,9 +350,34 @@ choose a fresh path and check that a new file appeared.
 loading a package. Rows include sites that ran zero times, in descending
 count order with ties broken by site ID. The ID is local to the build.
 Use `symbol` to distinguish concrete generic instances at the same source
-location. A `function` count records entries to the source body, including
-recursive invocations and calls that LLVM inlines. The initial coverage
-includes the application and its dependencies, excluding `std`.
+location. Coverage includes the application, dependencies and standard
+library outside `std.sys` during application execution.
+
+| `kind` | Meaning of `count` |
+|---|---|
+| `function` | Entries to a source body, including recursion, closures and calls later inlined by LLVM |
+| `loop_entry` | Times execution reaches a loop, even if its body never runs |
+| `loop_iteration` | Entries to the body, including iterations ending with `continue`, `break` or a return |
+| `bounds_check`, `overflow_check`, `div_check`, `shift_check`, `scatter_check` | Executions of each check retained by Ingot's check removal pass |
+| `alloc` | Executions of a potentially allocating operation as classified by `ingot cost` |
+| `heap_request` | Valid nonzero requests to the system allocator through `Heap.alloc`, including failed attempts |
+| `heap_bytes` | Sum of the requested sizes at the same sites, excluding alignment overhead |
+
+Compare checks and `alloc` with `ingot cost --json` by file, source span
+and kind. A single static site can have multiple concrete instances.
+The profile can name a closure where the static report names its enclosing
+function. A test or generic body with no emitted instance can appear only
+in the static report. Compare `loop_entry` and `loop_iteration` with optimized
+`loop` rows at the loop span. The profile counts source events before LLVM
+optimization. LLVM can subsequently fold a check or unroll a loop.
+Application profiles also include standard library internals that the
+application's cost report omits. Masked SIMD kernel bodies have separate
+lowering and currently lack per-lane counters.
+
+An `alloc` site can reuse storage or issue multiple requests. For total
+heap traffic, sum `heap_request` and `heap_bytes` separately. These exclude
+in-place resizes, invalid requests and zero-sized blocks. They do not
+measure live memory or peak RSS.
 
 With `--json`, a typical report contains a row per site followed by a
 summary. The file format version and CLI protocol version are independent.
@@ -378,7 +403,7 @@ or a separate uninstrumented executable to measure elapsed time.
 
 | `kind` | Extra fields |
 |---|---|
-| `bounds_check`, `overflow_check`, `div_check`, `shift_check` | none |
+| `bounds_check`, `overflow_check`, `div_check`, `shift_check`, `scatter_check` | none |
 | `alloc` | `allocator` (its static type), absent for [temporary format storage](../std/rt.md#1-core) or when the callee has zero or multiple generic arguments bound by `Allocator` |
 | `indirect_call` | `through`: `fn`, `dyn` or `extern` |
 | `copy` | `bytes` |

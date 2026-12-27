@@ -37,6 +37,15 @@ pub struct CfgKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CfgId(pub u32);
 
+/// Loop metadata survives check removal: blocks keep their identity even
+/// when statements disappear. Entry is reached before evaluating bounds,
+/// iteration only on a successful test (in the child CFG for `par for`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopPoint {
+    Entry,
+    Iteration,
+}
+
 /// One control-flow graph.
 #[derive(Clone, Debug)]
 pub struct Cfg {
@@ -62,7 +71,7 @@ pub struct Cfg {
     pub builtin_slots: std::collections::BTreeMap<Local, Place>,
     /// Source loops, including ones that will be completely unrolled or
     /// eliminated before the vectorizer gets a chance to report on them.
-    pub loop_spans: Vec<Span>,
+    pub loop_points: Vec<(Block, LoopPoint, Span)>,
     pub blocks: Vec<BlockData>,
     pub entry: Block,
     /// Set on a closure body: the capture record `C`. `None` on every other CFG.
@@ -81,6 +90,14 @@ pub struct ClosureField {
 }
 
 impl Cfg {
+    /// Source loop spans in lexical order, excluding the synthetic child
+    /// CFG's reference to its parent `par for`.
+    pub fn loop_spans(&self) -> impl Iterator<Item = Span> {
+        self.loop_points
+            .iter()
+            .filter_map(|&(_, point, span)| (point == LoopPoint::Entry).then_some(span))
+    }
+
     /// The structural problems of this CFG (empty when it is valid). See
     /// [`crate::validate`].
     pub fn validate(&self) -> Vec<String> {
@@ -792,7 +809,7 @@ impl Cfgs {
             params: Vec::new(),
             locals: Vec::new(),
             builtin_slots: Default::default(),
-            loop_spans: Vec::new(),
+            loop_points: Vec::new(),
             blocks: Vec::new(),
             entry: 0,
             closure_ty: None,

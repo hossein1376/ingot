@@ -2,9 +2,9 @@
 
 ## Compiler and runtime priorities
 
-**Execution profiles.** Extend the [execution counters and profile reports](docs/impl/pipeline.md#10-execution-profiles)
-to loops, surviving checks and allocations. Check counts across
-worker threads and compare reports with `ingot cost` on existing programs
+**Execution profiles.** Reduce contention on [execution counters](docs/impl/pipeline.md#10-execution-profiles),
+check totals and dispatch decisions across worker threads and compare
+reports with `ingot cost` on existing programs
 before using profiles to guide optimization.
 
 ## Further work

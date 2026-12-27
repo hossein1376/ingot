@@ -157,8 +157,8 @@ features under development.
   [`asm`](docs/impl/tools.md#ingot-asm-file---fn-name) and measure
   [`bench` blocks](docs/impl/tools.md#ingot-bench-path---filter-text---iterations-n)
   with per-iteration timings and available hardware counters.
-  [Execution profiles](docs/impl/tools.md#execution-profiles) show which
-  concrete functions ran and how often. M4 builds include
+  [Execution profiles](docs/impl/tools.md#execution-profiles) count function
+  calls, loop iterations, surviving checks and heap traffic. M4 builds include
   source locations in a matching `.dSYM` bundle.
 
 ## Examples

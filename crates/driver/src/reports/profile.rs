@@ -65,7 +65,8 @@ fn render(
         if json {
             writeln!(
                 out,
-                "{{\"type\":\"profile\",\"kind\":\"function\",\"id\":{},\"fn\":{},\"symbol\":{},\"span\":{{\"file\":{},\"start\":{},\"end\":{}}},\"count\":{}}}",
+                "{{\"type\":\"profile\",\"kind\":\"{}\",\"id\":{},\"fn\":{},\"symbol\":{},\"span\":{{\"file\":{},\"start\":{},\"end\":{}}},\"count\":{}}}",
+                row.event.name(),
                 row.id,
                 quoted(row.name),
                 quoted(row.symbol),
@@ -77,8 +78,13 @@ fn render(
         } else {
             writeln!(
                 out,
-                "{:>12} calls  #{}  {}  {}:{}:{}  {}",
+                "{:>12} {}  #{}  {}  {}:{}:{}  {}",
                 row.count,
+                if row.event == profile::Event::Function {
+                    "calls"
+                } else {
+                    row.event.name()
+                },
                 row.id,
                 row.name.escape_debug(),
                 row.file.escape_debug(),

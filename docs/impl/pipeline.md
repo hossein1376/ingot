@@ -1039,11 +1039,24 @@ plain build for timing because instrumentation can affect optimization.
 
 The v1 file starts with `IGPROF`, a `u16` version, a target string,
 a pipeline byte (0 optimized, 1 fast) and a `u32` site count. The site
-table precedes the counters. Each entry has a one-byte event tag
-(1 for a function), then the function name, symbol, file and two source
+table precedes the counters. Each entry has a one-byte event tag,
+then the function name, symbol, file and two source
 positions. Each position stores line, byte column and offset as three
 `u32` values. Strings are UTF-8 with a `u32` byte length. All integers
 are little-endian. Both producer and reader limit the file to 64 MiB.
+
+| Tag | Event |
+|---|---|
+| 1 | Function entry |
+| 2, 3 | Loop entry, body iteration |
+| 4–8 | Bounds, overflow, division, shift and scatter checks, respectively |
+| 9 | Potential allocation |
+| 10, 11 | System heap request and requested bytes through `Heap.alloc` |
+
+Reuse the checked control-flow graph's decisions for surviving checks
+and the static cost classification for potential allocations. Count
+actual requests at the system allocation calls in `Heap.alloc`, after
+validation and the zero-size case. Each tag has its own site and counter.
 
 **Future optimizer input.** If profiles guide optimization, name the input
 explicitly in `ingot.toml` and hash it for reproducibility (§2). Ignore

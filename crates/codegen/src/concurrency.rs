@@ -368,7 +368,7 @@ impl<'p> Codegen<'p> {
             error_name: None,
             params: (0..params as Local).collect(),
             builtin_slots: Default::default(),
-            loop_spans: Vec::new(),
+            loop_points: Vec::new(),
             locals: locals
                 .into_iter()
                 .map(|ty| CfgLocal {

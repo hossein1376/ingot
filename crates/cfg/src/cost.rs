@@ -193,9 +193,7 @@ fn add_call(
         items.push(item);
     }
     if let Some(def) = alloc_def {
-        if let Some(err) = decls.fn_sig(def).and_then(|sig| sig.error)
-            && is_alloc_error(decls, sema, err)
-        {
+        if is_alloc_call(decls, sema, def) {
             let mut item = item(id, cfg, CostKind::Alloc, span);
             item.allocator = allocator_arg(decls, sema, def, &alloc_args);
             items.push(item);
@@ -204,6 +202,15 @@ fn add_call(
             items.push(item(id, cfg, CostKind::Lock, span));
         }
     }
+}
+
+/// A call with the allocation failure contract, whether or not a request
+/// is eventually made (e.g. an insertion into spare capacity).
+pub fn is_alloc_call(decls: &Declarations, sema: &Sema, def: DefId) -> bool {
+    decls
+        .fn_sig(def)
+        .and_then(|sig| sig.error)
+        .is_some_and(|ty| is_alloc_error(decls, sema, ty))
 }
 
 /// True when `ty` is `std.mem.AllocErr` or `std.mem.AllocFail[T]`.

@@ -58,6 +58,21 @@ impl CostKind {
     }
 }
 
+impl CheckKind {
+    /// Single classification for guaranteed-removal reports and execution
+    /// counters. Explicit `@narrow` is not a cost item (§31).
+    pub fn cost(self) -> Option<CostKind> {
+        Some(match self {
+            Self::Bounds(_) | Self::Gather | Self::DispatchCover => CostKind::BoundsCheck,
+            Self::Overflow => CostKind::OverflowCheck,
+            Self::Division => CostKind::DivCheck,
+            Self::Shift => CostKind::ShiftCheck,
+            Self::ScatterDistinct => CostKind::ScatterCheck,
+            Self::Narrow => return None,
+        })
+    }
+}
+
 /// One surviving check, with the source span of the expression it guards.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CostItem {
@@ -374,8 +389,8 @@ impl Engine<'_> {
                         None => true,
                     };
                     match self.decide(cfg, check, &state, &defs, first) {
-                        Decision::Keep(kind) => {
-                            if let Some(item) = kind {
+                        Decision::Keep => {
+                            if let Some(item) = check.kind.cost() {
                                 step.items.push((index, item, check.span));
                             }
                         }
@@ -1164,14 +1179,14 @@ impl Engine<'_> {
                 if self.prove_bounds(cfg, check, kind, state, defs) {
                     Decision::Remove
                 } else {
-                    Decision::Keep(Some(CostKind::BoundsCheck))
+                    Decision::Keep
                 }
             }
             CheckKind::Overflow => {
                 if self.prove_overflow(cfg, check, state, defs) {
                     Decision::Remove
                 } else {
-                    Decision::Keep(Some(CostKind::OverflowCheck))
+                    Decision::Keep
                 }
             }
             CheckKind::Division => {
@@ -1187,16 +1202,14 @@ impl Engine<'_> {
                     .and_then(|op| self.const_int(cfg, op, defs, 0));
                 match (signed, divisor) {
                     (Some(signed), Some(c)) if c != 0 && !(signed && c == -1) => Decision::Remove,
-                    _ => Decision::Keep(Some(CostKind::DivCheck)),
+                    _ => Decision::Keep,
                 }
             }
-            CheckKind::Shift => Decision::Keep(Some(CostKind::ShiftCheck)),
-            CheckKind::Gather | CheckKind::DispatchCover => {
-                Decision::Keep(Some(CostKind::BoundsCheck))
-            }
-            CheckKind::ScatterDistinct => Decision::Keep(Some(CostKind::ScatterCheck)),
-            // `@narrow` is written in the source and is not a cost item (§31).
-            CheckKind::Narrow => Decision::Keep(None),
+            CheckKind::Shift
+            | CheckKind::Gather
+            | CheckKind::DispatchCover
+            | CheckKind::ScatterDistinct
+            | CheckKind::Narrow => Decision::Keep,
         }
     }
 
@@ -2379,7 +2392,7 @@ struct Step {
 
 #[derive(Clone, Debug)]
 enum Decision {
-    Keep(Option<CostKind>),
+    Keep,
     Remove,
     Trap(String),
 }

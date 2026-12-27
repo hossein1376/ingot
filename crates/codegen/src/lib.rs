@@ -928,6 +928,11 @@ impl<'p> Codegen<'p> {
                     body: InstanceBody::ParFor(*stmt),
                     subst: caller_key.subst.clone(),
                 };
+                if matches!(self.output, OutputKind::Profiled { .. }) {
+                    self.profile
+                        .parents
+                        .insert(self.symbol_for_key(&key), self.symbol_for_key(caller_key));
+                }
                 self.add_instance(key, queue, seen)?;
                 return Ok(());
             }
@@ -2396,7 +2401,7 @@ impl<'a, 'p> FnGen<'a, 'p> {
         // Mark the first source instruction as the prologue end so a name
         // breakpoint cannot stop halfway through unpacking the arguments.
         self.debug.prologue = true;
-        if matches!(self.cg.output, OutputKind::Profiled { .. }) {
+        if self.profiling() {
             self.profile_call()?;
         }
         self.emit_locals()?;
@@ -2748,9 +2753,16 @@ impl<'a, 'p> FnGen<'a, 'p> {
 
     fn emit_block(&mut self, block: &BlockData) -> Result<(), BuildError> {
         self.known_variants.clear();
+        let profile = self.profiling();
+        if profile {
+            self.profile_loops()?;
+        }
         for (i, stmt) in block.stmts.iter().enumerate() {
             self.debug.select_lexical(self.block_index, i);
             self.at(stmt.span);
+            if profile {
+                self.profile_statement(stmt)?;
+            }
             match &stmt.kind {
                 StmtKind::StorageStart(local) => {
                     if self.body.cfg.local(*local).kind == LocalKind::Scope {
@@ -2771,6 +2783,9 @@ impl<'a, 'p> FnGen<'a, 'p> {
         self.debug
             .select_lexical(self.block_index, block.stmts.len());
         self.at(debug::term_span(&self.body.cfg, block));
+        if profile {
+            self.profile_alloc(&block.term, block.term_span)?;
+        }
         self.terminator(&block.term, block.term_span)
     }
 
@@ -7407,6 +7422,9 @@ impl<'a, 'p> FnGen<'a, 'p> {
             .map(|e| self.cg.program.decls.instantiate(e, subst));
         let ret_abi = self.cg.ret_abi_for(ret, error)?;
         let (mut abi_types, mut values) = self.lower_call_args(&params, args)?;
+        if self.profiling() {
+            self.profile_heap(sig.def, &values)?;
+        }
         self.emit_call(&callee, &ret_abi, &mut abi_types, &mut values, dest)?;
         self.emit(format!("br label %{}", self.label_of(next)));
         Ok(())

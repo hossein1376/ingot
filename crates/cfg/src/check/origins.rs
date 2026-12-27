@@ -2876,7 +2876,7 @@ mod tests {
             params: Vec::new(),
             locals: Vec::new(),
             builtin_slots: Default::default(),
-            loop_spans: Vec::new(),
+            loop_points: Vec::new(),
             blocks: Vec::new(),
             entry: 0,
             closure_ty: None,

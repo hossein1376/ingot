@@ -17,7 +17,7 @@ use ingot_sema::value::Value as SemValue;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod format;
-pub use format::custom_format_key;
+pub use format::{custom_format_key, format_operands, may_need_scratch};
 
 /// Which command's roots to use (pipeline §6a).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

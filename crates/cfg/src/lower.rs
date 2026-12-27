@@ -556,6 +556,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         self.push_frame(span);
         self.cur = self.new_block();
         self.cfg.entry = self.cur;
+        self.cfg
+            .loop_points
+            .push((self.cur, LoopPoint::Iteration, self.pkg.stmt(stmt).span));
         // The capture record is a tuple of shared borrows, by value; a capture is read
         // through its field's borrow.
         let self_ty = tuple_ty;
@@ -1373,11 +1376,15 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.lower_if_stmt(cond, *then, otherwise.as_ref().map(|s| *s), mark);
             }
             HirStmt::While { cond, body, .. } => {
-                self.cfg.loop_spans.push(stmt.span);
+                self.cfg
+                    .loop_points
+                    .push((self.cur, LoopPoint::Entry, stmt.span));
                 self.lower_while(id, cond, *body, stmt.span);
             }
             HirStmt::Loop { body, .. } => {
-                self.cfg.loop_spans.push(stmt.span);
+                self.cfg
+                    .loop_points
+                    .push((self.cur, LoopPoint::Entry, stmt.span));
                 self.lower_loop(id, *body, stmt.span);
             }
             HirStmt::For {
@@ -1391,7 +1398,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 body,
                 ..
             } => {
-                self.cfg.loop_spans.push(stmt.span);
+                self.cfg
+                    .loop_points
+                    .push((self.cur, LoopPoint::Entry, stmt.span));
                 if *par {
                     self.lower_par_for_stmt(
                         id,
@@ -1531,6 +1540,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             continue_block: head,
         });
         let body_block = self.new_block();
+        self.cfg
+            .loop_points
+            .push((body_block, LoopPoint::Iteration, span));
         let exit_head = self.new_block();
         let bind = self.lower_cond(cond, body_block, exit_head);
         let Some(bind) = bind else {
@@ -1561,6 +1573,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
 
     fn lower_loop(&mut self, stmt: StmtId, body: BlockId, span: Span) {
         let head = self.new_block();
+        self.cfg
+            .loop_points
+            .push((head, LoopPoint::Iteration, span));
         self.goto(head);
         self.cur = head;
         self.reachable = true;
@@ -3966,6 +3981,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             span,
         );
         let body_block = self.new_block();
+        self.cfg
+            .loop_points
+            .push((body_block, LoopPoint::Iteration, span));
         let exit_head = self.new_block();
         let exit = self.new_block();
         let increment = self.new_block();
@@ -4160,6 +4178,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             span,
         );
         let body_block = self.new_block();
+        self.cfg
+            .loop_points
+            .push((body_block, LoopPoint::Iteration, span));
         let exit_head = self.new_block();
         let exit = self.new_block();
         let increment = self.new_block();
@@ -4325,6 +4346,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         self.cur = after;
         self.reachable = true;
         let some_block = self.new_block();
+        self.cfg
+            .loop_points
+            .push((some_block, LoopPoint::Iteration, span));
         let exit = self.new_block();
         let exit_head = self.new_block();
         let tag_ty = self.tag_ty(ret_ty);

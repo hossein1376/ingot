@@ -102,7 +102,10 @@ pub fn main(env: &Env) -> u8 {
             .unwrap();
         assert!(!failed.status.success());
         assert_eq!(fs::read(&file).unwrap(), data);
-        let rows = rows(&file, mode);
+        let rows = rows(&file, mode)
+            .into_iter()
+            .filter(|row| text(row, "kind") == "function" && text(row, "fn").starts_with("app."))
+            .collect::<Vec<_>>();
         assert_eq!(rows.len(), 6, "{rows:?}");
         let counts = rows
             .iter()
@@ -177,8 +180,19 @@ pub fn main(env: &Env) {
     let file = exe.with_extension("igprof");
     fs::remove_file(dir.join("main.ingot")).unwrap();
     let rows = rows(&file, "opt");
-    assert_eq!(rows[0].get("fn").unwrap().as_str(), Some("app.step"));
-    assert_eq!(rows[0].get("count").unwrap().as_i64(), Some(120_000));
+    assert_eq!(counts(&rows, "app.step", "function"), [120_000]);
+    assert_eq!(counts(&rows, "app.step", "overflow_check"), [120_000]);
+    assert_eq!(counts(&rows, "app.work", "loop_entry"), [2]);
+    assert_eq!(counts(&rows, "app.work", "loop_iteration"), [20_000]);
+    assert_eq!(counts(&rows, "app.main", "loop_entry"), [1]);
+    assert_eq!(counts(&rows, "app.main", "loop_iteration"), [100_000]);
+    let mut loops = rows
+        .iter()
+        .filter(|row| text(row, "fn") == "app.main" && text(row, "kind").starts_with("loop_"));
+    let body = loops.next().unwrap();
+    let entry = loops.next().unwrap();
+    assert_eq!(body.get("span"), entry.get("span"));
+    assert_eq!(body.get("symbol"), entry.get("symbol"));
 }
 
 #[test]
@@ -200,5 +214,119 @@ fn profile_reports_invalid_requests_without_partial_rows() {
             text.contains("\"type\":\"error\"") && text.contains("\"ok\":false"),
             "{text}"
         );
+    }
+}
+
+fn text<'a>(row: &'a Json, field: &str) -> &'a str {
+    row.get(field).unwrap().as_str().unwrap()
+}
+
+fn counts(rows: &[Json], name: &str, kind: &str) -> Vec<i64> {
+    rows.iter()
+        .filter(|row| text(row, "fn") == name && text(row, "kind") == kind)
+        .map(|row| row.get("count").unwrap().as_i64().unwrap())
+        .collect()
+}
+
+#[test]
+fn profile_loops_checks_and_validated_heap_requests_match_cost_sites() {
+    let dir = package(
+        "profile-sites",
+        "name = \"app\"\n",
+        r#"import std.Env;
+import std.mem.AllocErr;
+import std.mem.Heap;
+import std.str.Str;
+fn trial(i: i64, s: []u8) -> i64 {
+    let k = i * 3;
+    let q = 22 / i;
+    let t = 1 << i;
+    return k +% q +% t +% (s[i] as i64);
+}
+fn grab(heap: Heap, n: i64, align: i64) -> void ! AllocErr {
+    let p = try heap.alloc(n, align);
+    unsafe("free same heap as above") { heap.free(p, n, align); }
+}
+pub fn main(env: &Env) -> void ! AllocErr {
+    for i in 0..0 { _ = trial(i, "zero"); }
+    for i in 1..4 { _ = trial(i, "test"); }
+    var j: i64 = 0;
+    while j < 3 { j += 1; if j < 2 { continue; } break; }
+    loop { break; }
+    for x in "hi" { @assert(x != 0); }
+    for chunk in "abcde".chunks(2) { @assert(chunk.len > 0); }
+    for i in 1..4 { for h in 0..i { @assert(i > h); } }
+    let pair = (j, j);
+    @format(env.stderr, "{:>333}", pair) catch _ => {};
+    try grab(env.heap, 0, 1);
+    try grab(env.heap, 17, 8);
+    try grab(env.heap, 33, 64);
+    grab(env.heap, 42, 3) catch _ => {};
+    let a = Str[Heap].init(env.heap);
+    @assert(a.cmp(&a) == .equal);
+    a.deinit();
+}
+"#,
+    );
+    let cost = ingot(&["cost", "--fast", "--json"], &dir);
+    assert!(cost.status.success(), "{}", stdout(&cost));
+    let cost = stdout(&cost)
+        .lines()
+        .map(|l| json::parse(l).unwrap())
+        .collect::<Vec<_>>();
+    let checked = |rows: &[Json]| {
+        let mut sites = rows
+            .iter()
+            .filter(|row| {
+                row.get("fn")
+                    .is_some_and(|name| name.as_str().unwrap().starts_with("app."))
+            })
+            .filter(|row| text(row, "kind").ends_with("_check") || text(row, "kind") == "alloc")
+            .map(|row| {
+                (
+                    text(row, "fn").to_string(),
+                    text(row, "kind").to_string(),
+                    row.get("span").unwrap().to_text(),
+                )
+            })
+            .collect::<Vec<_>>();
+        sites.sort();
+        sites
+    };
+    for (mode, flags) in [
+        ("fast", &["--profile", "--fast"][..]),
+        ("opt", &["--profile"][..]),
+    ] {
+        let exe = build(&dir, mode, flags);
+        let out = Command::new(&exe)
+            .env_remove("INGOT_PROFILE")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert_eq!(out.stderr.len(), 333);
+        let rows = rows(&exe.with_extension("igprof"), mode);
+        assert_eq!(checked(&rows), checked(&cost));
+        for kind in ["overflow_check", "bounds_check", "div_check", "shift_check"] {
+            assert_eq!(counts(&rows, "app.trial", kind), [3]);
+        }
+        assert_eq!(
+            counts(&rows, "app.main", "loop_entry"),
+            [3, 1, 1, 1, 1, 1, 1, 1]
+        );
+        assert_eq!(
+            counts(&rows, "app.main", "loop_iteration"),
+            [6, 3, 3, 3, 2, 2, 1, 0]
+        );
+        assert_eq!(counts(&rows, "app.grab", "alloc"), [4]);
+        assert_eq!(counts(&rows, "app.main", "alloc"), [1, 1, 1, 1, 1]);
+        assert_eq!(counts(&rows, "std.mem.impl.alloc", "heap_request"), [1, 1]);
+        assert_eq!(counts(&rows, "std.mem.impl.alloc", "heap_bytes"), [33, 17]);
+        assert_eq!(counts(&rows, "std.str.impl.cmp", "function"), [1]);
+        assert!(
+            rows.iter()
+                .all(|row| !text(row, "fn").starts_with("std.sys."))
+        );
+        // Only rt.start initializes the clock.
+        assert_eq!(counts(&rows, "std.time.impl.init", "function"), [0]);
     }
 }

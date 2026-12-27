@@ -100,31 +100,15 @@ impl Discovery<'_> {
                 else {
                     continue;
                 };
-                let skip = match name.as_str() {
-                    "format" => 2,
-                    "debug" => 1,
-                    _ => continue,
-                };
-                let mut fields = field_specs(args.get(skip - 1));
-                for arg in args.iter().skip(skip) {
-                    let spec = fields.next();
-                    let ty = match arg {
-                        BuiltinArg::Place(p) => crate::cost::place_type(self.decls, cfg, p),
-                        BuiltinArg::Value(op) => crate::cost::operand_type(self.decls, cfg, op),
-                    };
-                    if let Some(ty) = ty {
-                        work.push((ty, stmt.span, spec));
-                    }
+                for (ty, spec) in format_operands(self.decls, cfg, name, args) {
+                    work.push((ty, stmt.span, spec));
                 }
             }
         }
         let mut seen = BTreeSet::new();
         for (ty, span, spec) in work {
             let ty = self.decls.instantiate(ty, &key.subst);
-            if let Some(spec) = spec
-                && spec.alignment == Some(Alignment::Right)
-                && may_need_scratch(self.sema, self.decls, ty, spec.width)
-            {
+            if may_need_scratch(self.sema, self.decls, ty, spec) {
                 self.format_scratch.push((key.clone(), span));
             }
             let mut pending = vec![(ty, 0)];
@@ -200,6 +184,30 @@ impl Discovery<'_> {
     }
 }
 
+/// Discovery and profiling must agree on the static operand type, including
+/// which untyped literals advance the field index without introducing a cost.
+pub fn format_operands<'a>(
+    decls: &'a mut Declarations,
+    cfg: &'a Cfg,
+    name: &str,
+    args: &'a [BuiltinArg],
+) -> impl Iterator<Item = (TypeId, Option<Spec>)> + 'a {
+    let args = match name {
+        "format" => args.get(1..).unwrap_or_default(),
+        "debug" => args,
+        _ => &[],
+    };
+    let mut fields = field_specs(args.first());
+    args.iter().skip(1).filter_map(move |arg| {
+        let spec = fields.next();
+        let ty = match arg {
+            BuiltinArg::Place(p) => crate::cost::place_type(decls, cfg, p),
+            BuiltinArg::Value(op) => crate::cost::operand_type(decls, cfg, op),
+        };
+        Some((ty?, spec))
+    })
+}
+
 // Only explicit right alignment needs a size check. Keep fields in order
 // even for untyped CFG operands like a literal before a padded value.
 fn field_specs(literal: Option<&BuiltinArg>) -> impl Iterator<Item = Spec> {
@@ -215,7 +223,16 @@ fn field_specs(literal: Option<&BuiltinArg>) -> impl Iterator<Item = Spec> {
     })
 }
 
-fn may_need_scratch(sema: &Sema, decls: &Declarations, ty: TypeId, width: i64) -> bool {
+/// Whether this field can require a temporary mapping.
+pub fn may_need_scratch(sema: &Sema, decls: &Declarations, ty: TypeId, spec: Option<Spec>) -> bool {
+    let Some(Spec {
+        alignment: Some(Alignment::Right),
+        width,
+        ..
+    }) = spec
+    else {
+        return false;
+    };
     // Numbers and byte slices know their size before writing. The
     // remaining fixed markers and booleans always fit inline.
     match decls.types.kind(ty) {

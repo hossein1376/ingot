@@ -490,7 +490,7 @@ impl Entry {
                 span(&mut l.span)?;
                 span(&mut l.decl_span)?;
             }
-            for s in &mut cfg.loop_spans {
+            for (_, _, s) in &mut cfg.loop_points {
                 span(s)?;
             }
             for block in &mut cfg.blocks {

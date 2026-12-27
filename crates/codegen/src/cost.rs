@@ -135,7 +135,7 @@ impl Index {
             };
             let decl = site(b.decl_span(cg.program.sema));
             let points = index.points.entry(src.path.clone()).or_default();
-            for &span in &cfg.loop_spans {
+            for span in cfg.loop_spans() {
                 index
                     .loops
                     .entry((cfg.file, span.start))
@@ -148,10 +148,7 @@ impl Index {
                 }
                 b.stmts.iter().map(|s| s.span).chain([loc])
             });
-            for span in spans
-                .chain(cfg.loop_spans.iter().copied())
-                .filter(|s| !s.is_empty())
-            {
+            for span in spans.chain(cfg.loop_spans()).filter(|s| !s.is_empty()) {
                 let pos = src.position(span.start);
                 points
                     .entry((pos.line, pos.col))
