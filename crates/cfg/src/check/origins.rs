@@ -154,11 +154,7 @@ pub(crate) fn replay_block(
     cx.report = false;
     let mut flow = start;
     cx.block_id = block as u32;
-    let stmts = cfg
-        .blocks
-        .get(block)
-        .map(|b| b.stmts.clone())
-        .unwrap_or_default();
+    let stmts = &cfg.blocks[block].stmts;
     for (i, stmt) in stmts.iter().enumerate() {
         visit(i, &flow);
         cx.stmt_index = i as u32;
@@ -238,7 +234,7 @@ pub(super) fn check_cfg(
     if !cx.diverged {
         cx.report = true;
         cx.seen.clear();
-        for b in 0..n {
+        for (b, data) in cfg.blocks.iter().enumerate() {
             let Some(start) = entry.get(b).and_then(|s| s.clone()) else {
                 continue;
             };
@@ -249,7 +245,11 @@ pub(super) fn check_cfg(
             }
             // Select stores each arm on the edge. The entry states already hold
             // that; this pass repeats it so the loans and E1204 match the fixpoint.
-            let _ = cx.successor_flows(b, &flow);
+            if let Terminator::Select { ops } = &data.term {
+                for (op, mut edge) in ops.iter().zip(std::iter::repeat_n(flow, ops.len())) {
+                    cx.select_result(&mut edge, op);
+                }
+            }
             if cx.diverged {
                 break;
             }
@@ -462,7 +462,11 @@ impl<'a> Cx<'a> {
             };
             let mut flow = start_state;
             self.transfer_block(&mut flow, b);
-            for (s, edge) in self.successor_flows(b, &flow) {
+            for (target, arm, mut edge) in super::outgoing(&self.cfg.blocks[b].term, flow) {
+                if let Some(op) = arm {
+                    self.select_result(&mut edge, op);
+                }
+                let s = target as usize;
                 if s >= n {
                     continue;
                 }
@@ -499,81 +503,22 @@ impl<'a> Cx<'a> {
         map
     }
 
-    fn successors(&self, block: usize) -> Vec<usize> {
-        let Some(data) = self.cfg.blocks.get(block) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        match &data.term {
-            Terminator::Goto(b) => out.push(*b as usize),
-            Terminator::Branch {
-                then_block,
-                else_block,
-                ..
-            } => {
-                out.push(*then_block as usize);
-                out.push(*else_block as usize);
-            }
-            Terminator::Switch { cases, default, .. } => {
-                for (_, b) in cases {
-                    out.push(*b as usize);
-                }
-                out.push(*default as usize);
-            }
-            Terminator::Call { next, .. }
-            | Terminator::Spawn { next, .. }
-            | Terminator::ScopeWait { next, .. }
-            | Terminator::ParFor { next, .. }
-            | Terminator::Dispatch { next, .. } => out.push(*next as usize),
-            Terminator::Select { ops } => {
-                for op in ops {
-                    out.push(op.successor as usize);
-                }
-            }
-            Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
-        }
-        out
-    }
-
     fn transfer_block(&mut self, flow: &mut OriginMap, block: usize) {
         self.block_id = block as u32;
-        let n = self
-            .cfg
-            .blocks
-            .get(block)
-            .map(|b| b.stmts.len())
-            .unwrap_or(0);
-        for i in 0..n {
+        let data = &self.cfg.blocks[block];
+        for (i, stmt) in data.stmts.iter().enumerate() {
             if self.diverged {
                 return;
             }
-            let Some(stmt) = self
-                .cfg
-                .blocks
-                .get(block)
-                .and_then(|b| b.stmts.get(i))
-                .cloned()
-            else {
-                break;
-            };
             self.stmt_index = i as u32;
             self.span = stmt.span;
-            self.transfer_stmt(flow, &stmt);
+            self.transfer_stmt(flow, stmt);
         }
-        if self.diverged {
-            return;
+        if !self.diverged {
+            self.stmt_index = data.stmts.len() as u32;
+            self.span = data.term_span;
+            self.transfer_term(flow, &data.term);
         }
-        let Some(term) = self.cfg.blocks.get(block).map(|b| b.term.clone()) else {
-            return;
-        };
-        self.stmt_index = n as u32;
-        self.span = self
-            .cfg
-            .blocks
-            .get(block)
-            .map(|b| b.term_span)
-            .unwrap_or_default();
-        self.transfer_term(flow, &term);
     }
 
     fn transfer_stmt(&mut self, flow: &mut OriginMap, stmt: &Stmt) {
@@ -655,7 +600,7 @@ impl<'a> Cx<'a> {
             }
             // `par for` borrows its captures and reborrows or consumes its iterand
             // in the statements above this terminator. Select's calls are per edge
-            // (`successor_flows`): each arm is one call, and the arms disagree.
+            // (`select_result`): each arm is one call, and the arms disagree.
             Terminator::Goto(_)
             | Terminator::Branch { .. }
             | Terminator::Switch { .. }
@@ -666,36 +611,15 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// One flow per successor. A `select` applies that arm's call and no other.
-    fn successor_flows(&mut self, block: usize, flow: &OriginMap) -> Vec<(usize, OriginMap)> {
-        let Some(term) = self.cfg.blocks.get(block).map(|b| b.term.clone()) else {
-            return Vec::new();
-        };
-        match term {
-            Terminator::Select { ops } => ops
-                .iter()
-                .map(|op| {
-                    let mut edge = flow.clone();
-                    if let Some(call) = &op.op {
-                        // The arm's result borrows what its prepared operation borrows.
-                        let set = self.eval_operand(
-                            flow,
-                            &Operand::Place(call.value.clone(), PlaceUse::Move),
-                        );
-                        if let Some(root) = call.result.root()
-                            && self.carries_local(root)
-                        {
-                            edge.insert(root, set);
-                        }
-                    }
-                    (op.successor as usize, edge)
-                })
-                .collect(),
-            _ => self
-                .successors(block)
-                .into_iter()
-                .map(|s| (s, flow.clone()))
-                .collect(),
+    /// This arm's result borrows what its prepared operation borrows.
+    fn select_result(&mut self, edge: &mut OriginMap, arm: &SelectOp) {
+        if let Some(call) = &arm.op {
+            let set = self.eval_operand(edge, &Operand::Place(call.value.clone(), PlaceUse::Move));
+            if let Some(root) = call.result.root()
+                && self.carries_local(root)
+            {
+                edge.insert(root, set);
+            }
         }
     }
 

@@ -12,6 +12,7 @@
 
 use crate::check::origins::{self, Loan, LoanStep, Origin, OriginMap, Origins};
 use crate::model::*;
+use crate::validate::successors;
 use ingot_diag::diagnostic::Diagnostic;
 use ingot_diag::source::{Source, Sources, Span};
 use ingot_sema::defs::{DefId, Sema};
@@ -101,11 +102,8 @@ pub(super) fn check_cfg(
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Default)]
-struct Live {
-    locals: BTreeSet<Local>,
-    spans: BTreeMap<Local, Span>,
-}
+/// A local is live exactly when it has a witness use.
+type Live = BTreeMap<Local, Span>;
 
 struct LiveLoan<'a> {
     loan: &'a Loan,
@@ -165,7 +163,7 @@ impl<'a> Cx<'a> {
         if let Some(trace) = self.trace.take() {
             let point = super::trace::Point {
                 origins: map.clone(),
-                use_live: live.locals.clone(),
+                use_live: live.keys().copied().collect(),
                 live: loans
                     .iter()
                     .map(|l| (l.loan.id, self.exclusive_now(l, block, index), l.later))
@@ -405,14 +403,10 @@ impl<'a> Cx<'a> {
                 later.insert(local);
             }
         }
-        let mut reduced = Live {
-            locals: live.locals.clone(),
-            spans: live.spans.clone(),
-        };
+        let mut reduced = live.clone();
         for local in &ret {
             if !later.contains(local) {
-                reduced.locals.remove(local);
-                reduced.spans.remove(local);
+                reduced.remove(local);
             }
         }
         !self
@@ -470,9 +464,9 @@ impl<'a> Cx<'a> {
         let mut seen = vec![false; nloc];
         let mut queue = VecDeque::new();
         for &local in map.keys() {
-            if !live.locals.contains(&local) {
+            let Some(&witness) = live.get(&local) else {
                 continue;
-            }
+            };
             let idx = local as usize;
             if idx >= nloc || seen[idx] {
                 continue;
@@ -480,9 +474,7 @@ impl<'a> Cx<'a> {
             seen[idx] = true;
             // The use that keeps a scope live may be a copy of its name. The
             // holder is the scope, so `later_use` is the `scope_wait` (§5.2).
-            let span = scope_wait_span(self.cfg, local)
-                .or_else(|| live.spans.get(&local).copied())
-                .unwrap_or_default();
+            let span = scope_wait_span(self.cfg, local).unwrap_or(witness);
             queue.push_back((local, span, true));
         }
         while let Some((local, span, direct)) = queue.pop_front() {
@@ -1045,7 +1037,7 @@ fn scope_wait_span(cfg: &Cfg, local: Local) -> Option<Span> {
 fn held_by_scope(cfg: &Cfg, id: u32, map: &OriginMap, live: &Live) -> bool {
     let origin = Origin::Loan(id);
     for (local, set) in map {
-        if !set.contains(&origin) || !live.locals.contains(local) {
+        if !set.contains(&origin) || !live.contains_key(local) {
             continue;
         }
         if cfg
@@ -1184,7 +1176,7 @@ pub fn live_in_locals(cfg: &Cfg) -> Option<Vec<BTreeSet<Local>>> {
     Some(
         entry_liveness(cfg, &reachable(cfg))?
             .into_iter()
-            .map(|l| l.locals)
+            .map(|l| l.into_keys().collect())
             .collect(),
     )
 }
@@ -1212,7 +1204,7 @@ fn entry_liveness(cfg: &Cfg, reach: &BTreeSet<usize>) -> Option<Vec<Live>> {
             return None;
         }
         let out = join_succ(cfg, b, &live_in);
-        let inn = block_in(cfg, b, &out);
+        let inn = block_in(&cfg.blocks[b], out, |_| {});
         if inn != live_in[b] {
             live_in[b] = inn;
             for p in preds.get(&b).into_iter().flatten() {
@@ -1236,45 +1228,35 @@ fn use_liveness(cfg: &Cfg) -> Option<Vec<Option<Vec<Live>>>> {
             continue;
         }
         let out = join_succ(cfg, b, &live_in);
-        points.push(Some(points_before(cfg, b, &out)));
+        let data = &cfg.blocks[b];
+        let mut snapshots = Vec::with_capacity(data.stmts.len() + 1);
+        let entry = block_in(data, out, |after| snapshots.push(after.clone()));
+        snapshots.push(entry);
+        snapshots.reverse();
+        points.push(Some(snapshots));
     }
     Some(points)
 }
 
-fn block_in(cfg: &Cfg, block: usize, live_out: &Live) -> Live {
-    points_before(cfg, block, live_out)
-        .first()
-        .cloned()
-        .unwrap_or_default()
+/// During convergence only the block entry matters. Replay the same
+/// transfer after convergence, saving the point *after* each statement
+/// (including the point immediately before the terminator).
+fn block_in(data: &BlockData, mut live: Live, mut observe: impl FnMut(&Live)) -> Live {
+    apply(term_effect(&data.term, data.term_span), &mut live);
+    for stmt in data.stmts.iter().rev() {
+        observe(&live);
+        apply(stmt_effect(stmt), &mut live);
+    }
+    live
 }
 
-fn points_before(cfg: &Cfg, block: usize, live_out: &Live) -> Vec<Live> {
-    let Some(data) = cfg.blocks.get(block) else {
-        return vec![live_out.clone()];
-    };
-    let n = data.stmts.len();
-    let mut cur = apply(&term_effect(&data.term, data.term_span), live_out);
-    let mut pts = vec![Live::default(); n.saturating_add(1)];
-    pts[n] = cur.clone();
-    for i in (0..n).rev() {
-        cur = apply(&stmt_effect(&data.stmts[i]), &cur);
-        pts[i] = cur.clone();
+fn apply(effect: Effect, live: &mut Live) {
+    for k in effect.kills {
+        live.remove(&k);
     }
-    pts
-}
-
-fn apply(effect: &Effect, after: &Live) -> Live {
-    let mut locals = after.locals.clone();
-    let mut spans = after.spans.clone();
-    for k in &effect.kills {
-        locals.remove(k);
-        spans.remove(k);
+    for (local, span) in effect.uses {
+        live.insert(local, span);
     }
-    for (local, span) in &effect.uses {
-        locals.insert(*local);
-        spans.insert(*local, *span);
-    }
-    Live { locals, spans }
 }
 
 struct Effect {
@@ -1512,10 +1494,8 @@ fn join_succ(cfg: &Cfg, block: usize, live_in: &[Live]) -> Live {
         let Some(live) = live_in.get(s as usize) else {
             continue;
         };
-        acc.locals.extend(live.locals.iter().copied());
-        for (local, span) in &live.spans {
-            acc.spans
-                .entry(*local)
+        for (local, span) in live {
+            acc.entry(*local)
                 .and_modify(|have| {
                     if (span.start, span.end) < (have.start, have.end) {
                         *have = *span;
@@ -1568,29 +1548,6 @@ fn predecessors(cfg: &Cfg, reach: &BTreeSet<usize>) -> BTreeMap<usize, Vec<usize
         v.dedup();
     }
     preds
-}
-
-fn successors(term: &Terminator) -> Vec<Block> {
-    match term {
-        Terminator::Goto(t) => vec![*t],
-        Terminator::Branch {
-            then_block,
-            else_block,
-            ..
-        } => vec![*then_block, *else_block],
-        Terminator::Switch { cases, default, .. } => {
-            let mut v: Vec<Block> = cases.iter().map(|(_, b)| *b).collect();
-            v.push(*default);
-            v
-        }
-        Terminator::Call { next, .. }
-        | Terminator::Spawn { next, .. }
-        | Terminator::ScopeWait { next, .. }
-        | Terminator::ParFor { next, .. }
-        | Terminator::Dispatch { next, .. } => vec![*next],
-        Terminator::Select { ops } => ops.iter().map(|o| o.successor).collect(),
-        Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => Vec::new(),
-    }
 }
 
 #[derive(Default)]

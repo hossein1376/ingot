@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare plain and timed compiler invocations on the native baseline programs."""
+"""Measure compiler phases on the native baseline or across all example packages."""
 
 import argparse
 import hashlib
@@ -13,24 +13,25 @@ from contextlib import ExitStack
 from pathlib import Path
 from statistics import median
 
-from bench_baseline import PROGRAMS, ROOT, measure, snapshot
+from bench_baseline import PROGRAMS, ROOT, measure, snapshot, snapshot_sources
+
+TIMED = {"timed", "before_timed"}
 
 
 def profile(label, compilers, rounds, invoke):
-    phases = {}
-    counts = None
+    phases = {name: {} for name in compilers if name in TIMED}
+    counts = {}
 
     def run(name, i):
-        nonlocal counts
         wall, summary = invoke(name, i)
-        timed = name == "timed"
+        timed = name in TIMED
         if not summary.get("ok") or ("timings_ns" in summary) != timed:
             raise SystemExit(f"unexpected {label} summary: {summary}")
         if timed:
             bodies = summary.get("std_bodies")
             if not i:
-                counts = bodies
-            elif counts != bodies:
+                counts[name] = bodies
+            elif counts[name] != bodies:
                 raise SystemExit(
                     f"standard-library work changed across runs of {label}"
                 )
@@ -42,36 +43,42 @@ def profile(label, compilers, rounds, invoke):
                 raise SystemExit(f"inconsistent phase totals: {row}")
             if i:
                 for key, ns in row.items():
-                    phases.setdefault(key, []).append(ns)
+                    phases[name].setdefault(key, []).append(ns)
         return wall / 1e6
 
     wall = measure(label, list(compilers), rounds, run)
-    totals = {k: median(v) / 1e6 for k, v in phases.items()}
-    biggest = sorted(
-        (k for k in totals if k != "total" and totals[k]),
-        key=totals.get,
-        reverse=True,
-    )
-    print(" " * 4 + " ".join(f"{k} {totals[k]:.2f}" for k in biggest[:5]))
-    result = {"wall_ms": wall, "timings_ns": phases}
-    if counts is not None:
-        result["std_bodies"] = counts
-        print("    std bodies " + " ".join(f"{k} {v}" for k, v in counts.items()))
+    result = {"wall_ms": wall, "timings_ns": phases["timed"]}
+    if "before_timed" in phases:
+        result["before_timings_ns"] = phases["before_timed"]
+    for name, samples in phases.items():
+        totals = {k: median(v) / 1e6 for k, v in samples.items()}
+        biggest = sorted(
+            (k for k in totals if k != "total" and totals[k]),
+            key=totals.get,
+            reverse=True,
+        )
+        prefix = f"{name} " if len(phases) > 1 else ""
+        print("    " + prefix + " ".join(f"{k} {totals[k]:.2f}" for k in biggest[:5]))
+    bodies = counts["timed"]
+    if bodies is not None:
+        result["std_bodies"] = bodies
+        print("    std bodies " + " ".join(f"{k} {v}" for k, v in bodies.items()))
     return result
 
 
 def cli(root, program, mode, compilers, rounds, env):
     source = root / "source"
-    path = (
-        source / "benchmarks/empty/main.ingot"
-        if program == "empty"
-        else source / "examples" / program
-    )
+    if program == "empty":
+        path = source / "benchmarks/empty/main.ingot"
+    elif program == "std":
+        path = source / "std"
+    else:
+        path = source / "examples" / program
     dest = root / program / mode
 
     def invoke(name, i):
         cmd = [compilers[name], "check" if mode == "check" else "build", "--json"]
-        if name == "timed":
+        if name in TIMED:
             cmd.append("--timings")
         if mode == "fast":
             cmd.append("--fast")
@@ -142,7 +149,7 @@ def editor(root, compilers, rounds, env):
             # acknowledgement and initial check are outside the samples.
             server = servers[name]
             request(server, "overlay", file=str(file), text=changed if i % 2 else text)
-            options = {"timings": True} if name == "timed" else {}
+            options = {"timings": True} if name in TIMED else {}
             return request(server, "check", path=str(package), **options)
 
         result = profile("linefreq/serve-edit", compilers, rounds, invoke)
@@ -159,16 +166,23 @@ def main():
     parser.add_argument(
         "--compare-ingot",
         type=Path,
-        help="also time an earlier compiler without --timings",
+        help="also time an earlier compiler (profiled only with --check-examples)",
+    )
+    parser.add_argument(
+        "--check-examples",
+        action="store_true",
+        help="profile checks only, covering every example, std, empty and an editor edit",
     )
     parser.add_argument("--rounds", type=int, default=6)
     parser.add_argument("--output", type=Path, help="write the raw samples as JSON")
     opts = parser.parse_args()
     if opts.rounds < 1:
         parser.error("rounds must be positive")
-    compilers = {"plain": opts.ingot.resolve(strict=True)}
+    current = opts.ingot.resolve(strict=True)
+    compilers = {"timed" if opts.check_examples else "plain": current}
     if opts.compare_ingot:
-        compilers["before"] = opts.compare_ingot.resolve(strict=True)
+        key = "before_timed" if opts.check_examples else "before"
+        compilers[key] = opts.compare_ingot.resolve(strict=True)
     report = {
         "host": platform.platform(),
         "compilers": {
@@ -176,14 +190,26 @@ def main():
         },
         "samples": {},
     }
-    compilers["timed"] = compilers["plain"]
+    if not opts.check_examples:
+        compilers["timed"] = compilers["plain"]
     print("Median ms after one warm-up. Wall time followed by the five largest phases.")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
-        report["sources"] = snapshot(root / "source")
-        env = {**os.environ, "INGOT_STD": str(root / "source/std")}
-        for program in PROGRAMS:
-            for mode in ("check", "fast", "optimized"):
+        source = root / "source"
+        if opts.check_examples:
+            dirs = [Path(p) for p in ("std", "benchmarks/empty", "examples", "packages")]
+            report["sources"] = snapshot_sources(source, dirs)
+            manifests = (source / "examples").glob("*/ingot.toml")
+            examples = sorted(p.parent.name for p in manifests)
+            programs = ("empty", *examples, "std")
+            modes = ("check",)
+        else:
+            report["sources"] = snapshot(source)
+            programs = PROGRAMS
+            modes = ("check", "fast", "optimized")
+        env = {**os.environ, "INGOT_STD": str(source / "std")}
+        for program in programs:
+            for mode in modes:
                 report["samples"][f"{program}/{mode}"] = cli(
                     root, program, mode, compilers, opts.rounds, env
                 )

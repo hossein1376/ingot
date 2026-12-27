@@ -81,6 +81,16 @@ of **init**, **moved**, **maybe** (moved on some path). The join of *init* and *
 *maybe*. For each path of enum type, the state also holds the set of variants the path
 may hold. It starts as every variant, and the join is the union.
 
+When merging two states, the [move checker](../../crates/cfg/src/check/moves.rs)
+stores a path's state and direct move sites only where they differ from
+the inherited fact. An unrecorded path inherits from its nearest recorded
+prefix, or defaults to *init* with no sites. A path missing from both
+inputs therefore has exactly the joined fact of its parent. Visiting
+explicit paths in lexicographic order puts every parent before its
+children, so the checker can compare each result with the fact already
+inherited from the output. Loop witnesses and linear payload obligations
+are tracked separately.
+
 Transfer:
 
 | Statement | Effect |
@@ -310,6 +320,12 @@ capture from a *different* parameter or capture is E1204 with no fix.
 Run a backward liveness analysis on locals, where a *use* is any read, move, borrow or
 storage-dependent terminator (`scope_wait(σ)` uses `σ`). A local is **use-live** at a
 point if some path from there reads it before it is assigned as a whole.
+
+The [loan checker](../../crates/cfg/src/check/loans.rs) maps each use-live
+local to a witness span. When successors supply different witnesses, the
+earliest span in source order wins. During iteration, only the map at each
+block entry is needed. After convergence, the checker repeats the same
+backward transfer to recover the state before each statement and terminator.
 
 A loan `L` is **live** at a point if it is in the least set satisfying:
 

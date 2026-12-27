@@ -20,12 +20,14 @@
 //! label when it reached the use only that way. `join` never drops a site.
 
 use crate::model::*;
+use crate::validate::successors;
 use ingot_diag::diagnostic::{Diagnostic, Edit};
 use ingot_diag::source::{Source, Sources, Span};
 use ingot_sema::defs::{DefId, ModuleId, Sema};
 use ingot_sema::sigs::{Declarations, Tri};
 use ingot_sema::ty::{Mutability, TyKind, TypeId};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Bound::{Excluded, Unbounded};
 
 pub(super) fn check_cfg(
     sema: &Sema,
@@ -53,13 +55,10 @@ pub(super) fn check_cfg(
     let entry = cx.fixpoint();
     cx.report = true;
     cx.seen.clear();
-    let n = cx.cfg.blocks.len();
-    for b in 0..n {
-        let Some(start) = entry.get(b).and_then(|s| s.clone()) else {
-            continue;
-        };
-        let mut flow = start;
-        cx.transfer_block(&mut flow, b);
+    for (b, start) in entry.into_iter().enumerate() {
+        if let Some(mut flow) = start {
+            cx.transfer_block(&mut flow, b);
+        }
     }
     cx.emit_leaks(source);
     cx.into_diagnostics(source)
@@ -183,20 +182,25 @@ impl Flow {
             slots.extend(live);
             return true;
         }
-        path.proj.is_empty() || self.effective(path).0 == St::Moved
+        path.proj.is_empty() || self.effective(path).st == St::Moved
     }
 
-    fn effective(&self, path: &PathKey) -> (St, BTreeSet<MoveSpan>) {
-        if let Some(f) = self.facts.get(path) {
-            return (f.st, f.sites.clone());
-        }
+    fn inherited(&self, path: &PathKey) -> &Fact {
+        static INIT: Fact = Fact {
+            st: St::Init,
+            sites: BTreeSet::new(),
+        };
         let mut p = path.clone();
         while p.proj.pop().is_some() {
             if let Some(f) = self.facts.get(&p) {
-                return (f.st, f.sites.clone());
+                return f;
             }
         }
-        (St::Init, BTreeSet::new())
+        &INIT
+    }
+
+    fn effective(&self, path: &PathKey) -> &Fact {
+        self.facts.get(path).unwrap_or_else(|| self.inherited(path))
     }
 
     /// Loop labels for `path`. An entry on this path wins. A fact with no entry
@@ -238,12 +242,30 @@ impl Flow {
     }
 }
 
+// PathKey orders by local and then lexicographically by projection steps.
+// Strict descendants are contiguous immediately after the path, even
+// when the path itself isn't present in the map.
+fn descendants<'a, V>(
+    map: &'a BTreeMap<PathKey, V>,
+    path: &'a PathKey,
+) -> impl Iterator<Item = (&'a PathKey, &'a V)> {
+    map.range((Excluded(path), Unbounded))
+        .take_while(move |(key, _)| under(path, key))
+}
+
+fn clear_children<V>(map: &mut BTreeMap<PathKey, V>, path: &PathKey) {
+    // Usually empty. Avoid a full scan on every set or storage boundary.
+    if descendants(map, path).next().is_some() {
+        map.retain(|k, _| !under(path, k));
+    }
+}
+
 fn remove_under(flow: &mut Flow, path: &PathKey) {
-    flow.facts.retain(|k, _| !under(path, k));
-    flow.vars.retain(|k, _| !under(path, k));
-    flow.live.retain(|k, _| !under(path, k));
+    clear_children(&mut flow.facts, path);
+    clear_children(&mut flow.vars, path);
+    clear_children(&mut flow.live, path);
     flow.poisoned.retain(|k| !under(path, k));
-    flow.loops.retain(|k, _| !under(path, k));
+    clear_children(&mut flow.loops, path);
 }
 
 struct EnumState {
@@ -342,15 +364,19 @@ impl<'a> Cx<'a> {
             };
             let mut flow = start_state;
             self.transfer_block(&mut flow, b);
-            let term = self.cfg.blocks[b].term.clone();
-            let term_span = self.cfg.blocks[b].term_span;
-            for (succ, mut inc) in self.successor_states(&flow, &term) {
+            let data = &self.cfg.blocks[b];
+            for (succ, arm, mut inc) in super::outgoing(&data.term, flow) {
+                if let Some(arm) = arm
+                    && let Some(call) = &arm.op
+                {
+                    self.init_result(&mut inc, &call.result, arm.span);
+                }
                 let succ_i = succ as usize;
                 if succ_i >= n {
                     continue;
                 }
                 if back.contains(&(b as u32, succ)) {
-                    mark_loop(&mut inc, term_span);
+                    mark_loop(&mut inc, data.term_span);
                 }
                 if join_into(&mut entry[succ_i], inc) && queued.insert(succ_i) {
                     queue.push_back(succ_i);
@@ -385,18 +411,17 @@ impl<'a> Cx<'a> {
     }
 
     fn transfer_block(&mut self, flow: &mut Flow, block: usize) {
-        let stmts = self.cfg.blocks[block].stmts.clone();
+        let data = &self.cfg.blocks[block];
+        let stmts = &data.stmts;
         let n = stmts.len();
         for (i, stmt) in stmts.iter().enumerate() {
             #[cfg(feature = "ownership-trace")]
             self.observe_moves(flow, block, i);
             self.transfer_stmt(flow, block, i, stmt);
         }
-        let term = self.cfg.blocks[block].term.clone();
-        let term_span = self.cfg.blocks[block].term_span;
         #[cfg(feature = "ownership-trace")]
         self.observe_moves(flow, block, n);
-        self.transfer_term(flow, block, &term, term_span, n);
+        self.transfer_term(flow, block, &data.term, data.term_span, n);
     }
 
     fn transfer_stmt(&mut self, flow: &mut Flow, block: usize, index: usize, stmt: &Stmt) {
@@ -532,27 +557,6 @@ impl<'a> Cx<'a> {
                     );
                 }
             }
-        }
-    }
-
-    /// Select writes each arm's result only on that arm's edge. Other terminators
-    /// share one end state.
-    fn successor_states(&mut self, flow: &Flow, term: &Terminator) -> Vec<(Block, Flow)> {
-        match term {
-            Terminator::Select { ops } => ops
-                .iter()
-                .map(|op| {
-                    let mut s = flow.clone();
-                    if let Some(call) = &op.op {
-                        self.init_result(&mut s, &call.result, op.span);
-                    }
-                    (op.successor, s)
-                })
-                .collect(),
-            other => successors(other)
-                .into_iter()
-                .map(|b| (b, flow.clone()))
-                .collect(),
         }
     }
 
@@ -1066,17 +1070,13 @@ impl<'a> Cx<'a> {
     }
 
     fn conflict(&self, flow: &Flow, path: &PathKey, whole: bool) -> Option<Conflict> {
-        let (st, mut sites) = flow.effective(path);
+        let Fact { st, mut sites } = flow.effective(path).clone();
         let mut loops = flow.loops_at(path);
         // Poison resets the path to init so a later use of it is not a second
         // report. A joined *maybe* or *moved* is still an error: the flag rides
         // back around a loop and must not hide the use that poisoned it.
         if flow.poisoned_covering(path) && st == St::Init {
-            let desc = whole
-                && flow
-                    .facts
-                    .iter()
-                    .any(|(k, f)| under(path, k) && f.st != St::Init && !flow.poisoned_covering(k));
+            let desc = whole && self.split(flow, path);
             if !desc {
                 return None;
             }
@@ -1084,8 +1084,8 @@ impl<'a> Cx<'a> {
         let mut bad = st != St::Init;
         let mut maybe = st == St::Maybe;
         if whole {
-            for (k, f) in &flow.facts {
-                if under(path, k) && f.st != St::Init && !flow.poisoned_covering(k) {
+            for (k, f) in descendants(&flow.facts, path) {
+                if f.st != St::Init && !flow.poisoned_covering(k) {
                     bad = true;
                     maybe |= f.st == St::Maybe;
                     sites.extend(f.sites.iter().copied());
@@ -1317,7 +1317,7 @@ impl<'a> Cx<'a> {
         flow.loops.remove(path);
         let prefix_st = path
             .parent()
-            .map(|p| flow.effective(&p).0)
+            .map(|p| flow.effective(&p).st)
             .unwrap_or(St::Init);
         if prefix_st == St::Init {
             flow.facts.remove(path);
@@ -1349,7 +1349,7 @@ impl<'a> Cx<'a> {
         if flow.poisoned_covering(path) {
             return false;
         }
-        let st = flow.effective(path).0;
+        let st = flow.effective(path).st;
         if st == St::Moved {
             return false;
         }
@@ -1396,9 +1396,7 @@ impl<'a> Cx<'a> {
     }
 
     fn split(&self, flow: &Flow, path: &PathKey) -> bool {
-        flow.facts
-            .iter()
-            .any(|(k, f)| under(path, k) && f.st != St::Init && !flow.poisoned_covering(k))
+        descendants(&flow.facts, path).any(|(k, f)| f.st != St::Init && !flow.poisoned_covering(k))
     }
 
     fn brought(&mut self, flow: &Flow, value: &Rvalue, dest_ty: TypeId) -> Brought {
@@ -2008,25 +2006,16 @@ fn defer_edit(source: &Source, span: Span, name: &str, method: &str) -> Edit {
     }
 }
 
-/// Move direct sites onto the loop map. The clone is what joins; the block's
-/// stored entry is untouched. Sites are not deleted from the lattice: a later
-/// direct arrival is unioned back in `join`.
+/// Move direct sites onto the outgoing edge's loop map. The stored entry
+/// is untouched and a later direct arrival is unioned back in `join`.
 fn mark_loop(flow: &mut Flow, loop_span: Span) {
-    let paths: Vec<PathKey> = flow.facts.keys().cloned().collect();
     let loop_at = (loop_span.start, loop_span.end);
-    for path in paths {
-        let Some(fact) = flow.facts.get(&path) else {
-            continue;
-        };
-        let old: Vec<MoveSpan> = fact.sites.iter().copied().collect();
-        if old.is_empty() {
-            continue;
-        }
-        let entry = flow.loops.entry(path.clone()).or_default();
-        for site in old {
-            entry.entry(site).or_insert(loop_at);
-        }
-        if let Some(fact) = flow.facts.get_mut(&path) {
+    for (path, fact) in &mut flow.facts {
+        if !fact.sites.is_empty() {
+            let entry = flow.loops.entry(path.clone()).or_default();
+            for &site in &fact.sites {
+                entry.entry(site).or_insert(loop_at);
+            }
             fact.sites.clear();
         }
     }
@@ -2050,88 +2039,72 @@ fn join_into(slot: &mut Option<Flow>, inc: Flow) -> bool {
     }
 }
 
+/// Merge the ordered inputs once. Parents sort before their descendants.
+fn paths<'a, V>(
+    left: &'a BTreeMap<PathKey, V>,
+    right: &'a BTreeMap<PathKey, V>,
+) -> impl Iterator<Item = (&'a PathKey, Option<&'a V>, Option<&'a V>)> {
+    let mut left = left.iter().peekable();
+    let mut right = right.iter().peekable();
+    std::iter::from_fn(move || {
+        let path = match (left.peek(), right.peek()) {
+            (Some((a, _)), Some((b, _))) => *a.min(b),
+            (Some((k, _)), None) | (None, Some((k, _))) => *k,
+            (None, None) => return None,
+        };
+        let x = left.next_if(|(k, _)| *k == path).map(|(_, v)| v);
+        let y = right.next_if(|(k, _)| *k == path).map(|(_, v)| v);
+        Some((path, x, y))
+    })
+}
+
 fn join(a: &Flow, b: &Flow) -> Flow {
-    let mut keys = BTreeSet::new();
-    for k in a.facts.keys().chain(b.facts.keys()) {
-        let mut p = k.clone();
-        keys.insert(p.clone());
-        while p.proj.pop().is_some() {
-            keys.insert(p.clone());
-        }
-    }
-    let mut eff: BTreeMap<PathKey, (St, BTreeSet<MoveSpan>)> = BTreeMap::new();
-    for k in &keys {
-        let (sa, mut sites) = a.effective(k);
-        let (sb, sites_b) = b.effective(k);
-        sites.extend(sites_b);
-        let st = join_st(sa, sb);
-        if st == St::Init {
-            sites.clear();
-        }
-        eff.insert(k.clone(), (st, sites));
-    }
     let mut out = Flow::default();
-    for (k, (st, sites)) in &eff {
-        let prefix = k
-            .parent()
-            .and_then(|p| eff.get(&p))
-            .cloned()
-            .unwrap_or((St::Init, BTreeSet::new()));
-        if *st != prefix.0 || sites != &prefix.1 {
-            out.facts.insert(
-                k.clone(),
-                Fact {
-                    st: *st,
-                    sites: sites.clone(),
-                },
-            );
+    // A path absent from both inputs inherits its parent on both sides,
+    // so its join also equals its parent's. Only explicit paths can differ.
+    for (path, x, y) in paths(&a.facts, &b.facts) {
+        let x = x.unwrap_or_else(|| a.inherited(path));
+        let y = y.unwrap_or_else(|| b.inherited(path));
+        let st = join_st(x.st, y.st);
+        let sites = if st == St::Init {
+            BTreeSet::new()
+        } else {
+            x.sites.union(&y.sites).copied().collect()
+        };
+        let fact = Fact { st, sites };
+        if &fact != out.inherited(path) {
+            out.facts.insert(path.clone(), fact);
         }
     }
-    let mut vkeys = BTreeSet::new();
-    vkeys.extend(a.vars.keys().cloned());
-    vkeys.extend(b.vars.keys().cloned());
-    for k in vkeys {
-        if let (Some(x), Some(y)) = (a.vars.get(&k), b.vars.get(&k)) {
+    // Missing variant knowledge means all variants, hence intersection of keys.
+    for (k, x) in &a.vars {
+        if let Some(y) = b.vars.get(k) {
             let mut u = x.clone();
             u.extend(y.iter().copied());
-            out.vars.insert(k, u);
+            out.vars.insert(k.clone(), u);
         }
     }
-    let mut lkeys = BTreeSet::new();
-    lkeys.extend(a.live.keys().cloned());
-    lkeys.extend(b.live.keys().cloned());
-    for k in lkeys {
+    for (k, _, _) in paths(&a.live, &b.live) {
         let mut slots = BTreeSet::new();
-        if a.extend_live_at_join(&k, &mut slots) && b.extend_live_at_join(&k, &mut slots) {
-            out.live.insert(k, slots);
+        if a.extend_live_at_join(k, &mut slots) && b.extend_live_at_join(k, &mut slots) {
+            out.live.insert(k.clone(), slots);
         }
     }
-    let mut lkeys = BTreeSet::new();
-    lkeys.extend(a.loops.keys().cloned());
-    lkeys.extend(b.loops.keys().cloned());
-    for k in lkeys {
-        let st = match eff.get(&k) {
-            Some((st, _)) => *st,
-            None => {
-                let (sa, _) = a.effective(&k);
-                let (sb, _) = b.effective(&k);
-                join_st(sa, sb)
-            }
-        };
-        if st == St::Init {
+    for (k, x, y) in paths(&a.loops, &b.loops) {
+        if out.effective(k).st == St::Init {
             continue;
         }
         let mut m = BTreeMap::new();
-        if let Some(x) = a.loops.get(&k) {
+        if let Some(x) = x {
             m.extend(x.iter().map(|(s, l)| (*s, *l)));
         }
-        if let Some(y) = b.loops.get(&k) {
+        if let Some(y) = y {
             for (s, l) in y {
                 m.entry(*s).or_insert(*l);
             }
         }
         if !m.is_empty() {
-            out.loops.insert(k, m);
+            out.loops.insert(k.clone(), m);
         }
     }
     out.poisoned = a.poisoned.union(&b.poisoned).cloned().collect();
@@ -2171,25 +2144,35 @@ fn back_edges(cfg: &Cfg) -> BTreeSet<(u32, u32)> {
     edges
 }
 
-fn successors(term: &Terminator) -> Vec<Block> {
-    match term {
-        Terminator::Goto(t) => vec![*t],
-        Terminator::Branch {
-            then_block,
-            else_block,
-            ..
-        } => vec![*then_block, *else_block],
-        Terminator::Switch { cases, default, .. } => {
-            let mut v: Vec<Block> = cases.iter().map(|(_, b)| *b).collect();
-            v.push(*default);
-            v
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descendant_ranges_match_full_scans_including_implicit_parents() {
+        let mut paths = BTreeMap::new();
+        for local in 0..2 {
+            for step in [
+                Step::Field(0),
+                Step::Tuple(0),
+                Step::Elem,
+                Step::Deref,
+                Step::Raw,
+                Step::Payload(1),
+                Step::Payload(2),
+            ] {
+                let path = PathKey::local(local).push(step);
+                paths.insert(path.clone(), ());
+                paths.insert(path.push(Step::Field(3)).push(Step::Elem), ());
+            }
         }
-        Terminator::Call { next, .. }
-        | Terminator::Spawn { next, .. }
-        | Terminator::ScopeWait { next, .. }
-        | Terminator::ParFor { next, .. }
-        | Terminator::Dispatch { next, .. } => vec![*next],
-        Terminator::Select { ops } => ops.iter().map(|o| o.successor).collect(),
-        Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => Vec::new(),
+        for path in paths
+            .keys()
+            .cloned()
+            .chain(paths.keys().filter_map(PathKey::parent))
+        {
+            let expected = paths.keys().filter(|k| under(&path, k));
+            assert!(descendants(&paths, &path).map(|(k, _)| k).eq(expected));
+        }
     }
 }

@@ -13,11 +13,33 @@ mod tasks;
 pub use loans::live_in_locals;
 pub use origins::FromFix;
 
-use crate::model::Cfgs;
+use crate::model::{Block, Cfgs, SelectOp, Terminator};
 use ingot_diag::diagnostic::Diagnostic;
 use ingot_diag::source::{Sources, Span};
 use ingot_sema::defs::Sema;
 use ingot_sema::sigs::Declarations;
+
+/// Forward analyses visit edges in terminator order. Only select has a
+/// distinct transfer for each arm. Give each edge its own state, moving
+/// the original down the last edge (no copy for a single successor).
+fn outgoing<T: Clone>(
+    term: &Terminator,
+    state: T,
+) -> impl Iterator<Item = (Block, Option<&SelectOp>, T)> {
+    let targets = crate::validate::successors(term);
+    let states = std::iter::repeat_n(state, targets.len());
+    targets
+        .into_iter()
+        .zip(states)
+        .enumerate()
+        .map(move |(i, (target, state))| {
+            let arm = match term {
+                Terminator::Select { ops } => Some(&ops[i]),
+                _ => None,
+            };
+            (target, arm, state)
+        })
+}
 
 /// Diagnostics from analyses A, B and C, plus `from` clauses for phase 6's E1201.
 pub struct OwnershipReport {

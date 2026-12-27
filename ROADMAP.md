@@ -2,13 +2,14 @@
 
 ## Priority 1 — Compilation speed
 
-1. **Profile ownership analysis.** Start with `linefreq` and `mandel` from
-   the [fresh check measurements](benchmarks/README.md#fresh-type-checking).
-   Measure time by function, worklist visits and state copies at joins and
-   loops. Include the single-body editor edit to identify repeated work.
-2. **Reduce the measured cost.** Compare diagnostics, inferred loan endings
-   and removed checks with the baseline. Track peak memory and [native
-   build and execution times](benchmarks/README.md#reproduce) on the same inputs.
+1. **Profile [check removal](docs/impl/pipeline.md#6-check-removal-phase-10).**
+   Measure time spent copying control-flow graphs, propagating bounds and
+   rechecking generic instances. Use the [example suite](benchmarks/README.md#ownership-analysis)
+   to find costs shared by many programs and costs that grow with graph size.
+2. **Reduce repeated work in phase 10.** Compare removed checks, constant
+   trap diagnostics and `ingot cost` with the baseline. Report per-package
+   savings, the editor edit, peak memory and [native build and execution
+   times](benchmarks/README.md#reproduce).
 
 ## Priority 2 — Runtime performance
 

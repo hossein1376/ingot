@@ -439,6 +439,31 @@ fn f() -> i64 {
 }
 
 #[test]
+fn joined_liveness_keeps_the_earlier_witness_across_a_receiver_reservation() {
+    expect(
+        "receiver-join",
+        "\
+struct C { n: i64 }
+impl C {
+    fn set(self: &mut C, x: i64) { self.n = x; }
+}
+fn f(c: &mut C, flag: bool) -> i64 {
+    let p = &c.n;
+    c.set(if flag { c.n } else { 2 });
+    if flag {
+        let first = p;
+        return first.* + 1;
+    }
+    return p.*;
+}
+",
+        &[
+            "E1102 `c.*` is borrowed exclusively while borrowed `c` borrow=`&c.n` later_use=`let first = p;`",
+        ],
+    );
+}
+
+#[test]
 fn automatic_receiver_phases_across_back_edges() {
     let counter = "\
 struct Counter { n: i64 }

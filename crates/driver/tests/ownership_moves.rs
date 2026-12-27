@@ -205,6 +205,40 @@ fn good() -> i64 {{
 }
 
 #[test]
+fn nested_moves_inherit_the_parent_and_keep_loop_witnesses() {
+    expect(
+        "nested-joins",
+        "\
+struct M { v: i64 }
+struct S { a: M, b: M }
+struct T { inner: S }
+fn f(t: T, flag: bool) -> i64 {
+    if flag {
+        let x = t;
+        _ = x.inner.b.v;
+    } else {
+        let y = t.inner.a;
+        _ = y.v;
+    }
+    return t.inner.a.v;
+}
+
+fn g(t: T, flag: bool) -> i64 {
+    while flag {
+        let y = t.inner.a;
+        _ = y.v;
+    }
+    return t.inner.b.v;
+}
+",
+        &[
+            "E1001 was moved `return t.inner.a.v;` move=`let x = t;` move=`let y = t.inner.a;`",
+            "E1001 may be moved `let y = t.inner.a;` loop=`while flag {\n        let y = t.inner.a;\n        _ = y.v;\n    }` move=`let y = t.inner.a;`",
+        ],
+    );
+}
+
+#[test]
 fn field_move_leaves_the_sibling_and_blocks_the_whole() {
     let src = format!(
         "{MOVED}

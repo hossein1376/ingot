@@ -50,6 +50,79 @@ After the first check, each sample changes one exit code inside `linefreq`'s
 `main` with an overlay. The timer starts after the overlay acknowledgement
 and covers the subsequent check request through its summary.
 
+### Ownership analysis
+
+To compare the checker across applications, save the earlier release
+compiler and run the following command from the repository root.
+
+```sh
+python3 scripts/bench_phases.py --check-examples --compare-ingot target/before \
+    --rounds 10 --output target/checks.json
+```
+
+This mode discovers example packages from their manifests. It snapshots
+the examples, local packages, standard library and empty program together.
+Both compilers must support `--timings`. They alternate order after one
+warm-up. The same run measures an edit in a persistent editor session.
+The report records elapsed milliseconds in `wall_ms` and individual phases
+in `before_timings_ns` and `timings_ns`. Omit `--compare-ingot` to profile
+a single compiler.
+
+We profiled `linefreq` and `mandel` at `6988f01`. A separate instrumented
+compiler counted block visits, merges and copies of analysis state in
+each function. The largest move costs came from the insertion failure
+test in `linefreq` and the command-line parser in `mandel`. The latter had
+83 blocks but needed 603 visits and 627 merges to establish move states.
+
+The [checker](../docs/impl/checker.md) now merges ordered move paths
+directly and restricts descendant searches to the relevant projections.
+Forward analysis can pass the outgoing state to the last successor.
+Backward liveness tracks each live local by its witness span and saves
+per-statement states only after convergence.
+
+Per-function worklist visits and merge counts were unchanged. Copies
+during liveness transfer and snapshot collection fell from 51,559 to
+5,101 on `linefreq`, from 53,234 to 5,090 on `mandel`, and from 36,310
+to 3,696 on the edit. The `instrumented` data covers 11 runs after two
+warm-ups. Per-function logging affected elapsed time, especially in the
+editor, so we timed both release compilers separately without that logging.
+
+The [raw samples](apple-m4-pro-ownership.json) compare `6988f01` with the
+updated checker on Apple M4 Pro, macOS 27.3.1, Rust 1.101.0 and LLVM 22.1.8.
+Each row shows medians in ms over ten rounds with `--timings`.
+
+| Check | Ownership | Wall | Wall time saved |
+|---|---:|---:|---:|
+| linefreq | 20.54 → 11.76 | 71.52 → 62.58 | 12.5% |
+| mandel | 25.89 → 12.81 | 69.13 → 58.92 | 14.8% |
+| pcmstat | 6.49 → 3.45 | 41.47 → 38.61 | 6.9% |
+| jsonlcheck | 81.72 → 43.69 | 171.23 → 132.46 | 22.6% |
+| ipalette | 256.64 → 112.72 | 374.22 → 229.34 | 38.7% |
+| Explicit std | 332.33 → 180.93 | 799.07 → 649.40 | 18.7% |
+| linefreq, one edit | 12.19 → 7.41 | 40.70 → 36.02 | 11.5% |
+
+All 23 example packages checked faster. Giving each package equal weight,
+the median reduction was 44.6% for ownership and 16.3% for wall time.
+Excluding the two profiled examples gives the same medians to one decimal
+place, with reductions of 36.3–56.1% and 6.9–38.7% respectively. The empty
+control stayed near 27.4 ms. Check removal now takes a median 7.93 ms
+across examples and reaches 65.82 ms on `ipalette`.
+
+The [native baseline](#reproduce) used 12 rounds without phase timers
+and 20 rounds of execution. For `linefreq`, `bytehist` and `mandel`,
+fast builds took 1.0–2.2% less time and optimized builds took 1.2–2.5%
+less. Median peak check memory fell by 0.7–2.5 MiB across the five
+application samples measured with `wait4` over six rounds each.
+
+A separate comparison found identical diagnostics, control-flow graphs
+before and after check removal, and cost items across 236 inputs. All
+2,374 complete ownership traces matched, including loan endings and
+witness spans. Three invalid `from` cases with suggested fixes produced
+incomplete traces in both versions. The fast builds of all 23 examples
+and the optimized builds of the baseline programs produced byte-identical
+IR, executables and debug files. All runtime outputs matched. We attribute
+the runtime differences of up to 2.7% to measurement variation.
+
 ### Fresh type checking
 
 We compared release builds against `af4ac03` on Apple M4 Pro with macOS
@@ -111,9 +184,9 @@ IR, executables and debug files. All runtime outputs matched. The largest
 median difference in 20 rounds was `mandel` at 73.1 → 75.3 ms. With
 identical code, we treat this as run-to-run variation.
 
-Ownership analysis is now the largest measured phase of a fresh
-`linefreq` or `mandel` check at 19.1 and 24.4 ms respectively. It also
-takes 12.1 ms on the one-body editor edit.
+At this revision, ownership analysis took 19.1 ms on `linefreq`, 24.4 ms
+on `mandel` and 12.1 ms on the edit. These results motivated the
+[ownership profile](#ownership-analysis).
 
 ### LLVM compilation
 
