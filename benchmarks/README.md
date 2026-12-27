@@ -5,7 +5,8 @@ an application and running the resulting executable. The default suite runs
 the [line counter](../examples/linefreq), [histogram](../examples/bytehist)
 and [Mandelbrot renderer](../examples/mandel). The [empty program](empty)
 helps isolate work common to every build. Separate runs cover the
-[line sorter](../examples/isort) and [JSON parser](../packages/json).
+[line sorter](../examples/isort), [JSON parser](../packages/json) and
+[SIMD and parallel rendering](#simd-and-parallel-execution).
 The adjacent C++, Rust and Go sources implement the measured paths.
 
 ## Reproduce
@@ -41,6 +42,19 @@ python3 scripts/bench_baseline.py --build-rounds 9 --rounds 15 --output target/b
 python3 scripts/bench_baseline.py --sorting --build-rounds 6 --rounds 16 --output target/sorting.json
 cargo fetch --locked --manifest-path benchmarks/jsonparse/Cargo.toml
 python3 scripts/bench_baseline.py --parsing --build-rounds 6 --rounds 16 --output target/parsing.json
+```
+
+For [SIMD and parallel execution](#simd-and-parallel-execution), run the
+[execution harness](../scripts/bench_execution.py). Use Clang for the C++ vector
+extensions and a Go toolchain with the experimental standard-library
+[`simd` package](https://pkg.go.dev/simd) (tested with Go 1.27.5). The
+harness enables `GOEXPERIMENT=simd` at build time and requests
+`GODEBUG=simd=128` at runtime. The Go vector path rejects software emulation
+and any width other than 128 bits. On x86-64 the Go implementation needs
+AVX even at this width. Pass `--ingot-only` to skip the reference toolchains.
+
+```sh
+python3 scripts/bench_execution.py --build-rounds 6 --rounds 24 --output target/execution.json
 ```
 
 ## Compiler phases
@@ -894,6 +908,89 @@ the harness uses `pkg-config` and records the link mode. Cargo prepares
 locked dependencies offline before timed `rustc` invocations. Go reuses
 its warmed library cache. These differences affect both time and file size.
 
+### SIMD and parallel execution
+
+On the full image, Ingot's scalar time was within 0.1 ms of C++ and Rust.
+Single-thread SIMD sped up Ingot by **1.77×** and the references by
+**2.97–3.19×**. Going from one worker to eight gave Ingot another
+**5.34×**. The largest gap appears before the worker pool starts. The
+interior shows the same pattern even when all lanes do the same work.
+
+Median wall times in ms from [24 runs](apple-m4-pro-execution.json) per
+cell after one warm-up. The harness rotates both the executor order and the
+language order. The host was an Apple M4 Pro running macOS 27.3.1 arm64,
+with release Ingot at `c7e09c2`, Clang 22.1.8, Rust 1.101.0 and Go 1.27.5.
+The parallel columns give total workers, including the caller.
+
+| Image | Language | Scalar | SIMD | Par 1 | Par 2 | Par 4 | Par 8 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Full | Ingot | 73.05 | 41.27 | 41.26 | 22.04 | 12.43 | 7.72 |
+| Full | C++ | 72.96 | 22.84 | 22.97 | 12.78 | 7.68 | 5.26 |
+| Full | Rust | 73.17 | 23.46 | 23.39 | 12.95 | 7.84 | 5.39 |
+| Full | Go | 75.15 | 25.33 | 25.33 | 14.08 | 8.69 | 5.99 |
+| Interior | Ingot | 98.74 | 52.21 | 52.42 | 27.43 | 15.01 | 8.44 |
+| Interior | C++ | 99.26 | 28.52 | 28.57 | 15.29 | 8.57 | 5.10 |
+| Interior | Rust | 99.84 | 28.97 | 28.94 | 15.64 | 8.84 | 5.39 |
+| Interior | Go | 102.01 | 30.63 | 30.78 | 16.68 | 9.51 | 6.05 |
+| Exterior | Ingot | 3.23 | 3.46 | 3.52 | 2.88 | 2.57 | 2.52 |
+| Exterior | C++ | 3.29 | 2.73 | 2.65 | 2.44 | 2.33 | 2.37 |
+| Exterior | Rust | 3.37 | 3.23 | 3.18 | 2.84 | 2.66 | 3.04 |
+| Exterior | Go | 3.98 | 3.95 | 3.87 | 3.45 | 3.18 | 3.46 |
+
+Ingot's check took 33.76 ms and its fast build took 266.13 ms. The table
+shows median optimized build times over six builds and the resulting
+multi-mode executable sizes. Memory and CPU columns give median peak RSS
+and CPU time on the full image.
+CPU time sums user and system time across threads. For Ingot with eight
+workers, the median per-run CPU-to-wall-time ratio was 5.67 on the full
+image, 6.50 on the interior and 1.49 on the exterior. The exterior has
+little work to share. Its small timing differences are sensitive to noise.
+
+| Language | Build ms | File KiB | Scalar MiB | SIMD MiB | Par 8 MiB | Par 8 CPU ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Ingot | 407.88 | 37.9 | 4.31 | 4.31 | 4.48 | 43.38 |
+| C++ | 504.19 | 36.5 | 4.36 | 4.36 | 4.56 | 23.69 |
+| Rust | 183.46 | 516.8 | 4.55 | 4.55 | 4.70 | 25.37 |
+| Go | 114.57 | 2,547.9 | 6.73 | 6.73 | 7.45 | 27.50 |
+
+**What differs in the vector loop.** All four optimized binaries used
+four-lane NEON arithmetic on this Mac. The hand-written references share
+one iteration limit test across the batch. Ingot tests each lane's counter.
+In a separate [12-round control](apple-m4-pro-lane-limit.json), changing
+only C++ to test the limit per lane raised full-view SIMD time from 22.54
+to 23.35 ms. Ingot took 39.61 ms in that run. This leaves most of the gap
+unexplained. Ingot's generated loop also narrows masks to 16 bits and
+widens them again for the counter update. Profiling that sequence and
+the loop exit test would help isolate their cost.
+
+**Workloads and checks.**
+The [Mandelbrot CLI](../examples/mandel) and [three references](mandel_exec)
+compute the same single-precision recurrence. Scalar uses one pixel at a
+time. SIMD tracks four pixels with an active mask. Parallel execution uses
+the same SIMD loop on [chunks](../docs/impl/kernels.md#parallel-dispatch).
+Compare scalar with SIMD to measure vectorization, SIMD with one worker
+to isolate chunking, then one worker with multiple workers to measure scaling.
+
+The 1,001 × 769 full view mixes early escapes and long runs. The 513 × 385
+interior runs all 256 iterations per pixel. The exterior escapes after one
+iteration and has the same output size as the full view. Every image ends with one
+valid lane in the final batch. At this limit each escape count maps to
+a unique shade. The harness checks the complete binary PGM against a fixed
+SHA-256 after every run, including warm-ups.
+
+Ingot uses `exec.simd` and `exec.par`. C++ uses Clang vector extensions,
+Rust uses NEON or SSE2 intrinsics and Go uses the portable `simd` API.
+All four use separate multiply and add operations. The parallel versions
+claim chunks with an atomic counter and wait for completion before shading.
+A single worker processes chunks directly.
+Full and exterior use 1,024 chunks of up to 752 pixels. Interior uses 772
+chunks of up to 256 pixels. The references use C++ threads, scoped Rust
+threads or Go goroutines with `GOMAXPROCS` set to the worker count.
+
+Each run starts a fresh process. Timings include worker startup, allocation,
+shading, file output and shutdown. For separate Ingot render timings, see
+the [renderer benchmark](../packages/mandel/README.md#benchmark).
+
 ## Method and limits
 
 Wall times include process launch through exit. Each command gets one
@@ -915,8 +1012,9 @@ The reference programs have fewer CLI modes and use installed or cached
 libraries. Ingot processes standard-library source. The build columns
 measure developer wait time for these programs, with unequal amounts of work.
 
-**Runtime.** One application thread, optimized binaries, cached regular files,
-no instrumentation. Go runs with `GOMAXPROCS=1`. Input generation, file setup
+**Runtime.** Unless a worker count is specified, the benchmarks use one
+application thread and `GOMAXPROCS=1` for Go. They run optimized binaries
+with cached regular files and no instrumentation. Input generation, file setup
 and output validation are outside the timer. A nonzero status, stderr or
 incorrect output fails the run. Library choices, allocation, buffering,
 hash functions and code generation all affect the numbers.

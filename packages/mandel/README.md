@@ -106,6 +106,10 @@ The renderer uses 64-bit integer arithmetic for this scaling.
 
 ## Benchmark
 
+The [cross-language benchmark](../../benchmarks/README.md#simd-and-parallel-execution)
+compares this CLI with C++, Rust and Go on the same images, vector width and
+worker counts. The Ingot-only benchmark below also isolates render time.
+
 ```sh
 cargo build --locked --release --bin ingot
 scripts/bench_mandel.py --quick

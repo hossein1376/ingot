@@ -78,6 +78,12 @@ def sample(cmd, env, **streams):
 
 
 def sample_app(cmd, env, src, dest):
+    ms, rss, _ = sample_usage(cmd, env, src, dest)
+    return ms, rss
+
+
+def sample_usage(cmd, env, src, dest):
+    """Return wall ms, peak RSS in bytes and CPU ms across the child's threads."""
     # wait4 reports this child alone. RUSAGE_CHILDREN would keep the largest
     # high-water mark from earlier runs, including the compilers.
     args = [os.fspath(arg) for arg in cmd]
@@ -97,7 +103,7 @@ def sample_app(cmd, env, src, dest):
             raise SystemExit(f"{cmd} returned {code}: {stderr!r}")
     # Darwin reports bytes and Linux reports KiB.
     rss = usage.ru_maxrss * (1 if platform.system() == "Darwin" else 1024)
-    return ms, rss
+    return ms, rss, (usage.ru_utime + usage.ru_stime) * 1000
 
 
 def measure(label, names, rounds, run):
@@ -116,9 +122,9 @@ def measure(label, names, rounds, run):
     return times
 
 
-def build(t, program, tools, rounds, env, link_flags=None):
+def build(t, program, tools, rounds, env, link_flags=None, *, example=None):
     source = t / "source/benchmarks" / program
-    ingot_source = t / "source/examples" / program
+    ingot_source = t / "source/examples" / (example or program)
     if program == "empty":
         ingot_source = source / "main.ingot"
     elif program == "jsonparse":

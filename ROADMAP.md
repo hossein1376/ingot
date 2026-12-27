@@ -2,10 +2,10 @@
 
 ## Priority 1 — Runtime performance
 
-1. **Compare SIMD and parallel execution.** Measure each separately from
-   scalar runs. Match inputs, output bytes, worker counts and floating-point
-   rules. Record wall time, peak memory and executable size as in the
-   [sorting and parsing benchmarks](benchmarks/README.md#sorting-and-json-parsing).
+1. **Profile masked SIMD loops.** Use the [execution baseline](benchmarks/README.md#simd-and-parallel-execution)
+   to isolate mask conversions, counter updates and loop exit tests. Check
+   any general lowering change on uniform and divergent loops, short runs
+   and partial batches before measuring worker scaling again.
 2. **Track regressions.** Keep raw samples and toolchain versions. Repeat
    on native Linux hardware and establish per-machine variability before
    setting budgets. Use local Linux containers for correctness checks.

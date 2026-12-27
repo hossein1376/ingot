@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import bench_baseline as bench
@@ -37,6 +38,18 @@ class AppMeasurements(unittest.TestCase):
             run("raise SystemExit(3)")
         with self.assertRaisesRegex(SystemExit, "unexpected warning"):
             run("import sys; print('unexpected warning', file=sys.stderr)")
+
+    def test_cpu_includes_user_and_system_time_of_the_same_child(self):
+        src = self.root / "input"
+        src.touch()
+        usage = SimpleNamespace(ru_maxrss=12, ru_utime=0.25, ru_stime=0.125)
+        with (
+            patch.object(os, "posix_spawn", return_value=42),
+            patch.object(os, "wait4", return_value=(42, 0, usage)) as wait,
+        ):
+            _, _, cpu = bench.sample_usage(["app"], {}, src, self.root / "out")
+        wait.assert_called_once_with(42, 0)
+        self.assertEqual(cpu, 375)
 
     def test_memory_and_time_use_the_same_verified_runs(self):
         label = "test/copy"
