@@ -221,6 +221,19 @@ pub fn for_each[S: Split + Send + Discard, S.Item: Send, F: Sync + Fn(S.Item)](
     }
 }
 
+/// Visit the remaining items until the callback fails. On failure,
+/// return its error without requesting another item from the iterator.
+pub fn try_each[
+    S: Split + Send + Discard,
+    S.Item: Send,
+    E: Owned + Send + Discard,
+    F: Sync + Fn(S.Item) -> void ! E,
+](xs: S, f: F) -> void ! E {
+    for item in xs {
+        try f(item);
+    }
+}
+
 /// Map each item once and combine adjacent halves in left-to-right order.
 /// The identity is returned only for empty input. The tree depends only on
 /// the remaining length. Both callbacks are shared throughout the reduction.
@@ -478,6 +491,46 @@ test "for_each forwards borrowed chunks including a short tail" {
     );
     @assert(calls.load(.relaxed) == 3);
     @assert(sizes.load(.relaxed) == 5);
+}
+
+test "try_each succeeds on empty, exhausted and short final chunks" {
+    let bytes = Atomic[i64].init(0);
+    let count = fn [&bytes](part: []u8) -> void ! i64 {
+        if part.len == 0 {
+            fail 0;
+        }
+        _ = bytes.add(part.len, .relaxed);
+    };
+    var xs = "abc".chunks(2);
+    _ = xs.next();
+    try_each(xs, &count) catch _ => @panic("unexpected failure");
+    @assert(bytes.load(.relaxed) == 1);
+    var empty = "a".chunks(1);
+    _ = empty.next();
+    try_each(empty, &count) catch _ => @panic("unexpected failure");
+    try_each("".chunks(1), &count) catch _ => @panic("unexpected failure");
+    @assert(bytes.load(.relaxed) == 1);
+}
+
+test "try_each returns the original split index and releases mutable chunks" {
+    var out: [7]u8 = @zero;
+    let pairs = zip("abc!e".chunks(1), (&mut out[..]).chunks_mut(2));
+    let (_, suffix) = enumerate(pairs).split_at(1);
+    let stop: u8 = '!';
+    let visit = fn [stop](item: (i64, ([]u8, []mut u8))) -> void ! i64 {
+        let (index, (src, dst)) = item;
+        dst[0] = src[0];
+        if src[0] == stop {
+            fail index;
+        }
+    };
+    match try_each(suffix, visit) {
+        .err(3) => {}
+        else => { @panic("wrong failure"); }
+    }
+    @assert(out[0] == 0 && out[2] == 'b' && out[4] == 'c' && out[6] == '!');
+    out[6] = 0;
+    @assert(out[6] == 0);
 }
 
 test "map_reduce returns the identity for empty input and only maps a singleton" {

@@ -1,0 +1,52 @@
+//! expect: reject
+//! section: 8, 19, 19.5
+
+import std.par.Split;
+import std.par.try_each;
+
+// The iterator and its items must each be safe to send.
+fn iterator[
+    S: Split + Discard,
+    S.Item: Send,
+    F: Sync + Fn(S.Item) -> void ! i64,
+](xs: S, f: F) -> void ! i64 {
+    try try_each(xs, f); //~ E0801
+}
+
+fn item[S: Split + Send + Discard, F: Sync + Fn(S.Item) -> void ! i64](
+    xs: S,
+    f: F,
+) -> void ! i64 {
+    try try_each(xs, f); //~ E0801
+}
+
+// Early exit leaves a remainder that the wrapper must be able to drop.
+fn remainder[S: Split + Send, S.Item: Send, F: Sync + Fn(S.Item) -> void ! i64](
+    xs: S,
+    f: F,
+) -> void ! i64 {
+    try try_each(xs, f); //~ E0801
+}
+
+fn capture(bytes: []u8, ptr: *u8) -> void ! i64 {
+    let f = fn [ptr](part: []u8) -> void ! i64 { _ = ptr; };
+    try try_each(bytes.chunks(1), f); //~ E0801
+}
+
+// The error must be owned, safe to send and safe to drop if another
+// callback's failure wins.
+fn borrowed[E: Send + Discard](f: fn([]u8) -> void ! E) -> void ! E {
+    try try_each("x".chunks(1), f); //~ E0801
+}
+
+fn local[E: Owned + Discard](f: fn([]u8) -> void ! E) -> void ! E {
+    try try_each("x".chunks(1), f); //~ E0801
+}
+
+fn linear_error[E: Owned + Send](f: fn([]u8) -> void ! E) -> void ! E {
+    try try_each("x".chunks(1), f); //~ E0801
+}
+
+fn discarded(f: fn([]u8) -> void ! i64) {
+    _ = try_each("x".chunks(1), f); //~ E0414
+}

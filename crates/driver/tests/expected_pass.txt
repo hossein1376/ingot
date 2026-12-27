@@ -176,6 +176,8 @@ concurrency/task_wait.ingot
 concurrency/task_wait_linear.ingot
 concurrency/task_yield.ingot
 concurrency/timer.ingot
+concurrency/try_each_bounds.ingot
+concurrency/try_each_linear.ingot
 concurrency/two_shared_tasks.ingot
 concurrency/two_tasks_one_exclusive.ingot
 concurrency/waitable_body.ingot

@@ -158,8 +158,8 @@ fn histogram(data: []u8, bins: &[256]Atomic[i64]) {
   access is expressed.
 * `continue` on the parallel loop runs the iteration's deferred cleanup.
   `break`, `continue` to an outer loop, `return` and `try` are not allowed in the body.
-  `fail` is not allowed either. A fallible body uses `par.try_each`, which returns the
-  first error and cancels the rest.
+  `fail` is not allowed either. Use [`par.try_each`](#195-fallible-traversal)
+  for a fallible callback.
 * **Chunking.** `par (grain: n) for ...` requests at least `n` items per
   job unless the entire input is shorter. For `xs.chunks_mut(64)` and
   grain 4, a job handles at least four slices if four remain. The width
@@ -326,6 +326,50 @@ index from its own saved base and the item's position in the batch.
 Neither the worker count nor the grain changes the numbering.
 Reductions over numbered items run on the caller.
 
+### 19.5 Fallible traversal
+
+[`std.par.try_each(xs, f)`](../std/par.ingot) consumes a `Split` iterator
+and returns `void ! E`. On success every remaining item has been visited
+exactly once. Empty and exhausted iterators succeed without calling `f`.
+
+```ingot
+import std.par.enumerate;
+import std.par.try_each;
+
+fn check_ascii(bytes: []u8) -> void ! i64 {
+    try try_each(
+        enumerate(bytes.chunks(1024)),
+        fn [](item: (i64, []u8)) -> void ! i64 {
+            let (chunk, part) = item;
+            for i in 0..part.len {
+                if part[i] >= 128 { fail chunk * 1024 + i; }
+            }
+        },
+    );
+}
+```
+
+The example returns the byte offset of a non-ASCII byte on failure.
+If several chunks fail, the first callback to claim the error slot
+wins. That offset need not be the smallest. The claim closes admission
+to this traversal. A callback admitted before the claim may still
+start, finish its writes or report another error. Every admitted call
+finishes before `try_each` returns, including its deferred cleanup.
+Writes remain visible and the caller can reuse borrowed buffers.
+Unvisited items need not form a suffix. A trap still ends the process.
+
+As for [`for_each`](#192-visiting-each-item), `S: Split + Send + Discard`
+and `S.Item: Send`. The callback requires `F: Sync + Fn(S.Item) -> void ! E`.
+It must consume every [linear item](../conformance/concurrency/try_each_linear.ingot)
+on both success and failure. Stopping iteration can discard the remaining
+iterator without producing more items. The [error bounds](../conformance/concurrency/try_each_bounds.ingot)
+are `E: Owned + Send + Discard`. A worker can send the winning error back
+without retaining a borrow and discard any losing error. The caller must
+handle the [result](01-core.md#63-handling).
+
+The generic implementation visits items on the caller in iterator order.
+It returns immediately on failure without another call to `next`.
+
 ## 20. `Send` and `Sync`
 
 | Property | Meaning |
@@ -487,8 +531,10 @@ operation that is not chosen is simply dropped (E1410 otherwise).
   cancellation. Each waits for something that is itself bound to finish.
 * Nothing is ever stopped from outside. A task ends by returning, so its `defer` blocks
   always run and linear values are always consumed.
-* `par.try_each` and `task.first_of` are built on this: the first failure or the first
-  success cancels the siblings.
+* [`par.try_each`](#195-fallible-traversal) stops admitting items on
+  failure. Its stop signal is local to the traversal and leaves the
+  enclosing scope's cancellation state unchanged. `task.first_of` uses
+  scope cancellation on the first success.
 
 ## 23. The runtime and its costs
 

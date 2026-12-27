@@ -1,0 +1,87 @@
+//! expect: run
+//! section: 7.1, 8, 11, 19, 19.5
+
+import std.Env;
+import std.par.Split;
+import std.par.try_each;
+import std.sync.Atomic;
+
+linear struct Ticket {
+    id: i64,
+}
+
+struct Tickets {
+    at: i64,
+    end: i64,
+    pulls: &Atomic[i64],
+    closed: &Atomic[u64],
+}
+
+impl Iter for Tickets {
+    type Item = (Ticket, &Atomic[u64]);
+
+    fn next(self: &mut Tickets) -> ?(Ticket, &Atomic[u64]) from self.* {
+        _ = self.pulls.add(1, .relaxed);
+        if self.at == self.end {
+            return .none;
+        }
+        let id = self.at;
+        self.at += 1;
+        return .some((Ticket.{ id: id }, self.closed));
+    }
+}
+
+impl Split for Tickets {
+    fn len(self: &Tickets) -> i64 {
+        return self.end - self.at;
+    }
+
+    fn split_at(self: Tickets, mid: i64) -> (Tickets, Tickets) from self {
+        @assert(mid >= 0 && mid <= self.len());
+        let cut = self.at + mid;
+        return (
+            Tickets.{
+                at: self.at,
+                end: cut,
+                pulls: self.pulls,
+                closed: self.closed,
+            },
+            Tickets.{
+                at: cut,
+                end: self.end,
+                pulls: self.pulls,
+                closed: self.closed,
+            },
+        );
+    }
+}
+
+enum Stop {
+    at: i64,
+}
+
+fn close(ticket: Ticket, closed: &Atomic[u64]) {
+    let Ticket.{ id: id } = ticket;
+    let bit: u64 = 1 << id;
+    @assert((closed.or(bit, .relaxed) & bit) == 0);
+}
+
+fn visit(item: (Ticket, &Atomic[u64])) -> void ! Stop {
+    let (ticket, closed) = item;
+    defer { close(ticket, closed); }
+    if ticket.id == 3 {
+        fail .at(ticket.id);
+    }
+}
+
+pub fn main(env: &Env) {
+    let pulls = Atomic[i64].init(0);
+    let closed = Atomic[u64].init(0);
+    let xs = Tickets.{ at: 0, end: 8, pulls: &pulls, closed: &closed };
+    match try_each(xs, visit) {
+        .err(.at(3)) => {}
+        else => { @panic("missing failure"); }
+    }
+    // A custom Split runs sequentially, without prefetch or a final probe on failure.
+    @assert(pulls.load(.relaxed) == 4 && closed.load(.relaxed) == 15);
+}
