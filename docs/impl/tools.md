@@ -12,7 +12,7 @@ Section 33 of the specification lists the commands. This file fixes their output
   output, UTF-8, no pretty-printing. Nothing else is written to standard output.
 * **Every line has a `type`.** A consumer dispatches on it and ignores types it does not
   know.
-* **The last line is always a `summary`.** If it is missing, the command crashed.
+* **The last line is always a `summary`.** In an [incremental build session](#incremental-builds) this rule applies per request. If it is missing, the command crashed.
 
   ```json
   {"type":"summary","command":"check","ok":false,"protocol":1,"errors":3,"ms":41}
@@ -57,7 +57,7 @@ Use `ingot check --timings` or `ingot build --timings` to see where the
 compiler spends time. The table on stderr uses milliseconds. With `--json`
 the final summary instead gains one `timings_ns` object whose values are
 integer nanoseconds. The usual `ms` field keeps its existing meaning. The
-option works with `--fast`, `--emit=obj` and executable `--profile` builds.
+option works with `--fast`, `--emit=obj`, `--incremental` and executable `--profile` builds.
 Only [execution profiles](#execution-profiles) instrument the program.
 
 The compiler measures elapsed wall time with a monotonic clock. Each
@@ -78,7 +78,7 @@ fails, its summary includes work so far, including the incomplete phase.
 | `specialization` | Instance discovery and checking, worker classification and native instance collection, including generated helper dependencies |
 | `ir` | Native lowering and LLVM IR generation, including source debug metadata |
 | `toolchain` | Locating the pinned compiler and checking Linux link requirements when needed |
-| `llvm` | Writing the LLVM input, compiling the object and verifying Clang's version. On M4 this includes any overlapping stack-switch assembly, counted once as elapsed time. |
+| `llvm` | Writing the LLVM input, compiling objects and verifying Clang's version. In build sessions this includes partitioning, object lookup and reuse. On M4 this includes any overlapping stack-switch assembly, counted once as elapsed time. |
 | `link` | Linking the executable, including any SDK lookup performed by the link driver and stack-switch assembly on Linux |
 | `debug` | Running `dsymutil` for the macOS debug bundle. Embedded ELF debug information needs no separate step. |
 | `other` | Remaining time through the timing snapshot, including compiler setup, diagnostic processing and artifact publication |
@@ -184,7 +184,7 @@ conformance suite.
 
 ## 3. Building and running
 
-### `ingot build [--fast] [--target T] [--emit=obj | --profile] [--timings] [-o PATH]`
+### `ingot build [--fast] [--target T] [--emit=obj | --profile | --incremental] [--timings] [-o PATH] [PATH]`
 
 Prints diagnostics as `check` does, then a summary with `artifact` (the path written)
 and `target`.
@@ -216,6 +216,34 @@ An object must contain a root `main` or an `export fn`. Its ordinary
 [exported functions](pipeline.md#system-v-amd64-c-abi). The object supplies
 no process entry. A dependency on the system runtime, including task
 scheduling or stream I/O, fails the build with status 2.
+
+### Incremental builds
+
+Run `ingot build --incremental --json --timings -o out/prog app` to
+rebuild one executable as files change. It waits for input before the
+first build. Send `build` or an empty line on standard input for each
+build, with surrounding whitespace allowed. A terminal user can press
+Enter to build and Ctrl-D to finish. The command never watches files
+or runs a background service.
+
+With `--json`, read through the build summary for each request. A
+successful summary includes, for example,
+`"objects":{"compiled":1,"reused":2}`. These count LLVM compilation
+units, excluding assembly and link inputs. Timing starts after reading
+the request. A failed build reports its usual diagnostics. An unknown
+request reports an error with status 2. Both allow another request.
+EOF returns the status of the last request, or 0 if there were none.
+
+The path, flags and process environment stay fixed. Each request reads
+the current sources and manifests, rechecks the program, and links a
+fresh executable on success. [Object reuse](pipeline.md#native-build-sessions)
+lasts only for this process. Keep the toolchain installation stable for
+the session. The command needs the LLVM 22 `llvm-extract` tool alongside
+Clang. Both `--fast` and optimized builds work. `--emit=obj` and
+`--profile` are incompatible with this option.
+
+Separating compilation units limits optional inlining. For release
+measurements use ordinary `ingot build`, which optimizes the whole program.
 
 ### `ingot run [--fast] [-- ARGS]`
 

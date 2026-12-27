@@ -152,6 +152,77 @@ The editor cache lives only in the current process. In the repeat,
 LLVM took 999 ms of the 1292 ms optimized build. Reusing compiler
 analysis alone would leave most of that cost in place.
 
+### Incremental native builds
+
+Run the [native edit benchmark](../scripts/bench_incremental.py) with a
+release compiler and LLVM 22, including `llvm-extract` beside `clang`.
+
+```sh
+python3 scripts/bench_incremental.py --rounds 6 --runtime-rounds 12 \
+    --output target/incremental.json
+```
+
+The benchmark rotates three builds of the [same application](dependencies)
+on one source snapshot. **Whole** runs ordinary `ingot build`.
+**Cold** starts a new `ingot build --incremental` process for each request.
+**Warm** keeps one process per edit case. Comparing cold with warm separates
+the benefit of object reuse from compiling independent units in parallel.
+Whole and cold timings include process startup and exit. Warm timings cover
+each request from writing `build` through reading its JSON summary.
+
+After one unmeasured build per variant, each round applies or reverts a
+source edit. The unchanged control leaves the files alone. Edits change
+the application's error handling, a `jsonfmt` exit code, the `jsonlcheck`
+line count, a digit accepted by the shared parser or the size of a read
+buffer. Every build runs output and exit-code checks outside the timer.
+All three must emit identical program IR for a given revision. Cold and
+warm sessions must also produce byte-identical binaries and debug data.
+
+The [raw samples](apple-m4-pro-incremental.json) come from an Apple M4 Pro
+with Homebrew LLVM 22.1.8. Times are medians in milliseconds. The LLVM
+column follows the same whole, cold, warm order as wall time. Reuse counts
+refer to the warm session. Each raw `compiled_reused` pair gives the number
+compiled first and the number reused second.
+
+| Mode | Edit | Whole | Cold | Warm | LLVM (whole → cold → warm) | Reused |
+|---|---|---:|---:|---:|---:|---:|
+| Fast | No edit | 532.3 | 529.6 | 342.7 | 260.7 → 258.7 → 85.5 | 3/3 |
+| Fast | App body | 530.3 | 531.5 | 480.2 | 260.3 → 259.4 → 222.6 | 2/3 |
+| Fast | Formatter | 527.3 | 529.1 | 477.1 | 259.5 → 257.2 → 221.2 | 2/3 |
+| Fast | Line count | 524.0 | 529.1 | 479.2 | 258.2 → 255.8 → 221.8 | 2/3 |
+| Fast | Shared parser | 528.3 | 527.2 | 477.2 | 259.6 → 256.3 → 221.7 | 2/3 |
+| Fast | Buffer size | 525.9 | 528.2 | 482.1 | 258.2 → 256.8 → 225.5 | 1/3 |
+| Optimized | No edit | 1200.8 | 776.8 | 343.6 | 930.7 → 503.8 → 84.7 | 3/3 |
+| Optimized | App body | 1200.6 | 776.7 | 618.2 | 930.2 → 503.6 → 359.6 | 2/3 |
+| Optimized | Formatter | 1202.7 | 776.8 | 619.8 | 932.2 → 504.4 → 360.1 | 2/3 |
+| Optimized | Line count | 1200.9 | 778.4 | 620.4 | 931.7 → 503.1 → 360.3 | 2/3 |
+| Optimized | Shared parser | 1199.3 | 777.3 | 619.1 | 931.6 → 504.2 → 360.5 | 2/3 |
+| Optimized | Buffer size | 1201.1 | 776.7 | 676.9 | 930.5 → 504.3 → 416.0 | 1/3 |
+
+An optimized application edit took **48.5% less wall time** than a
+whole-program build. Starting a new session for every edit already
+saved about 424 ms. Reusing two objects saved a further 158 ms, or
+20.4% of the cold session time. The buffer-size edit also changed the
+bitcode of a standard-library unit, leaving one reusable object.
+With identical IR, the compiler skips extraction and object compilation.
+The [LLVM timer](../docs/impl/tools.md#compiler-timings) still includes
+staging and assembly of the stack switch on macOS.
+
+**Runtime cost.** We compared the original application built each way.
+The formatter reads one array containing 32,768 objects. The scanner
+checks those records as JSON Lines with one job. Each cell shows whole
+program → incremental, with 12 timed runs per workload after warm-up.
+
+| Mode | Executable bytes | Format (ms) | Scan (ms) |
+|---|---:|---:|---:|
+| Fast | 548,912 → 573,568 | 137.09 → 137.85 | 87.66 → 87.75 |
+| Optimized | 102,176 → 226,656 | 11.40 → 13.54 | 8.85 → 10.63 |
+
+The optimized session binary took 18.9% longer to format and 20.1% longer
+to scan. Separating units limits optional inlining and other whole-program
+optimizations. Use [incremental builds](../docs/impl/tools.md#incremental-builds)
+for the edit cycle and ordinary builds for release measurements.
+
 ### Phase 6 declaration checking
 
 We compared release builds of `af788e2` and the updated

@@ -58,6 +58,7 @@ pub fn build_object(
         output,
         fast,
         Kind::Object,
+        None,
         &mut Timings::default(),
     )
 }
@@ -78,7 +79,15 @@ pub fn build_analysis_as(
     tests: bool,
 ) -> Result<Built, BuildError> {
     let kind = if tests { Kind::Test } else { Kind::Executable };
-    build_timed(analysis, root, output, fast, kind, &mut Timings::default())
+    build_timed(
+        analysis,
+        root,
+        output,
+        fast,
+        kind,
+        None,
+        &mut Timings::default(),
+    )
 }
 
 /// Build a normal application with execution counters and an exit snapshot.
@@ -94,6 +103,7 @@ pub fn build_profile(
         output,
         fast,
         Kind::Profile,
+        None,
         &mut Timings::default(),
     )
 }
@@ -112,6 +122,7 @@ pub fn build_timed(
     output: Option<&Path>,
     fast: bool,
     kind: Kind,
+    incremental: Option<&mut ingot_codegen::llvm::Incremental>,
     timings: &mut Timings,
 ) -> Result<Built, BuildError> {
     let package = package_name(analysis)?;
@@ -151,8 +162,12 @@ pub fn build_timed(
         frameworks: link.frameworks,
         task_stack: analysis.task_stack,
     };
-    let result =
-        ingot_codegen::build_timed(program(analysis, kind == Kind::Test)?, &options, timings)?;
+    let result = ingot_codegen::build_timed(
+        program(analysis, kind == Kind::Test)?,
+        &options,
+        incremental,
+        timings,
+    )?;
     Ok(Built {
         artifact: result.path,
         ir: result.ir,

@@ -200,6 +200,11 @@ Native builds read Clang's version from the compilation itself (`-v`) and
 reject an unexpected version before linking or publishing an object.
 `ingot targets` still needs a separate `--version` probe.
 
+[Incremental build sessions](docs/impl/pipeline.md#native-build-sessions)
+also require LLVM 22's `llvm-extract` alongside Clang. Use the
+[native edit benchmark](benchmarks/README.md#incremental-native-builds)
+to compare whole-program compilation, cold sessions and object reuse.
+
 - Follow the [code generation requirements](docs/impl/pipeline.md#7-code-generation-requirements)
   for overflow, pointer arithmetic, floating point and aliasing. Avoid
   fast-math flags, `inbounds` on `@offset` and unproved overflow flags.

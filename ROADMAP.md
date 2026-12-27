@@ -10,11 +10,11 @@ for correctness checks.
 
 ## Priority 2 — Compilation speed
 
-**Measure repeated native builds.** Use the [dependency benchmark](benchmarks/README.md#shared-and-transitive-dependencies)
-to measure how much LLVM work repeats after a small edit. Compare a
-project-local prototype with clean builds, including changes to the compiler,
-target, flags, toolchain, dependency graph and sources. Check output and
-runtime performance before trading cross-package optimization for faster builds.
+**Reduce the cost of incremental builds.** Use the [native edit benchmark](benchmarks/README.md#incremental-native-builds)
+to separate mandatory inlining and module splitting from object compilation.
+Measure small projects alongside the shared dependency graph. Check whether
+keeping frequently called helpers with their callers can recover runtime
+performance and reduce binary size without slowing the edit cycle.
 
 ## Next developer milestone — L7
 

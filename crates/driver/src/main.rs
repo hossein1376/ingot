@@ -7,27 +7,37 @@ use ingot_driver::fix;
 use ingot_driver::pipeline;
 use ingot_driver::query;
 use ingot_driver::serve;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let json = has_flag(driver_args(&args), "--json");
     let started = Instant::now();
     let mut timings = Timings::new(
         matches!(args.first().map(String::as_str), Some("check" | "build"))
             && has_flag(&args, "--timings"),
     );
-    let code = match run(&args, &mut timings) {
+    let result = run(&args, &mut timings);
+    ExitCode::from(complete(&args, result, started, &timings))
+}
+
+fn complete(
+    args: &[String],
+    result: Result<u8, String>,
+    started: Instant,
+    timings: &Timings,
+) -> u8 {
+    let json = has_flag(driver_args(args), "--json");
+    let code = match result {
         Ok(code) => code,
         Err(message) => {
             // tools.md §1 "Failures": with --json a named failure writes an `error` line
             // and its summary, with the command word as given (none: the empty string).
             if json {
-                let mut lines = commands::failure_lines(&command_word(&args), &message, started);
-                commands::add_timings(&mut lines, &timings);
+                let mut lines = commands::failure_lines(&command_word(args), &message, started);
+                commands::add_timings(&mut lines, timings);
                 for line in lines {
                     println!("{line}");
                 }
@@ -52,14 +62,14 @@ fn main() -> ExitCode {
             );
         }
     }
-    ExitCode::from(code)
+    code
 }
 
 const USAGE: &str = "usage: ingot <check|fix|fmt|query|rename|api|cost|asm|audit|explain|layout|targets|deps|build|profile|run|test|bench|serve|conformance> [options] [path]";
 const RENAME: &str = "ingot rename FILE:LINE:COL NEW [--dry-run] [--json]";
 const REFS: &str = "ingot query refs FILE:LINE:COL [--json]";
 const CHECK: &str = "ingot check [--target NAME | --all-targets] [--timings] [--json] [PATH]";
-const BUILD: &str = "ingot build [--target NAME] [--emit=obj|--profile] [--fast] [--timings] [--json] [-o OUTPUT] [PATH]";
+const BUILD: &str = "ingot build [--target NAME] [--emit=obj|--profile|--incremental] [--fast] [--timings] [--json] [-o OUTPUT] [PATH]";
 const PROFILE: &str = "ingot profile FILE [--json]";
 const CONFORMANCE: &str = "ingot conformance [--list] [PATH]";
 const ASM: &str = "ingot asm FILE --fn NAME";
@@ -89,6 +99,9 @@ fn run(args: &[String], timings: &mut Timings) -> Result<u8, String> {
     let options = driver_args(args);
     if !matches!(command, "check" | "build") && has_flag(options, "--timings") {
         return Err("`--timings` is only supported by `ingot check` and `ingot build`".into());
+    }
+    if command != "build" && has_flag(options, "--incremental") {
+        return Err("`--incremental` is only supported by `ingot build`".into());
     }
     if command != "build" && has_flag(options, "--profile") {
         return Err("`--profile` is only supported by `ingot build`".into());
@@ -408,7 +421,14 @@ fn run(args: &[String], timings: &mut Timings) -> Result<u8, String> {
             validate_options(
                 args,
                 &["--target", "-o"],
-                &["--fast", "--emit=obj", "--profile", "--timings", "--json"],
+                &[
+                    "--fast",
+                    "--emit=obj",
+                    "--profile",
+                    "--incremental",
+                    "--timings",
+                    "--json",
+                ],
             )?;
             if has_flag(args, "--profile") && has_flag(args, "--emit=obj") {
                 return Err(
@@ -416,6 +436,11 @@ fn run(args: &[String], timings: &mut Timings) -> Result<u8, String> {
                 );
             }
             let target = flag_value(args, "--target")?;
+            if let Some(name) = &target
+                && ingot_sema::Target::by_name(name).is_none()
+            {
+                return Err(format!("`{name}` is not a target"));
+            }
             let output = flag_value(args, "-o")?;
             let fast = has_flag(args, "--fast");
             let path = path_arg(args, &["--target", "-o"])?;
@@ -426,15 +451,41 @@ fn run(args: &[String], timings: &mut Timings) -> Result<u8, String> {
             } else {
                 build::Kind::Executable
             };
-            build_command(
-                &path,
-                target.as_deref(),
-                output.map(PathBuf::from),
+            let request = BuildCommand {
+                path,
+                target,
+                output: output.map(PathBuf::from),
                 kind,
                 fast,
                 json,
-                timings,
-            )
+            };
+            if !has_flag(args, "--incremental") {
+                return build_command(&request, None, timings);
+            }
+            if kind != build::Kind::Executable {
+                return Err(
+                    "`--incremental` cannot be combined with `--emit=obj` or `--profile`".into(),
+                );
+            }
+            if !json && std::io::stdin().is_terminal() {
+                eprintln!("Press Enter to build, or Ctrl-D to end the session.");
+            }
+            // Independent timing and diagnostics per request; never include stdin idle time.
+            *timings = Timings::default();
+            let mut cache = ingot_codegen::llvm::Incremental::default();
+            let mut last = 0;
+            for line in std::io::stdin().lock().lines() {
+                let line = line.map_err(|e| e.to_string())?;
+                let started = Instant::now();
+                let mut clock = Timings::new(has_flag(args, "--timings"));
+                let result = match line.trim() {
+                    "" | "build" => build_command(&request, Some(&mut cache), &mut clock),
+                    _ => Err("expected a `build` or empty line on stdin".into()),
+                };
+                last = complete(args, result, started, &clock);
+                std::io::stdout().flush().map_err(|e| e.to_string())?;
+            }
+            Ok(last)
         }
         "run" => {
             if has_flag(options, "--target") {
@@ -749,26 +800,30 @@ fn print_analysis(analysis: &pipeline::Analysis, json: bool) {
     }
 }
 
-fn build_command(
-    path: &std::path::Path,
-    target: Option<&str>,
+struct BuildCommand {
+    path: PathBuf,
+    target: Option<String>,
     output: Option<PathBuf>,
     kind: build::Kind,
     fast: bool,
     json: bool,
+}
+
+fn build_command(
+    request: &BuildCommand,
+    mut cache: Option<&mut ingot_codegen::llvm::Incremental>,
     timings: &mut Timings,
 ) -> Result<u8, String> {
     let started = Instant::now();
+    let path = &request.path;
+    let json = request.json;
     let mut options = pipeline::Options {
         roots: ingot_cfg::instances::Roots::Build,
         ..pipeline::Options::default()
     };
     options.load.cache = ingot_driver::cache::default_cache();
-    if let Some(name) = target {
-        if ingot_sema::Target::by_name(name).is_none() {
-            return Err(format!("`{name}` is not a target"));
-        }
-        options.target = name.to_string();
+    if let Some(name) = &request.target {
+        options.target.clone_from(name);
     }
     let mut analysis =
         pipeline::analyze_path_timed(path, &options, timings).map_err(|e| e.to_string())?;
@@ -805,7 +860,15 @@ fn build_command(
         return Ok(2);
     }
     let root = package_root(path);
-    let result = build::build_timed(&mut analysis, &root, output.as_deref(), fast, kind, timings);
+    let result = build::build_timed(
+        &mut analysis,
+        &root,
+        request.output.as_deref(),
+        request.fast,
+        request.kind,
+        cache.as_deref_mut(),
+        timings,
+    );
     let built = match result {
         Ok(built) => built,
         Err(ingot_codegen::BuildError::NoEntryPoint) => {
@@ -816,7 +879,7 @@ fn build_command(
     };
     if json {
         println!(
-            "{{\"type\":\"summary\",\"command\":\"build\",\"ok\":true,\"protocol\":1,\"errors\":0,\"files\":{},\"target\":\"{}\",\"artifact\":{},\"link\":{},\"ms\":{}{}}}",
+            "{{\"type\":\"summary\",\"command\":\"build\",\"ok\":true,\"protocol\":1,\"errors\":0,\"files\":{},\"target\":\"{}\",\"artifact\":{},\"link\":{}{},\"ms\":{}{}}}",
             analysis.files,
             analysis.target,
             {
@@ -825,11 +888,20 @@ fn build_command(
                 s
             },
             link_json(&analysis),
+            cache
+                .map(|c| format!(
+                    ",\"objects\":{{\"compiled\":{},\"reused\":{}}}",
+                    c.compiled, c.reused
+                ))
+                .unwrap_or_default(),
             started.elapsed().as_millis(),
             commands::timing_field(timings)
         );
     } else {
         println!("built {}", built.artifact.display());
+        if let Some(c) = cache {
+            println!("objects: {} compiled, {} reused", c.compiled, c.reused);
+        }
     }
     Ok(0)
 }

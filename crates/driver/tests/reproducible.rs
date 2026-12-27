@@ -157,12 +157,17 @@ fn task_switch_is_byte_identical() {
 }
 
 fn dwarf(path: &Path, flags: &[&str]) -> String {
+    llvm_tool("llvm-dwarfdump", path, flags)
+}
+
+fn llvm_tool(name: &str, path: &Path, flags: &[&str]) -> String {
     let clang = ingot_codegen::llvm::find().unwrap();
-    let tool = clang.with_file_name(if clang.ends_with("clang-22") {
-        "llvm-dwarfdump-22"
+    let suffix = if clang.ends_with("clang-22") {
+        "-22"
     } else {
-        "llvm-dwarfdump"
-    });
+        ""
+    };
+    let tool = clang.with_file_name(format!("{name}{suffix}"));
     let output = Command::new(&tool)
         .args(flags)
         .arg(path)
@@ -342,4 +347,134 @@ fn native_debug_values_have_source_layouts_and_scoped_locations() {
         }
     }
     std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn incremental_edits_reuse_objects_and_match_a_fresh_session() {
+    use ingot_diag::json::{self, Json};
+    use std::fs;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    const ROOT: &str = r#"import lib;
+import std.Env;
+import std.sync.Atomic;
+
+export fn start_tasks(x: u8) -> u8 { return x; }
+
+pub fn main(env: &Env) -> u8 {
+    let input = Atomic[u8].init(lib.value("4"));
+    return start_tasks(input.load(.acquire));
+}
+"#;
+    const DEP: &str = "pub fn value(data: []u8) -> u8 { return data[0] - '0'; }\n";
+    let (base, project) = scratch("incremental", &["app"]);
+    let out = base.join("hot");
+    let fresh = base.join("cold");
+    let main = project.join("main.ingot");
+    let leaf = project.join("lib/main.ingot");
+    fs::create_dir(project.join("lib")).unwrap();
+    fs::write(
+        project.join("ingot.toml"),
+        "name = \"app\"\n[deps]\nlib = { path = \"lib\" }\n",
+    )
+    .unwrap();
+    fs::write(project.join("lib/ingot.toml"), "name = \"lib\"\n").unwrap();
+    let snapshot = |dir: &Path| {
+        let mut files = Artifacts::new();
+        collect(dir, dir, &mut files);
+        files
+    };
+    let counts = |s: &Json| {
+        let obj = s.get("objects").unwrap_or_else(|| panic!("{s:?}"));
+        (
+            obj.get("compiled").unwrap().as_i64().unwrap(),
+            obj.get("reused").unwrap().as_i64().unwrap(),
+        )
+    };
+
+    for fast in [false, true] {
+        fs::write(&main, ROOT).unwrap();
+        fs::write(&leaf, DEP).unwrap();
+        let start = |dir: &Path| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_ingot"));
+            if fast {
+                cmd.args(["build", "--fast"]);
+            } else {
+                cmd.arg("build");
+            }
+            cmd.current_dir(&project)
+                .args(["--incremental", "--timings", "--json", "-o"])
+                .arg(dir.join(ARTIFACT))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let mut session = start(&out);
+        let mut lines = BufReader::new(session.stdout.take().unwrap()).lines();
+        let mut request = |cmd: &str, ok: bool| {
+            writeln!(session.stdin.as_mut().unwrap(), "{cmd}").unwrap();
+            loop {
+                let row = json::parse(&lines.next().unwrap().unwrap()).unwrap();
+                if row.get("type").and_then(Json::as_str) == Some("summary") {
+                    assert_eq!(row.get("ok").and_then(Json::as_bool), Some(ok), "{row:?}");
+                    assert!(row.get("timings_ns").is_some());
+                    break row;
+                }
+                assert!(!ok, "{row:?}");
+            }
+        };
+
+        let (total, reused) = counts(&request("build", true));
+        assert!(total > 1 && reused == 0);
+        let first = snapshot(&out);
+        // A direct call crossing a partition still obeys `inline fn` even
+        // under --fast. The method is never taken as a function value.
+        let ir = std::str::from_utf8(&first[Path::new("prog.ll")]).unwrap();
+        let load = ir
+            .lines()
+            .find(|l| {
+                l.starts_with("define ")
+                    && l.contains("std.sync.Atomic")
+                    && l.contains(".load")
+                    && l.contains("alwaysinline")
+            })
+            .unwrap();
+        let executable = out.join(ARTIFACT);
+        let symbols = llvm_tool("llvm-nm", &executable, &["--defined-only"]);
+        assert!(!symbols.contains(load.split('"').nth(1).unwrap()));
+        assert!(symbols.lines().any(|line| line.ends_with("start_tasks")));
+        let status = || Command::new(&executable).status().unwrap().code().unwrap();
+        assert_eq!(status(), 4);
+        // Existing products must never serve as object inputs.
+        fs::write(&executable, "junk").unwrap();
+        fs::write(out.join("prog.ll"), "junk").unwrap();
+        assert_eq!(counts(&request("", true)), (0, total));
+        compare(&first, &snapshot(&out), "repeated", "incremental");
+
+        request("invalid", false);
+        fs::write(&leaf, DEP.replace("data[0]", "false")).unwrap();
+        assert!(request("build", false).get("objects").is_none());
+        compare(&first, &snapshot(&out), "failed", "incremental");
+
+        // Same-sized library edit and a line shift in the caller both
+        // rebuild application code. Compare the debug info too.
+        fs::write(&leaf, DEP.replace("'0'", "'1'")).unwrap();
+        assert_eq!(counts(&request("build", true)), (1, total - 1));
+        assert_eq!(status(), 3);
+        fs::write(&main, format!("\n\n{ROOT}")).unwrap();
+        assert_eq!(counts(&request("build", true)), (1, total - 1));
+        session.stdin.take();
+        assert!(session.wait().unwrap().success());
+        let mut cold = start(&fresh);
+        writeln!(cold.stdin.take().unwrap(), "build").unwrap();
+        let output = cold.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let summary = json::parse(String::from_utf8_lossy(&output.stdout).trim()).unwrap();
+        assert_eq!(counts(&summary), (total, 0));
+        compare(&snapshot(&fresh), &snapshot(&out), "edited", "incremental");
+        dwarf(&debug_file(&out), &["--verify"]);
+    }
+    fs::remove_dir_all(base).unwrap();
 }

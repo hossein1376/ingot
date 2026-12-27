@@ -337,6 +337,10 @@ zstd = { git = "https://example.com/zstd-ingot", rev = "4f1c...", hash = "sha256
   E1711, at the second in declaration order (packages by name, then modules by path,
   then position; pipeline.md §2); a package should prefix its exported names,
   and `std` uses `ingot_rt_`.
+* **Incremental builds.** [`ingot build --incremental`](impl/tools.md#incremental-builds)
+  takes one build request per input line. The compiler rechecks the project
+  and reuses unchanged native objects within that process. Splitting the
+  program into compilation units can change optimization and binary size.
 * **Reproducible output.** No timestamps, a build identifier computed from content (ELF
   build-id, Mach-O UUID), no absolute paths (inputs are passed by relative path), and a
   fixed order of inputs.

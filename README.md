@@ -56,6 +56,15 @@ The table goes to stderr. With `--json`, read `timings_ns` in the summary.
 target/release/ingot build --fast --timings examples/linefreq -o target/linefreq
 ```
 
+For repeated edits, start an [incremental build session](docs/impl/tools.md#incremental-builds).
+Press Enter for the first build and again after each edit. Ctrl-D ends the
+session and drops the cached objects. Use ordinary `ingot build` for release
+benchmarks so LLVM can optimize across the whole program.
+
+```sh
+target/release/ingot build --incremental --timings examples/jsonfmt -o target/jsonfmt
+```
+
 Count calls made while sorting three lines. Use a fresh output path for
 each run you want to keep.
 

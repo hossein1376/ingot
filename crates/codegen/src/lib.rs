@@ -239,12 +239,13 @@ pub fn build_object_timed(
 
 /// Emit, write the IR next to the artifact, and link it with the pinned `clang`.
 pub fn build(program: Program<'_>, options: &BuildOptions) -> Result<Artifact, BuildError> {
-    build_timed(program, options, &mut Timings::default())
+    build_timed(program, options, None, &mut Timings::default())
 }
 
 pub fn build_timed(
     program: Program<'_>,
     options: &BuildOptions,
+    incremental: Option<&mut llvm::Incremental>,
     timings: &mut Timings,
 ) -> Result<Artifact, BuildError> {
     timings.enter(Phase::Ir);
@@ -272,6 +273,10 @@ pub fn build_timed(
     } else {
         &[]
     };
+    let source = match incremental {
+        Some(cache) => llvm::IrSource::Incremental(cache, llvm::partitions(&cg)),
+        None => llvm::IrSource::Generated,
+    };
     let ir = cg.finish()?;
     llvm::link_module(
         ir.as_bytes(),
@@ -283,7 +288,7 @@ pub fn build_timed(
             libs: &options.libs,
             frameworks: &options.frameworks,
         },
-        llvm::IrSource::Generated,
+        source,
         timings,
     )?;
     Ok(Artifact {

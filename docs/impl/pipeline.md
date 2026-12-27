@@ -795,6 +795,49 @@ These hold for any back end. With LLVM they translate as noted.
   interfaces. `export fn` uses its name unchanged. Mangling is deterministic
   and can change between compiler versions.
 
+### Native build sessions
+
+[`build --incremental`](tools.md#incremental-builds) runs the normal
+front end and emits the same whole-program `.ll` on every request.
+Only native compilation changes. This path is independent of the editor
+caches. Ordinary builds still give Clang a single module to optimize.
+
+The [session](../../crates/codegen/src/llvm/incremental.rs) first runs
+Clang 22 on the IR with `-O0 -emit-llvm`. This expands mandatory inline
+calls across module boundaries before splitting. For IR input this step
+preserves `noinline` and leaves functions eligible for optimization.
+LLVM 22's `llvm-extract` separates up to three units. Two select functions
+by length-prefixed standard library module names, grouping `std.sys.*`
+and other standard modules separately. Only modules with a non-inline
+definition supply selectors. The complement keeps application and
+dependency code together, plus global definitions and C exports.
+LLVM promotes internal symbols shared across objects to hidden linkage.
+A shared function or global still has one definition and one address.
+
+Compile changed units with the selected target and `-O0` or `-O2`.
+Independent jobs can run concurrently. Their object names and link
+order are fixed. Optional cross-unit optimization is lost, so runtime,
+size and debugger stepping can differ from an ordinary build. The
+[reproducibility test](../../crates/driver/tests/reproducible.rs)
+compares the executable, IR and debug information after edits with
+those of a new session on the same inputs.
+
+The process retains at most one set of compiler-produced inputs and
+objects, dropping it when the total payload exceeds 64 MiB. Reuse
+requires the same target, pipeline and tool identities (resolved path
+and file metadata). Restart after changing the toolchain, including
+shared libraries. Unit compilation disables implicit Clang config files.
+Exact whole IR and matching selectors let the compiler skip splitting.
+Otherwise the bitcode at the same unit index must match byte for byte,
+including declarations, attributes, global references and debug data.
+A shifted source line or a renamed internal symbol can invalidate an
+object even when the source of its function has not changed.
+
+Every build stages its objects privately. The compiler never reads
+previously published products to recover an object. It still processes
+assembly inputs, links against current libraries and generates the
+matching debug output on every successful request.
+
 ### M4 source debugging
 
 Both native pipelines emit DWARF 4 by default. The adjacent `.dSYM` carries

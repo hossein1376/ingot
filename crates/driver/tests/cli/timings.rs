@@ -216,3 +216,23 @@ fn compiler_timings_and_program_counters_are_independent() {
     assert!(!stdout(&report).contains("timings_ns"));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn incremental_build_requires_input_and_an_executable() {
+    let dir = package("incremental-cli", "name = \"app\"\n", MAIN);
+    let args = ["build", "--incremental", "--json", "--timings"];
+    let empty = ingot(&args, &dir);
+    assert!(empty.status.success());
+    assert!(empty.stdout.is_empty() && empty.stderr.is_empty());
+    for flag in ["--emit=obj", "--profile", "--incremental"] {
+        let mut bad = args.to_vec();
+        bad.push(flag);
+        let rejected = ingot(&bad, &dir);
+        assert_eq!(ns(&phases(&rejected, 2), "llvm"), 0);
+        assert!(stdout(&rejected).contains("--incremental"));
+    }
+    let output = ingot(&["check", "--incremental"], &dir);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!dir.join("target").exists());
+    fs::remove_dir_all(dir).unwrap();
+}

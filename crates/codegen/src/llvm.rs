@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 mod darwin;
+mod incremental;
 mod linux;
+pub use incremental::Incremental;
+pub(super) use incremental::partitions;
 
 /// The candidate paths of the pinned `clang`, in order. Apple's `/usr/bin/clang`
 /// reads a different textual IR and is never one of them.
@@ -267,11 +270,7 @@ impl Work {
         }
         // -v sends the same banner as --version to stderr. No staged
         // object can be used for a link or published before validation.
-        let out = cmd
-            .args(["-v", "-c", "module.ll", "-o", "module.o"])
-            .output()
-            .map_err(|e| LinkError::Toolchain(format!("could not run {}: {e}", clang.display())))?;
-        check_compile(clang, out.status, &String::from_utf8_lossy(&out.stderr))?;
+        compile_command(clang, cmd.args(["-v", "-c", "module.ll", "-o", "module.o"]))?;
         Ok(String::new())
     }
 }
@@ -289,6 +288,13 @@ fn run(cmd: &mut Command, tool: &str) -> Result<String, LinkError> {
     let stderr = String::from_utf8_lossy(&result.stderr);
     check_status(tool, result.status, &stderr)?;
     Ok(stderr.into_owned())
+}
+
+fn compile_command(clang: &Path, cmd: &mut Command) -> Result<(), LinkError> {
+    let out = cmd
+        .output()
+        .map_err(|e| LinkError::Toolchain(format!("could not run {}: {e}", clang.display())))?;
+    check_compile(clang, out.status, &String::from_utf8_lossy(&out.stderr))
 }
 
 fn check_compile(clang: &Path, status: ExitStatus, stderr: &str) -> Result<(), LinkError> {
@@ -326,7 +332,8 @@ pub(super) struct LinkInputs<'a> {
     pub frameworks: &'a [String],
 }
 
-pub(super) enum IrSource {
+pub(super) enum IrSource<'a> {
+    Incremental(&'a mut Incremental, Vec<String>),
     Generated,
     Existing,
 }
@@ -400,7 +407,7 @@ pub(super) fn link_module(
     fast: bool,
     target: NativeTarget,
     inputs: LinkInputs<'_>,
-    source: IrSource,
+    mut source: IrSource<'_>,
     timings: &mut Timings,
 ) -> Result<(), LinkError> {
     use std::fs;
@@ -427,31 +434,39 @@ pub(super) fn link_module(
     // Overlap these with LLVM only for the ordinary std switch. External
     // objects and other assembly inputs retain their usual driver invocation.
     let switch = match (&source, &plan, inputs.objects) {
-        (IrSource::Generated, LinkPlan::Darwin, [path]) if path.ends_with("sys/switch.s") => {
+        (IrSource::Generated | IrSource::Incremental(..), LinkPlan::Darwin, [path])
+            if path.ends_with("sys/switch.s") =>
+        {
             darwin::start_switch(&clang, &work, target, path)?
         }
         _ => None,
     };
-    let compiled = work.compile(&clang, ir, fast, target, false);
+    let compiled = match &mut source {
+        IrSource::Incremental(cache, groups) => {
+            cache.compile(&work, &clang, ir, fast, target, groups)
+        }
+        _ => work
+            .compile(&clang, ir, fast, target, false)
+            .map(|_| Vec::new()),
+    };
     // Always reap the assembler before returning or removing the work dir,
     // even if the module failed. Prefer the compiler's diagnostic.
     let assembled = switch.map(std::process::Child::wait_with_output);
-    compiled?;
-    let object;
-    let inputs = if let Some(result) = assembled {
+    let mut objects = compiled?;
+    if let Some(result) = assembled {
         let result = result?;
         check_status(
             "clang",
             result.status,
             &String::from_utf8_lossy(&result.stderr),
         )?;
-        object = [work.0.join("switch.o")];
-        LinkInputs {
-            objects: &object,
-            ..inputs
-        }
+        objects.push(work.0.join("switch.o"));
     } else {
-        inputs
+        objects.extend_from_slice(inputs.objects);
+    }
+    let inputs = LinkInputs {
+        objects: &objects,
+        ..inputs
     };
     timings.enter(Phase::Other);
     fs::create_dir(work.0.join("bin"))?;
@@ -473,7 +488,7 @@ pub(super) fn link_module(
     if let Some(bundle) = debug {
         publish(&work.0.join("bin").join(&bundle), &parent.join(&bundle))?;
     }
-    if matches!(source, IrSource::Generated) {
+    if !matches!(source, IrSource::Existing) {
         publish_ir(&work, output)?;
     }
     fs::rename(work.0.join(result), output)?;
