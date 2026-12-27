@@ -1,4 +1,5 @@
 import ipalette.DitherMode;
+import ipalette.IndexMode;
 import ipalette.Output;
 import ipalette.PaletteErr;
 import ipalette.Rgb;
@@ -71,6 +72,8 @@ fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
     // Zero means unspecified for options that must be positive.
     var workers: i64 = 0;
     var chunk: i64 = 0;
+    var decode_width: i64 = 0;
+    var decode_height: i64 = 0;
     var colors: i64 = 0;
     var timing = false;
     var i: i64 = 1;
@@ -97,7 +100,11 @@ fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
         }
         let value = args[i];
         i += 1;
-        if eq(flag, "--mode") && !seen_mode {
+        if eq(flag, "--decode") && decode_width == 0 && i < args.len {
+            decode_width = positive(value) orelse { return .none; };
+            decode_height = positive(args[i]) orelse { return .none; };
+            i += 1;
+        } else if eq(flag, "--mode") && !seen_mode {
             seen_mode = true;
             mode = value;
         } else if eq(flag, "--workers") && workers == 0 {
@@ -117,29 +124,30 @@ fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
     let par_for = eq(mode, "par-for");
     let zipped = eq(mode, "zip");
     let scalar = eq(mode, "scalar");
+    let decode = decode_width != 0;
     if !(scalar || zipped || parallel || par_for)
         || (workers != 0 && !parallel && !par_for)
         || (chunk != 0 && scalar)
-        || (zipped && !indices && !dither)
+        || (decode && (indices || dither))
+        || (zipped && !indices && !dither && !decode)
         || (par_for && !dither) {
         return .none;
     }
     let width = if chunk == 0 { 1024 } else { chunk };
+    let index_mode: IndexMode = if zipped {
+        .zip(width)
+    } else if parallel { .parallel(width) } else { .scalar };
     let strategy: DitherMode = if zipped {
         .zip(width)
     } else if par_for {
         .par_for(width)
     } else if parallel { .parallel(width) } else { .scalar };
-    let output: Output = if dither {
+    let output: Output = if decode {
+        .decode((decode_width, decode_height, index_mode))
+    } else if dither {
         if indices { .dither_indices(strategy) } else { .dither_rgb(strategy) }
     } else if indices {
-        if zipped {
-            .indices(.zip(width))
-        } else if parallel {
-            .indices(.parallel(width))
-        } else {
-            .indices(.scalar)
-        }
+        .indices(index_mode)
     } else if parallel { .rgb(.parallel(width)) } else { .rgb(.scalar) };
     return .some(Options.{
         output: output,
@@ -151,13 +159,22 @@ fn options(args: [][]u8, dst: []mut Rgb) -> ?Options {
 
 fn usage(env: &Env) -> u8 {
     env.stderr.write_all(
-        "usage: ipalette [--indices] [--dither] [--mode scalar|zip|par-for|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]\n",
+        "usage: ipalette [--indices] [--dither] [--decode WIDTH HEIGHT] [--mode scalar|zip|par-for|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]\n",
     ) catch _ => {};
     return 4;
 }
 
 fn report(env: &Env, error: PaletteErr) -> u8 {
     let (status, message): (u8, []u8) = match error {
+        .invalid(bad) => {
+            @format(
+                env.stderr,
+                "ipalette: invalid palette index {} at pixel {}\n",
+                bad.value,
+                bad.position,
+            ) catch _ => {};
+            return 1;
+        }
         .chunk | .palette => { return usage(env); }
         .header => (1, "ipalette: invalid P6 header\n"),
         .truncated => (1, "ipalette: truncated raster\n"),
@@ -394,6 +411,58 @@ test "dither enables sequential zip on RGB and par-for on both outputs" {
     } {
         if let .some(_) = options(bad, &mut dst[..]) {
             @panic("invalid dither options accepted");
+        }
+    }
+}
+
+test "decode accepts two dimensions and forbids conflicting modes" {
+    var dst: [256]Rgb = @zero;
+    let args = [8][]u8.{
+        "ipalette",
+        "--decode",
+        "17",
+        "3",
+        "--mode",
+        "zip",
+        "--chunk",
+        "5",
+    };
+    let opts = options(&args[..], &mut dst[..]) orelse @panic("decode zip");
+    match opts.output {
+        .decode((17, 3, .zip(5))) => {}
+        else => { @panic("decode dimensions or mode"); }
+    }
+    let repeated = [7][]u8.{
+        "ipalette",
+        "--decode",
+        "2",
+        "3",
+        "--decode",
+        "3",
+        "2",
+    };
+    let invalid = [4][]u8.{ "ipalette", "--decode", "0", "1" };
+    let indices = [5][]u8.{ "ipalette", "--indices", "--decode", "1", "1" };
+    let dither = [5][]u8.{ "ipalette", "--decode", "1", "1", "--dither" };
+    let indexed = [6][]u8.{
+        "ipalette",
+        "--decode",
+        "1",
+        "1",
+        "--mode",
+        "par-for",
+    };
+    for bad in [7][][]u8.{
+        &args[..2],
+        &args[..3],
+        &repeated[..],
+        &invalid[..],
+        &indices[..],
+        &dither[..],
+        &indexed[..],
+    } {
+        if let .some(_) = options(bad, &mut dst[..]) {
+            @panic("invalid decode options accepted");
         }
     }
 }

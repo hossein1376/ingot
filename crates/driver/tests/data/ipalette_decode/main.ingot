@@ -1,0 +1,117 @@
+// Exercise one reusable buffer and one pool across successes and failures.
+// Zero red marks an unwritten pixel. Validation runs outside the timed interval.
+import ipalette.IndexMode;
+import ipalette.Rgb;
+import ipalette.decode_indices;
+import std.Env;
+import std.mem.Arena;
+import std.text.parse_i64;
+
+fn measure(env: &Env, rounds: i64, chunk: i64, src: []mut u8, dst: []mut Rgb) {
+    var colors: [16]Rgb = @zero;
+    for i in 0..colors.len {
+        colors[i] = Rgb.{ r: @wrap(u8, i + 1), g: 32, b: @wrap(u8, 255 - i) };
+    }
+    let blank: Rgb = @zero;
+    let modes = [3]IndexMode.{ .scalar, .zip(chunk), .parallel(chunk) };
+    // A valid call immediately follows the competing errors in each round.
+    for round in 0..rounds + 1 {
+        for scenario in 0..4 {
+            let first = match scenario {
+                0 => 17,
+                1 => src.len - 3,
+                2 => src.len / 2 - 1,
+                else => src.len,
+            };
+            for i in 0..src.len {
+                let bad = i == first
+                    || (scenario == 2 && i > first && (i - first) % 1024 == 0);
+                src[i] = if bad {
+                    @wrap(u8, 128 + (i / 1024) % 128)
+                } else {
+                    @wrap(u8, i % 16)
+                };
+            }
+            for turn in 0..modes.len {
+                let strategy = (round + turn) % modes.len;
+                for i in 0..dst.len {
+                    dst[i] = blank;
+                }
+                let start = env.clock.monotonic();
+                let result = decode_indices(
+                    src.shared(),
+                    dst,
+                    &colors[..],
+                    modes[strategy],
+                );
+                let ns = env.clock.monotonic().duration_since(start).as_nanos();
+                var winner: i64 = -1;
+                match result {
+                    .ok(_) => { @assert(scenario == 3); }
+                    .err(.invalid(e)) => {
+                        winner = e.position;
+                        @assert(
+                            scenario != 3 && e.value
+                                >= 16 && e.value == src[winner],
+                        );
+                    }
+                    else => { @panic("unexpected decoder error"); }
+                }
+                var beyond: i64 = 0;
+                for i in 0..dst.len {
+                    let p = dst[i];
+                    if p.r == 0 {
+                        @assert(scenario != 3 && p.g == 0 && p.b == 0);
+                        if strategy != 2 {
+                            @assert(i >= first);
+                        }
+                    } else {
+                        let c = colors[src[i] as i64];
+                        @assert(c.r == p.r && c.g == p.g && c.b == p.b);
+                        if scenario != 3 && i > first {
+                            beyond += 1;
+                        }
+                    }
+                }
+                if strategy != 2 && scenario != 3 {
+                    @assert(winner == first && beyond == 0);
+                }
+                if round > 0 {
+                    @format(
+                        env.stdout,
+                        "{} {} {} {} {}\n",
+                        scenario,
+                        strategy,
+                        ns,
+                        beyond,
+                        winner,
+                    ) catch _ => { @panic("benchmark output failed"); };
+                }
+            }
+        }
+    }
+}
+
+pub fn main(env: &Env) {
+    @assert(env.args.len == 4);
+    let count = parse_i64(env.args[1]) catch _ => { @panic("pixels"); };
+    let rounds = parse_i64(env.args[2]) catch _ => { @panic("rounds"); };
+    let chunk = parse_i64(env.args[3]) catch _ => { @panic("chunk"); };
+    @assert(
+        count >= 2048
+            && count <= 100000000
+            && rounds > 0
+            && rounds <= 1000
+            && chunk > 0,
+    );
+    let arena = Arena.init(env.vm, 4 * count) catch _ => { @panic("arena"); };
+    defer { arena.deinit(); }
+    let src = arena.alloc_slice(count, @wrap(u8, 0)) catch _ => {
+        @panic("source");
+    };
+    let blank: Rgb = @zero;
+    let dst = arena.alloc_slice(count, blank) catch _ => {
+        @panic("destination");
+    };
+    measure(env, rounds, chunk, src, dst);
+}

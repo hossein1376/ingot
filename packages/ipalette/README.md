@@ -1,9 +1,9 @@
 # ipalette
 
 [`ipalette`](main.ingot) maps each RGB pixel to the closest color in a
-fixed 16-color palette or one supplied by the caller. It processes a
-single binary PPM image in bounded batches. The output dimensions match
-the input.
+fixed 16-color palette or one supplied by the caller. It processes one
+binary PPM image in bounded batches. It can also expand a raster of
+palette indices to a PPM image.
 
 ## Command line
 
@@ -16,11 +16,12 @@ target/ipalette < photo.ppm > basic.ppm
 target/ipalette --mode parallel --workers 4 --timing < photo.ppm > parallel.ppm
 target/ipalette --palette 000000,ffffff < photo.ppm > monochrome.ppm
 target/ipalette --indices --mode parallel --workers 4 < photo.ppm > photo.idx
+target/ipalette --decode 1920 1080 --mode parallel --workers 4 < photo.idx > restored.ppm
 target/ipalette --dither --palette 000000,ffffff --mode parallel < photo.ppm > dither.ppm
 ```
 
 ```text
-ipalette [--indices] [--dither] [--mode scalar|zip|par-for|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]
+ipalette [--indices] [--dither] [--decode WIDTH HEIGHT] [--mode scalar|zip|par-for|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]
 ```
 
 The command reads stdin with or without the dash and writes the image
@@ -29,8 +30,9 @@ to stdout. Use separate input and output files. Options may appear once.
 | Option | Behavior |
 |---|---|
 | `--indices` | Write one zero-based palette index per pixel in row order. The output has no header or trailing newline. |
+| `--decode WIDTH HEIGHT` | [Read raw indices](#decoding-indices) and write P6. Supply the original dimensions and palette. Incompatible with `--indices` and `--dither`. |
 | `--dither` | Apply [ordered dithering](#ordered-dithering) before palette lookup for either output format. |
-| `--mode` | `scalar` by default. `zip` visits paired chunks sequentially and requires `--indices` or `--dither`. `parallel` uses `for_each`. `par-for` uses an indexed parallel loop and requires `--dither`. |
+| `--mode` | `scalar` by default. `zip` visits paired chunks sequentially and requires `--indices`, `--decode` or `--dither`. `parallel` uses `try_each` for decoding and `for_each` otherwise. `par-for` uses an indexed parallel loop and requires `--dither`. |
 | `--workers` | For `parallel` and `par-for`. Use 1–64 workers including the caller. Defaults to the [runtime setting](../../docs/std/sched.md#kernel-worker-count). |
 | `--chunk` | For all modes except `scalar`. Positive pixel count, default 1,024. |
 | `--palette` | Supply 1–256 colors using six hexadecimal digits per entry, separated by commas. Order breaks ties. Omit for the 16 basic colors below. |
@@ -189,6 +191,32 @@ pub fn main(env: &Env) -> void ! PaletteErr {
 }
 ```
 
+## Decoding indices
+
+For a 1920×1080 image, `--decode 1920 1080` expects exactly 2,073,600
+bytes. Each byte selects a color. Reuse the same palette in the same
+order to recover the quantized image. An index file carries no dimensions
+or palette, so the decoder can check the byte count and index bounds
+but cannot detect a different palette order.
+
+Use `decode_indices(src, dst, palette, mode)` with a shared byte slice,
+an equally long mutable `Rgb` slice and 1–256 colors. Invalid lengths
+or settings leave the destination untouched. An out-of-range byte
+returns `.invalid(BadIndex)` with its zero-based pixel `position` and
+byte `value`. In this case discard the partially updated destination.
+
+`.scalar` and `.zip(n)` report the earliest invalid byte. `.parallel(n)`
+uses [`try_each`](../../docs/03-concurrency.md#195-fallible-traversal)
+over numbered pairs of index and pixel chunks. If several calls fail,
+the winning error can come from a later chunk. All writes have finished
+when control returns.
+
+For streams, use `convert_to` with `.decode((width, height, mode))`.
+The reported position counts from the start of the image. A bad index
+prevents the converter from writing that batch. If the first batch
+fails, the converter also withholds the P6 header. Earlier complete
+batches may already have reached the output.
+
 ## Ordered dithering
 
 With `--dither`, a solid gray can become a pattern of black and white
@@ -229,7 +257,7 @@ the boundary even though the next enumeration starts at zero.
 
 ## Stream contract
 
-The input starts with `P6`, positive decimal width and height, and
+Except in `--decode` mode, input starts with `P6`, positive decimal width and height, and
 `255`. The raster length `3 * width * height` must fit in a signed
 64-bit integer. ASCII whitespace and `#` comments separate header
 fields. The first whitespace byte after the maximum value ends the
@@ -254,10 +282,11 @@ python3 scripts/bench_ipalette.py --rounds 5
 python3 scripts/bench_ipalette.py --size 1920x1080 --chunk 4096 --workers 1 2 4
 python3 scripts/bench_ipalette.py --indices --rounds 5
 python3 scripts/bench_ipalette.py --dither --indices --rounds 5
+python3 scripts/bench_ipalette_decode.py --pixels 2073600 --chunk 1024 --rounds 9
 ```
 
 The [benchmark](../../scripts/bench_ipalette.py) builds one optimized CLI
-and checks that `ingot cost` reports all five dispatch sites as eligible
+and checks that `ingot cost` reports all six dispatch sites as eligible
 for the worker pool. The P6 benchmark exercises the named callback with the
 default colors and the closure with the same colors passed explicitly.
 `--indices` compares a direct scalar loop, sequential `zip` and parallel
@@ -271,6 +300,40 @@ One warm-up per case precedes the timed rounds, which alternate order.
 The command time covers process launch through exit using cached files.
 The pixel time comes from `--timing` and excludes allocation, parsing,
 packing RGB triples and stream I/O. Throughput uses command time.
+
+### Indexed decoding and cancellation
+
+The [decoder benchmark](../../scripts/bench_ipalette_decode.py) times
+[`decode_indices` in memory](../../crates/driver/tests/data/ipalette_decode/main.ingot).
+Each worker count gets a fresh process. After one warm-up, the benchmark
+rotates the three modes and reuses the same buffers and worker pool.
+It checks each written pixel, validates any returned index and runs a
+valid decode after competing errors. The table gives median call times
+in microseconds for nine rounds on an Apple M4 Pro with 2,073,600 indices,
+16 colors and 1,024 pixels per chunk.
+
+| Input | Scalar | Sequential `zip` | `try_each`, 8 workers |
+|---|---:|---:|---:|
+| Invalid at position 17 | <1 | <1 | 47 |
+| Invalid at position 2,073,597 | 828 | 1,159 | 253 |
+| Invalid every 1,024 positions starting at 1,036,799 | 407 | 566 | 169 |
+| Valid | 861 | 1,241 | 246 |
+
+On valid input, eight workers reached 8,429 million pixels per second,
+3.50× the scalar throughput. An early failure leaves little computation
+to offset dispatch and join costs. The failure timings include all work
+from call entry through return, including the wait for admitted callbacks.
+
+The `beyond` and `max` columns count the median and maximum number of
+pixels written past the earliest bad input position. This includes work
+performed before the failure was discovered. With competing errors, eight
+workers wrote a median of 1,022 such pixels and a maximum of 3,066. The
+reported error position ranged from 1,036,799 to 1,040,895. Every following
+valid call decoded the full image.
+
+In the local four-vCPU x86-64 Linux container under Rosetta, the same
+valid workload took 1,683 µs scalar and 525 µs with four workers.
+The parallel early failure returned in 34 µs.
 
 ### Dithered indices
 

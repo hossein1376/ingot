@@ -5,6 +5,7 @@ import ipalette.Output;
 import ipalette.PaletteErr;
 import ipalette.Rgb;
 import ipalette.convert_with;
+import ipalette.decode_indices;
 import ipalette.dither_indices;
 import ipalette.indices;
 import ipalette.nearest;
@@ -693,4 +694,170 @@ test "dithered output keeps the pattern across rows, batches and partial chunks"
             @assert(bytes[j] == c && bytes[j + 1] == c && bytes[j + 2] == c);
         }
     }
+}
+
+test "decode all index bytes including a short tail and maximal chunks" {
+    var table: [256]Rgb = @zero;
+    var src: [256]u8 = @zero;
+    for i in 0..256 {
+        let b = @wrap(u8, i);
+        src[i] = b;
+        table[i] = Rgb.{ r: b, g: 255 - b, b: b };
+    }
+    let huge: i64 = 9223372036854775807;
+    let palette = &table[..];
+    var out: [258]Rgb = @zero;
+    try decode_indices(&src[..0], &mut out[..0], palette, .parallel(1));
+    @assert(set_kernel_workers(3));
+    for mode in [5]IndexMode.{
+        .scalar,
+        .zip(15),
+        .parallel(15),
+        .zip(huge),
+        .parallel(huge),
+    } {
+        try decode_indices(&src[..], &mut out[1..257], palette, mode);
+        for i in 0..256 {
+            let c = out[i + 1];
+            @assert(c.r == src[i] && c.g == 255 - src[i] && c.b == src[i]);
+            out[i + 1] = @zero;
+        }
+        @assert(out[0].g == 0 && out[257].r == 0);
+    }
+    @assert(!set_kernel_workers(1));
+}
+
+test "decode settings and dimensions are checked before writes or reads" {
+    let heap = @test_env().env.heap;
+    let table: [257]Rgb = @zero;
+    var out = [1]Rgb.{ Rgb.{ r: 31, g: 17, b: 3 } };
+    for mode in [3]IndexMode.{ .scalar, .zip(1), .parallel(1) } {
+        match decode_indices("\0\0", &mut out[..], &table[..1], mode) {
+            .err(.length) => {}
+            else => { @panic("length"); }
+        }
+        for n in [2]i64.{ 0, 257 } {
+            match decode_indices("\0", &mut out[..], &table[..n], mode) {
+                .err(.palette) => {}
+                else => { @panic("palette"); }
+            }
+            match no_io(heap, .some(&table[..n]), .decode((1, 1, mode))) {
+                .err(.palette) => {}
+                else => { @panic("stream palette"); }
+            }
+        }
+    }
+    for mode in [2]IndexMode.{ .parallel(0), .zip(-1) } {
+        match decode_indices("\0", &mut out[..], &table[..1], mode) {
+            .err(.chunk) => {}
+            else => { @panic("chunk"); }
+        }
+        match no_io(heap, .none, .decode((1, 1, mode))) {
+            .err(.chunk) => {}
+            else => { @panic("stream chunk"); }
+        }
+    }
+    @assert(out[0].r == 31 && out[0].g == 17 && out[0].b == 3);
+    for dims in [4](i64, i64).{
+        (0, 1),
+        (1, -1),
+        (3074457345618258603, 1),
+        (2, 9223372036854775807),
+    } {
+        let (w, h) = dims;
+        match no_io(heap, .none, .decode((w, h, .scalar))) {
+            .err(.dimensions) => {}
+            else => { @panic("stream dimensions"); }
+        }
+    }
+}
+
+test "decode errors identify a bad pixel and do not carry into the next batch" {
+    let table = [1]Rgb.{ Rgb.{ r: 19, g: 0, b: 5 } };
+    let palette = &table[..];
+    var src: [1025]u8 = @zero;
+    var out: [1025]Rgb = @zero;
+    @assert(set_kernel_workers(4));
+    for mode in [3]IndexMode.{ .scalar, .zip(8), .parallel(8) } {
+        src[1024] = 255;
+        match decode_indices(&src[..], &mut out[..], palette, mode) {
+            .err(.invalid(bad)) => {
+                @assert(bad.position == 1024 && bad.value == 255);
+            }
+            else => { @panic("missing tail failure"); }
+        }
+        for i in 0..128 {
+            src[i * 8 + 3] = @wrap(u8, i + 1);
+        }
+        match decode_indices(&src[..], &mut out[..], palette, mode) {
+            .err(.invalid(bad)) => {
+                @assert(bad.value != 0 && src[bad.position] == bad.value);
+                if let .parallel(_) = mode {} else {
+                    @assert(bad.position == 3);
+                }
+            }
+            else => { @panic("missing failure"); }
+        }
+        src = @zero;
+        out = @zero;
+        try decode_indices(&src[..], &mut out[..], palette, mode);
+        for c in out {
+            @assert(c.r == 19 && c.b == 5);
+        }
+    }
+}
+
+test "decode writes complete batches only and reports absolute positions" {
+    let header = "P6\n65539 1\n255\n";
+    let n: i64 = 65539;
+    let size = header.len + 3 * n;
+    let workspace: i64 = 6 * 65536;
+    let env = @test_env().env;
+    let arena = try Arena.init(env.vm, workspace + n + size + 64);
+    defer { arena.deinit(); }
+    let zero: u8 = 0;
+    let src = try arena.alloc_slice(n, zero);
+    let sentinel: u8 = 7;
+    let out = try arena.alloc_slice(size, sentinel);
+    let scratch = try arena.alloc_slice(workspace, zero);
+    let pair: Output = .decode((2, 1, .scalar));
+    match run_to(env.heap, "\x10\0", 1, false, out, .none, pair) {
+        .err(.invalid(bad)) => {
+            @assert(bad.position == 0 && bad.value == 16);
+        }
+        else => { @panic("missing initial error"); }
+    }
+    match run_to(env.heap, "\0", 1, false, out, .none, pair) {
+        .err(.truncated) => {}
+        else => { @panic("missing truncation"); }
+    }
+    match run_to(env.heap, "\0\0\0", 1, false, out, .none, pair) {
+        .err(.trailing) => {}
+        else => { @panic("missing trailing byte"); }
+    }
+    @assert(out[0] == sentinel);
+    let format: Output = .decode((n, 1, .parallel(17)));
+    src[n - 2] = 27;
+    let fixed = FixedBuf.init(scratch);
+    match run_to(&fixed, src.shared(), 4093, false, out, .none, format) {
+        .err(.invalid(bad)) => {
+            @assert(bad.position == n - 2 && bad.value == 27);
+        }
+        else => { @panic("missing second batch error"); }
+    }
+    @assert(eq(out.shared()[..header.len], header));
+    @assert(out[size - 10] == 0 && out[size - 9] == sentinel);
+    src[n - 2] = 9;
+    let again = FixedBuf.init(scratch);
+    let written = try run_to(
+        &again,
+        src.shared(),
+        31,
+        false,
+        out,
+        .none,
+        format,
+    );
+    @assert(again.used() == workspace && written == size);
+    @assert(eq(out.shared()[size - 9..], "\0\0\0\xff\0\0\0\0\0"));
 }

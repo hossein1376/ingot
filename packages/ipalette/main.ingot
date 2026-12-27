@@ -10,6 +10,7 @@ import std.mem.FixedBuf;
 import std.mem.copy;
 import std.par.enumerate;
 import std.par.for_each;
+import std.par.try_each;
 import std.par.zip;
 import std.str.Str;
 import std.text.append_i64;
@@ -118,11 +119,19 @@ pub copy enum DitherMode {
 }
 
 /// A canonical P6 image or one raw palette index per pixel.
+/// Decode takes a width, height and mode and reads indices instead of P6.
 pub copy enum Output {
     rgb: Mode,
     indices: IndexMode,
     dither_rgb: DitherMode,
     dither_indices: DitherMode,
+    decode: (i64, i64, IndexMode),
+}
+
+/// The zero-based pixel position and offending palette index.
+pub copy struct BadIndex {
+    pub position: i64,
+    pub value: u8,
 }
 
 pub copy enum PaletteErr {
@@ -137,6 +146,7 @@ pub copy enum PaletteErr {
     write: from WriteErr,
     alloc: from AllocErr,
     length,
+    invalid: from BadIndex,
 }
 
 fn dither_chunk(mode: DitherMode) -> i64 {
@@ -149,10 +159,12 @@ fn dither_chunk(mode: DitherMode) -> i64 {
 fn validate(output: Output, palette: ?[]Rgb) -> void ! PaletteErr {
     let width: i64 = match output {
         .rgb(.parallel(n)) => n,
-        .indices(.parallel(n)) => n,
-        .indices(.zip(n)) => n,
+        .indices(mode) | .decode((_, _, mode)) => match mode {
+            .scalar => 1,
+            .zip(n) | .parallel(n) => n,
+        },
         .dither_rgb(mode) | .dither_indices(mode) => dither_chunk(mode),
-        .rgb(.scalar) | .indices(.scalar) => 1,
+        .rgb(.scalar) => 1,
     };
     if width <= 0 {
         fail .chunk;
@@ -238,6 +250,67 @@ fn map_indices(pixels: []Rgb, dst: []mut u8, palette: []Rgb, mode: IndexMode) {
         .parallel(width) => {
             for_each(zip(pixels.chunks(width), dst.chunks_mut(width)), visit);
         }
+    }
+}
+
+/// Expand a raster of indices using 1..256 colors. Length and settings
+/// are checked before writing. On an invalid index, some pixels may have
+/// been written. Parallel mode can report any one of the invalid indices.
+pub fn decode_indices(
+    src: []u8,
+    dst: []mut Rgb,
+    palette: []Rgb,
+    mode: IndexMode,
+) -> void ! PaletteErr {
+    try validate(.indices(mode), .some(palette));
+    if src.len != dst.len {
+        fail .length;
+    }
+    try map_decode(src, dst, palette, 0, mode);
+}
+
+fn decode_chunk(
+    src: []u8,
+    dst: []mut Rgb,
+    palette: []Rgb,
+    offset: i64,
+) -> void ! BadIndex {
+    for i in 0..src.len {
+        let b = src[i];
+        if b as i64 >= palette.len {
+            fail BadIndex.{ position: offset + i, value: b };
+        }
+        dst[i] = palette[b as i64];
+    }
+}
+
+fn map_decode(
+    src: []u8,
+    dst: []mut Rgb,
+    palette: []Rgb,
+    offset: i64,
+    mode: IndexMode,
+) -> void ! BadIndex {
+    let chunk = match mode {
+        .scalar => {
+            try decode_chunk(src, dst, palette, offset);
+            return;
+        }
+        .zip(n) | .parallel(n) => n,
+    };
+    let pairs = enumerate(zip(src.chunks(chunk), dst.chunks_mut(chunk)));
+    let visit = fn [palette, chunk, offset](
+        item: (i64, ([]u8, []mut Rgb)),
+    ) -> void ! BadIndex {
+        let (i, (bytes, pixels)) = item;
+        try decode_chunk(bytes, pixels, palette, offset + i * chunk);
+    };
+    if let .zip(_) = mode {
+        for pair in pairs {
+            try visit(pair);
+        }
+    } else {
+        try try_each(pairs, visit);
     }
 }
 
@@ -374,8 +447,9 @@ pub fn convert_stream[A: Allocator](
     return try convert_to(reader, writer, alloc, palette, .rgb(mode), clock);
 }
 
-/// As convert_stream, with a choice of P6 or headerless index output.
+/// Convert between P6 and raw indices, or quantize P6 in RGB space.
 /// Without a palette the sixteen basic colors are used in their usual order.
+/// Decode reports absolute positions and writes only fully decoded batches.
 pub fn convert_to[A: Allocator](
     reader: &Reader,
     writer: &Writer,
@@ -528,9 +602,10 @@ pub(pkg) fn convert_with[
     clock: ?&Clock,
 ) -> i64 ! PaletteErr {
     try validate(output, palette);
-    let rgb = match output {
-        .rgb(_) | .dither_rgb(_) => true,
-        .indices(_) | .dither_indices(_) => false,
+    let (rgb, decode) = match output {
+        .rgb(_) | .dither_rgb(_) => (true, false),
+        .indices(_) | .dither_indices(_) => (false, false),
+        .decode(_) => (true, true),
     };
     var basic: [16]Rgb = @zero;
     if let .none = palette {
@@ -545,7 +620,13 @@ pub(pkg) fn convert_with[
     }
     let colors = palette orelse &basic[..];
     var input = Input[R].{ read: read, buf: @zero, at: 0, end: 0 };
-    let (width, height) = try input.header();
+    let (width, height) = match output {
+        .decode((w, h, _)) => (w, h),
+        else => try input.header(),
+    };
+    if width <= 0 || height <= 0 || height > 9223372036854775807 / 3 / width {
+        fail .dimensions;
+    }
     let count = width * height;
     let capacity = if count < batch { count } else { batch };
     let blank: Rgb = @zero;
@@ -560,34 +641,36 @@ pub(pkg) fn convert_with[
     while left > 0 {
         let n = if left < capacity { left } else { capacity };
         let bytes = raw.items_mut()[..n * 3];
-        try input.raster(bytes);
+        let size = if decode { n } else { n * 3 };
+        try input.raster(bytes[..size]);
         if left == n && try input.available() {
             fail .trailing;
         }
-        if rgb && left == count {
-            // Even two 19-digit dimensions fit in 64 bytes.
-            var buf: [64]u8 = @zero;
-            let arena = FixedBuf.init(&mut buf[..]);
-            var header = Str[&FixedBuf].init(&arena);
-            defer { header.deinit(); }
-            try header.reserve(64);
-            try header.append("P6\n");
-            try append_i64(&mut header, width);
-            try header.push(' ');
-            try append_i64(&mut header, height);
-            try header.append("\n255\n");
-            try write(header.bytes());
-        }
         let active = pixels.items_mut()[..n];
-        for i in 0..n {
-            let j = i * 3;
-            active[i] = Rgb.{ r: bytes[j], g: bytes[j + 1], b: bytes[j + 2] };
+        if !decode {
+            for i in 0..n {
+                let j = i * 3;
+                active[i] = Rgb.{
+                    r: bytes[j],
+                    g: bytes[j + 1],
+                    b: bytes[j + 2],
+                };
+            }
         }
         let timer: ?(&Clock, Instant) = match clock {
             .some(c) => .some((c, c.monotonic())),
             .none => .none,
         };
         match output {
+            .decode((_, _, mode)) => {
+                try map_decode(
+                    bytes.shared()[..n],
+                    active,
+                    colors,
+                    count - left,
+                    mode,
+                );
+            }
             .rgb(mode) => {
                 match palette {
                     .some(custom) => {
@@ -615,6 +698,20 @@ pub(pkg) fn convert_with[
             elapsed = elapsed +| c.monotonic().duration_since(start).as_nanos();
         }
         if rgb {
+            if left == count {
+                // Delay even the header until the first batch has succeeded.
+                var buf: [64]u8 = @zero;
+                let arena = FixedBuf.init(&mut buf[..]);
+                var header = Str[&FixedBuf].init(&arena);
+                defer { header.deinit(); }
+                try header.reserve(64);
+                try header.append("P6\n");
+                try append_i64(&mut header, width);
+                try header.push(' ');
+                try append_i64(&mut header, height);
+                try header.append("\n255\n");
+                try write(header.bytes());
+            }
             if let .dither_rgb(_) = output {
                 // Expanding backward leaves all unread indices intact.
                 for j in 0..n {

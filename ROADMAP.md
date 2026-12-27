@@ -2,11 +2,10 @@
 
 ## Compiler and runtime priorities
 
-**Fallible parallel traversal.** Implement `std.par.try_each` for
-[`Split` iterators](docs/03-concurrency.md#19-par-for). Specify how
-concurrent failures select the first error, when new work stops and
-how started callbacks finish. Test cleanup of linear items and release
-of borrowed slices before returning to the caller.
+**Parallel sorting.** Define the ordering and scratch space contract
+for `std.par.sort`. Check that workers operate on disjoint slices and
+return every element exactly once. Compare with the sequential sort
+on small, skewed and duplicate-heavy inputs.
 
 ## Further work
 

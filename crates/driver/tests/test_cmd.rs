@@ -1814,7 +1814,7 @@ fn mandel_runs_its_render_and_cli_tests_in_both_pipelines() {
 
 #[test]
 fn ipalette_runs_its_stream_and_cli_tests_in_both_pipelines() {
-    check_package_tests(&[("packages/ipalette", 18), ("examples/ipalette", 5)]);
+    check_package_tests(&[("packages/ipalette", 22), ("examples/ipalette", 6)]);
 }
 
 #[test]

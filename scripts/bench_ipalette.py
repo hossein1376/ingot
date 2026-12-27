@@ -27,12 +27,14 @@ def check_routes():
     )
     rows = [json.loads(line) for line in report.splitlines()]
     for name, count in (("ipalette.quantize_mode", 1), ("ipalette.apply", 1),
-                        ("ipalette.map_indices", 1), ("ipalette.map_dither", 2)):
+                        ("ipalette.map_indices", 1), ("ipalette.map_dither", 2),
+                        ("ipalette.map_decode", 1)):
         routes = [r["route"] for r in rows if r.get("fn") == name and "route" in r]
         if routes != ["pool-eligible"] * count:
             raise SystemExit(f"expected {count} eligible dispatches in {name}, got {routes}")
     kernels = {"ipalette.map_indices", "ipalette.index_pixels", "ipalette.closest_index",
-               "ipalette.map_dither", "ipalette.dither_pixels"}
+               "ipalette.map_dither", "ipalette.dither_pixels",
+               "ipalette.map_decode", "ipalette.decode_chunk"}
     for row in rows:
         if row.get("kind") == "alloc" and row.get("fn") in kernels:
             raise SystemExit(f"unexpected allocation in {row['fn']}")

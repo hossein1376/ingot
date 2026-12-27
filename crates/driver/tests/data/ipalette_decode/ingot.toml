@@ -1,0 +1,4 @@
+name = "decode_bench"
+
+[deps]
+ipalette = { path = "../../../../../packages/ipalette" }

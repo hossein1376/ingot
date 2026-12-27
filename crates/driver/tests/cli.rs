@@ -2659,7 +2659,7 @@ fn ipalette_cli_filters_one_binary_image_in_both_pipelines() {
     .unwrap();
     let basic = b"P6\n5 1\n255\n\0\0\0\x80\0\0\xff\xff\xff\0\0\0\0\0\xff";
     let custom = b"P6\n5 1\n255\n\x80\0\0\x80\0\0\xff\xff\xff\0\0\0\0\0\0";
-    let usage = "usage: ipalette [--indices] [--dither] [--mode scalar|zip|par-for|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]\n";
+    let usage = "usage: ipalette [--indices] [--dither] [--decode WIDTH HEIGHT] [--mode scalar|zip|par-for|parallel] [--workers N] [--chunk PIXELS] [--palette RRGGBB,...] [--timing] [-]\n";
     // With these grays, the output index of mid-gray is the Bayer rank.
     let tile = dir.join("tile.ppm");
     let header = &b"P6\n4 4\n255\n"[..];
@@ -2669,6 +2669,8 @@ fn ipalette_cli_filters_one_binary_image_in_both_pipelines() {
         .collect::<Vec<_>>()
         .join(",");
     let ranks = [0u8, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+    let raw = dir.join("ranks.idx");
+    fs::write(&raw, ranks).unwrap();
     let mut rgb = header.to_vec();
     for rank in ranks {
         rgb.extend([68 + 8 * rank; 3]);
@@ -2694,6 +2696,42 @@ fn ipalette_cli_filters_one_binary_image_in_both_pipelines() {
                 &[0, 1, 15, 0, 12],
                 "",
             );
+        }
+        let decode = ["--decode", "4", "4"];
+        for options in [&[][..], &zip, &par] {
+            let output = run(options)
+                .stdin(fs::File::open(&raw).unwrap())
+                .args(decode)
+                .args(["--palette", &grays])
+                .output()
+                .unwrap();
+            expect_filter(output, 0, &rgb, "");
+        }
+        let invalid = dir.join("bad.idx");
+        let mut bytes = ranks;
+        bytes[9] = 255;
+        fs::write(&invalid, bytes).unwrap();
+        expect_filter(
+            run(&par)
+                .stdin(fs::File::open(&invalid).unwrap())
+                .args(decode)
+                .arg("--timing")
+                .output()
+                .unwrap(),
+            1,
+            b"",
+            "ipalette: invalid palette index 255 at pixel 9\n",
+        );
+        for (width, code, message) in [
+            ("3", 1, "trailing input"),
+            ("5", 1, "truncated raster"),
+            ("9223372036854775807", 2, "invalid dimensions"),
+        ] {
+            let output = run(&["--decode", width, "4"])
+                .stdin(fs::File::open(&raw).unwrap())
+                .output()
+                .unwrap();
+            expect_filter(output, code, b"", &format!("ipalette: {message}\n"));
         }
         let indices: &[u8] = &[0, 0, 2, 1, 1];
         for mode in ["scalar", "zip", "par-for", "parallel"] {
@@ -2780,6 +2818,11 @@ fn ipalette_cli_filters_one_binary_image_in_both_pipelines() {
             &["--indices", "--mode", "par-for"],
             &["--dither", "--mode", "zip", "--workers", "2"],
             &["--dither", "--mode", "par-for", "--chunk", "0"],
+            &["--decode", "1"],
+            &["--decode", "1", "0"],
+            &["--decode", "2", "1", "--indices"],
+            &["--dither", "--decode", "1", "2"],
+            &["--decode", "2", "2", "--mode", "par-for"],
         ] {
             let output = run(args)
                 .stdin(fs::File::create(dir.join("write-only")).unwrap())
