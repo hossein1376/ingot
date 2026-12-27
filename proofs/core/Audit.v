@@ -967,6 +967,25 @@ Print Assumptions ByteCompare.first_word.
 Check ByteCompare.fast_correct.
 Print Assumptions ByteCompare.fast_correct.
 
+(* Streaming byte feeds and length-framed map keys. *)
+Require HashStream.
+Check HashStream.pairs_exact.
+Print Assumptions HashStream.pairs_exact.
+Check HashStream.write_word_exact.
+Print Assumptions HashStream.write_word_exact.
+Check HashStream.write_exact.
+Print Assumptions HashStream.write_exact.
+Check HashStream.split_write.
+Print Assumptions HashStream.split_write.
+Check HashStream.feeds_exact.
+Print Assumptions HashStream.feeds_exact.
+Check HashStream.public_fnv.
+Print Assumptions HashStream.public_fnv.
+Check HashStream.map_valid.
+Print Assumptions HashStream.map_valid.
+Check HashStream.equal_feeds.
+Print Assumptions HashStream.equal_feeds.
+
 (* Scalar map probing, dense storage and insertion. *)
 Require MapIndex MapInsert.
 Check MapIndex.cycle.

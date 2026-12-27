@@ -3,6 +3,7 @@ import keys.dynamic;
 import std.Env;
 import std.hash.Hasher;
 import std.io.WriteErr;
+import std.map.Map;
 import std.mem.AllocErr;
 import std.mem.FixedBuf;
 import std.mem.Heap;
@@ -26,11 +27,52 @@ impl[T: Hash] Hash for Key[T] {
     }
 }
 
+// Equal keys can feed exactly the same bytes through different Hash methods.
+struct Framed {
+    bytes: []u8,
+    manual: bool,
+}
+
+impl Eq for Framed {
+    fn eq(self: &Framed, other: &Framed) -> bool {
+        return self.bytes.eq(&other.bytes);
+    }
+}
+
+impl Hash for Framed {
+    fn hash(self: &Framed, h: &mut Hasher) {
+        h.write_u8(7);
+        if self.manual {
+            h.write_u64(@narrow(u64, self.bytes.len));
+            for byte in self.bytes {
+                h.write_u8(byte);
+            }
+        } else {
+            self.bytes.hash(h);
+        }
+        h.write_u32(0x1234abcd);
+    }
+}
+
+fn check_feeds(heap: Heap, bytes: []u8) {
+    var map = Map[Framed, i64, Heap].init(heap);
+    defer { map.deinit(); }
+    for n in 0..bytes.len {
+        let key = Framed.{ bytes: bytes[..n], manual: false };
+        map.insert_or_return(key, n) catch _ => { @panic("insert"); };
+    }
+    for n in 0..bytes.len {
+        let query = Framed.{ bytes: bytes[..n], manual: true };
+        @assert((map.get(&query) orelse @panic("missing key")).* == n);
+    }
+}
+
 pub fn main(env: &Env) -> void ! Err {
     var buf: [256]u8 = @zero;
     for i in 0..buf.len {
         buf[i] = @narrow(u8, i);
     }
+    check_feeds(env.heap, &buf[1..]);
     for n in 0..257 {
         let view = &buf[..n];
         let owned = try Str[Heap].from_bytes(env.heap, view);

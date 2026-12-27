@@ -2,10 +2,8 @@
 
 ## Priority 1 — Runtime performance
 
-1. **Close the long-key gap in `linefreq`.** Separate scanning, hashing,
-   copying, allocation and output costs for 1,024-byte keys. Keep short,
-   empty and repeated lines as controls. Then test independent histogram
-   accumulators on skewed `bytehist` inputs and check the cost on broad inputs.
+1. **Profile skewed histograms.** Test independent accumulators on skewed
+   `bytehist` inputs and check the cost on broad inputs.
 2. **Expand the comparisons.** Add sorting and parsing, then measure SIMD
    and parallel execution separately from scalar runs. Match inputs, output
    bytes, worker counts and floating-point rules. Include peak memory and

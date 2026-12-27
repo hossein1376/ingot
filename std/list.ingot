@@ -371,11 +371,12 @@ impl[T: Copy, A: Allocator] List[T, A] {
     /// Appends a copy of every element of `items`.
     pub fn extend(self: &mut List[T, A], items: []T) -> void ! AllocErr {
         try self.make_room(items.len);
-        if @sizeof(T) != 0 {
+        if items.len > 0 && @sizeof(T) != 0 {
+            let dst = @offset(self.ptr, self.n);
             var i: i64 = 0;
             while i < items.len {
-                unsafe("make_room left room for items.len more slots, so ptr[n + i] is inside the block and empty") {
-                    store(self.ptr, self.n + i, items[i]);
+                unsafe("make_room left items.len empty slots starting at n, so dst[i] is inside the block and empty") {
+                    store(dst, i, items[i]);
                 }
                 i += 1;
             }
@@ -817,8 +818,20 @@ test "extend appends copies, grows once, and takes an empty slice" {
     // A copy of a list of bytes.
     var bytes = List[u8, Heap].init(heap);
     defer { bytes.deinit(); }
+    try bytes.extend("");
     try bytes.extend("ingot");
     @assert(eq(bytes.items(), "ingot"));
+    // An unaligned append after growth, then another without growth.
+    var block: [4099]u8 = @zero;
+    for i in 0..block.len {
+        block[i] = @wrap(u8, i);
+    }
+    try bytes.extend(&block[1..4098]);
+    @assert(eq(bytes.items()[..5], "ingot"));
+    @assert(eq(bytes.items()[5..], &block[1..4098]));
+    try bytes.reserve(17);
+    try bytes.extend(&block[..17]);
+    @assert(eq(bytes.items()[4102..], &block[..17]));
 }
 
 test "a linear element: push_or_return, insert_or_return, pop and deinit_with" {

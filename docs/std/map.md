@@ -70,8 +70,9 @@ cannot fail. Old entries retain their order. Allocators such as
 `free` does not reclaim bytes.
 
 Keys must have stable equality and hash while stored. Equal keys must
-hash alike. The bootstrap [hasher](hash.md) is deterministic and
-unseeded. Use trusted inputs. Lookup is expected constant time after
+feed the same bytes to the [map hasher](hash.md#map-keys), including
+any length prefixes. The digest is deterministic and unseeded. Use
+trusted inputs. Lookup is expected constant time after
 hashing with well-distributed digests. A cluster can force a linear
 scan and repeated collisions can make a rebuild quadratic.
 

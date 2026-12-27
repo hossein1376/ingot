@@ -4016,7 +4016,7 @@ fn scripted_read(fd: i32, buf: *mut u8, len: i64) -> i64 {
     unsafe("the caller provides a writable buffer and errno belongs to this thread") {
         if fail_read.load(.relaxed) == fd {
             fail_read.store(-1, .relaxed);
-            let errno = __error() as *mut i32;
+            let errno = errno_ptr() as *mut i32;
             errno.* = 5;
             return -1;
         }

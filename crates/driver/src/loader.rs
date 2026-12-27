@@ -71,7 +71,7 @@ pub struct LoadedPackage {
 /// Exact package sources verified by the all-target std_package test.
 /// Refresh only after that test checks every body successfully.
 pub const VERIFIED_STD: &str =
-    "sha256:726873819fbdb3fe083d6ba0b3a7e70b8ddb03b776991446d7e1fa536461142b";
+    "sha256:aefb08bea67511f556496174bd01984d09bf9be9ea0351a1fde66d0030f78abe";
 
 impl LoadedPackage {
     /// Hash the bytes actually loaded, including overlays and the manifest.

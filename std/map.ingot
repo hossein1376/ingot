@@ -38,7 +38,7 @@ pub linear struct Map[K: Hash + Eq, V, A: Allocator] {
 }
 
 fn digest[K: Hash](key: &K) -> u64 {
-    var h = Hasher.init();
+    var h = Hasher.for_map();
     key.hash(&mut h);
     return h.finish();
 }
@@ -625,4 +625,37 @@ test "byte insertion and owning insertion share colliding keys across growth" {
         @assert((map.get(stored) orelse @panic("lost key")).* == value.*);
     }
     @assert(map.len() == 10);
+}
+
+test "long keys agree through owning and borrowed map operations" {
+    let heap = @test_env().env.heap;
+    var map = Map[Str[Heap], i64, Heap].init(heap);
+    defer {
+        map.deinit_with(fn [](key: Str[Heap], n: i64) { key.deinit(); });
+    }
+    var buf: [1025]u8 = @zero;
+    for i in 0..32 {
+        buf[1024] = @wrap(u8, i);
+        let bytes = &buf[1..];
+        if i % 2 == 0 {
+            let key = try Str[Heap].from_bytes(heap, bytes);
+            map.insert_or_return(key, i) catch f => {
+                f.key.deinit();
+                @panic("insert");
+            };
+        } else {
+            @assert((try map.get_or_insert_bytes(bytes, i)).* == i);
+        }
+    }
+    for i in 0..32 {
+        buf[1024] = @wrap(u8, i);
+        let bytes = &buf[1..];
+        let n = map.get_bytes(bytes) orelse @panic("missing");
+        @assert(n.* == i);
+        let again = try map.get_or_insert_bytes(bytes, -1);
+        @assert(again.* == i);
+        let (stored, value) = map.entry(i);
+        @assert(stored.eq(bytes) && value.* == i);
+    }
+    @assert(map.len() == 32);
 }

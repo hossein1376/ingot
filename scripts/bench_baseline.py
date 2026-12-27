@@ -131,12 +131,12 @@ def build(t, program, tools, rounds, env):
     return times, outputs
 
 
-def cases(t, program):
+def cases(t, program, long_keys=False):
     src = t / "input"
     if program == "empty":
         yield "empty", b"", b""
     elif program == "linefreq":
-        for name, lines in fixtures():
+        for name, lines in fixtures(long_keys):
             answer = b"".join(b"%d\t%s\n" % (v, k) for k, v in Counter(lines).items())
             yield "linefreq/" + name, b"\n".join(lines) + b"\n", answer
     elif program == "bytehist":
@@ -151,11 +151,11 @@ def cases(t, program):
         yield "mandel/scalar", b"", None
 
 
-def runtime(t, program, outputs, rounds, env):
+def runtime(t, program, outputs, rounds, env, long_keys=False):
     results = {}
     src = t / "input"
     dest = t / "out"
-    for label, data, answer in cases(t, program):
+    for label, data, answer in cases(t, program, long_keys):
         if data is not None:
             src.write_bytes(data)
 
@@ -238,6 +238,11 @@ def main():
     parser.add_argument("--ingot", type=Path, default=ROOT / "target/release/ingot")
     parser.add_argument("--ingot-only", action="store_true")
     parser.add_argument(
+        "--long-keys",
+        action="store_true",
+        help="run only linefreq and include extra key shapes",
+    )
+    parser.add_argument(
         "--compare-ingot",
         type=Path,
         help="also run a baseline compiler on the same sources",
@@ -284,14 +289,15 @@ def main():
             "GOTOOLCHAIN": "local",
             "GOPROXY": "off",
         }
+        programs = ("linefreq",) if opts.long_keys else PROGRAMS
         bins = {}
-        for program in PROGRAMS:
+        for program in programs:
             report["build_ms"][program], bins[program] = build(
                 t, program, tools, opts.build_rounds, env
             )
         if opts.compare_apps:
             previous = {}
-            for program in PROGRAMS:
+            for program in programs:
                 binary = opts.compare_apps / program
                 if program != "empty" and binary.is_file():
                     bins[program]["previous"] = binary.resolve()
@@ -299,10 +305,15 @@ def main():
             if not previous:
                 parser.error("no previous Ingot application binaries found in DIR")
             report["previous"] = previous
-        for program in PROGRAMS:
+        for program in programs:
             report["runtime_ms"].update(
                 runtime(
-                    t, program, bins[program], opts.rounds, {**env, "GOMAXPROCS": "1"}
+                    t,
+                    program,
+                    bins[program],
+                    opts.rounds,
+                    {**env, "GOMAXPROCS": "1"},
+                    long_keys=opts.long_keys,
                 )
             )
     if opts.output:

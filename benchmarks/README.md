@@ -27,6 +27,8 @@ python3 scripts/bench_baseline.py --build-rounds 9 --rounds 15 --output target/b
   `previous` column measures those binaries on the same inputs.
 - For a quick local comparison, add `--ingot-only --build-rounds 1 --rounds 3`.
   Use more rounds before drawing conclusions.
+- For [long byte keys](#long-byte-keys), add `--long-keys`. This runs
+  `linefreq` alone with the four original inputs and six additional cases.
 
 ## Compiler phases
 
@@ -641,8 +643,8 @@ For the subsequent change to standard-library processing, see the
 
 ### Optimized executables
 
-Fifteen runs per executable from the same experiment. These timings use
-the revised compiler and current programs.
+Fifteen runs per executable from the same experiment, before the
+[long-key changes](#long-byte-keys).
 
 | Workload | Ingot | C++ | Rust | Go |
 |---|---:|---:|---:|---:|
@@ -654,9 +656,8 @@ the revised compiler and current programs.
 | bytehist, skewed | 127.76 | 125.29 | 115.81 | 126.52 |
 | mandel, scalar | 76.32 | 76.92 | 77.11 | 78.61 |
 
-Long keys take 2.4 times as long as the fastest reference. Separating
-scanning, hashing, key ownership and output costs should tell us where
-to spend effort. Scalar Mandelbrot times are within 3% of each other.
+In this run, long keys took 2.4 times as long as the fastest reference.
+Scalar Mandelbrot times were within 3% of each other.
 
 ### Application changes
 
@@ -677,6 +678,74 @@ The two experiments ran at different times and have different absolute timings.
 each read. `bytehist` uses wrapping addition only where the slice length
 proves the counter cannot wrap. Stream merges still check overflow.
 Treat the short distinct and skewed results as effectively unchanged.
+
+### Long byte keys
+
+We profiled `linefreq` at `6450e94` with 16,384 distinct 1,024-byte
+keys. In eight rounds, the full program took 35.75 ms. Reading the file
+and counting bytes took 5.41 ms. Counting line feeds took 6.11 ms.
+That left little time to recover from a faster scanner.
+
+With the normal table but printing only its size, the median was 32.13 ms.
+In a diagnostic build, hashing only the first 16 bytes reduced that to
+14.70 ms. Those prefixes uniquely identify these inputs. Skipping the
+copy while reserving the same key capacity brought it to 9.74 ms and
+omitting that allocation brought it to 7.30 ms. These temporary builds
+change collision patterns and memory traffic. Their differences are
+estimates and cannot be added as independent costs.
+
+The shared [map hasher](../docs/std/hash.md#map-keys) processes every byte.
+It groups the long part of a key into words. [`List.extend`](../std/list.ingot)
+computes the first destination once after reserving space, allowing LLVM to
+vectorize the copy. The list change alone took the full program to 30.72 ms
+in the profiling run. Neither `linefreq` nor `ijoin` needed source changes.
+
+The [final comparison](apple-m4-pro-long-keys.json) rotated five optimized
+executables for 20 rounds after one warm-up each on the M4 Pro. Each
+median below includes input, counting, output and cleanup in milliseconds.
+Python checked every output byte, including first-seen order.
+
+| `linefreq` input | `6450e94` | Ingot | C++ | Rust | Go |
+|---|---:|---:|---:|---:|---:|
+| 1,024 bytes, distinct first 16 bytes | 33.42 | 14.10 | 13.91 | 25.70 | 14.70 |
+| 1,024 bytes, distinct last 16 bytes | 34.61 | 14.74 | 14.61 | 27.30 | 15.69 |
+| 1,024 random bytes | 34.17 | 14.54 | 14.44 | 26.88 | 15.31 |
+| 1,024 bytes, cycling 64 keys | 23.48 | 9.19 | 7.35 | 9.98 | 6.55 |
+| 512 keys spanning reads, 32,771 bytes each | 36.49 | 13.31 | 11.71 | 23.86 | 12.63 |
+| Mixed lengths, 7–257 bytes | 20.70 | 14.33 | 13.93 | 14.65 | 12.37 |
+| 16 bytes, cycling 64 keys | 8.00 | 6.99 | 7.00 | 8.28 | 7.97 |
+| 16 bytes, distinct | 3.90 | 3.72 | 4.28 | 4.24 | 4.84 |
+| 16 bytes, mixed | 7.66 | 7.03 | 7.45 | 7.33 | 7.75 |
+| Empty lines | 3.66 | 3.70 | 4.91 | 6.15 | 6.45 |
+
+All three distinct 1,024-byte inputs took about 58% less time, within
+2% of C++. Go still led on repeated long keys. The empty-line difference
+was 0.04 ms. On the [`ijoin` fixtures](../scripts/bench_ijoin.py) with
+`rows=65536`, 8,192 lookups on 1,040-byte keys went from 46.98 to
+23.43 ms. The four short-key controls changed by less than 2%. This
+separate run alternated the two builds for 12 rounds after warm-up and
+checked results against the Python join.
+
+The [map controls](map.ingot) caught a regression when each integer
+byte tested the hash mode. Keeping fixed-width prefix writes small
+enough to inline removed it. Each iteration inserts 8,192 keys and
+checks 262,144 successful lookups. Over ten alternating runs of eight
+iterations after warm-up, median instruction counts for `u16`, `i64`
+and pairs stayed within 0.1% of baseline. Seven-word array keys took
+10.91 → 8.74 ms per iteration despite executing 22% more instructions.
+These are in-process timings and may differ on other CPUs.
+
+To reproduce, save an optimized `6450e94` executable as
+`target/previous/linefreq` with that revision's standard library.
+Rebuild the current compiler and run the following from the repository
+root. The map controls can also run with the earlier compiler and
+`INGOT_STD` pointing at the earlier library.
+
+```sh
+python3 scripts/bench_baseline.py --long-keys --compare-apps target/previous \
+  --build-rounds 1 --rounds 20 --output target/long-keys.json
+target/release/ingot bench benchmarks/map.ingot --iterations 8 --json
+```
 
 ## Method and limits
 
@@ -704,7 +773,7 @@ incorrect output fails the run. Library choices, allocation, buffering,
 hash functions and code generation all affect the numbers.
 
 - [Line counting](linefreq) uses LF-delimited binary keys, first-seen order,
-  8 KiB input and 64 KiB buffered output. The [fixtures](../scripts/bench_linefreq.py)
+  8 KiB input and 64 KiB buffered output. The default [fixtures](../scripts/bench_linefreq.py)
   use 16-byte keys except for the 1,024-byte case. Python checks every count
   and output byte. The Ingot implementation uses SIMD for delimiter search.
 - [Byte histograms](bytehist) use the scalar algorithm with 256 unsigned

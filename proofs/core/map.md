@@ -6,6 +6,31 @@ The [library contract](../../docs/std/map.md) allows two keys to compare
 equal even if they own different storage. The model distinguishes the
 whole entry `E` from its semantic key `key : E -> K`.
 
+## Hash feeds
+
+[HashStream.v](HashStream.v) models [std.hash](../../std/hash.ingot).
+`write_word_exact` checks raw words, including integer and tuple fields
+and slice lengths. Public mode and words fitting in the remaining FNV
+prefix use the direct FNV loop. After the prefix, an eight-byte word with
+no pending bytes enters the block mixer directly. Other words use byte steps.
+
+`write_exact` proves that a bulk write produces the same entire state as
+feeding the eight length bytes and payload one byte at a time. For map
+keys the first 32 bytes use FNV. A bulk write finishes any pending prefix
+or word before processing two consecutive eight-byte words per load.
+`feeds_exact` and `map_valid` cover arbitrary sequences of scalar and slice
+writes, including a tail of zero to seven bytes. `public_fnv` proves the
+public initializer stays in FNV mode throughout.
+
+`split_write` allows splitting a payload after feeding its full length once.
+Two slice writes each supply a length. `equal_feeds` gives equal digests
+from equal encoded streams, the premise needed by `borrowed_search` and
+`borrowed_insert_exact`. Both `Str.hash` and the byte-slice runtime helper
+call `write` on the same bytes for equal keys. The proof assumes that
+encoding agreement, valid loads and identical little-endian decoding for
+scalar and vector words. Mixing and tail finalization are arbitrary
+deterministic functions. Hash quality and machine lowering are outside scope.
+
 ## Searching and rebuilding
 
 [MapIndex.v](MapIndex.v) represents a vacant slot by `None`. The

@@ -1,0 +1,45 @@
+import std.map.Map;
+import std.mem.Heap;
+
+// Compare primitive and generated Hash implementations without parsing or I/O.
+fn lookups[K: Hash + Eq + Copy, F: Fn(i64) -> K](heap: Heap, make: F) {
+    var index = Map[K, i64, Heap].init(heap);
+    defer { index.deinit(); }
+    for i in 0..8192 {
+        index.insert_or_return(make(i), i) catch _ => { @panic("insert"); };
+    }
+    // The odd multiplier visits every entry before repeating.
+    var sum: i64 = 0;
+    for i in 0..262144 {
+        let key = make((i * 1237) % 8192);
+        sum += (index.get(&key) orelse @panic("missing")).*;
+    }
+    @assert(sum == 32 * 4096 * 8191);
+}
+
+bench "u16" {
+    lookups(
+        @test_env().env.heap,
+        fn [](x: i64) -> u16 { return @narrow(u16, x); },
+    );
+}
+
+bench "i64" {
+    lookups(@test_env().env.heap, fn [](x: i64) -> i64 { return x; });
+}
+
+bench "pair" {
+    lookups(
+        @test_env().env.heap,
+        fn [](x: i64) -> (i64, i64) { return (x, x * 9137); },
+    );
+}
+
+bench "array" {
+    lookups(
+        @test_env().env.heap,
+        fn [](x: i64) -> [7]i64 {
+            return [7]i64.{ x, x * 9137, 3, 5, 7, 9, x * 97 };
+        },
+    );
+}

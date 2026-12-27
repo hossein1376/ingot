@@ -101,7 +101,8 @@ A complete line goes straight to the table. A suffix without
 an LF goes into a reusable scratch list until the next LF or EOF. Peak
 storage depends on the distinct keys and longest split line. Repeated
 occurrences of an existing key need no new table space.
-See the [performance baseline](../../benchmarks/README.md) for short and long keys.
+See the [long-key profile and benchmarks](../../benchmarks/README.md#long-byte-keys)
+for the cost of hashing and copying across key lengths.
 
 On success, the caller owns the table and must release it with `deinit`.
 The table retains its allocator. It can outlive the reader. On failure,

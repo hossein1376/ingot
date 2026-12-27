@@ -1,29 +1,92 @@
-// std.hash (section 4.4). FNV-1a over bytes. This hash targets in-memory
-// tables with trusted keys. It is deterministic and has no secret seed.
+// std.hash (section 4.4). Deterministic, unseeded hashing for trusted keys.
+
+const basis: u64 = 0xcbf2_9ce4_8422_2325;
+const prefix: i64 = 32;
+
+// Mix one little-endian word. The rotation folds high bits into the
+// slot bits; the final avalanche also mixes the last partial word.
+fn block(h: u64, word: u64) -> u64 {
+    let x = h +% (word *% 0xc2b2_ae3d_27d4_eb4f);
+    return ((x << 31) | (x >> 33)) *% 0x9e37_79b1_85eb_ca87;
+}
+
+fn fnv(state: u64, byte: u8) -> u64 {
+    return (state ^ (byte as u64)) *% 0x100_0000_01b3;
+}
 
 /// Allocation-free 64-bit hash state. Write fields in a fixed order and
 /// ensure that keys equal under Eq contribute the same values.
 pub struct Hasher {
     state: u64,
+    tail: u64,
+    // -1 for plain FNV. Map states count prefix bytes up to 32, then
+    // used - prefix bytes in tail (low byte first, always fewer than 8).
+    used: i64,
 }
 
 impl Hasher {
+    /// Start a deterministic FNV-1a stream.
     pub fn init() -> Hasher {
-        return Hasher.{ state: 0xcbf2_9ce4_8422_2325 };
+        return Hasher.{ state: basis, tail: 0, used: -1 };
+    }
+
+    // Same byte encoding, cheaper mixing for long keys. The transition
+    // depends on the number of bytes fed, never the sizes of the writes.
+    pub(pkg) fn for_map() -> Hasher {
+        return Hasher.{ state: basis, tail: 0, used: 0 };
     }
 
     /// Write one byte slice as its length (u64) and contents, exactly as
     /// []u8.hash does. Two writes preserve the boundary between the slices.
     pub fn write(self: &mut Hasher, bytes: []u8) {
+        if self.used < 0 || bytes.len <= prefix - 8 - self.used {
+            var h = fnv_word(self.state, @narrow(u64, bytes.len), 8);
+            for b in bytes {
+                h = fnv(h, b);
+            }
+            self.state = h;
+            if self.used >= 0 {
+                self.used += bytes.len + 8;
+            }
+            return;
+        }
+        // Complete any unfinished prefix or word before grouped updates.
         self.write_u64(@narrow(u64, bytes.len));
-        for byte in bytes {
-            self.write_u8(byte);
+        var i: i64 = 0;
+        while i < bytes.len && self.used != prefix {
+            self.write_u8(bytes[i]);
+            i += 1;
+        }
+        var h = self.state;
+        // All targets are little-endian. @load accepts an unaligned slice.
+        while i <= bytes.len - 16 {
+            let words = @bits(u64x2, @load(u8x16, bytes, i));
+            h = block(block(h, words[0]), words[1]);
+            i += 16;
+        }
+        self.state = h;
+        while i < bytes.len {
+            self.write_u8(bytes[i]);
+            i += 1;
         }
     }
 
     /// Write a single byte without a length prefix.
     pub fn write_u8(self: &mut Hasher, value: u8) {
-        self.state = (self.state ^ (value as u64)) *% 0x100_0000_01b3;
+        if self.used < prefix {
+            self.state = fnv(self.state, value);
+            if self.used >= 0 {
+                self.used += 1;
+            }
+            return;
+        }
+        self.tail |= @shl(value as u64, 8 * (self.used - prefix));
+        self.used += 1;
+        if self.used == prefix + 8 {
+            self.state = block(self.state, self.tail);
+            self.used = prefix;
+            self.tail = 0;
+        }
     }
 
     /// Write a little-endian 16-bit word.
@@ -43,12 +106,45 @@ impl Hasher {
 
     /// Read the current hash without consuming the state.
     pub fn finish(self: &Hasher) -> u64 {
-        return self.state;
+        if self.used < prefix {
+            return self.state;
+        }
+        let end: u64 = @shl(1, 8 * (self.used - prefix));
+        let word = block(self.state, self.tail | end);
+        let x = (word ^ (word >> 33)) *% 0xff51_afd7_ed55_8ccd;
+        return x ^ (x >> 33);
     }
+}
+
+fn fnv_word(initial: u64, bits: u64, width: i64) -> u64 {
+    var h = initial;
+    var word = bits;
+    for _ in 0..width {
+        h = fnv(h, @wrap(u8, word));
+        word = word >> 8;
+    }
+    return h;
 }
 
 // Generated Hash methods share this encoding via std.sys.rt.hash_word.
 pub(pkg) fn write_word(state: &mut Hasher, bits: u64, width: i64) {
+    if state.used < 0 || width <= prefix - state.used {
+        state.state = fnv_word(state.state, bits, width);
+        if state.used >= 0 {
+            state.used += width;
+        }
+        return;
+    }
+    later_word(state, bits, width);
+}
+
+// Keep the common fixed-width prefix loop small enough to inline into
+// each field of a composite key, with the width known at the call site.
+noinline fn later_word(state: &mut Hasher, bits: u64, width: i64) {
+    if state.used == prefix && width == 8 {
+        state.state = block(state.state, bits);
+        return;
+    }
     var word = bits;
     for _ in 0..width {
         state.write_u8(@wrap(u8, word));
@@ -99,4 +195,61 @@ test "slice writes are framed and hash all bytes at distinct addresses" {
     );
     b[0] = 9;
     @assert(a[0] == 0);
+}
+
+test "map byte groups match incremental feeds at every boundary" {
+    var buf: [99]u8 = @zero;
+    for i in 0..buf.len {
+        buf[i] = @wrap(u8, i * 57);
+    }
+    // Start before, across and beyond the prefix, including every tail size.
+    for start in 0..40 {
+        for n in 0..98 {
+            let part = &buf[1..1 + n];
+            var grouped = Hasher.for_map();
+            var bytes = Hasher.for_map();
+            for b in &buf[..start] {
+                grouped.write_u8(b);
+                bytes.write_u8(b);
+            }
+            grouped.write(part);
+            // Feed the frame itself one byte at a time (n < 256).
+            bytes.write_u8(@wrap(u8, n));
+            for _ in 0..7 {
+                bytes.write_u8(0);
+            }
+            for b in part {
+                bytes.write_u8(b);
+            }
+            @assert(grouped.finish() == bytes.finish());
+            // finish is a snapshot, even with a partial word.
+            grouped.write_u16(0x0180);
+            grouped.write_u32(0xfefd_fc00);
+            for b in "\x80\x01\0\xfc\xfd\xfe" {
+                bytes.write_u8(b);
+            }
+            @assert(grouped.finish() == bytes.finish());
+        }
+    }
+}
+
+test "map hash uses high bits of the last word and distinguishes zero tails" {
+    var low = Hasher.for_map();
+    var high = Hasher.for_map();
+    for _ in 0..4 {
+        low.write_u64(0);
+        high.write_u64(0);
+    }
+    low.write_u64(0);
+    high.write_u64(0x8000_0000_0000_0000);
+    var bytes = Hasher.for_map();
+    for _ in 0..39 {
+        bytes.write_u8(0);
+    }
+    bytes.write_u8(128);
+    @assert(bytes.finish() == high.finish());
+    @assert((high.finish() & 255) != (low.finish() & 255));
+    let prev = low.finish();
+    low.write_u8(0);
+    @assert(prev != low.finish());
 }

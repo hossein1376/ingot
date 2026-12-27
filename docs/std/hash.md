@@ -4,10 +4,11 @@
 
 `Hasher` accumulates a 64-bit value for in-memory table lookups. It has
 fixed-size state, allocates nothing and retains no borrow of a key.
-The initial implementation is deterministic, unseeded FNV-1a. Hashes
-can collide. A table must also compare keys for equality. Use this
-implementation for trusted input and keep the hash out of persistent
-formats and cryptographic protocols.
+`Hasher.init()` computes deterministic, unseeded FNV-1a. [Map](map.md)
+uses the same byte encodings with its own unseeded mixing function.
+Both are intended for trusted input. Hashes can collide, so a table
+must also compare keys for equality. Keep these hashes out of
+persistent formats and cryptographic protocols.
 
 ## Hashing a key
 
@@ -40,6 +41,21 @@ then `"c"` preserves a different field boundary from writing `"a"` and
 then `"bc"`. When a line spans multiple reads, assemble the key before
 calling `write`. Splitting the same line into different read sizes must
 leave its key unchanged.
+
+## Map keys
+
+Feed the supplied state in `Hash.hash`. Use a separate `Hasher.init()`
+when you need an FNV-1a digest. A map's internal digest may change
+between releases.
+
+The map hashes the first 32 encoded bytes with FNV-1a, including any
+length prefixes. From that boundary it mixes eight-byte words and
+finalizes the remaining zero to seven bytes with an end marker.
+For slices, each complete 16-byte load supplies two consecutive words.
+A bytewise feed of the same length and contents gives the same
+[state and digest](../../proofs/core/map.md#hash-feeds). The opaque
+state currently occupies 24 bytes, up from eight. Each map entry
+still caches a single `u64`.
 
 ## Built-in encodings
 
