@@ -2285,6 +2285,29 @@ fn check_concurrent_traps(operation: &str, location: &str, source: &str) {
 }
 
 #[test]
+fn zip_worker_traps_report_the_second_chunk_once() {
+    check_concurrent_traps(
+        "for_each",
+        "main.ingot:7:14",
+        r#"import std.Env;
+import std.par.for_each;
+import std.par.zip;
+
+fn fail_pair(pair: ([]mut i64, []u8)) {
+    let (dst, src) = pair;
+    dst[0] = src[1] as i64;
+}
+
+pub fn main(env: &Env) {
+    var dst: [8192]i64 = @zero;
+    let src: [4096]u8 = @zero;
+    for_each(zip((&mut dst[..]).chunks_mut(2), (&src[..]).chunks(1)), fail_pair);
+}
+"#,
+    );
+}
+
+#[test]
 fn positional_read_pool_is_lazy_bounded_and_recovers_notification_failures() {
     // There is no scope, spawn or other scheduler entry here. Stall pread
     // until the scheduler tries to poll, break the queue once, then lose

@@ -366,13 +366,14 @@ including calls with the same iterator and callback types. For a direct
 ingot cost --fast --json crates/driver/tests/ir/chunk_loops.ingot
 ingot cost --fast --json --fn for_each.safe_same_instance crates/driver/tests/ir/for_each.ingot
 ingot cost --fast --json --fn for_each_generic.paint crates/driver/tests/ir/for_each_generic.ingot
+ingot cost --fast --json conformance/concurrency/zip.ingot
 ```
 
 * `route=pool-eligible reason=compute` allows a worker batch. Empty
   input, the configured worker count and concurrent use of the pool can
   all affect actual parallelism.
 * `route=inline` keeps the loop on the current task. For example,
-  `unsupported_split` means the compiler does not recognize the iterator,
+  `unsupported_split` covers nested pairs and user-defined iterators,
   `generic` excludes a generic loop, and `polling` or `yield_or_park`
   identifies code that needs the scheduler. Other restrictions include
   indirect calls, unsupported data or layout, and the worker stack budget.

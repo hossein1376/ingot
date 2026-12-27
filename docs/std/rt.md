@@ -494,7 +494,16 @@ and covers `min(w, m - p)` elements. This avoids multiplying the exclusive
 end index by the width, which could overflow for a short final slice.
 A consumed prefix stays outside the batch. The [partition proof](../../proofs/core/kernel-pool.md#mutable-chunks)
 connects these indices to the original elements through splits and yields.
-The `for_each` wrapper uses the default grain. It passes the slice to
+
+For [`zip`](../03-concurrency.md#193-pairing-iterators), compute the two
+counts independently. Submit one batch of `min(left_count, right_count)`
+pairs, using the same ordinal `i` in both calculations above. The last
+participating item on the longer side can be a full chunk followed by
+unvisited elements. Its length still uses that source's own remaining
+length. The [pairing proof](../../proofs/core/kernel-pool.md#zipping-remaining-items)
+relates each visit to both sources and checks the permitted accesses.
+
+The `for_each` wrapper uses the default grain. It passes the slice or tuple to
 the callback and, for a closure, borrows its shared environment.
 Both paths use the same ticket ranges and barrier. The
 [shared capture proof](../../proofs/core/kernel-pool.md#shared-reads-beside-mutable-chunks)

@@ -1,0 +1,138 @@
+import std.Env;
+import std.par.Split;
+import std.par.for_each;
+import std.par.zip;
+import std.task;
+
+fn dual(a: []mut i64, b: []mut u8, grain: i64) {
+    var xs = a.chunks_mut(2);
+    _ = xs.next();
+    var pairs = zip(xs, b.chunks_mut(3));
+    let (save_a, save_b) = pairs.next() orelse @panic("empty");
+    let (prefix, rest) = pairs.split_at(1);
+    par (grain: grain) for i, pair in rest {
+        let (x, y) = pair;
+        for j in 0..x.len {
+            x[j] += 10 * i + y.len;
+        }
+        for j in 0..y.len {
+            y[j] = @wrap(u8, 10 * i + x.len);
+        }
+    }
+    for pair in prefix {
+        let (x, y) = pair;
+        x[0] = 77;
+        y[0] = 88;
+    }
+    save_a[0] = 5;
+    save_b[0] = 6;
+}
+
+fn check(a: []i64, b: []u8) {
+    // Only the first three pairs exist. Each computed index must be zero.
+    par for i, pair in zip(a.chunks(2), b.chunks(1)) {
+        let (x, y) = pair;
+        _ = y[x[0] - (10 * i + y[0] as i64)];
+    }
+}
+
+fn set(pair: ([]u8, []mut i64)) {
+    let (x, y) = pair;
+    y[y.len - 1] += x[0] as i64;
+}
+
+fn copy(a: []u8, b: []mut i64, width: i64) {
+    for_each(zip(a.chunks(width), b.chunks_mut(2)), set);
+}
+
+fn forward[F: Sync + Fn(([]mut i64, []u8))](a: []mut i64, b: []u8, f: F) {
+    for_each(zip(a.chunks_mut(1), b.chunks(2)), f);
+}
+
+struct Other {}
+
+impl Iter for Other {
+    type Item = i64;
+
+    fn next(self: &mut Other) -> ?i64 {
+        return .none;
+    }
+}
+
+impl Split for Other {
+    fn len(self: &Other) -> i64 {
+        return 0;
+    }
+
+    fn split_at(self: Other, mid: i64) -> (Other, Other) {
+        return (self, Other.{});
+    }
+}
+
+fn fallback(xs: []u8, big: [][15]u8) {
+    par for _ in zip(Other.{}, xs.chunks(1)) {}
+    par for _ in zip(xs.chunks(1), Other.{}) {}
+    par for _ in zip(zip(xs.chunks(1), xs.chunks(1)), xs.chunks(1)) {}
+    // Each leaf fits the data bound separately, but the pair does not.
+    par for _ in zip(big.chunks(1), big.chunks(2)) {}
+    par for _ in zip(xs.chunks(1), xs.chunks(1)) {
+        _ = task.canceled();
+    }
+    for_each(
+        zip(xs.chunks(1), xs.chunks(1)),
+        fn [](pair: ([]u8, []u8)) {
+            unsafe("chunks are nonempty") { _ = @unchecked_index(pair.1, 0); }
+        },
+    );
+}
+
+pub fn main(env: &Env) {
+    let huge: i64 = 9223372036854775807;
+    // Remaining lengths 5 and 8 make three pairs with two short tails.
+    for grain in [2]i64.{ 1, huge } {
+        var a: [13]i64 = @zero;
+        var b: [16]u8 = @zero;
+        dual(&mut a[1..12], &mut b[1..15], grain);
+        @assert(a[0] == 0 && a[1] == 0 && a[3] == 5 && a[5] == 77);
+        @assert(b[0] == 0 && b[1] == 6 && b[4] == 88);
+        for i in 0..5 {
+            let expected: i64 = if i < 4 { 10 * (i / 2) + 3 } else { 22 };
+            @assert(a[i + 7] == expected);
+        }
+        for i in 0..8 {
+            let expected: i64 = if i < 6 { 10 * (i / 3) + 2 } else { 21 };
+            @assert(b[i + 7] as i64 == expected);
+        }
+        @assert(a[12] == 0 && b[15] == 0);
+        let sizes = [4]u8.{ 3, 3, 2, 0 };
+        check(&a[7..12], &sizes[..]);
+    }
+
+    var out: [7]i64 = @zero;
+    copy("", &mut out[..], 1);
+    copy("AB", &mut out[..0], huge);
+    copy("AB", &mut out[..], huge);
+    copy("123456789", &mut out[..], 2);
+    @assert(out[1] == 114 && out[3] == 51 && out[5] == 53 && out[6] == 55);
+    let bias: i64 = 4;
+    forward(
+        &mut out[..],
+        "abcde",
+        fn [&bias](pair: ([]mut i64, []u8)) {
+            let (x, y) = pair;
+            x[0] += bias.* + y.len;
+        },
+    );
+    @assert(out[0] == 6 && out[1] == 120 && out[2] == 5 && out[3] == 51);
+    forward(
+        &mut out[..],
+        "z",
+        fn [](pair: ([]mut i64, []u8)) {
+            task.yield();
+            pair.0[0] += 10;
+        },
+    );
+    @assert(out[0] == 16 && out[1] == 120);
+    let big: [2][15]u8 = @zero;
+    fallback("xy", &big[..]);
+}

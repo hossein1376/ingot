@@ -772,12 +772,15 @@ counting a callee at each call site. This is a conservative selection
 heuristic. LLVM chooses the actual frame sizes and spills.
 
 For a direct `Split` loop, [`ingot cost`](tools.md#split-loop-cost-details)
-and code generation use the same classifier. Only the declarations of
-`std.par.Chunks[T]` and `std.par.ChunksMut[T]` with the expected private
-fields and item callback signature qualify. The compiler checks the
-remaining slice and width before submitting [indexed jobs](../std/rt.md#indexed-worker-batches).
+and code generation use the same classifier. It recognizes the declarations
+of `std.par.Chunks[T]`, `std.par.ChunksMut[T]` and one level of `std.par.Zip`
+over those iterators. It checks the private fields, the concrete item
+type and the callback signature. Each source contributes a remaining
+slice and a positive width to the [indexed job](../std/rt.md#indexed-worker-batches).
+Pairs use the shorter item count and one common ordinal. A worker
+constructs the tuple from the two slices without materializing a collection.
 It uses the same index space for loops that omit the index or item.
-Generic loops and user-defined `Split` implementations use
+Generic loops, nested pairs and user-defined `Split` implementations use
 `par_for_split` on the caller.
 
 The [test cases](../../crates/driver/tests/ir/par_for.ingot) include a
@@ -792,7 +795,8 @@ even when one callback uses the scheduler. The [classifier](../../crates/cfg/src
 checks the resolved library function, the standard chunk representation
 and the callback at the call site. Import aliases preserve this identity.
 
-An eligible callback takes one chunk slice and returns `void`. Its body
+An eligible callback takes a chunk slice or a pair of chunk slices as
+one argument and returns `void`. Its body
 and callees must pass the [`par for` worker checks](#worker-eligibility-for-par-for)
 under the concrete type arguments of that instance. The compiler resolves
 each generic caller separately. A direct named function can be recovered
@@ -807,7 +811,7 @@ shares a slice of colors across all workers. Mutable views, unsupported
 layouts and calls into the scheduler keep the callback on the caller.
 
 At a `for_each: pool-eligible` site, the generated worker calls the
-selected function directly for each remaining chunk. A `for_each: inline`
+selected function directly for each remaining item. A `for_each: inline`
 site calls the ordinary library function, whose generic loop stays on the
 current task. The [native tests](../../crates/driver/tests/test_cmd/chunk_workers.rs)
 check overlap, inline execution and trap reporting.

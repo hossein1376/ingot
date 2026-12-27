@@ -84,12 +84,32 @@ impl SpawnEligibility {
     }
 }
 
-/// Only the two standard chunk iterators have a known ordinal-to-item
-/// mapping. The optional remainder of ChunksMut is checked before dispatch.
+/// A checked Chunks or ChunksMut remainder. Validate the optional tag
+/// before reading the latter's slice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ChunkSource {
+pub struct ChunkLeaf {
     pub slice: TypeId,
     pub optional_rest: bool,
+}
+
+/// An ordinal maps either to one chunk or to the corresponding pair of
+/// chunks in a standard Zip. `item` is the complete callback argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChunkSource {
+    pub item: TypeId,
+    first: ChunkLeaf,
+    second: Option<ChunkLeaf>,
+}
+
+impl ChunkSource {
+    /// Each leaf with its field index in the source and in the item.
+    /// A single leaf is the source itself, with no projections.
+    pub fn leaves(self) -> impl Iterator<Item = (Option<usize>, ChunkLeaf)> {
+        std::iter::once(self.first)
+            .chain(self.second)
+            .enumerate()
+            .map(move |(i, leaf)| (self.second.map(|_| i), leaf))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -459,7 +479,7 @@ impl CheckBody<'_> {
                 // The Split ABI includes the item and index even for omitted bindings.
                 if body.params.iter().map(|id| body.local(*id).ty).ne([
                     *arg,
-                    source.slice,
+                    source.item,
                     self.decls.types.i64_,
                 ]) || body.ret != self.decls.types.void
                     || body.error.is_some()
@@ -472,7 +492,7 @@ impl CheckBody<'_> {
             }
             SplitTarget::ForEach(block, op) => {
                 let arg = self.resolve(*arg);
-                Some(self.check_callback(caller, block, op, arg, source.slice)?)
+                Some(self.check_callback(caller, block, op, arg, source.item)?)
             }
         };
         if self.decision.reason != Compute {
@@ -487,7 +507,7 @@ impl CheckBody<'_> {
         block: &BlockData,
         op: &Operand,
         arg: TypeId,
-        slice: TypeId,
+        item_ty: TypeId,
     ) -> Result<InstanceKey, WorkerReason> {
         use WorkerReason::*;
         let sema = self.workers.sema;
@@ -501,11 +521,11 @@ impl CheckBody<'_> {
                 };
                 if ptr.ext
                     || ptr.error.is_some()
-                    || ptr.params != [slice]
+                    || ptr.params != [item_ty]
                     || ptr.ret != self.decls.types.void
                     || sig.error.is_some()
                     || sig.ret != ptr.ret
-                    || self.decls.instantiate(param.ty, &key.subst) != slice
+                    || self.decls.instantiate(param.ty, &key.subst) != item_ty
                 {
                     return Err(Abi);
                 }
@@ -555,7 +575,7 @@ impl CheckBody<'_> {
                     .intern(TyKind::Ref(Mutability::Shared, arg));
                 if self.resolve(body.closure_ty.ok_or(Abi)?) != arg
                     || self.resolve(body.local(*env).ty) != shared
-                    || self.resolve(body.local(*item).ty) != slice
+                    || self.resolve(body.local(*item).ty) != item_ty
                     || body.error.is_some()
                     || body.ret != self.decls.types.void
                 {
@@ -579,9 +599,76 @@ impl CheckBody<'_> {
         }
     }
 
-    // Verify both nominal identity and the exact private record the native
-    // wrapper unpacks. Apply the ordinary data bound even to ignored items.
+    // Verify both nominal identity and the exact private records unpacked
+    // by the native wrapper. Apply the data bound to the whole item, even
+    // when the loop ignores one or both components.
     fn chunk_source(&mut self, iterator: TypeId) -> Result<ChunkSource, WorkerReason> {
+        use WorkerReason::*;
+        let sema = self.workers.sema;
+        let module = sema.module(*sema.module_paths.get("std.par").ok_or(Unavailable)?);
+        let source = if let TyKind::Adt(def, args) = self.decls.types.kind(iterator).clone()
+            && module.types.get("Zip") == Some(&def)
+        {
+            let [GenericArg::Ty(a), GenericArg::Ty(b)] = args.as_slice() else {
+                return Err(Abi);
+            };
+            if self.split_fields(def, &args, ["a", "b"])? != [*a, *b] {
+                return Err(Abi);
+            }
+            let first = self.chunk_leaf(*a)?;
+            let second = self.chunk_leaf(*b)?;
+            let item = self
+                .decls
+                .types
+                .intern(TyKind::Tuple(vec![first.slice, second.slice]));
+            ChunkSource {
+                item,
+                first,
+                second: Some(second),
+            }
+        } else {
+            let first = self.chunk_leaf(iterator)?;
+            ChunkSource {
+                item: first.slice,
+                first,
+                second: None,
+            }
+        };
+        if !self.decls.props(source.item).send.is_yes()
+            || self.shape(source.item, MAX_PARTS, Shape::Local).is_none()
+        {
+            return Err(UnsupportedData);
+        }
+        Ok(source)
+    }
+
+    fn split_fields(
+        &mut self,
+        def: DefId,
+        args: &[GenericArg],
+        names: [&str; 2],
+    ) -> Result<[TypeId; 2], WorkerReason> {
+        use WorkerReason::Abi;
+        let ty = self.decls.struct_sig(def).ok_or(Abi)?;
+        let [first, second] = ty.fields.as_slice() else {
+            return Err(Abi);
+        };
+        if ty.kind != ingot_syntax::ast::StructKind::Plain
+            || ty.align.is_some()
+            || ty
+                .fields
+                .iter()
+                .zip(names)
+                .any(|(f, name)| f.name != name || f.public || f.pkg || f.align.is_some())
+        {
+            return Err(Abi);
+        }
+        let fields = [first.ty, second.ty];
+        let subst = self.decls.subst_for(def, args);
+        Ok(fields.map(|ty| self.decls.instantiate(ty, &subst)))
+    }
+
+    fn chunk_leaf(&mut self, iterator: TypeId) -> Result<ChunkLeaf, WorkerReason> {
         use WorkerReason::*;
         let sema = self.workers.sema;
         let module = sema.module(*sema.module_paths.get("std.par").ok_or(Unavailable)?);
@@ -598,25 +685,7 @@ impl CheckBody<'_> {
         let [GenericArg::Ty(elem)] = args.as_slice() else {
             return Err(Abi);
         };
-        let ty = self.decls.struct_sig(def).ok_or(Abi)?;
-        let [rest, width] = ty.fields.as_slice() else {
-            return Err(Abi);
-        };
-        if ty.kind != ingot_syntax::ast::StructKind::Plain
-            || ty.align.is_some()
-            || ty
-                .fields
-                .iter()
-                .any(|f| f.public || f.pkg || f.align.is_some())
-            || rest.name != "rest"
-            || width.name != "width"
-            || width.ty != self.decls.types.i64_
-        {
-            return Err(Abi);
-        }
-        let rest = rest.ty;
-        let subst = self.decls.subst_for(def, &args);
-        let rest = self.decls.instantiate(rest, &subst);
+        let [rest, width] = self.split_fields(def, &args, ["rest", "width"])?;
         let slice = self.decls.types.intern(TyKind::Slice(m, *elem));
         let optional_rest = m == Mutability::Mut;
         let expected = if optional_rest {
@@ -624,13 +693,10 @@ impl CheckBody<'_> {
         } else {
             slice
         };
-        if rest != expected {
+        if rest != expected || width != self.decls.types.i64_ {
             return Err(Abi);
         }
-        if !self.decls.props(slice).send.is_yes() || self.parts(slice, MAX_PARTS).is_none() {
-            return Err(UnsupportedData);
-        }
-        Ok(ChunkSource {
+        Ok(ChunkLeaf {
             slice,
             optional_rest,
         })

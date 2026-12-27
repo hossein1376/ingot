@@ -5,6 +5,8 @@ import std.Env;
 import std.par.for_each;
 import std.par.zip;
 
+struct Empty {}
+
 fn swap_parts(pair: ([]mut i64, []mut i64)) {
     let (a, b) = pair;
     let x = a[0];
@@ -41,4 +43,16 @@ pub fn main(env: &Env) {
         data[0] += 1;
     }
     @assert(data[0] == 7 && data[4] == 23 && data[7] == 31);
+
+    // A zero-sized component still has its own logical length and short tail.
+    var slots: [5]Empty = @zero;
+    var sizes: [4]i64 = @zero;
+    par for pair in zip(
+        (&mut slots[..]).chunks_mut(2),
+        (&mut sizes[..]).chunks_mut(1),
+    ) {
+        let (part, output) = pair;
+        output[0] = part.len;
+    }
+    @assert(sizes[0] == 2 && sizes[1] == 2 && sizes[2] == 1 && sizes[3] == 0);
 }

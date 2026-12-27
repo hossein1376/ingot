@@ -166,8 +166,9 @@ fn histogram(data: []u8, bins: &[256]Atomic[i64]) {
   of each slice stays the same regardless of the grain or worker count.
 
   The [worker pool](std/rt.md#indexed-worker-batches) distributes eligible
-  range, slice and direct `Chunks` and `ChunksMut` loops using a shared
-  ticket counter. Other bodies and user-defined `Split` iterators execute
+  range and slice loops, standard chunk loops and [pairs of chunk
+  iterators](#193-pairing-iterators) using a shared ticket counter.
+  Other bodies and user-defined `Split` iterators execute
   on the caller. [Work stealing](std/sched.md#multiple-dispatchers)
   applies to fresh cooperative tasks.
 
@@ -230,7 +231,7 @@ The iterator requires `S: Split + Send + Discard`, the item requires
 An item may borrow from the source or be [linear](../conformance/concurrency/par_for_split.ingot).
 The callback takes it by value and must consume a linear item on every path.
 
-Direct calls over `chunks` and `chunks_mut` can use the
+Direct calls over `chunks`, `chunks_mut` and pairs of these iterators can use the
 [worker pool](std/rt.md#indexed-worker-batches) when the compiler can
 check the callback and its callees. For example, each call to
 `invert` below writes only its own slice.
@@ -281,6 +282,15 @@ of either input or of the pair iterator itself.
 [`par for` requirements](#19-par-for) apply to the iterator and tuple
 when used in parallel. Consume each linear component exactly once.
 See the [pairing examples](../conformance/concurrency/zip.ingot).
+
+Direct `par for` loops and `for_each` calls can distribute a pair of
+standard chunk iterators over workers. Either side can be shared or
+mutable. Two mutable inputs can be [disjoint parts of one allocation](../conformance/concurrency/zip_disjoint.ingot).
+The grain and loop index count pairs. Each worker constructs both
+components at the same index, using each side's own width and remainder.
+Nested pairs, user-defined iterators and reductions over pairs run on
+the caller. The [worker checks](impl/pipeline.md#worker-eligibility-for-par-for)
+apply to the whole operation.
 
 ## 20. `Send` and `Sync`
 

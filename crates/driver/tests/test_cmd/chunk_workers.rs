@@ -252,6 +252,65 @@ fn for_each_routes_and_traps_follow_each_concrete_callback_instance() {
 }
 
 #[test]
+fn zip_workers_preserve_pairing_and_agree_with_cost_per_instance() {
+    let dir = scratch("zip-workers");
+    let src = include_str!("../ir/zip_workers.ingot");
+    write(&dir, "pairs.ingot", src);
+    for opt in BOTH {
+        let (ir, run) = build_and_run(&dir, "pairs.ingot", opt);
+        let body = |suffix: &str| {
+            ir.split("\ndefine ")
+                .find(|b| b.lines().next().unwrap().contains(&format!("{suffix}\"(")))
+                .unwrap_or_else(|| panic!("missing {suffix}"))
+        };
+        assert!(body("pairs.set").contains(".pool_trap\"("));
+        let mut rows = run.lines.iter().filter(|r| r.get("route").is_some());
+        for (name, reason) in [
+            ("check", "compute"),
+            ("copy", "compute"),
+            ("dual", "compute"),
+            ("fallback", "unsupported_split"),
+            ("fallback", "unsupported_split"),
+            ("fallback", "unsupported_split"),
+            ("fallback", "unsupported_data"),
+            ("fallback", "polling"),
+            ("fallback", "unsafe_or_foreign"),
+            ("forward", "compute"),
+            ("forward", "yield_or_park"),
+        ] {
+            let row = rows.next().unwrap_or_else(|| panic!("{}", run.stdout));
+            let pool = reason == "compute";
+            let route = if pool { "pool-eligible" } else { "inline" };
+            let function = format!("pairs.{name}");
+            assert_eq!(text(row, "kind"), "park_point");
+            assert_eq!(text(row, "fn"), function);
+            assert_eq!(text(row, "route"), route);
+            assert_eq!(text(row, "reason"), reason);
+            let caller = if name == "forward" {
+                body(&text(row, "symbol"))
+            } else {
+                body(&function)
+            };
+            let span = covered(row.get("span").unwrap(), src);
+            let marker = if span.starts_with("for_each") {
+                "for_each"
+            } else {
+                "par_for"
+            };
+            assert!(caller.contains(&format!("; {marker}: {route} reason={reason}")));
+            assert_eq!(caller.contains(".par_for_pool\"("), pool, "{caller}");
+        }
+        assert!(rows.next().is_none(), "{}", run.stdout);
+        assert_eq!(body("pairs.fallback").matches(".par_for_split").count(), 5);
+        assert_eq!(
+            body("pairs.fallback").matches("std.par.for_each").count(),
+            1
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn shared_and_mutable_chunk_workers_overlap() {
     let (std, app) = isolated_std("chunk-overlap");
     // Each eligible nonempty submission has two jobs. Hold the first range callback
@@ -283,6 +342,7 @@ fn run_range(ctx: *mut u8, id: i64) {
 import std.par.for_each;
 import std.par.probe_count;
 import std.par.set_kernel_workers;
+import std.par.zip;
 import std.task;
 
 fn observe(xs: []i64) {
@@ -325,6 +385,13 @@ fn recolor(xs: []mut i64, palette: []i64, bias: i64) {
     @assert(probe_count() == before + 2);
 }
 
+fn pair_chunks(src: []i64, dst: []mut i64) {
+    for_each(zip(src.chunks(1), dst.chunks_mut(2)), fn [src](item: ([]i64, []mut i64)) {
+        let (x, y) = item;
+        y[1] = x[0] + src[0];
+    });
+}
+
 pub fn main(env: &Env) {
     var data: [5]i64 = @zero;
     let src = [2]i64.{ 7, 11 };
@@ -336,6 +403,8 @@ pub fn main(env: &Env) {
     // Neither an empty submission nor a scheduler callback starts the pool.
     for_each((&mut data[..0]).chunks_mut(3), mark);
     for_each((&mut data[..]).chunks_mut(3), suspend);
+    pair_chunks(&src[..0], &mut data[..]);
+    pair_chunks(&src[..], &mut data[..0]);
     @assert(probe_count() == 0 && set_kernel_workers(2));
     observe(&data[..]);
     @assert(probe_count() == 2);
@@ -363,7 +432,22 @@ pub fn main(env: &Env) {
             work[j] = 0;
         }
     }
+    // Two arrivals require concurrent workers. The unpaired final
+    // destination chunk has only one element and must never be visited.
+    let before = probe_count();
+    pair_chunks(colors.shared(), work);
+    @assert(probe_count() == before + 2);
+    @assert(work[1] == 8 && work[3] == 15 && work[4] == 0);
+    let (a, b) = work.split_at_mut(2);
+    par (grain: 1) for i, pair in zip(a.chunks_mut(1), b.chunks_mut(1)) {
+        let (x, y) = pair;
+        x[0] += i + 1;
+        y[0] -= i + 1;
+    }
+    @assert(probe_count() == before + 4);
     @assert(storage[0] == 4 && storage[1] == 11);
+    @assert(storage[2] == 1 && storage[3] == 10);
+    @assert(storage[4] == -1 && storage[5] == 13 && storage[6] == 0);
 }
 "#,
     );
