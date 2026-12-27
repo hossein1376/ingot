@@ -35,7 +35,7 @@ set -- ReadAt Elision Bytes Storage Slices Witness Examples \
     CurrentPhaseData CurrentReplay Channel ChannelSelect Scheduler TaskWait Kqueue Pread \
     SpawnPool SpawnCancel Pinned FreshDeque KernelPool KernelRange KernelLoop ParRange ParReduce \
     ChunksMut SharedChunks ParZip ParEnumerate ParTryEach ParSort \
-    WriterPrefix Projection ProjectionOrigins Audit
+    WriterPrefix Projection ProjectionOrigins ProfileCounts Audit
 for module do
     case "$module" in Imported|PhaseData|CurrentPhaseData) continue ;; esac
     cp "$module.v" "$work/"

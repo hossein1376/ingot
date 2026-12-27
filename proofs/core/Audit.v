@@ -1588,3 +1588,27 @@ Check ParSort.workers.
 Print Assumptions ParSort.workers.
 Check ParSort.finish.
 Print Assumptions ParSort.finish.
+
+Require ProfileCounts.
+Check ProfileCounts.assign.
+Print Assumptions ProfileCounts.assign.
+Check ProfileCounts.routing.
+Print Assumptions ProfileCounts.routing.
+Check ProfileCounts.private.
+Print Assumptions ProfileCounts.private.
+Check ProfileCounts.padding.
+Print Assumptions ProfileCounts.padding.
+Check ProfileCounts.layout.
+Print Assumptions ProfileCounts.layout.
+Check ProfileCounts.increment.
+Print Assumptions ProfileCounts.increment.
+Check ProfileCounts.ownership.
+Print Assumptions ProfileCounts.ownership.
+Check ProfileCounts.snapshot.
+Print Assumptions ProfileCounts.snapshot.
+Check ProfileCounts.unused.
+Print Assumptions ProfileCounts.unused.
+Check ProfileCounts.snapshot_used.
+Print Assumptions ProfileCounts.snapshot_used.
+Check ProfileCounts.overflow.
+Print Assumptions ProfileCounts.overflow.

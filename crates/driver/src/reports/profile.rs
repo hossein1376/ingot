@@ -14,7 +14,12 @@ pub fn report(path: &Path, json: bool, out: &mut impl Write) -> Result<(), Strin
     profile
         .sites
         .sort_unstable_by_key(|s| (std::cmp::Reverse(s.count), s.id));
-    render(out, json, profile, start).map_err(|e| format!("cannot write profile report: {e}"))
+    match render(out, json, profile, start) {
+        Ok(()) => Ok(()),
+        // A reader such as `head` can stop after the hottest sites.
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(format!("cannot write profile report: {e}")),
+    }
 }
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {

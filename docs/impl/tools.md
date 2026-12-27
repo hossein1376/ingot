@@ -379,6 +379,35 @@ heap traffic, sum `heap_request` and `heap_bytes` separately. These exclude
 in-place resizes, invalid requests and zero-sized blocks. They do not
 measure live memory or peak RSS.
 
+#### Worker dispatch
+
+Use [static routes](#split-loop-cost-details) to find calls eligible for
+worker execution. The following events describe decisions made during
+a run. Sum each kind across all its rows, including runtime sites.
+
+| `kind` | What one hit means |
+|---|---|
+| `spawn_cooperative` | An ordinary task spawn takes the scheduler route |
+| `spawn_cpu` | The CPU job service accepts an eligible spawn |
+| `spawn_fallback` | An eligible spawn falls back to the scheduler |
+| `kernel_submission` | A call submits a nonempty batch to the kernel executor |
+| `kernel_shared` | The executor publishes one batch to the caller and helpers |
+| `kernel_caller` | One worker or one chunk suffices, so the caller runs the batch |
+| `kernel_busy` | The caller runs the batch because another submission owns the pool |
+| `sort_direct` | A pool-eligible sort selects the local sorting algorithm |
+| `reduce_direct` | A specialized reduction on a non-main thread selects the local reduction |
+
+Each submission has one outcome. Add `kernel_shared`, `kernel_caller`
+and `kernel_busy` to check the submission total. A published batch does
+not guarantee a helper claimed a chunk. One sort can submit multiple
+batches, and a sorted input can finish without submitting any. Count
+callback entries to see how much work actually ran. With cancellation
+the number of callbacks admitted before failure can vary across runs.
+
+Counts include work on all threads during application execution. Join
+any foreign threads calling Ingot before returning from `main`. The
+profile is published once on the normal shutdown path.
+
 With `--json`, a typical report contains a row per site followed by a
 summary. The file format version and CLI protocol version are independent.
 

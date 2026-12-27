@@ -3144,22 +3144,31 @@ unsafe fn pool_map_reduce[T: Sync, A: Owned + Send + Copy](
     return slots[0] orelse @unreachable();
 }
 
-// Called by the profiled entry wrapper only, after the application has
-// returned and its scopes have joined. Preserve its exit status on failure.
+// Called only on a profiled normal exit after all runtime joins. argv
+// lives through process exit, unlike the Env on run_entry's stack.
 pub(pkg) unsafe fn profile_write(
-    env: &Env,
+    argc: i32,
+    argv: *mut *mut u8,
     metadata: *u8,
     size: i64,
     counts: *mut u64,
     sites: i64,
+    rows: i64,
+    stride: i64,
 ) -> void {
-    unsafe("the compiler supplies a constant size-byte header and sites aligned atomic counters for the process lifetime") {
-        let program = if env.args.len == 0 { "" } else { env.args[0] };
+    unsafe("argv holds argc strings; the compiler supplies size header bytes and rows * stride aligned u64 counters, stride >= sites") {
+        var program: []u8 = "";
+        if argc > 0 {
+            let name = argv.* as *u8;
+            program = @slice_from_raw(name, c_str_len(name));
+        }
         posix.os_profile(
             program,
             @slice_from_raw(metadata, size),
             counts,
             sites,
+            rows,
+            stride,
         );
     }
 }

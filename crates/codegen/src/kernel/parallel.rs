@@ -88,6 +88,10 @@ impl FnGen<'_, '_> {
             g.kernel_chunk(plan, &record, &types)
         })?;
         let runtime = self.cg.runtime_helper("kernel_chunks")?;
+        if self.profiling() {
+            let span = self.body.cfg.blocks[self.block_index].term_span;
+            self.hit(crate::profile::Event::KernelSubmission, span, "1")?;
+        }
         self.emit(format!(
             "call void {runtime}(ptr {ctx}, i64 {count}, ptr {})",
             global_ref(&symbol)

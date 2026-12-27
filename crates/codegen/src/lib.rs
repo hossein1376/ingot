@@ -2786,6 +2786,9 @@ impl<'a, 'p> FnGen<'a, 'p> {
         if profile {
             self.profile_alloc(&block.term, block.term_span)?;
         }
+        if matches!(self.cg.output, OutputKind::Profiled { .. }) {
+            self.profile_dispatch(&block.term, block.term_span)?;
+        }
         self.terminator(&block.term, block.term_span)
     }
 

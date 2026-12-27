@@ -121,6 +121,15 @@ pub fn main(env: &Env) -> u8 {
         assert_ne!(generic[0].get("symbol"), generic[1].get("symbol"));
         assert_eq!(generic[0].get("span"), generic[1].get("span"));
         let human = stdout(&ingot(&["profile"], &file));
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let closed = Command::new(env!("CARGO_BIN_EXE_ingot"))
+            .arg("profile")
+            .arg(&file)
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert!(closed.status.success() && closed.stderr.is_empty());
         assert!(human.contains("app.identity  main.ingot:2:11"), "{human}");
         assert!(human.contains("0 calls") && human.contains("app.cold"));
         assert!(
@@ -150,6 +159,8 @@ fn profile_snapshots_after_parallel_calls_and_scoped_tasks_join() {
         "profile-workers",
         "name = \"app\"\n",
         r#"import std.Env;
+import std.task;
+fn cooperative() { task.yield(); }
 inline fn step(x: i64) -> i64 { return x + 1; }
 fn work(n: i64) -> i64 {
     var s: i64 = 0;
@@ -158,6 +169,7 @@ fn work(n: i64) -> i64 {
 }
 pub fn main(env: &Env) {
     scope s {
+        spawn cooperative() in s;
         let a = spawn work(10000) in s;
         let b = spawn work(10000) in s;
         @assert(a.join() == b.join());
@@ -166,33 +178,188 @@ pub fn main(env: &Env) {
 }
 "#,
     );
-    let exe = build(&dir, "workers", &["--profile"]);
-    let ir = fs::read_to_string(exe.with_extension("ll")).unwrap();
-    assert!(ir.contains("par_for_pool") && ir.contains("task_spawn_pool"));
-    let output = Command::new(&exe)
+    let fast = build(&dir, "fast", &["--fast", "--profile"]);
+    let opt = build(&dir, "opt", &["--profile"]);
+    fs::remove_file(dir.join("main.ingot")).unwrap();
+    for (mode, exe) in [("fast", fast), ("opt", opt)] {
+        let ir = fs::read_to_string(exe.with_extension("ll")).unwrap();
+        assert!(ir.contains("par_for_pool") && ir.contains("task_spawn_pool"));
+        assert!(
+            ir.contains("thread_local global i32")
+                && ir.contains("call void @ingot_rt_kernel_shutdown()")
+        );
+        for pooled in [false, true] {
+            let output = Command::new(&exe)
+                .env_remove("INGOT_PROFILE")
+                .env("INGOT_SCHED_WORKERS", if pooled { "3" } else { "1" })
+                .env("INGOT_TASK_WORKERS", if pooled { "2" } else { "1" })
+                .env("INGOT_KERNEL_WORKERS", if pooled { "4" } else { "1" })
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", stderr(&output));
+            assert!(output.stdout.is_empty() && output.stderr.is_empty());
+            let rows = rows(&exe.with_extension("igprof"), mode);
+            assert_eq!(
+                counts(&rows, "std.sys.rt.task_spawn", "spawn_cooperative"),
+                [1]
+            );
+            assert_eq!(
+                counts(&rows, "std.sys.rt.offer_cpu", "spawn_cpu"),
+                [if pooled { 2 } else { 0 }]
+            );
+            assert_eq!(total(&rows, "spawn_fallback"), if pooled { 0 } else { 2 });
+            assert_eq!(
+                counts(&rows, "std.sys.rt.par_for_pool", "kernel_submission"),
+                [1]
+            );
+            assert_eq!(total(&rows, "kernel_shared"), i64::from(pooled));
+            assert_eq!(total(&rows, "kernel_caller"), i64::from(!pooled));
+            assert_eq!(counts(&rows, "app.step", "function"), [120_000]);
+            assert_eq!(counts(&rows, "app.step", "overflow_check"), [120_000]);
+            assert_eq!(counts(&rows, "app.work", "loop_entry"), [2]);
+            assert_eq!(counts(&rows, "app.work", "loop_iteration"), [20_000]);
+            assert_eq!(counts(&rows, "app.main", "loop_entry"), [1]);
+            assert_eq!(counts(&rows, "app.main", "loop_iteration"), [100_000]);
+            let mut loops = rows.iter().filter(|row| {
+                text(row, "fn") == "app.main" && text(row, "kind").starts_with("loop_")
+            });
+            let body = loops.next().unwrap();
+            let entry = loops.next().unwrap();
+            assert_eq!(body.get("span"), entry.get("span"));
+            assert_eq!(body.get("symbol"), entry.get("symbol"));
+        }
+    }
+}
+
+fn total(rows: &[Json], kind: &str) -> i64 {
+    rows.iter()
+        .filter(|row| text(row, "kind") == kind)
+        .map(|row| row.get("count").unwrap().as_i64().unwrap())
+        .sum()
+}
+
+#[test]
+fn profile_distinguishes_nonempty_submissions_from_direct_paths() {
+    let dir = package(
+        "profile-batches",
+        "name = \"app\"\n",
+        r#"import std.Env;
+import std.exec;
+import std.par;
+
+kernel fn fill(i: Idx, dst: []mut i32) { dst[i] = 42; }
+fn size(part: []u8) -> i64 { return part.len; }
+fn combine(a: i64, b: i64) -> i64 { return a + b; }
+pub fn main(env: &Env) {
+    var dst: [513]i32 = @zero;
+    dispatch fill(&mut dst[..]) over 0..0 on exec.par;
+    dispatch fill(&mut dst[..]) over 0..1 on exec.par;
+    dispatch fill(&mut dst[..]) over 0..513 on exec.par;
+    @assert(dst[512] == 42);
+    @assert(par.map_reduce("".chunks(1), -1, size, combine) == -1);
+    @assert(par.map_reduce("abcd".chunks(1), -1, size, combine) == 4);
+    var data: [16384]u8 = @zero;
+    for i in 0..data.len { data[i] = @wrap(u8, i); }
+    par.sort(&mut data[..]);
+    par.sort(&mut data[..]);
+    @assert(data[0] == 0 && data[16383] == 255);
+}
+"#,
+    );
+    for (mode, flags) in [
+        ("fast", &["--profile", "--fast"][..]),
+        ("opt", &["--profile"][..]),
+    ] {
+        let exe = build(&dir, mode, flags);
+        for workers in ["1", "4"] {
+            let output = Command::new(&exe)
+                .env_remove("INGOT_PROFILE")
+                .env("INGOT_KERNEL_WORKERS", workers)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", stderr(&output));
+            let rows = rows(&exe.with_extension("igprof"), mode);
+            assert_eq!(counts(&rows, "app.main", "kernel_submission"), [1, 1, 0]);
+            assert_eq!(
+                counts(&rows, "std.sys.rt.pool_map_reduce", "kernel_submission"),
+                [1]
+            );
+            assert_eq!(total(&rows, "reduce_direct"), 0);
+            assert_eq!(total(&rows, "kernel_busy"), 0);
+            assert_eq!(
+                total(&rows, "kernel_submission"),
+                total(&rows, "kernel_shared") + total(&rows, "kernel_caller")
+            );
+            let batches = counts(&rows, "std.par.schedule_sort", "kernel_submission");
+            if workers == "1" {
+                assert_eq!(batches, [0]);
+                assert_eq!(total(&rows, "sort_direct"), 1);
+                assert_eq!(total(&rows, "kernel_caller"), 3);
+            } else {
+                // Only the first sort has work to do. The second finds
+                // ordered input and takes neither sorting path.
+                assert!(batches[0] > 0);
+                assert_eq!(counts(&rows, "std.par.schedule_sort", "function"), [1]);
+                assert_eq!(total(&rows, "sort_direct"), 0);
+                assert_eq!(total(&rows, "kernel_shared"), 2 + batches[0]);
+                assert_eq!(total(&rows, "kernel_caller"), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn profile_shared_row_handles_more_native_thread_lifetimes_than_private_rows() {
+    let dir = package(
+        "profile-overflow",
+        "name = \"app\"\n",
+        r#"import std.Env;
+import std.par.map_reduce;
+fn size(part: []u8) -> i64 { return part.len; }
+fn combine(a: i64, b: i64) -> i64 { return a + b; }
+when @target.os == .linux { type Thread = u64; } else { type Thread = *mut u8; }
+
+extern "c" {
+    fn pthread_create(out: *mut Thread, attr: *u8, start: extern fn(*mut u8) -> *mut u8, data: *mut u8) -> i32;
+    fn pthread_join(handle: Thread, result: *mut *mut u8) -> i32;
+}
+
+inline fn tick(i: i64) -> i64 { return i + 1; }
+
+export fn measure_thread(data: *mut u8) -> *mut u8 {
+    @assert(map_reduce("abc".chunks(1), -1, size, combine) == 3);
+    var x: i64 = 0;
+    for _ in 0..1025 { x = tick(x); }
+    @assert(x == 1025);
+    return data;
+}
+
+pub fn main(env: &Env) {
+    for _ in 0..40 {
+        var threads: [8]Thread = @zero;
+        unsafe("join all created threads in this batch, with no shared application data") {
+            for i in 0..8 {
+                var t: Thread = @zero;
+                @assert(pthread_create(&mut t as *mut Thread, @wrap(u64,0) as *u8, measure_thread, @wrap(u64,0) as *mut u8) == 0);
+                threads[i] = t;
+            }
+            for t in threads { @assert(pthread_join(t, @wrap(u64,0) as *mut *mut u8) == 0); }
+        }
+    }
+}
+"#,
+    );
+    let exe = build(&dir, "opt", &["--profile"]);
+    let run = Command::new(&exe)
         .env_remove("INGOT_PROFILE")
-        .env("INGOT_TASK_WORKERS", "2")
-        .env("INGOT_KERNEL_WORKERS", "4")
         .output()
         .unwrap();
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert!(output.stdout.is_empty() && output.stderr.is_empty());
-    let file = exe.with_extension("igprof");
-    fs::remove_file(dir.join("main.ingot")).unwrap();
-    let rows = rows(&file, "opt");
-    assert_eq!(counts(&rows, "app.step", "function"), [120_000]);
-    assert_eq!(counts(&rows, "app.step", "overflow_check"), [120_000]);
-    assert_eq!(counts(&rows, "app.work", "loop_entry"), [2]);
-    assert_eq!(counts(&rows, "app.work", "loop_iteration"), [20_000]);
-    assert_eq!(counts(&rows, "app.main", "loop_entry"), [1]);
-    assert_eq!(counts(&rows, "app.main", "loop_iteration"), [100_000]);
-    let mut loops = rows
-        .iter()
-        .filter(|row| text(row, "fn") == "app.main" && text(row, "kind").starts_with("loop_"));
-    let body = loops.next().unwrap();
-    let entry = loops.next().unwrap();
-    assert_eq!(body.get("span"), entry.get("span"));
-    assert_eq!(body.get("symbol"), entry.get("symbol"));
+    assert!(run.status.success(), "{}", stderr(&run));
+    let rows = rows(&exe.with_extension("igprof"), "opt");
+    assert_eq!(counts(&rows, "app.tick", "function"), [328_000]);
+    assert_eq!(counts(&rows, "app.measure_thread", "function"), [320]);
+    assert_eq!(total(&rows, "reduce_direct"), 320);
+    assert_eq!(total(&rows, "kernel_submission"), 0);
 }
 
 #[test]

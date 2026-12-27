@@ -2,7 +2,9 @@
 //! immutable site table once. The runtime appends one u64 per site in ID
 //! order, so a report needs neither the sources nor the corresponding binary.
 
-use super::{BuildError, Codegen, FnGen, OutputKind, find_module_item, llvm_string};
+use super::{
+    BuildError, Codegen, Const, FnGen, Operand, OutputKind, find_module_item, llvm_string,
+};
 use ingot_cfg::removal::CostKind;
 use ingot_cfg::{BodyKey, CallTarget, LoopPoint, Rvalue, Stmt, StmtKind, Terminator};
 use ingot_diag::source::Span;
@@ -29,6 +31,15 @@ pub enum Event {
     Alloc = 9,
     HeapRequest = 10,
     HeapBytes = 11,
+    SpawnCooperative = 12,
+    SpawnCpu = 13,
+    SpawnFallback = 14,
+    KernelShared = 15,
+    KernelCaller = 16,
+    KernelBusy = 17,
+    KernelSubmission = 18,
+    SortDirect = 19,
+    ReduceDirect = 20,
 }
 
 impl Event {
@@ -46,6 +57,15 @@ impl Event {
             Alloc,
             HeapRequest,
             HeapBytes,
+            SpawnCooperative,
+            SpawnCpu,
+            SpawnFallback,
+            KernelShared,
+            KernelCaller,
+            KernelBusy,
+            KernelSubmission,
+            SortDirect,
+            ReduceDirect,
         ]
         .into_iter()
         .find(|event| *event as u8 == tag)
@@ -65,6 +85,15 @@ impl Event {
             Self::Alloc => CostKind::Alloc.name(),
             Self::HeapRequest => "heap_request",
             Self::HeapBytes => "heap_bytes",
+            Self::SpawnCooperative => "spawn_cooperative",
+            Self::SpawnCpu => "spawn_cpu",
+            Self::SpawnFallback => "spawn_fallback",
+            Self::KernelShared => "kernel_shared",
+            Self::KernelCaller => "kernel_caller",
+            Self::KernelBusy => "kernel_busy",
+            Self::KernelSubmission => "kernel_submission",
+            Self::SortDirect => "sort_direct",
+            Self::ReduceDirect => "reduce_direct",
         }
     }
 }
@@ -207,8 +236,94 @@ impl FnGen<'_, '_> {
         Ok(())
     }
 
+    /// Instrument the branches the runtime actually took. A static pool
+    /// decision is only an offer: both pools can use the caller instead.
+    pub(super) fn profile_dispatch(
+        &mut self,
+        term: &Terminator,
+        span: Span,
+    ) -> Result<(), BuildError> {
+        let cfg = &self.body.cfg;
+        if !matches!(cfg.key.body, BodyKey::Item) {
+            return Ok(());
+        }
+        let sema = self.cg.program.sema;
+        let def = sema.def(cfg.key.owner);
+        let module = sema.module(def.module).path.as_str();
+        let caller = (module, def.name.as_str());
+        // In each sequential fallback, count the loop around the supplied
+        // callback once, not each ticket or the pool's barrier wait loop.
+        if matches!(
+            caller,
+            ("std.sys.rt", "kernel_chunks") | ("std.sys.workers", "dispatch_chunks")
+        ) {
+            for &(block, point, loc) in &cfg.loop_points {
+                if block as usize == self.block_index
+                    && matches!(point, LoopPoint::Entry)
+                    && cfg.blocks.iter().any(|b| {
+                        matches!(
+                            b.term,
+                            Terminator::Call {
+                                target: CallTarget::Value { .. },
+                                ..
+                            }
+                        ) && b.term_span.start >= loc.start
+                            && b.term_span.end <= loc.end
+                    })
+                {
+                    let event = if module == "std.sys.rt" {
+                        Event::KernelBusy
+                    } else {
+                        Event::KernelCaller
+                    };
+                    self.hit(event, loc, "1")?;
+                }
+            }
+        }
+        if caller == ("std.sys.rt", "offer_cpu")
+            && let Terminator::Return { value, .. } = term
+        {
+            let Some(Operand::Const(Const::Bool(posted))) = value else {
+                return Err(BuildError::Internal("unexpected offer_cpu return".into()));
+            };
+            let event = if *posted {
+                Event::SpawnCpu
+            } else {
+                Event::SpawnFallback
+            };
+            return self.hit(event, span, "1");
+        }
+        let Terminator::Call {
+            target: CallTarget::Fn { fn_ref, .. },
+            ..
+        } = term
+        else {
+            return Ok(());
+        };
+        let is = |module, name| find_module_item(sema, module, name) == Some(fn_ref.def);
+        let event = match caller {
+            ("std.sys.rt", "start" | "start_tasks") if is("std.sys.posix", "os_exit") => {
+                // Process argv outlives run_entry's stack-local Env. Flush
+                // only at the normal exit, after all dispatcher joins.
+                self.emit("call void @_I.profile.dump(i32 %arg0, ptr %arg1)");
+                return Ok(());
+            }
+            ("std.sys.rt", "task_spawn") if is("std.sys.rt", "spawn_inner") => {
+                Event::SpawnCooperative
+            }
+            ("std.sys.workers", "dispatch_chunks") if is("std.sys.workers", "claim") => {
+                Event::KernelShared
+            }
+            ("std.par", "pool_sort_by") if is("std.par", "intro_sort") => Event::SortDirect,
+            ("std.sys.rt", "pool_map_reduce") if is("std.par", "map_reduce") => Event::ReduceDirect,
+            _ if is("std.sys.rt", "kernel_chunks") => Event::KernelSubmission,
+            _ => return Ok(()),
+        };
+        self.hit(event, span, "1")
+    }
+
     /// Deterministic emission order gives the site ID within this build.
-    fn hit(&mut self, event: Event, span: Span, amount: &str) -> Result<(), BuildError> {
+    pub(super) fn hit(&mut self, event: Event, span: Span, amount: &str) -> Result<(), BuildError> {
         let mut body = self.body;
         while let Some(parent) = self.cg.profile.parents.get(&body.symbol) {
             body = &self.cg.bodies[parent];
@@ -239,7 +354,89 @@ impl FnGen<'_, '_> {
     }
 }
 
+/// Thread slots never get recycled. A new native thread can reserve
+/// a private row while the budget allows; row zero is shared forever.
+/// Round each row to the larger native cache line, including row zero.
+#[derive(Debug, PartialEq, Eq)]
+struct CounterLayout {
+    stride: usize,
+    private: usize,
+}
+
+impl CounterLayout {
+    fn new(sites: usize) -> Result<Self, BuildError> {
+        let stride = sites.next_multiple_of(128 / 8);
+        if stride == 0 || stride > MAX_BYTES / 8 {
+            return Err(too_large());
+        }
+        let private = (MAX_BYTES / 8 / stride - 1).min(256);
+        Ok(Self { stride, private })
+    }
+}
+
 impl Codegen<'_> {
+    fn emit_counters(&mut self, layout: &CounterLayout) {
+        let stride = layout.stride;
+        let limit = layout.private;
+        let exhausted = limit + 1;
+        let words = stride * exhausted;
+        self.globals.push(format!(
+            "@_I.profile.counts = private global [{words} x i64] zeroinitializer, align 128
+@_I.profile.next = private global i32 0, align 4
+@_I.profile.local = internal thread_local global i32 0, align 4
+@_I.profile.active = private global i8 0, align 1"
+        ));
+        // A failed strong CAS observes progress by another thread. Once
+        // exhausted, remember that fact in TLS as well. Atomics throughout
+        // keep the same counter semantics for private and shared rows.
+        self.functions.push(format!(
+            "define internal i32 @_I.profile.reserve() noinline nounwind #0 {{
+entry:
+  br label %retry
+retry:
+  %n = load atomic i32, ptr @_I.profile.next monotonic, align 4
+  %full = icmp uge i32 %n, {limit}
+  br i1 %full, label %done, label %claim
+claim:
+  %next = add i32 %n, 1
+  %change = cmpxchg ptr @_I.profile.next, i32 %n, i32 %next monotonic monotonic, align 4
+  %won = extractvalue {{ i32, i1 }} %change, 1
+  br i1 %won, label %done, label %retry
+done:
+  %index = phi i32 [ {exhausted}, %retry ], [ %next, %claim ]
+  store i32 %index, ptr @_I.profile.local, align 4
+  ret i32 %index
+}}
+
+define internal void @_I.profile.add(i64 %id, i64 %n) alwaysinline nounwind #0 {{
+entry:
+  %active = load atomic i8, ptr @_I.profile.active monotonic, align 1
+  %enabled = icmp ne i8 %active, 0
+  br i1 %enabled, label %lookup, label %end
+lookup:
+  %index = load i32, ptr @_I.profile.local, align 4
+  %new = icmp eq i32 %index, 0
+  br i1 %new, label %reserve, label %record
+reserve:
+  %first = call i32 @_I.profile.reserve()
+  br label %record
+record:
+  %bound = phi i32 [ %index, %lookup ], [ %first, %reserve ]
+  %full = icmp eq i32 %bound, {exhausted}
+  %row = select i1 %full, i32 0, i32 %bound
+  %wide = zext i32 %row to i64
+  %base = mul i64 %wide, {stride}
+  %at = add i64 %base, %id
+  %slot = getelementptr i64, ptr @_I.profile.counts, i64 %at
+  %old = atomicrmw add ptr %slot, i64 %n monotonic, align 8
+  br label %end
+end:
+  ret void
+}}
+"
+        ));
+    }
+
     /// Both rt.start and rt.start_tasks call this entry once. No startup code
     /// or reporting machinery is linked into an ordinary build by this path.
     pub(super) fn emit_profile_entry(&mut self, fast: bool) -> Result<(), BuildError> {
@@ -261,37 +458,37 @@ impl Codegen<'_> {
             "@_I.profile.metadata = private constant [{size} x i8] c{}, align 1",
             llvm_string(&header)
         ));
-        self.globals.push(format!(
-            "@_I.profile.counts = private global [{sites} x i64] zeroinitializer, align 8"
-        ));
-        // Constructors for the process environment run before _I.entry.
-        // Disable counting again before the snapshot or dispatcher teardown.
-        self.globals
-            .push("@_I.profile.active = private global i8 0, align 1".into());
-        self.functions.push(
-            "define internal void @_I.profile.add(i64 %id, i64 %n) alwaysinline nounwind #0 {
-entry:
-  %active = load atomic i8, ptr @_I.profile.active monotonic, align 1
-  %enabled = icmp ne i8 %active, 0
-  br i1 %enabled, label %record, label %end
-record:
-  %slot = getelementptr i64, ptr @_I.profile.counts, i64 %id
-  %old = atomicrmw add ptr %slot, i64 %n monotonic, align 8
-  br label %end
-end:
-  ret void
-}
-"
-            .into(),
-        );
+        let layout = CounterLayout::new(sites as usize)?;
+        self.emit_counters(&layout);
+        let stride = layout.stride;
+        // The main scope has joined, and start_tasks has stopped the scheduler
+        // and its services. Join idle kernel threads as well to exclude any
+        // outstanding std helper calls. Its atexit hook checks for prior shutdown.
+        let shutdown = "ingot_rt_kernel_shutdown";
+        let join = if self.bodies.get(shutdown).is_some_and(|body| {
+            Some(body.cfg.key.owner)
+                == find_module_item(self.program.sema, "std.sys.workers", shutdown)
+        }) {
+            "  call void @ingot_rt_kernel_shutdown()\n"
+        } else {
+            ""
+        };
         self.functions.push(format!(
             "define internal i32 @_I.profile.entry(ptr %env) nounwind #0 {{
 entry:
   store atomic i8 1, ptr @_I.profile.active monotonic, align 1
   %result = call i32 @_I.entry(ptr %env)
   store atomic i8 0, ptr @_I.profile.active monotonic, align 1
-  call void {writer}(ptr %env, ptr @_I.profile.metadata, i64 {size}, ptr @_I.profile.counts, i64 {sites})
   ret i32 %result
+}}
+
+define internal void @_I.profile.dump(i32 %argc, ptr %argv) nounwind #0 {{
+entry:
+{join}  %last = load atomic i32, ptr @_I.profile.next monotonic, align 4
+  %private = zext i32 %last to i64
+  %rows = add i64 %private, 1
+  call void {writer}(i32 %argc, ptr %argv, ptr @_I.profile.metadata, i64 {size}, ptr @_I.profile.counts, i64 {sites}, i64 %rows, i64 {stride})
+  ret void
 }}
 "
         ));
@@ -423,6 +620,24 @@ pub fn decode(data: &[u8]) -> Parsed<Profile<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counter_rows_are_padded_and_include_the_shared_row_in_the_budget() {
+        let cap = MAX_BYTES / 8;
+        for (sites, stride, private) in [
+            (1, 16, 256),
+            (17, 32, 256),
+            (cap / 8, cap / 8, 7),
+            (cap / 2 + 1, cap / 2 + 16, 0),
+            (cap, cap, 0),
+        ] {
+            let layout = CounterLayout::new(sites).unwrap();
+            assert_eq!(layout, CounterLayout { stride, private });
+            assert!(layout.stride * (layout.private + 1) <= cap);
+        }
+        assert!(CounterLayout::new(0).is_err());
+        assert!(CounterLayout::new(cap + 1).is_err());
+    }
 
     #[test]
     fn profiles_are_bounded_and_checked_before_reporting() {

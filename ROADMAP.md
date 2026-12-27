@@ -2,10 +2,10 @@
 
 ## Compiler and runtime priorities
 
-**Execution profiles.** Reduce contention on [execution counters](docs/impl/pipeline.md#10-execution-profiles),
-check totals and dispatch decisions across worker threads and compare
-reports with `ingot cost` on existing programs
-before using profiles to guide optimization.
+**Execution profiles.** Count active SIMD lanes and validate
+[execution profiles](docs/impl/pipeline.md#10-execution-profiles)
+against existing applications and `ingot cost`. Measure collection
+overhead and replace hand-instrumented library copies.
 
 ## Further work
 

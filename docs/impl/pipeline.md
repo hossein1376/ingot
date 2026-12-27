@@ -1052,11 +1052,37 @@ are little-endian. Both producer and reader limit the file to 64 MiB.
 | 4–8 | Bounds, overflow, division, shift and scatter checks, respectively |
 | 9 | Potential allocation |
 | 10, 11 | System heap request and requested bytes through `Heap.alloc` |
+| 12–14 | Cooperative spawn, CPU service admission, spawn fallback |
+| 15–17 | Shared kernel batch, caller-only batch, busy-pool fallback |
+| 18–20 | Kernel submission, direct sort, direct reduction |
 
 Reuse the checked control-flow graph's decisions for surviving checks
 and the static cost classification for potential allocations. Count
 actual requests at the system allocation calls in `Heap.alloc`, after
 validation and the zero-size case. Each tag has its own site and counter.
+
+### Concurrent counters
+
+Each native thread reserves a counter row on its first active event.
+Rows start on 128-byte boundaries. The table reserves at most 64 MiB
+for up to 256 private rows plus one shared row. A bounded compare-and-exchange hands
+out rows 1 through K once per process. Thread-local index zero means
+unassigned. After the last reservation, new threads cache K+1 and use
+shared row zero. Each hit performs a relaxed atomic add, including on
+the shared row. A thread that exits leaves its counts in place.
+
+The profiled entry enables counters after environment construction and
+disables them when the application returns. The normal startup path
+joins scheduler and service threads and shuts down the kernel pool
+before the final snapshot. Foreign code must join threads that call
+back into Ingot before returning control for process shutdown.
+
+The writer sums each site's counters from row zero through the last
+reservation modulo 2⁶⁴, skipping unused rows and padding. The
+[Rocq model](../../proofs/core/profile-counts.md) checks row assignment,
+layout and aggregation for completed events. It assumes that all counted
+updates are visible at the snapshot. Probe placement, thread lifetimes
+and synchronization are implementation obligations.
 
 **Future optimizer input.** If profiles guide optimization, name the input
 explicitly in `ingot.toml` and hash it for reproducibility (§2). Ignore

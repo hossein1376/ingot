@@ -2079,6 +2079,8 @@ pub(pkg) unsafe fn os_profile(
     metadata: []u8,
     counts: *mut u64,
     sites: i64,
+    rows: i64,
+    stride: i64,
 ) -> void {
     var path: [4096]u8 = @zero;
     let n = profile_path(program, &mut path[..]) orelse { return; };
@@ -2101,8 +2103,14 @@ pub(pkg) unsafe fn os_profile(
         while ok && at < sites {
             let len = @min(sites - at, block.len);
             for i in 0..len {
-                // The compiler supplies sites aligned static u64 counters.
-                block[i] = @atomic_load(@offset(counts, at + i), .relaxed);
+                // Row zero includes every thread beyond the private budget.
+                // All writers have joined. Sum modulo 2^64, ignoring padding.
+                var sum: u64 = 0;
+                for row in 0..rows {
+                    let p = @offset(counts, row * stride + at + i);
+                    sum +%= @atomic_load(p, .relaxed);
+                }
+                block[i] = sum;
             }
             // Both native targets store u64 little endian.
             let bytes: []u8 = @slice_from_raw((&block[..]).ptr as *u8, len * 8);
