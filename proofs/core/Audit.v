@@ -1528,3 +1528,27 @@ Check ParEnumerate.Example.numbered.
 Print Assumptions ParEnumerate.Example.numbered.
 Check ParEnumerate.Example.neighboring.
 Print Assumptions ParEnumerate.Example.neighboring.
+
+Require ParTryEach.
+Check ParTryEach.first_claim.
+Print Assumptions ParTryEach.first_claim.
+Check ParTryEach.invariant.
+Print Assumptions ParTryEach.invariant.
+Check ParTryEach.owns.
+Print Assumptions ParTryEach.owns.
+Check ParTryEach.unique.
+Print Assumptions ParTryEach.unique.
+Check ParTryEach.one_owner.
+Print Assumptions ParTryEach.one_owner.
+Check ParTryEach.causality.
+Print Assumptions ParTryEach.causality.
+Check ParTryEach.finished.
+Print Assumptions ParTryEach.finished.
+Check ParTryEach.success.
+Print Assumptions ParTryEach.success.
+Check ParTryEach.outcome.
+Print Assumptions ParTryEach.outcome.
+Check ParTryEach.release.
+Print Assumptions ParTryEach.release.
+Check ParTryEach.Race.competition.
+Print Assumptions ParTryEach.Race.competition.

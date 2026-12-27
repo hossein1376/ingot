@@ -248,6 +248,41 @@ worker and callback restrictions above. As for zip, byte permissions
 cover nonempty views of positive stride. The proof does not verify
 recognition, lowering, callback behavior or arbitrary user iterators.
 
+## Fallible traversal
+
+[ParTryEach.v](ParTryEach.v) models one worker batch of
+[`try_each`](../../std/par.ingot). The ticket ranges come from
+[ParRange](ParRange.v). A ticket advances its own cursor while running,
+interleaved with other tickets and pool actions. Each projected event
+sequence must follow that ticket's program. Returning the ticket requires
+reaching a terminal instruction, including when its first check finds
+the batch closed.
+
+Reading the open result tag admits an item **before** construction.
+`first_claim` proves that the first successful atomic claim closes
+admission. Already admitted items can still be built and handled.
+`causality` checks the order from admission through callback exit, failure,
+claim and payload store. The store is separate from the claim. `unique`
+and `one_owner` exclude repeated events and duplicate item ownership.
+
+At the normal barrier, `finished` pairs every admission with a construction
+and completed callback. `outcome` proves either full successful coverage
+or a single winning claim with the corresponding stored error. The result
+is read only after join. `release` excludes remaining worker access and
+checks that the next generation can start with an empty batch history.
+`Race.competition` replays a schedule where ticket zero fails first,
+ticket one claims first, zero loses before one writes its error, and
+ticket two drains without constructing its item.
+
+The proof assumes the pool protocol, bounded counts and grain, faithful
+ordinal construction, and sequentially consistent tag loads and claims.
+Callbacks must handle their items and finish cleanup on both exits.
+The caller keeps grants live until join. Errors must be `Owned`, `Send`
+and `Discard` so a winner can transfer its error and losers can discard
+theirs. The model checks finite safety and the result conditional on
+normal completion. It does not prove callback termination, progress,
+payload layout, compiler lowering or rollback of earlier writes.
+
 ## Deterministic map_reduce
 
 [ParReduce.v](ParReduce.v) numbers the remaining items of a

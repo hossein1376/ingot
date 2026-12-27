@@ -25,6 +25,7 @@ obligations.
 | Parallel chunk callbacks | [Shared captures and exclusive writes](../../proofs/core/kernel-pool.md#shared-reads-beside-mutable-chunks) | Check concrete callback effects, capture lifetime and disjointness at each call. Compare the reported route with native dispatch and test reuse after join. |
 | Paired iterators | [Remaining pairs and worker access](../../proofs/core/kernel-pool.md#zipping-remaining-items) | Check the shorter remaining count and each source's own chunk boundaries. Test [disjoint regions of one allocation](../../conformance/concurrency/zip_disjoint.ingot) and [overlapping borrows](../../conformance/concurrency/zip_borrow.ingot). |
 | Numbered iterators | [Ordinal arithmetic and nested plans](../../proofs/core/kernel-pool.md#numbering-remaining-items) | Check each base against its own remaining count. Exercise [independent offsets](../../conformance/concurrency/enumerate.ingot), [the final legal index](../../conformance/concurrency/zip_linear.ingot) and [retained loans](../../conformance/concurrency/enumerate_borrow.ingot). |
+| Fallible traversal | [Admission and error publication](../../proofs/core/kernel-pool.md#fallible-traversal) | Interleave claims, losing errors and payload writes. Check that callbacks finish before return, skipped items stay unconstructed and a fresh batch starts open. Exercise [linear cleanup](../../conformance/concurrency/try_each_linear.ingot) and [error bounds](../../conformance/concurrency/try_each_bounds.ingot). |
 
 ## Check a compiler change
 

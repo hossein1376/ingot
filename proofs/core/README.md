@@ -71,6 +71,8 @@ The [zip proof](kernel-pool.md#zipping-remaining-items) checks shortest
 pairing, split order and access to both inputs across worker jobs.
 The [enumeration proof](kernel-pool.md#numbering-remaining-items) checks
 stable indices through consumption, splitting and nested worker plans.
+The [fallible traversal proof](kernel-pool.md#fallible-traversal) checks
+admission, competing failures and error publication through the join.
 The [map_reduce proof](kernel-pool.md#deterministic-map_reduce) checks
 item coverage and the exact midpoint tree across parallel jobs.
 The [range proof](kernel-pool.md#chunk-and-lane-coverage) checks
